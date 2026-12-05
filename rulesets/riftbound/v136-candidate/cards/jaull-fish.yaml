@@ -1,0 +1,101 @@
+card: riftbound:jaull-fish
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: discount
+      adjustments:
+      - resource: energy
+        amount:
+          kind: multiply
+          left:
+            kind: constant
+            value: 2
+          right:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                - kind: any_of
+                  filters:
+                  - kind: zone_kind
+                    zone: base
+                  - kind: zone_kind
+                    zone: battlefield
+                - kind: card_type
+                  card_type: unit
+                - kind: controlled_by
+                  player:
+                    kind: actor
+                - kind: compare
+                  comparison:
+                    kind: greater_or_equal
+                  left:
+                    kind: derived_stat
+                    entity:
+                      kind: current_target
+                    stat: might
+                  right:
+                    kind: constant
+                    value: 5
+    condition:
+      kind: any
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: champion
+          owner:
+            kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs:
+  - id: accelerate
+    cost:
+      stages:
+      - payments:
+        - kind: resource
+          payer: null
+          resource: energy
+          amount:
+            kind: constant
+            value: 1
+        - kind: resource
+          payer: null
+          resource: power_body
+          amount:
+            kind: constant
+            value: 1
+    max_repetitions: 1
+    condition: null
+    extra_mode_selections: 0
+  entry_after_cost:
+    cost: accelerate
+    orientation: ready
+  targets: []
+  modes: null

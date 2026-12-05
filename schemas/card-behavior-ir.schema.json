@@ -2677,6 +2677,27 @@
         {
           "type": "object",
           "properties": {
+            "counter": {
+              "type": "string"
+            },
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "counter"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity",
+            "counter"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "kind": {
               "type": "string",
               "const": "player_resource"

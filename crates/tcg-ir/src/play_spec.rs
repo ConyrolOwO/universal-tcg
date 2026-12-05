@@ -26,7 +26,7 @@ use tcg_pack::{ArchivedCardDef, ArchivedSlotKind, ArchivedSlotStatus, CardDefId,
 use crate::{
     ArchivedCellValue, ArchivedExprNode, ArchivedGamePack, ArchivedOperandCell, ProgramError,
     RuleProgram,
-    eval::ExprHost,
+    eval::{EvalContext, EvalError, ExprHost},
     vm::{DeclarationRef, Orientation, decode_orientation},
 };
 use completed_play::CompletedPlayFilterRef;
@@ -492,6 +492,31 @@ pub enum CostOverrideRef<'a> {
     Discount(Vec<ResourceDiscountRef<'a>>),
 }
 
+impl CostOverrideRef<'_> {
+    /// Apply this route's adjustment to one printed base requirement before
+    /// adding any separately selected costs. Other routes use their own prices.
+    pub fn discounted_base_amount(
+        &self,
+        context: &EvalContext<'_, '_, impl ExprHost + ?Sized>,
+        resource: u32,
+        printed: u32,
+    ) -> Result<Option<u32>, EvalError> {
+        let discounts = match self {
+            Self::Base => return Ok(Some(printed)),
+            Self::Discount(discounts) => discounts,
+            Self::Alternative(_) | Self::Free => return Ok(None),
+        };
+        let Some(discount) = discounts
+            .iter()
+            .find(|discount| discount.resource.id == resource)
+        else {
+            return Ok(Some(printed));
+        };
+        let amount = context.int(discount.amount.index)?.max(0) as u32;
+        Ok(Some(printed.saturating_sub(amount)))
+    }
+}
+
 #[derive(Debug)]
 pub struct ResourceDiscountRef<'a> {
     pub resource: SymbolRef<'a>,
@@ -693,10 +718,12 @@ pub fn read_play_spec(
         "modes",
     ])?;
     let default = fields.optional("default", |value| reader.grant(value, "default"))?;
-    if default
-        .as_ref()
-        .is_some_and(|grant| !matches!(grant.cost_override, CostOverrideRef::Base))
-    {
+    if default.as_ref().is_some_and(|grant| {
+        !matches!(
+            grant.cost_override,
+            CostOverrideRef::Base | CostOverrideRef::Discount(_)
+        )
+    }) {
         return Err(invalid("default.cost_override"));
     }
     let alt_routes = fields.list("alt_routes", |value| reader.grant(value, "alt_routes"))?;
@@ -1535,6 +1562,7 @@ impl ExprKind {
                 "input",
                 "count",
                 "derived_stat",
+                "counter",
                 "player_resource",
                 "outcome_actual_count",
                 "outcome_excess",

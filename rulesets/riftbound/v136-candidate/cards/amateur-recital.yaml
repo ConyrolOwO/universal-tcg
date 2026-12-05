@@ -1,0 +1,70 @@
+card: riftbound:amateur-recital
+effects:
+- kind: triggered
+  id: rules-battlefield
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_hold
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: zone_kind
+        zone: battlefield
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: target
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: target
+          bind: target
+        to:
+          kind: owned
+          zone: base
+          owner:
+            kind: controller
+            entity:
+              kind: target
+              bind: target
+        position: null
+        reason: relocate
+        preserve_orientation: true
+      bind: null
+    else: []

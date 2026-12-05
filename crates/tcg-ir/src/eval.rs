@@ -74,6 +74,11 @@ pub trait ExprHost {
         None
     }
 
+    /// A known empty counter has a value of zero.
+    fn counter(&self, _entity: EntityRef, _counter: u32) -> Option<i32> {
+        None
+    }
+
     /// Read the current amount in a player's resource pool. A known empty pool returns zero.
     fn resource_amount(&self, _player: SeatId, _resource: u32) -> Option<u32> {
         None
@@ -459,6 +464,14 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             },
             tag::COUNT => i32::try_from(this.set(node.child("entities")?)?.len())
                 .map_err(|_| EvalError::Overflow),
+            tag::COUNTER => {
+                let entity = this.entity(node.child("entity")?)?;
+                let counter = this.symbol(node, "counter", "counter")?;
+                this.context
+                    .host
+                    .counter(entity, counter)
+                    .ok_or(EvalError::Unavailable("counter"))
+            }
             tag::DERIVED_STAT => {
                 let stat = this.symbol(node, "stat", "stat")?;
                 let entity = this.entity(node.child("entity")?)?;
@@ -924,7 +937,7 @@ mod tag {
         OUTCOME_LKI_OWNER = "outcome_lki_owner", OUTCOME_LKI_CONTROLLER = "outcome_lki_controller",
         OUTCOME_LKI_ZONE = "outcome_lki_zone", OUTCOME_LKI_STAT = "outcome_lki_stat",
         OUTCOME_ACTUAL_COUNT = "outcome_actual_count", OUTCOME_EXCESS = "outcome_excess",
-        CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat",
+        CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat", COUNTER = "counter",
         PLAYER_RESOURCE = "player_resource", ADD = "add",
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",

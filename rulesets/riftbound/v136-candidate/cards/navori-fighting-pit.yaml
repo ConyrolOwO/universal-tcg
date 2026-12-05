@@ -1,0 +1,66 @@
+card: riftbound:navori-fighting-pit
+effects:
+- kind: triggered
+  id: rules-battlefield
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_hold
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: in_zone
+        zone:
+          kind: associated
+          entity:
+            kind: self
+          relation: site
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: target
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_counters
+        targets:
+          kind: target
+          bind: target
+        counter: buff
+        amount:
+          kind: constant
+          value: 1
+      bind: null
+    else: []

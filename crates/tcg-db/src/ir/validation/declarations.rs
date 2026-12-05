@@ -59,9 +59,12 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     check_targets(ctx, &mut scope, &play.targets)?;
 
     if let Some(grant) = &play.default {
-        if !matches!(grant.cost_override, CostOverride::Base {}) {
+        if !matches!(
+            grant.cost_override,
+            CostOverride::Base {} | CostOverride::Discount { .. }
+        ) {
             return Err(invalid(
-                "default play must use the base cost from the snapshot; use an alternative route or an additional cost",
+                "default play must use the snapshot base cost and may discount it",
             ));
         }
         check_grant(ctx, &scope, grant)?;

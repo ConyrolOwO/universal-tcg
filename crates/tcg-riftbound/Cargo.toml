@@ -1,0 +1,9 @@
+[package]
+name = "tcg-riftbound"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tcg-core = { path = "../tcg-core" }
+tcg-ir = { path = "../tcg-ir" }
+tcg-pack = { path = "../tcg-pack" }

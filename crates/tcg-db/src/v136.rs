@@ -2,10 +2,12 @@
 
 mod abilities;
 mod accelerate;
+mod accelerate_composition;
 mod area_damage;
 mod attachments;
 mod battlefield_static;
 mod board_activations;
+mod board_activations_extra;
 mod budget_spells;
 mod combat_keywords;
 mod combat_observers;
@@ -22,6 +24,7 @@ mod hidden;
 mod hidden_extra;
 mod hidden_spells;
 mod hidden_units;
+mod hunt_batch;
 mod instructions;
 mod intrinsics;
 mod keywords;
@@ -34,6 +37,7 @@ mod prefix;
 mod ready_entry;
 mod repeat;
 mod resource_gear;
+mod score_observers;
 mod source;
 mod spell_observers;
 mod spells;
@@ -315,7 +319,10 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
     let mut used_dialect_ops = BTreeSet::new();
     for (id, slots) in by_card {
         let payload = serde_json::from_str(&gameplay[id].gameplay_payload_json)?;
-        let attachment = attachments::lower(&slots, &payload);
+        let attachment = match hunt_batch::lower_machete(&slots, &payload) {
+            Ok(None) => attachments::lower(&slots, &payload),
+            result => result,
+        };
         let attachment_keywords = match &attachment {
             Ok(Some(attachment)) => attachment
                 .static_abilities
@@ -571,11 +578,31 @@ fn lower_slot(
     }
     if temporary_tokens::lower(slot, gameplay, token_templates, card)?
         || budget_spells::lower(slot, gameplay, card)?
+        || accelerate_composition::lower(slot, gameplay, token_templates, card)?
     {
         return Ok(SlotState::GenericIr);
     }
     if let Some(effects) = phase_predicates::lower(slot, gameplay)? {
         card.effects.extend(effects);
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effect) = score_observers::lower(slot, gameplay)? {
+        if score_observers::requires_recruit(slot) {
+            require_token_template(token_templates, tokens::RECRUIT)?;
+        }
+        card.effects.push(effect);
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(state) = hunt_batch::lower(slot, gameplay, card)? {
+        return Ok(match state {
+            hunt_batch::LoweredHunt::Generic => SlotState::GenericIr,
+            hunt_batch::LoweredHunt::Intrinsic => SlotState::IntrinsicRules,
+        });
+    }
+    if board_activations_extra::lower(slot, gameplay, card)? {
+        for token in board_activations_extra::dependencies(slot) {
+            require_token_template(token_templates, token)?;
+        }
         return Ok(SlotState::GenericIr);
     }
     if let Some(ability) = battlefield_static::lower(slot, gameplay)? {

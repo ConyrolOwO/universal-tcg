@@ -124,6 +124,10 @@ pub(super) fn check_int(ctx: &Context<'_>, scope: &Scope, expr: &IntExpr) -> Che
             ctx.require("stat", stat)?;
             check_entity(ctx, scope, entity)
         }
+        IntExpr::Counter { entity, counter } => {
+            ctx.require("counter", counter)?;
+            check_entity(ctx, scope, entity)
+        }
         IntExpr::PlayerResource { player, resource } => {
             ctx.require("resource", resource)?;
             check_player(ctx, scope, player)

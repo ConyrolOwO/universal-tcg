@@ -1,0 +1,100 @@
+card: riftbound:ancient-warmonger
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition:
+      kind: any
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: champion
+          owner:
+            kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs:
+  - id: accelerate
+    cost:
+      stages:
+      - payments:
+        - kind: resource
+          payer: null
+          resource: energy
+          amount:
+            kind: constant
+            value: 1
+        - kind: resource
+          payer: null
+          resource: power_chaos
+          amount:
+            kind: constant
+            value: 1
+    max_repetitions: 1
+    condition: null
+    extra_mode_selections: 0
+  entry_after_cost:
+    cost: accelerate
+    orientation: ready
+  targets: []
+  modes: null
+static_abilities:
+- id: rules-assault
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: entity
+    entity:
+      kind: self
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Assault
+    argument:
+      kind: count
+      entities:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: in_zone
+            zone:
+              kind: entity_zone
+              entity:
+                kind: self
+          - kind: not
+            filter:
+              kind: controlled_by
+              player:
+                kind: controller
+                entity:
+                  kind: self

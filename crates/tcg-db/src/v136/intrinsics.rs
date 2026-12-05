@@ -56,6 +56,8 @@ pub(super) fn check(
                     || super::experience::level::verifies_intrinsic(slot, payload, name)
                     || super::modal_spells::verifies_intrinsic(slot, payload, name)
                     || super::token_composition::verifies_intrinsic(slot, payload, name)
+                    || super::hunt_batch::verifies_intrinsic(slot, payload, name)
+                    || super::board_activations_extra::verifies_intrinsic(slot, payload, name)
             });
         let scoped_reference = slots.iter().any(|slot| {
             super::battlefield_static::verified_mentions(slot, payload).contains(&name)
@@ -65,6 +67,9 @@ pub(super) fn check(
                 || super::token_composition::verified_mentions(slot, payload).contains(&name)
                 || super::temporary_tokens::verified_mentions(slot, payload).contains(&name)
                 || super::phase_predicates::verified_mentions(slot, payload).contains(&name)
+                || super::accelerate_composition::verified_mentions(slot, payload).contains(&name)
+                || super::hunt_batch::verified_mentions(slot, payload).contains(&name)
+                || super::board_activations_extra::verified_mentions(slot, payload).contains(&name)
         });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));

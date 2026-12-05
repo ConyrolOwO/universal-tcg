@@ -1,0 +1,41 @@
+card: riftbound:altar-to-unity
+effects:
+- kind: triggered
+  id: rules-battlefield
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_hold
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: play_unit_tokens
+      player:
+        kind: actor
+      token_card: riftbound:recruit
+      count:
+        kind: constant
+        value: 1
+      destination:
+        kind: fixed
+        zone:
+          kind: owned
+          zone: base
+          owner:
+            kind: actor
+    bind: null

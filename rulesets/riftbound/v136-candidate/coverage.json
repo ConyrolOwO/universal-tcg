@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 273,
-  "exported_slots": 273,
-  "exported_executable_slots": 242,
-  "exported_intrinsic_slots": 15,
+  "lowered_slots": 304,
+  "exported_slots": 304,
+  "exported_executable_slots": 272,
+  "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 395,
-  "exported_cards": 263,
+  "archived_candidate_slots": 440,
+  "exported_cards": 293,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 247,
+  "exported_executable_cards": 277,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -309,7 +309,7 @@
   },
   "blocked_by": {
     "ability/attack": 11,
-    "ability/battlefield_score": 12,
+    "ability/battlefield_score": 8,
     "ability/cards_discarded": 3,
     "ability/hold": 5,
     "ability/move": 2,
@@ -328,11 +328,11 @@
     "interceptor/riftbound.play_cost_query": 1,
     "interceptor/riftbound.standard_move_destinations": 2,
     "interceptor/riftbound.unit_entering_board": 2,
-    "metadata.accelerate": 23,
-    "metadata.activation_entry": 43,
+    "metadata.accelerate": 13,
+    "metadata.activation_entry": 38,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
-    "metadata.attachment_definition": 26,
+    "metadata.attachment_definition": 25,
     "metadata.banish_permission_activation": 1,
     "metadata.banish_permission_version": 1,
     "metadata.banish_play_trigger_version": 1,
@@ -417,7 +417,7 @@
     "metadata.hand_discard_cost": 2,
     "metadata.hidden_scope_capacity": 2,
     "metadata.hidden_scope_recovery": 1,
-    "metadata.hunt": 9,
+    "metadata.hunt": 2,
     "metadata.immediate_object_cost_version": 2,
     "metadata.immediate_resource_source": 2,
     "metadata.immediate_resource_trigger": 2,
@@ -484,7 +484,7 @@
     "metadata.resource_alternate_unit_cost": 1,
     "metadata.resource_spend_reader": 1,
     "metadata.restriction_effect_version": 3,
-    "metadata.reviewed_effect_requirements": 23,
+    "metadata.reviewed_effect_requirements": 20,
     "metadata.rulings_completion_version": 20,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -518,7 +518,7 @@
     "metadata.unit_play_cost": 4,
     "metadata.unit_token_templates": 10,
     "metadata.weaponmaster_damage_profile": 2,
-    "mixed_registration_and_resolution": 36,
+    "mixed_registration_and_resolution": 35,
     "play_permission.ambush": 2,
     "play_permission.hidden": 29,
     "play_permission.reaction_unit": 1,
@@ -806,12 +806,11 @@
       "slot": "rules",
       "revision": "61366079dcd0dd10845c8038d8bd4f682116d468ac1a92f362245ad2b95a1f54",
       "source_program_sha256": "c7dcea7a4675799863dbcb3453401d3c5a62c043fb2b164e4adc9abae90d69d9",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:amateur-demolitionist",
@@ -830,12 +829,11 @@
       "slot": "rules",
       "revision": "2db4690453df0257a588bf1adeef625a4c4f9388de91b2b1ee86cd339e1fd588",
       "source_program_sha256": "f1e866cbeec31f15ea7a78890d7024d58358a4dff2f9bc17028e1407dceee617",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ambessa-respected-and-feared",
@@ -890,12 +888,12 @@
       "slot": "rules",
       "revision": "c4ea25c809e3c470fdb360504d62626257a827f3258f80ed5d9fafe5123c9f62",
       "source_program_sha256": "b7c3659e9874ce8a1f49deedcee5bdcca88fe40dee83bbdc5ced2b6870fd94eb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the single printed cost domain is outside the verified family"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play",
+        "static:rules-assault"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:angle-shot",
@@ -2759,12 +2757,12 @@
       "slot": "rules",
       "revision": "d6d338358ed07b8302b7454d605590751f80a6f03add4e6a0e7a5dee9a2d0d8b",
       "source_program_sha256": "072323c1acba5b095ec02b130f0bbf110db008ae66e201497c1714234f208637",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the single printed cost domain is outside the verified family"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:corrupt-enforcer",
@@ -2878,12 +2876,11 @@
       "slot": "rules",
       "revision": "860b4bb7f97b0fcb6d28fd26b4f979f678b9507ef41ddf438e03a7ddabdefeb7",
       "source_program_sha256": "828c5268d4a7e7d46bc75bfbce8a22afe9a8d19ce335fd26d6399136d0e946a9",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, hunt, xp_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:cruel-patron",
@@ -3929,12 +3926,12 @@
       "slot": "rules",
       "revision": "81d33c8700543b33ad9ece474fbaf77d765efd6efd0c56092c2c568274d41f76",
       "source_program_sha256": "4a9ed5804fcdb3010baffd1d37740327d450d99f6bb1475c87716c981ae70850",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the other printed clauses require an independent verified program"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:eclipse-herald",
@@ -4144,12 +4141,11 @@
       "slot": "rules",
       "revision": "b96b83bd7c2ab0b7f3e0924a4b88a2301155b1adf9d7329f3472bb6507f2b455",
       "source_program_sha256": "828c5268d4a7e7d46bc75bfbce8a22afe9a8d19ce335fd26d6399136d0e946a9",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, hunt, xp_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:enthusiastic-promoter",
@@ -5140,12 +5136,11 @@
       "slot": "rules",
       "revision": "9de090098e17d15274bb92b143bda1988991b67bdddc4c907db31923dd97333f",
       "source_program_sha256": "d68eed8c014a51cd74af941a4e89ae8ef1022f7aba259bae8a1388e083157606",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:gentle-gemdragon",
@@ -5341,12 +5336,11 @@
       "slot": "rules",
       "revision": "ef338e05045d85024545609f3be68dcee0dd2cf5cb009e651e498ae6fd999619",
       "source_program_sha256": "465f0f0734bdf852faa024b4fe1f1f177cc8f0d7fedea718e4ed952c6147f486",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:grumpy-rockbear",
@@ -5449,12 +5443,12 @@
       "slot": "rules",
       "revision": "0d5dc9225dca770c240a8556cdb86b936c0641a0a6c5c9b695f7c45be8a5b35e",
       "source_program_sha256": "cc4ee93f71156e725c8b7fae755d765136adb77b086819ef834bf9f3adbd0993",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-keywords",
+        "static:rules-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:gutter-guardian",
@@ -5696,12 +5690,11 @@
       "slot": "rules",
       "revision": "31dabdd9e5e807773dafe87e3813a3019892e8f1eb5b5379cf799a9dd7d73ff7",
       "source_program_sha256": "20bd40d24ca5a406a07fdffeb5d3a93198b0b5f8446b5e77857f0ed53777897e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:herald-of-the-arcane",
@@ -5933,12 +5926,13 @@
       "slot": "rules",
       "revision": "3d86baab17157a75d695981bf1b95f5d2e62ead13f4e8dc440faa375602744f3",
       "source_program_sha256": "e9051a39a41893b10cc8450d02b899c3408b9d01a7f10f6b6eae58daf1bfdcec",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, resource_conversion_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "effect:rules-1",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:horns-of-the-dragon",
@@ -5992,24 +5986,23 @@
       "slot": "effect",
       "revision": "5ea5544485f6feb46b0c64f27da6b88bfff7e32c78ddc9355fcbcc66f691e560",
       "source_program_sha256": "ed74b0e0ae8c1ffa35dcf3ea8611b0b1e0bef6fcb96abe5af4d0be2203a646f8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-hunt",
+        "static:effect-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hunter-s-machete",
       "slot": "rules",
       "revision": "5ea5544485f6feb46b0c64f27da6b88bfff7e32c78ddc9355fcbcc66f691e560",
       "source_program_sha256": "07f82e5e8672866c419bf41c0bdd0aa4ecdaa753649b8454ad7e378f1f2db4c4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hunters-circle",
@@ -6289,12 +6282,11 @@
       "slot": "rules",
       "revision": "7e36536b44a619793bb6ea4eede8fece84fcdd00c8615569956e7a13f3491fd3",
       "source_program_sha256": "9a2e3a56dbed891986a03fdd43c62b0cd066bbfd72640bac8f357824afa1cc60",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, orientation_choice_activation, orientation_choice_version, orientation_choices"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:iron-ballista",
@@ -6457,12 +6449,11 @@
       "slot": "rules",
       "revision": "fa39b000641ecf8f7e697eb411e24ff3202ed8451ff1c2e07a5aa0c443231b97",
       "source_program_sha256": "214eafd55d6929a8b71d9839754a5b926d8fb8540d424175e2326e8d7de4b05b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the single printed cost domain is outside the verified family"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:jax-unmatched",
@@ -6565,12 +6556,12 @@
       "slot": "rules",
       "revision": "8d220ecad5d8ee77b4d26830074dbf0352c3bf0c5e02a4fce7e987d809ab985c",
       "source_program_sha256": "9d3a7eea30907c2774959bcfc77fedd77eb0bddb43bf47c9767fbd69229fcf6d",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the other printed clauses require an independent verified program"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:jinx-rebel",
@@ -6589,12 +6580,12 @@
       "slot": "rules",
       "revision": "e4f29b431a18c51f7d88e22726d65ecfa74f944c1b03a18f24fe1c5b72805b23",
       "source_program_sha256": "18a9aff8d93da304668bd23b7209339d9dd475507d29dec9f6dac2c523ac6c5b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the single printed cost domain is outside the verified family"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:k-sante-dauntless",
@@ -7112,12 +7103,12 @@
       "slot": "rules",
       "revision": "dc4a9cae597616709d287137aa6f5e2abd31ef06c7364dc4a79897bdab708bd9",
       "source_program_sha256": "427fb46a6b87237d497c5093fb813c9beb32a99bb47377a46a6034820818becd",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the single printed cost domain is outside the verified family"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play",
+        "static:rules-buffed-allies"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:legion-marauder",
@@ -7612,12 +7603,11 @@
       "slot": "rules",
       "revision": "8fbc3f8d85ea27d758b9a3889a5bc4fdf4858f3212a3002a95d06eb09102efd1",
       "source_program_sha256": "90e6aa41b8ccdaf5d4c26a3c8aac4c0f8bdac9a28ec5c213eaae5d053d00711c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-keywords"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:master-yi-unstoppable",
@@ -8039,12 +8029,12 @@
       "slot": "rules",
       "revision": "658b86e76d59725a4b448dd909c188bb2e00eff47ac43e27dbb6f05b9beb4b4f",
       "source_program_sha256": "89e7d3581ae32986309057a795b8d316d365f0ae47e4ec28609921e5881be76b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-keywords",
+        "static:rules-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:mountain-drake",
@@ -8193,12 +8183,11 @@
       "slot": "rules",
       "revision": "36705a4308c40252cc584b0910dc818e3e809fcdfbb9308257d8602715cde3e0",
       "source_program_sha256": "edb7cafe9d47acb32dabd5f119a19d85439a2ee939128fac29d6d3e621001df5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:navori-scout",
@@ -9485,12 +9474,11 @@
       "slot": "rules",
       "revision": "7325733ba2c561393d61d51d143f442c813af1ca579fa51af297bdb50cbcd49b",
       "source_program_sha256": "f76d59ef06c77e569e1baa240a33c4c81db6ab5f8533306703505570f458a431",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ravenbloom-prefect",
@@ -9556,12 +9544,11 @@
       "slot": "rules",
       "revision": "a9322ebfc663553a4014c723a7ef6b5b6571604ed46c76c80f412bc872e4f02b",
       "source_program_sha256": "bc4f49d9198b954b84db2c4080f1d7df5492545715bbc7442b3eb5e69ed5f589",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rebuke",
@@ -9818,12 +9805,12 @@
       "slot": "rules",
       "revision": "ffad7353c77c4a7216eb96196f54f6beadc34e7560226a9f9d3e534127cc1ece",
       "source_program_sha256": "308f74a66218a4fe79f2e663e276de2958e7e562e5bb35b77e6c62b382b3db43",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the other printed clauses require an independent verified program"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rengar-pouncing",
@@ -9854,12 +9841,11 @@
       "slot": "rules",
       "revision": "8bd61ee8af5676085acf942199b910679e0de791738cfb4968f0afaec1b5c14b",
       "source_program_sha256": "339fca2bbde110e28dad48dc93b30792eba7d240e583d109a84af917d93c6a79",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the other printed clauses require an independent verified program"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:repair-specialist",
@@ -10934,12 +10920,11 @@
       "slot": "rules",
       "revision": "c213ed20d8da9befb081e11ae6206b00e58473f8c598d6e64c2acef50e16a402",
       "source_program_sha256": "03090def30ff35dce256046360f7e6cc49d44e76461dbf8d1b76645a81af9416",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the other printed clauses require an independent verified program"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:shen-kinkou",
@@ -13493,12 +13478,11 @@
       "slot": "rules",
       "revision": "6f3d27bb92c128714797a082ebed1a409befaba23aa782df2b42a21b2d670c76",
       "source_program_sha256": "102cdbfdce678564c983214700c7deeb0b078607893c727c778ea5a0f62999b4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level"
-      }
+      "exported": true,
+      "archive_slots": [
+        "base"
+      ],
+      "state": "intrinsic_rules"
     },
     {
       "card": "riftbound:wages-of-pain",
@@ -13611,12 +13595,13 @@
       "slot": "rules",
       "revision": "c218433aab388fc62550b6f7a1e1929d1fc2038b20c17877703990df71b705c2",
       "source_program_sha256": "109a86ee379dd84d492bc29a3aa4f6b284499cdddc94f3d2cc9823f3784b1500",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, gear_token_templates, kill_cost_activation, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "effect:rules-1",
+        "effect:rules-2"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:whirlwind",
@@ -13800,12 +13785,11 @@
       "slot": "rules",
       "revision": "f155f053c129ac341646e7f5cd059e6d3600683eaae23018c5749f7b3ee5a0e5",
       "source_program_sha256": "ffb5773282956167033b3d362304596f2489aba25bc154823d66b31a5ae3d453",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:wuju-bladesman-starter",
@@ -13954,12 +13938,11 @@
       "slot": "rules",
       "revision": "d5607df65d71a276a12317bdff27f5553aff294bdcc845d1057d709f993d04e7",
       "source_program_sha256": "59610038df174b79cb258b62b4df3d869a57db58f5fcec1e53f032380bc65b66",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:zaunite-bouncer",

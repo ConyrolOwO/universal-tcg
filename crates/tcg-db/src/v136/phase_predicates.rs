@@ -478,7 +478,7 @@ fn opponent_controls_more_runes() -> BoolExpr {
     compare(Comparison::Greater {}, count(matching(witness)), integer(0))
 }
 
-fn rune_count(player: PlayerExpr) -> IntExpr {
+pub(super) fn rune_count(player: PlayerExpr) -> IntExpr {
     count(matching(FilterExpr::All {
         filters: vec![
             zone("runes"),
