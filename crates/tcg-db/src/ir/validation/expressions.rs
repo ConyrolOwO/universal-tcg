@@ -1,0 +1,174 @@
+use crate::ir::{
+    expr::{
+        BoolExpr, EntityExpr, EntitySetExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr, ZoneExpr,
+    },
+    instructions::RegisterType,
+};
+
+use super::{Check, Context, Scope, invalid};
+
+pub(super) fn check_entity(_ctx: &Context<'_>, scope: &Scope, expr: &EntityExpr) -> Check {
+    match expr {
+        EntityExpr::SelfEntity {} => Ok(()),
+        EntityExpr::CurrentTarget {} if scope.candidate => Ok(()),
+        EntityExpr::CurrentTarget {} => Err(invalid("current_target 只在候选实体的作用域内可用")),
+        EntityExpr::Register { name } => scope.register(name, RegisterType::Entity),
+        EntityExpr::Target { bind } => scope.target(bind, true),
+        EntityExpr::Input { name } => scope.input(name, RegisterType::Entity),
+    }
+}
+
+pub(super) fn check_set(ctx: &Context<'_>, scope: &Scope, expr: &EntitySetExpr) -> Check {
+    match expr {
+        EntitySetExpr::Register { name } => scope.register(name, RegisterType::EntitySet),
+        EntitySetExpr::Target { bind } => scope.target(bind, false),
+        EntitySetExpr::Input { name } => scope.input(name, RegisterType::EntitySet),
+        EntitySetExpr::Entities { entities } => entities
+            .iter()
+            .try_for_each(|entity| check_entity(ctx, scope, entity)),
+        EntitySetExpr::Matching { filter } => check_filter(ctx, scope, filter),
+    }
+}
+
+pub(super) fn check_player(ctx: &Context<'_>, scope: &Scope, expr: &PlayerExpr) -> Check {
+    match expr {
+        PlayerExpr::Actor {} => Ok(()),
+        PlayerExpr::Opponent { player } => check_player(ctx, scope, player),
+        PlayerExpr::Controller { entity } | PlayerExpr::Owner { entity } => {
+            check_entity(ctx, scope, entity)
+        }
+        PlayerExpr::Register { name } => scope.register(name, RegisterType::Player),
+        PlayerExpr::Input { name } => scope.input(name, RegisterType::Player),
+        PlayerExpr::OutcomeLkiController { outcome } | PlayerExpr::OutcomeLkiOwner { outcome } => {
+            scope.register(outcome, RegisterType::IntentOutcome)
+        }
+    }
+}
+
+pub(super) fn check_zone(ctx: &Context<'_>, scope: &Scope, expr: &ZoneExpr) -> Check {
+    match expr {
+        ZoneExpr::ZoneKind { zone } => ctx.require("zone", zone),
+        ZoneExpr::Owned { zone, owner } => {
+            ctx.require("zone", zone)?;
+            check_player(ctx, scope, owner)
+        }
+        ZoneExpr::EntityZone { entity } => check_entity(ctx, scope, entity),
+        ZoneExpr::Register { name } => scope.register(name, RegisterType::Zone),
+        ZoneExpr::Input { name } => scope.input(name, RegisterType::Zone),
+        ZoneExpr::OutcomeDestination { outcome } | ZoneExpr::OutcomeLkiZone { outcome } => {
+            scope.register(outcome, RegisterType::IntentOutcome)
+        }
+    }
+}
+
+pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) -> Check {
+    let mut candidate_scope;
+    let scope = if scope.candidate {
+        scope
+    } else {
+        candidate_scope = scope.clone();
+        candidate_scope.candidate = true;
+        &candidate_scope
+    };
+
+    match expr {
+        FilterExpr::Any {} => Ok(()),
+        FilterExpr::Entity { entity } => check_entity(ctx, scope, entity),
+        FilterExpr::InSet { entities } => check_set(ctx, scope, entities),
+        FilterExpr::InZone { zone } => check_zone(ctx, scope, zone),
+        FilterExpr::ZoneKind { zone } => ctx.require("zone", zone),
+        FilterExpr::CardType { card_type } => ctx.require("card_type", card_type),
+        FilterExpr::Trait { trait_name } => ctx.require("trait", trait_name),
+        FilterExpr::Keyword { keyword } => ctx.require("keyword", keyword),
+        FilterExpr::ControlledBy { player } | FilterExpr::OwnedBy { player } => {
+            check_player(ctx, scope, player)
+        }
+        FilterExpr::RelatedTo { relation, entity }
+        | FilterExpr::RelatedFrom { relation, entity } => {
+            ctx.require("relation", relation)?;
+            check_entity(ctx, scope, entity)
+        }
+        FilterExpr::Compare { left, right, .. } => {
+            check_int(ctx, scope, left)?;
+            check_int(ctx, scope, right)
+        }
+        FilterExpr::All { filters } | FilterExpr::AnyOf { filters } => filters
+            .iter()
+            .try_for_each(|filter| check_filter(ctx, scope, filter)),
+        FilterExpr::Not { filter } => check_filter(ctx, scope, filter),
+    }
+}
+
+pub(super) fn check_int(ctx: &Context<'_>, scope: &Scope, expr: &IntExpr) -> Check {
+    match expr {
+        IntExpr::Constant { .. } => Ok(()),
+        IntExpr::Register { name } => scope.register(name, RegisterType::Int),
+        IntExpr::Input { name } => scope.input(name, RegisterType::Int),
+        IntExpr::Count { entities } => check_set(ctx, scope, entities),
+        IntExpr::DerivedStat { entity, stat } => {
+            ctx.require("stat", stat)?;
+            check_entity(ctx, scope, entity)
+        }
+        IntExpr::OutcomeActualCount { outcome } | IntExpr::OutcomeExcess { outcome } => {
+            scope.register(outcome, RegisterType::IntentOutcome)
+        }
+        IntExpr::OutcomeLkiStat { outcome, stat } => {
+            ctx.require("stat", stat)?;
+            scope.register(outcome, RegisterType::IntentOutcome)
+        }
+        IntExpr::Add { left, right }
+        | IntExpr::Subtract { left, right }
+        | IntExpr::Multiply { left, right }
+        | IntExpr::Divide { left, right }
+        | IntExpr::Remainder { left, right }
+        | IntExpr::Min { left, right }
+        | IntExpr::Max { left, right } => {
+            check_int(ctx, scope, left)?;
+            check_int(ctx, scope, right)
+        }
+        IntExpr::Negate { value } => check_int(ctx, scope, value),
+    }
+}
+
+pub(super) fn check_bool(ctx: &Context<'_>, scope: &Scope, expr: &BoolExpr) -> Check {
+    match expr {
+        BoolExpr::Constant { .. } => Ok(()),
+        BoolExpr::Register { name } => scope.register(name, RegisterType::Bool),
+        BoolExpr::Input { name } => scope.input(name, RegisterType::Bool),
+        BoolExpr::Not { value } => check_bool(ctx, scope, value),
+        BoolExpr::All { conditions } | BoolExpr::Any { conditions } => conditions
+            .iter()
+            .try_for_each(|condition| check_bool(ctx, scope, condition)),
+        BoolExpr::Compare { left, right, .. } => {
+            check_int(ctx, scope, left)?;
+            check_int(ctx, scope, right)
+        }
+        BoolExpr::ZoneEquals { left, right } => {
+            check_zone(ctx, scope, left)?;
+            check_zone(ctx, scope, right)
+        }
+        BoolExpr::Matches { entity, filter } => {
+            check_entity(ctx, scope, entity)?;
+            check_filter(ctx, scope, filter)
+        }
+        BoolExpr::OutcomeStatus { outcome, .. }
+        | BoolExpr::HasOutcomeDestination { outcome }
+        | BoolExpr::HasOutcomeLki { outcome } => {
+            scope.register(outcome, RegisterType::IntentOutcome)
+        }
+    }
+}
+
+pub(super) fn check_group(ctx: &Context<'_>, scope: &Scope, expr: &GroupExpr) -> Check {
+    match expr {
+        GroupExpr::SameZone {} => Ok(()),
+        GroupExpr::SumStat { stat, right, .. } => {
+            ctx.require("stat", stat)?;
+            check_int(ctx, scope, right)
+        }
+        GroupExpr::All { constraints } | GroupExpr::Any { constraints } => constraints
+            .iter()
+            .try_for_each(|constraint| check_group(ctx, scope, constraint)),
+        GroupExpr::Not { constraint } => check_group(ctx, scope, constraint),
+    }
+}

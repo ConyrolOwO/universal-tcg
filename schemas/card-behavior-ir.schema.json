@@ -1,0 +1,4689 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CardBehaviorIR",
+  "description": "单张玩法卡的四段式行为定义。",
+  "type": "object",
+  "properties": {
+    "card": {
+      "description": "快照内的稳定玩法身份。",
+      "type": "string"
+    },
+    "effects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Effect"
+      }
+    },
+    "play": {
+      "description": "正常或替代打出路径。基础数值由快照提供。",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlaySpec"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "replacements": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Replacement"
+      }
+    },
+    "static_abilities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StaticAbility"
+      }
+    },
+    "subroutines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Subroutine"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "card"
+  ],
+  "$defs": {
+    "BindingRef": {
+      "description": "只能引用调用帧的输入或同一结算体中已声明的寄存器。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        }
+      ]
+    },
+    "BoolExpr": {
+      "description": "声明条件、结算分支与结构化结果的布尔判断。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "constant"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "not"
+            },
+            "value": {
+              "$ref": "#/$defs/BoolExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "conditions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BoolExpr"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "all"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "conditions"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "conditions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BoolExpr"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "any"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "conditions"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/Comparison"
+            },
+            "kind": {
+              "type": "string",
+              "const": "compare"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "comparison",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "zone_equals"
+            },
+            "left": {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "matches"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity",
+            "filter"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outcome_status"
+            },
+            "outcome": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/OutcomeStatus"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome",
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "has_outcome_destination"
+            },
+            "outcome": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "has_outcome_lki"
+            },
+            "outcome": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ]
+        }
+      ]
+    },
+    "ChainItemExpr": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "current"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        }
+      ]
+    },
+    "Comparison": {
+      "description": "整数比较运算。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "equal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "not_equal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "less"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "less_or_equal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "greater"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "greater_or_equal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Cost": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "resource"
+            },
+            "payer": {
+              "description": "省略时由正在打出或启动能力的玩家支付。",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayerExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "resource",
+            "amount"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/ObjectCostAction"
+            },
+            "bind": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "candidates": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "count": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "kind": {
+              "type": "string",
+              "const": "object"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "action",
+            "candidates",
+            "count"
+          ]
+        }
+      ]
+    },
+    "CostBundle": {
+      "description": "按顺序支付各阶段的费用。",
+      "type": "object",
+      "properties": {
+        "stages": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CostStage"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CostOverride": {
+      "oneOf": [
+        {
+          "description": "基础费用由当前快照的玩法定义提供。",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "base"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cost": {
+              "$ref": "#/$defs/CostBundle"
+            },
+            "kind": {
+              "type": "string",
+              "const": "alternative"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cost"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "free"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "adjustments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ResourceDiscount"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "discount"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "adjustments"
+          ]
+        }
+      ]
+    },
+    "CostStage": {
+      "type": "object",
+      "properties": {
+        "payments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Cost"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "payments"
+      ]
+    },
+    "DamageTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "entity"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "player"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player"
+          ]
+        }
+      ]
+    },
+    "Effect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "active_zones": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            },
+            "body": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Instruction"
+              }
+            },
+            "condition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoolExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "resolve"
+            },
+            "targets": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/TargetSpec"
+              }
+            },
+            "usage_limit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UsageLimit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id",
+            "body"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "active_zones": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "body": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Instruction"
+              }
+            },
+            "chooser": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayerExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "condition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoolExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "event": {
+              "$ref": "#/$defs/EventFilter"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "triggered"
+            },
+            "optional": {
+              "type": "boolean",
+              "default": false
+            },
+            "targets": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/TargetSpec"
+              }
+            },
+            "usage_limit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UsageLimit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id",
+            "active_zones",
+            "event",
+            "body"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "active_zones": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "body": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Instruction"
+              }
+            },
+            "condition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoolExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "cost": {
+              "$ref": "#/$defs/CostBundle",
+              "default": {
+                "stages": []
+              }
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "activated"
+            },
+            "targets": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/TargetSpec"
+              }
+            },
+            "timing": {
+              "$ref": "#/$defs/TimingOverride"
+            },
+            "usage_limit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UsageLimit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id",
+            "active_zones",
+            "timing",
+            "body"
+          ]
+        }
+      ]
+    },
+    "EntityExpr": {
+      "description": "读取单个实体。过滤器把当前候选实体绑定到 current_target。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "self"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "current_target"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "target"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "bind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        }
+      ]
+    },
+    "EntitySetExpr": {
+      "description": "读取完整目标槽、命名实体集合，或按过滤器选择实体。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "target"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "bind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entities": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/EntityExpr"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "entities"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entities"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "matching"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "filter"
+          ]
+        }
+      ]
+    },
+    "EventFilter": {
+      "type": "object",
+      "properties": {
+        "condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "event": {
+          "type": "string"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "player": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "require_last_timing": {
+          "type": "boolean",
+          "default": false
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "event"
+      ]
+    },
+    "FilterExpr": {
+      "description": "匹配当前候选实体。RelatedTo 和 RelatedFrom 区分关系边的方向。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "any"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "entity"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entities": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "in_set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entities"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "in_zone"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "zone_kind"
+            },
+            "zone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "card_type": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "card_type"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "card_type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "trait"
+            },
+            "trait_name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "trait_name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "keyword": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "keyword"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "keyword"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "controlled_by"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "owned_by"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "related_to"
+            },
+            "relation": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "relation",
+            "entity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "related_from"
+            },
+            "relation": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "relation",
+            "entity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/Comparison"
+            },
+            "kind": {
+              "type": "string",
+              "const": "compare"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "comparison",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "filters": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FilterExpr"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "all"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "filters"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "filters": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FilterExpr"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "any_of"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "filters"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "not"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "filter"
+          ]
+        }
+      ]
+    },
+    "GrantDuration": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "static"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "until_end_of_turn"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/EventFilter"
+            },
+            "kind": {
+              "type": "string",
+              "const": "until_event"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "event"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "one_shot_immediate"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "GroupExpr": {
+      "description": "对目标槽整体求值。SumStat 针对该槽内各候选实体的派生属性求和。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "same_zone"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/Comparison"
+            },
+            "kind": {
+              "type": "string",
+              "const": "sum_stat"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "stat",
+            "comparison",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "constraints": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GroupExpr"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "all"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "constraints"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "constraints": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GroupExpr"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "any"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "constraints"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "constraint": {
+              "$ref": "#/$defs/GroupExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "not"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "constraint"
+          ]
+        }
+      ]
+    },
+    "ImmediateArg": {
+      "description": "方言算子的立即数参数。符号使用目标游戏注册表解释。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "value": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "card"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "zone"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "stat"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "trait"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "keyword"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "resource"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "event"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        }
+      ]
+    },
+    "Instruction": {
+      "description": "牌效源码的结算指令。控制流使用嵌套的类型化作用域。",
+      "oneOf": [
+        {
+          "description": "把表达式值写入局部寄存器，供后续指令或触发捕获使用。",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "bind"
+            },
+            "value": {
+              "$ref": "#/$defs/Operand"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "bind",
+            "value"
+          ]
+        },
+        {
+          "description": "提交意图，可把结果绑定为 IntentOutcome。",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "intent": {
+              "$ref": "#/$defs/Intent"
+            },
+            "op": {
+              "type": "string",
+              "const": "emit_intent"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "intent"
+          ]
+        },
+        {
+          "description": "替代效果可以取消当前待提交的意图。",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "replace_original"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "description": "在结算过程中选取实体，绑定 EntitySet。",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": "string"
+            },
+            "count": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "group_constraint": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GroupExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "op": {
+              "type": "string",
+              "const": "select_cards"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "visibility": {
+              "$ref": "#/$defs/SelectionVisibility",
+              "default": "public"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "player",
+            "filter",
+            "count",
+            "bind"
+          ]
+        },
+        {
+          "description": "选择并运行模式，可将选中模式的标识绑定为 Mode。",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "modes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PlayMode"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "choose_mode"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "player",
+            "modes"
+          ]
+        },
+        {
+          "description": "向候选实体分配预算，绑定 Allocation。",
+          "type": "object",
+          "properties": {
+            "allow_unused": {
+              "type": "boolean",
+              "default": false
+            },
+            "bind": {
+              "type": "string"
+            },
+            "budget": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "candidates": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "max_each": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "min_each": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "op": {
+              "type": "string",
+              "const": "allocate_budget"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "player",
+            "candidates",
+            "budget",
+            "bind"
+          ]
+        },
+        {
+          "description": "通过统一打牌管线处理即时打出提议，可绑定 IntentOutcome。",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "grant": {
+              "$ref": "#/$defs/PlayGrant"
+            },
+            "op": {
+              "type": "string",
+              "const": "offer_play"
+            },
+            "optional": {
+              "type": "boolean",
+              "default": false
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "player",
+            "grant"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            "else": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/Instruction"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "branch"
+            },
+            "then": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Instruction"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "condition",
+            "then"
+          ]
+        },
+        {
+          "description": "在每次迭代的局部作用域中绑定该次处理的 Entity。",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": "string"
+            },
+            "body": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Instruction"
+              }
+            },
+            "entities": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "op": {
+              "type": "string",
+              "const": "for_each"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "entities",
+            "bind",
+            "body"
+          ]
+        },
+        {
+          "description": "按连锁项原先声明的目标条件验证替换结果。",
+          "type": "object",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/ChainItemExpr"
+            },
+            "op": {
+              "type": "string",
+              "const": "retarget_chain_item"
+            },
+            "replacement": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "target_slot": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "item",
+            "target_slot",
+            "replacement"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "body_ref": {
+              "type": "string"
+            },
+            "capture_regs": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/Operand"
+              }
+            },
+            "duration": {
+              "$ref": "#/$defs/TriggerDuration"
+            },
+            "event": {
+              "$ref": "#/$defs/EventFilter"
+            },
+            "op": {
+              "type": "string",
+              "const": "register_delayed_trigger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "event",
+            "duration",
+            "body_ref"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "body_ref": {
+              "type": "string"
+            },
+            "capture_regs": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/Operand"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "emit_reflexive_trigger"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "body_ref"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "args": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/Operand"
+              }
+            },
+            "bind": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "call_subroutine"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "return"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Operand"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "imm_args": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/ImmediateArg"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "dialect_op"
+            },
+            "op_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "op_id"
+          ]
+        }
+      ]
+    },
+    "IntExpr": {
+      "description": "读取整数值、计数、派生属性或意图结果，并在这些值上求值。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "constant"
+            },
+            "value": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entities": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "count"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entities"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "derived_stat"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity",
+            "stat"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outcome_actual_count"
+            },
+            "outcome": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outcome_excess"
+            },
+            "outcome": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outcome_lki_stat"
+            },
+            "outcome": {
+              "type": "string"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome",
+            "stat"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "add"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "subtract"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "multiply"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "divide"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "remainder"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "min"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "max"
+            },
+            "left": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "negate"
+            },
+            "value": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
+      ]
+    },
+    "Intent": {
+      "description": "提交给替代与提交管线的状态变化。牌面基础定义仍由卡库快照提供。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "deal_damage"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EntityExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "target": {
+              "$ref": "#/$defs/DamageTarget"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "amount"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "allocation": {
+              "$ref": "#/$defs/BindingRef"
+            },
+            "kind": {
+              "type": "string",
+              "const": "deal_allocated_damage"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EntityExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "allocation"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "draw"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "count"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cards": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "move"
+            },
+            "position": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Placement"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "preserve_orientation": {
+              "type": "boolean",
+              "default": false
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MoveReason"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "to": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cards",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cards": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "destroy"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cards"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "add_resource"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "resource",
+            "count"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "duration": {
+              "$ref": "#/$defs/GrantDuration"
+            },
+            "keyword": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "change_keyword"
+            },
+            "present": {
+              "type": "boolean"
+            },
+            "target": {
+              "$ref": "#/$defs/EntityExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "keyword",
+            "present",
+            "duration"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "duration": {
+              "$ref": "#/$defs/GrantDuration"
+            },
+            "kind": {
+              "type": "string",
+              "const": "add_modifier"
+            },
+            "layer": {
+              "type": "string"
+            },
+            "modifier": {
+              "$ref": "#/$defs/Modifier"
+            },
+            "target": {
+              "$ref": "#/$defs/EntityExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "layer",
+            "modifier",
+            "duration"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "counter": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "set_counter"
+            },
+            "target": {
+              "$ref": "#/$defs/EntityExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "counter",
+            "amount"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set_orientation"
+            },
+            "orientation": {
+              "$ref": "#/$defs/Orientation"
+            },
+            "target": {
+              "$ref": "#/$defs/EntityExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "orientation"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "audience": {
+              "$ref": "#/$defs/RevealAudience"
+            },
+            "cards": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "reveal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cards",
+            "audience"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "shuffle"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "gain_life"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "amount"
+          ]
+        }
+      ]
+    },
+    "IntentFilter": {
+      "type": "object",
+      "properties": {
+        "actor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "intent": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "intent"
+      ]
+    },
+    "ModeSelection": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "description": "额外费用增加选择额度前的最小和最大选择数量。",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "distinct": {
+          "type": "boolean"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlayMode"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "distinct",
+        "options"
+      ]
+    },
+    "Modifier": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "stat"
+            },
+            "operation": {
+              "$ref": "#/$defs/StatOperation"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "stat",
+            "operation",
+            "amount"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "swap_stats"
+            },
+            "left": {
+              "type": "string"
+            },
+            "right": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "argument": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "keyword": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "add_keyword"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "keyword"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "keyword": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "remove_keyword"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "keyword"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "remove_all_abilities"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "add_trait"
+            },
+            "trait_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "trait_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "remove_trait"
+            },
+            "trait_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "trait_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "card_type": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "add_type"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "card_type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "card_type": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "remove_type"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "card_type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "card_types": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "set_types"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "card_types"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set_controller"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "restrict"
+            },
+            "restriction": {
+              "$ref": "#/$defs/Restriction"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "restriction"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "grant": {
+              "$ref": "#/$defs/PlayGrant"
+            },
+            "kind": {
+              "type": "string",
+              "const": "grant_play"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "grant"
+          ]
+        }
+      ]
+    },
+    "MoveReason": {
+      "type": "string",
+      "enum": [
+        "effect",
+        "discard",
+        "return",
+        "recall"
+      ]
+    },
+    "ObjectCostAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "discard"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sacrifice"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "destroy"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exhaust"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reveal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "destination": {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "move"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "destination"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "counter": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "remove_counter"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "counter",
+            "amount"
+          ]
+        }
+      ]
+    },
+    "Operand": {
+      "description": "调用或触发捕获的参数，每种参数明确携带自己的表达式类型。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "int"
+            },
+            "value": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bool"
+            },
+            "value": {
+              "$ref": "#/$defs/BoolExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "entity"
+            },
+            "value": {
+              "$ref": "#/$defs/EntityExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "entity_set"
+            },
+            "value": {
+              "$ref": "#/$defs/EntitySetExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "player"
+            },
+            "value": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "zone"
+            },
+            "value": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "intent_outcome"
+            },
+            "value": {
+              "$ref": "#/$defs/BindingRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mode"
+            },
+            "value": {
+              "$ref": "#/$defs/BindingRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "allocation"
+            },
+            "value": {
+              "$ref": "#/$defs/BindingRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "chain_item"
+            },
+            "value": {
+              "$ref": "#/$defs/ChainItemExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
+      ]
+    },
+    "Orientation": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "exhausted",
+        "face_up",
+        "face_down",
+        "attack",
+        "defense"
+      ]
+    },
+    "OutcomeStatus": {
+      "description": "提交意图后记录的结算状态。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "applied"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "replaced"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fizzled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Placement": {
+      "type": "string",
+      "enum": [
+        "top",
+        "bottom"
+      ]
+    },
+    "PlayGrant": {
+      "description": "允许适用实体从指定区域走同一打出流程。",
+      "type": "object",
+      "properties": {
+        "condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cost_override": {
+          "$ref": "#/$defs/CostOverride",
+          "default": {
+            "kind": "base"
+          }
+        },
+        "duration": {
+          "$ref": "#/$defs/GrantDuration",
+          "default": {
+            "kind": "static"
+          }
+        },
+        "exit_replacement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "origin_zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "target_filter": {
+          "description": "省略时只适用于此牌效所属的实体。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "timing": {
+          "$ref": "#/$defs/TimingOverride",
+          "default": {
+            "kind": "inherit"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin_zones"
+      ]
+    },
+    "PlayMode": {
+      "type": "object",
+      "properties": {
+        "additional_cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CostBundle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "body": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Instruction"
+          }
+        },
+        "condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "type": "string"
+        },
+        "targets": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TargetSpec"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "body"
+      ]
+    },
+    "PlaySpec": {
+      "description": "一张卡的打出路径、声明目标和可选模式。",
+      "type": "object",
+      "properties": {
+        "additional_cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CostBundle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "alt_routes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlayGrant"
+          }
+        },
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayGrant"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "modes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "repeat_costs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RepeatCost"
+          }
+        },
+        "targets": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TargetSpec"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PlayerExpr": {
+      "description": "读取玩家身份或从实体关系取得玩家。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "actor"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "opponent"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "controller"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "owner"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outcome_lki_controller"
+            },
+            "outcome": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outcome_lki_owner"
+            },
+            "outcome": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ]
+        }
+      ]
+    },
+    "RegisterType": {
+      "description": "子程序参数与结算局部寄存器的值类型。",
+      "type": "string",
+      "enum": [
+        "int",
+        "bool",
+        "entity",
+        "entity_set",
+        "player",
+        "zone",
+        "intent_outcome",
+        "mode",
+        "allocation",
+        "chain_item"
+      ]
+    },
+    "RepeatCost": {
+      "type": "object",
+      "properties": {
+        "condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cost": {
+          "$ref": "#/$defs/CostBundle"
+        },
+        "extra_mode_selections": {
+          "description": "每支付一次该费用，可以额外选择的模式数量。",
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "max_repetitions": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "cost",
+        "max_repetitions"
+      ]
+    },
+    "Replacement": {
+      "type": "object",
+      "properties": {
+        "active_zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Instruction"
+          }
+        },
+        "chooser": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "filter": {
+          "$ref": "#/$defs/IntentFilter"
+        },
+        "id": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "active_zones",
+        "filter",
+        "body"
+      ]
+    },
+    "ResourceDiscount": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/IntExpr"
+        },
+        "resource": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "amount"
+      ]
+    },
+    "Restriction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "by": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayerExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "kind": {
+              "type": "string",
+              "const": "target"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "by": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayerExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "condition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoolExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "kind": {
+              "type": "string",
+              "const": "action"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "action"
+          ]
+        }
+      ]
+    },
+    "RevealAudience": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "all"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "players"
+            },
+            "players": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PlayerExpr"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "players"
+          ]
+        }
+      ]
+    },
+    "SelectionVisibility": {
+      "type": "string",
+      "enum": [
+        "public",
+        "private_search"
+      ]
+    },
+    "StatOperation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "add"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "multiply"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "StaticAbility": {
+      "type": "object",
+      "properties": {
+        "active_zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "condition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "filter": {
+          "$ref": "#/$defs/FilterExpr"
+        },
+        "id": {
+          "type": "string"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Modifier"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "active_zones",
+        "filter",
+        "layer",
+        "modifiers"
+      ]
+    },
+    "Subroutine": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Instruction"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SubroutineParameter"
+          }
+        },
+        "return_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisterType"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "body"
+      ]
+    },
+    "SubroutineParameter": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "register_type": {
+          "$ref": "#/$defs/RegisterType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "register_type"
+      ]
+    },
+    "TargetSpec": {
+      "description": "供宣告选择与结算重验共同使用的目标槽。",
+      "type": "object",
+      "properties": {
+        "bind": {
+          "type": "string"
+        },
+        "count": {
+          "description": "最少与最多需要声明的目标数量，按闭区间解释。",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "group_constraint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroupExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "item_filter": {
+          "$ref": "#/$defs/FilterExpr"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bind",
+        "count",
+        "item_filter"
+      ]
+    },
+    "TimingOverride": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inherit"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "named"
+            },
+            "timing": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "timing"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "immediate"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "TriggerDuration": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "next_occurrence"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "until_end_of_turn"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/EventFilter"
+            },
+            "kind": {
+              "type": "string",
+              "const": "until_event"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "event"
+          ]
+        }
+      ]
+    },
+    "UsageLimit": {
+      "description": "计数聚合身份与重置时点独立声明。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "per_incarnation"
+            },
+            "reset": {
+              "$ref": "#/$defs/UsageReset"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "reset"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "per_entity"
+            },
+            "reset": {
+              "$ref": "#/$defs/UsageReset"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "reset"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "per_card_def_per_player"
+            },
+            "reset": {
+              "$ref": "#/$defs/UsageReset"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "reset"
+          ]
+        }
+      ]
+    },
+    "UsageReset": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "never"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "per_turn"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "per_round"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/EventFilter"
+            },
+            "kind": {
+              "type": "string",
+              "const": "on_event"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "event"
+          ]
+        }
+      ]
+    },
+    "ZoneExpr": {
+      "description": "通过模式字典、玩家归属、实体位置或结果寄存器选择区域。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "zone_kind"
+            },
+            "zone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "owned"
+            },
+            "owner": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "zone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone",
+            "owner"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "entity_zone"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outcome_destination"
+            },
+            "outcome": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "outcome_lki_zone"
+            },
+            "outcome": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ]
+        }
+      ]
+    }
+  }
+}

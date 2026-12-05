@@ -1,0 +1,160 @@
+use tcg_db::ir::{
+    parse_card_behavior,
+    validation::{parse_schema_dict, validate_card_ir, validate_schema_dict},
+};
+
+const DICT: &str = r#"game_id: example
+ir_abi_version: 1
+dialect_abi_version: 1
+cards: [example:sample]
+zones: [board, hand]
+events: [entered]
+stats: {strength: {payload_pointer: /strength}}
+layers: [modifiers]
+dialect_ops:
+  announce: {id: 1, args: [text, zone]}
+"#;
+
+fn check(yaml: &str) -> Result<(), String> {
+    let dict = parse_schema_dict(DICT).unwrap();
+    let ir = parse_card_behavior(yaml).expect("test must reach semantic validation");
+    validate_card_ir(&dict, &ir).map_err(|error| error.to_string())
+}
+
+fn rejects(yaml: &str, message: &str) {
+    let error = check(yaml).unwrap_err();
+    assert!(error.contains(message), "{error}");
+}
+
+#[test]
+fn resolves_targets_typed_registers_and_acyclic_calls() {
+    check(
+        r#"card: example:sample
+play:
+  default: {origin_zones: [hand]}
+  targets:
+  - bind: victim
+    count: [1, 1]
+    item_filter: {kind: zone_kind, zone: board}
+effects:
+- kind: resolve
+  id: deploy
+  body:
+  - op: call_subroutine
+    name: relay
+    args: [{kind: entity, value: {kind: target, bind: victim}}]
+    bind: power
+  - op: bind
+    bind: recorded
+    value: {kind: int, value: {kind: register, name: power}}
+  - op: dialect_op
+    op_id: announce
+    imm_args: [{kind: text, value: power}, {kind: zone, id: board}]
+subroutines:
+- id: relay
+  parameters: [{name: target, register_type: entity}]
+  return_type: int
+  body:
+  - op: call_subroutine
+    name: read_strength
+    args: [{kind: entity, value: {kind: input, name: target}}]
+    bind: result
+  - op: return
+    value: {kind: int, value: {kind: register, name: result}}
+- id: read_strength
+  parameters: [{name: target, register_type: entity}]
+  return_type: int
+  body:
+  - op: return
+    value:
+      kind: int
+      value: {kind: derived_stat, entity: {kind: input, name: target}, stat: strength}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn rejects_wrong_register_type_and_undeclared_target() {
+    rejects(
+        r#"card: example:sample
+effects:
+- kind: resolve
+  id: example
+  body:
+  - {op: bind, bind: damage, value: {kind: int, value: {kind: constant, value: 2}}}
+  - {op: branch, condition: {kind: register, name: damage}, then: []}
+"#,
+        "expected Bool",
+    );
+    rejects(
+        r#"card: example:sample
+effects:
+- kind: resolve
+  id: example
+  body:
+  - {op: bind, bind: victim, value: {kind: entity, value: {kind: target, bind: missing}}}
+"#,
+        "undeclared target",
+    );
+}
+
+#[test]
+fn rejects_unknown_dictionary_symbols_and_duplicate_dialect_ids() {
+    rejects(
+        r#"card: example:sample
+effects:
+- kind: triggered
+  id: example
+  active_zones: [board]
+  event: {event: absent}
+  body: []
+"#,
+        "unknown event",
+    );
+    let duplicate = format!("{DICT}  other: {{id: 1}}\n");
+    let error = validate_schema_dict(&parse_schema_dict(&duplicate).unwrap()).unwrap_err();
+    assert!(error.to_string().contains("both use id 1"));
+}
+
+#[test]
+fn rejects_cycles_through_nested_resolution() {
+    rejects(
+        r#"card: example:sample
+subroutines:
+- id: first
+  body:
+  - op: branch
+    condition: {kind: constant, value: true}
+    then: [{op: call_subroutine, name: second}]
+- id: second
+  body: [{op: call_subroutine, name: first}]
+"#,
+        "cyclic subroutine",
+    );
+}
+
+#[test]
+fn rejects_replacing_snapshot_base_cost() {
+    rejects(
+        r#"card: example:sample
+play:
+  default:
+    origin_zones: [hand]
+    cost_override: {kind: free}
+"#,
+        "base",
+    );
+}
+
+#[test]
+fn rejects_unregistered_ops_and_bad_signatures() {
+    let yaml = r#"card: example:sample
+effects:
+- kind: resolve
+  id: example
+  body: [{op: dialect_op, op_id: absent}]
+"#;
+    rejects(yaml, "absent");
+    rejects(&yaml.replace("absent", "announce"), "announce");
+}

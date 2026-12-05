@@ -4,6 +4,7 @@
 
 pub mod catalog;
 pub mod embeddings;
+pub mod ir;
 mod legacy;
 pub mod migration;
 pub mod pack_inputs;

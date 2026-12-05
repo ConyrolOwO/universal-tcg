@@ -1,0 +1,428 @@
+//! 打出路径、持续修正、替代与牌效注册声明。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::expr::{BoolExpr, EntityExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr, ZoneExpr};
+use super::instructions::{Instruction, RegisterType};
+
+/// 一张卡的打出路径、声明目标和可选模式。
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaySpec {
+    #[serde(default)]
+    pub default: Option<PlayGrant>,
+    #[serde(default)]
+    pub alt_routes: Vec<PlayGrant>,
+    #[serde(default)]
+    pub additional_cost: Option<CostBundle>,
+    #[serde(default)]
+    pub repeat_costs: Vec<RepeatCost>,
+    #[serde(default)]
+    pub targets: Vec<TargetSpec>,
+    #[serde(default)]
+    pub modes: Option<ModeSelection>,
+}
+
+/// 允许适用实体从指定区域走同一打出流程。
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlayGrant {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub origin_zones: Vec<String>,
+    /// 省略时只适用于此牌效所属的实体。
+    #[serde(default)]
+    pub target_filter: Option<FilterExpr>,
+    #[serde(default)]
+    pub timing: TimingOverride,
+    #[serde(default)]
+    pub cost_override: CostOverride,
+    #[serde(default)]
+    pub condition: Option<BoolExpr>,
+    #[serde(default)]
+    pub exit_replacement: Option<ZoneExpr>,
+    #[serde(default)]
+    pub duration: GrantDuration,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TimingOverride {
+    Inherit {},
+    Named { timing: String },
+    Immediate {},
+}
+
+impl Default for TimingOverride {
+    fn default() -> Self {
+        Self::Inherit {}
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CostOverride {
+    /// 基础费用由当前快照的玩法定义提供。
+    Base {},
+    Alternative {
+        cost: CostBundle,
+    },
+    Free {},
+    Discount {
+        adjustments: Vec<ResourceDiscount>,
+    },
+}
+
+impl Default for CostOverride {
+    fn default() -> Self {
+        Self::Base {}
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceDiscount {
+    pub resource: String,
+    pub amount: IntExpr,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GrantDuration {
+    Static {},
+    UntilEndOfTurn {},
+    UntilEvent { event: Box<EventFilter> },
+    OneShotImmediate {},
+}
+
+impl Default for GrantDuration {
+    fn default() -> Self {
+        Self::Static {}
+    }
+}
+
+/// 按顺序支付各阶段的费用。
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CostBundle {
+    #[serde(default)]
+    pub stages: Vec<CostStage>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CostStage {
+    pub payments: Vec<Cost>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Cost {
+    Resource {
+        /// 省略时由正在打出或启动能力的玩家支付。
+        #[serde(default)]
+        payer: Option<PlayerExpr>,
+        resource: String,
+        amount: IntExpr,
+    },
+    Object {
+        action: ObjectCostAction,
+        candidates: FilterExpr,
+        count: [u16; 2],
+        #[serde(default)]
+        bind: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ObjectCostAction {
+    Discard {},
+    Sacrifice {},
+    Destroy {},
+    Exhaust {},
+    Reveal {},
+    Move { destination: ZoneExpr },
+    RemoveCounter { counter: String, amount: IntExpr },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RepeatCost {
+    pub id: String,
+    pub cost: CostBundle,
+    pub max_repetitions: u16,
+    #[serde(default)]
+    pub condition: Option<BoolExpr>,
+    /// 每支付一次该费用，可以额外选择的模式数量。
+    #[serde(default)]
+    pub extra_mode_selections: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModeSelection {
+    /// 额外费用增加选择额度前的最小和最大选择数量。
+    pub count: [u16; 2],
+    pub distinct: bool,
+    pub options: Vec<PlayMode>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlayMode {
+    pub id: String,
+    #[serde(default)]
+    pub condition: Option<BoolExpr>,
+    #[serde(default)]
+    pub additional_cost: Option<CostBundle>,
+    #[serde(default)]
+    pub targets: Vec<TargetSpec>,
+    pub body: Vec<Instruction>,
+}
+
+/// 供宣告选择与结算重验共同使用的目标槽。
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TargetSpec {
+    pub bind: String,
+    /// 最少与最多需要声明的目标数量，按闭区间解释。
+    pub count: [u16; 2],
+    pub item_filter: FilterExpr,
+    #[serde(default)]
+    pub group_constraint: Option<GroupExpr>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StaticAbility {
+    pub id: String,
+    pub active_zones: Vec<String>,
+    pub filter: FilterExpr,
+    #[serde(default)]
+    pub condition: Option<BoolExpr>,
+    pub layer: String,
+    pub modifiers: Vec<Modifier>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Modifier {
+    Stat {
+        stat: String,
+        operation: StatOperation,
+        amount: IntExpr,
+    },
+    SwapStats {
+        left: String,
+        right: String,
+    },
+    AddKeyword {
+        keyword: String,
+        #[serde(default)]
+        argument: Option<IntExpr>,
+    },
+    RemoveKeyword {
+        keyword: String,
+    },
+    RemoveAllAbilities {},
+    AddTrait {
+        trait_id: String,
+    },
+    RemoveTrait {
+        trait_id: String,
+    },
+    AddType {
+        card_type: String,
+    },
+    RemoveType {
+        card_type: String,
+    },
+    SetTypes {
+        card_types: Vec<String>,
+    },
+    SetController {
+        player: PlayerExpr,
+    },
+    Restrict {
+        restriction: Restriction,
+    },
+    GrantPlay {
+        grant: Box<PlayGrant>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StatOperation {
+    Set {},
+    Add {},
+    Multiply {},
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Restriction {
+    Target {
+        #[serde(default)]
+        by: Option<PlayerExpr>,
+        #[serde(default)]
+        source: Option<FilterExpr>,
+    },
+    Action {
+        action: String,
+        #[serde(default)]
+        by: Option<PlayerExpr>,
+        #[serde(default)]
+        condition: Option<BoolExpr>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IntentFilter {
+    pub intent: String,
+    #[serde(default)]
+    pub actor: Option<PlayerExpr>,
+    #[serde(default)]
+    pub subject: Option<FilterExpr>,
+    #[serde(default)]
+    pub source: Option<EntityExpr>,
+    #[serde(default)]
+    pub from: Option<ZoneExpr>,
+    #[serde(default)]
+    pub to: Option<ZoneExpr>,
+    #[serde(default)]
+    pub condition: Option<BoolExpr>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Replacement {
+    pub id: String,
+    pub active_zones: Vec<String>,
+    pub filter: IntentFilter,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub chooser: Option<PlayerExpr>,
+    pub body: Vec<Instruction>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EventFilter {
+    pub event: String,
+    #[serde(default)]
+    pub player: Option<PlayerExpr>,
+    #[serde(default)]
+    pub subject: Option<FilterExpr>,
+    #[serde(default)]
+    pub from: Option<ZoneExpr>,
+    #[serde(default)]
+    pub to: Option<ZoneExpr>,
+    #[serde(default)]
+    pub condition: Option<BoolExpr>,
+    #[serde(default)]
+    pub require_last_timing: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Effect {
+    Resolve {
+        id: String,
+        #[serde(default)]
+        active_zones: Vec<String>,
+        #[serde(default)]
+        targets: Vec<TargetSpec>,
+        #[serde(default)]
+        condition: Option<BoolExpr>,
+        #[serde(default)]
+        usage_limit: Option<UsageLimit>,
+        body: Vec<Instruction>,
+    },
+    Triggered {
+        id: String,
+        active_zones: Vec<String>,
+        event: Box<EventFilter>,
+        #[serde(default)]
+        optional: bool,
+        #[serde(default)]
+        chooser: Option<PlayerExpr>,
+        #[serde(default)]
+        targets: Vec<TargetSpec>,
+        #[serde(default)]
+        condition: Option<BoolExpr>,
+        #[serde(default)]
+        usage_limit: Option<UsageLimit>,
+        body: Vec<Instruction>,
+    },
+    Activated {
+        id: String,
+        active_zones: Vec<String>,
+        timing: TimingOverride,
+        #[serde(default)]
+        cost: CostBundle,
+        #[serde(default)]
+        targets: Vec<TargetSpec>,
+        #[serde(default)]
+        condition: Option<BoolExpr>,
+        #[serde(default)]
+        usage_limit: Option<UsageLimit>,
+        body: Vec<Instruction>,
+    },
+}
+
+/// 计数聚合身份与重置时点独立声明。
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UsageLimit {
+    PerIncarnation { count: u16, reset: UsageReset },
+    PerEntity { count: u16, reset: UsageReset },
+    PerCardDefPerPlayer { count: u16, reset: UsageReset },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UsageReset {
+    Never {},
+    PerTurn {},
+    PerRound {},
+    OnEvent { event: Box<EventFilter> },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Subroutine {
+    pub id: String,
+    #[serde(default)]
+    pub parameters: Vec<SubroutineParameter>,
+    #[serde(default)]
+    pub return_type: Option<RegisterType>,
+    pub body: Vec<Instruction>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubroutineParameter {
+    pub name: String,
+    pub register_type: RegisterType,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unknown_fields_on_empty_declaration_variants() {
+        assert!(serde_json::from_str::<CostOverride>(r#"{"kind":"base"}"#).is_ok());
+        assert!(serde_json::from_str::<CostOverride>(r#"{"kind":"base","cost":3}"#).is_err());
+        assert!(
+            serde_json::from_str::<Modifier>(r#"{"kind":"remove_all_abilities","layer":"other"}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<UsageReset>(r#"{"kind":"per_turn","player":1}"#).is_err());
+    }
+}

@@ -1,0 +1,305 @@
+//! 牌效结算指令、意图与有类型的调用参数。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    declarations::{EventFilter, GrantDuration, Modifier, PlayGrant, PlayMode},
+    expr::{
+        BoolExpr, EntityExpr, EntitySetExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr, ZoneExpr,
+    },
+};
+
+/// 子程序参数与结算局部寄存器的值类型。
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegisterType {
+    Int,
+    Bool,
+    Entity,
+    EntitySet,
+    Player,
+    Zone,
+    IntentOutcome,
+    Mode,
+    Allocation,
+    ChainItem,
+}
+
+/// 只能引用调用帧的输入或同一结算体中已声明的寄存器。
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BindingRef {
+    Register { name: String },
+    Input { name: String },
+}
+
+/// 调用或触发捕获的参数，每种参数明确携带自己的表达式类型。
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operand {
+    Int { value: IntExpr },
+    Bool { value: BoolExpr },
+    Entity { value: EntityExpr },
+    EntitySet { value: EntitySetExpr },
+    Player { value: PlayerExpr },
+    Zone { value: ZoneExpr },
+    IntentOutcome { value: BindingRef },
+    Mode { value: BindingRef },
+    Allocation { value: BindingRef },
+    ChainItem { value: ChainItemExpr },
+}
+
+/// 方言算子的立即数参数。符号使用目标游戏注册表解释。
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ImmediateArg {
+    Int { value: i64 },
+    Bool { value: bool },
+    Text { value: String },
+    Card { id: String },
+    Zone { id: String },
+    Stat { id: String },
+    Trait { id: String },
+    Keyword { id: String },
+    Resource { id: String },
+    Event { id: String },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChainItemExpr {
+    Current {},
+    Register { name: String },
+    Input { name: String },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DamageTarget {
+    Entity { entity: EntityExpr },
+    Player { player: PlayerExpr },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveReason {
+    Effect,
+    Discard,
+    Return,
+    Recall,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placement {
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    Ready,
+    Exhausted,
+    FaceUp,
+    FaceDown,
+    Attack,
+    Defense,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RevealAudience {
+    All {},
+    Players { players: Vec<PlayerExpr> },
+}
+
+/// 提交给替代与提交管线的状态变化。牌面基础定义仍由卡库快照提供。
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Intent {
+    DealDamage {
+        target: DamageTarget,
+        amount: IntExpr,
+        #[serde(default)]
+        source: Option<EntityExpr>,
+    },
+    DealAllocatedDamage {
+        allocation: BindingRef,
+        #[serde(default)]
+        source: Option<EntityExpr>,
+    },
+    Draw {
+        player: PlayerExpr,
+        count: IntExpr,
+    },
+    Move {
+        cards: EntitySetExpr,
+        to: ZoneExpr,
+        #[serde(default)]
+        position: Option<Placement>,
+        #[serde(default)]
+        reason: Option<MoveReason>,
+        #[serde(default)]
+        preserve_orientation: bool,
+    },
+    Destroy {
+        cards: EntitySetExpr,
+    },
+    AddResource {
+        player: PlayerExpr,
+        resource: String,
+        count: IntExpr,
+    },
+    ChangeKeyword {
+        target: EntityExpr,
+        keyword: String,
+        present: bool,
+        duration: Box<GrantDuration>,
+    },
+    AddModifier {
+        target: EntityExpr,
+        layer: String,
+        modifier: Box<Modifier>,
+        duration: Box<GrantDuration>,
+    },
+    SetCounter {
+        target: EntityExpr,
+        counter: String,
+        amount: IntExpr,
+    },
+    SetOrientation {
+        target: EntityExpr,
+        orientation: Orientation,
+    },
+    Reveal {
+        cards: EntitySetExpr,
+        audience: RevealAudience,
+    },
+    Shuffle {
+        zone: ZoneExpr,
+    },
+    GainLife {
+        player: PlayerExpr,
+        amount: IntExpr,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionVisibility {
+    #[default]
+    Public,
+    PrivateSearch,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TriggerDuration {
+    NextOccurrence {},
+    UntilEndOfTurn {},
+    UntilEvent { event: Box<EventFilter> },
+}
+
+/// 牌效源码的结算指令。控制流使用嵌套的类型化作用域。
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Instruction {
+    /// 把表达式值写入局部寄存器，供后续指令或触发捕获使用。
+    Bind { bind: String, value: Operand },
+    /// 提交意图，可把结果绑定为 IntentOutcome。
+    EmitIntent {
+        intent: Box<Intent>,
+        #[serde(default)]
+        bind: Option<String>,
+    },
+    /// 替代效果可以取消当前待提交的意图。
+    ReplaceOriginal {},
+    /// 在结算过程中选取实体，绑定 EntitySet。
+    SelectCards {
+        player: PlayerExpr,
+        filter: Box<FilterExpr>,
+        count: [u16; 2],
+        #[serde(default)]
+        group_constraint: Option<Box<GroupExpr>>,
+        #[serde(default)]
+        visibility: SelectionVisibility,
+        bind: String,
+    },
+    /// 选择并运行模式，可将选中模式的标识绑定为 Mode。
+    ChooseMode {
+        player: PlayerExpr,
+        modes: Vec<PlayMode>,
+        #[serde(default)]
+        bind: Option<String>,
+    },
+    /// 向候选实体分配预算，绑定 Allocation。
+    AllocateBudget {
+        player: PlayerExpr,
+        candidates: EntitySetExpr,
+        budget: IntExpr,
+        #[serde(default)]
+        min_each: Option<Box<IntExpr>>,
+        #[serde(default)]
+        max_each: Option<Box<IntExpr>>,
+        #[serde(default)]
+        allow_unused: bool,
+        bind: String,
+    },
+    /// 通过统一打牌管线处理即时打出提议，可绑定 IntentOutcome。
+    OfferPlay {
+        player: PlayerExpr,
+        grant: Box<PlayGrant>,
+        #[serde(default)]
+        optional: bool,
+        #[serde(default)]
+        bind: Option<String>,
+    },
+    Branch {
+        condition: Box<BoolExpr>,
+        then: Vec<Instruction>,
+        #[serde(default, rename = "else")]
+        otherwise: Vec<Instruction>,
+    },
+    /// 在每次迭代的局部作用域中绑定该次处理的 Entity。
+    ForEach {
+        entities: EntitySetExpr,
+        bind: String,
+        body: Vec<Instruction>,
+    },
+    /// 按连锁项原先声明的目标条件验证替换结果。
+    RetargetChainItem {
+        item: ChainItemExpr,
+        target_slot: String,
+        replacement: EntitySetExpr,
+    },
+    RegisterDelayedTrigger {
+        event: Box<EventFilter>,
+        duration: TriggerDuration,
+        body_ref: String,
+        #[serde(default)]
+        capture_regs: Vec<Operand>,
+    },
+    EmitReflexiveTrigger {
+        body_ref: String,
+        #[serde(default)]
+        capture_regs: Vec<Operand>,
+    },
+    CallSubroutine {
+        name: String,
+        #[serde(default)]
+        args: Vec<Operand>,
+        #[serde(default)]
+        bind: Option<String>,
+    },
+    Return {
+        #[serde(default)]
+        value: Option<Operand>,
+    },
+    DialectOp {
+        op_id: String,
+        #[serde(default)]
+        imm_args: Vec<ImmediateArg>,
+    },
+}

@@ -1,8 +1,15 @@
-use std::{env, path::Path, process::ExitCode};
+use std::{env, fs, path::Path, process::ExitCode};
 
 use tcg_db::{
-    catalog::create_catalog, embeddings::migrate_embeddings, migration::migrate_catalog,
-    reference_decks::build_reference_decks, rule_blobs::migrate_rule_blobs,
+    catalog::create_catalog,
+    embeddings::migrate_embeddings,
+    ir::{
+        card_behavior_schema, parse_card_behavior,
+        validation::{parse_schema_dict, validate_card_ir},
+    },
+    migration::migrate_catalog,
+    reference_decks::build_reference_decks,
+    rule_blobs::migrate_rule_blobs,
     snapshots::build_snapshots,
 };
 
@@ -12,11 +19,53 @@ const USAGE: &str = "用法:
   tcg-db migrate-embeddings <legacy.sqlite3> <embeddings>
   tcg-db migrate-catalog <legacy.sqlite3> <new-catalog.sqlite3>
   tcg-db build-snapshots <catalog.sqlite3> <new-catalog.sqlite3> <rule_blobs> <manifest.json>...
-  tcg-db build-reference-decks <catalog.sqlite3> <new-catalog.sqlite3> <deck.json|directory>...";
+  tcg-db build-reference-decks <catalog.sqlite3> <new-catalog.sqlite3> <deck.json|directory>...
+  tcg-db export-ir-schema <schema.json>
+  tcg-db validate-ir <schema-dict.yaml> <card.yaml>...";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [command, path] if command == "export-ir-schema" => {
+            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                let mut bytes = serde_json::to_vec_pretty(&card_behavior_schema())?;
+                bytes.push(b'\n');
+                fs::write(path, bytes)?;
+                Ok(())
+            })();
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        [command, dictionary, cards @ ..] if command == "validate-ir" && !cards.is_empty() => {
+            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                let dict = parse_schema_dict(&fs::read_to_string(dictionary)?)?;
+                for card in cards {
+                    let path = Path::new(card);
+                    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                        let ir = parse_card_behavior(&fs::read_to_string(path)?)?;
+                        validate_card_ir(&dict, &ir)?;
+                        Ok(())
+                    })();
+                    result.map_err(|error| format!("{}: {error}", path.display()))?;
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {
+                    println!("已通过 {} 份牌效的静态语义校验", cards.len());
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS

@@ -1,0 +1,451 @@
+use std::collections::BTreeSet;
+
+use crate::ir::{
+    declarations::GrantDuration,
+    expr::EntityExpr,
+    instructions::{
+        BindingRef, ChainItemExpr, DamageTarget, ImmediateArg, Instruction, Intent, Operand,
+        RegisterType, RevealAudience, TriggerDuration,
+    },
+};
+
+use super::{
+    Check, Context, ImmediateKind, Scope,
+    declarations::{check_event, check_grant, check_mode, check_modifier},
+    expressions::{
+        check_bool, check_entity, check_filter, check_group, check_int, check_player, check_set,
+        check_zone,
+    },
+    invalid, require_name,
+};
+
+pub(super) fn check_body(ctx: &Context<'_>, scope: &mut Scope, body: &[Instruction]) -> Check {
+    for (index, instruction) in body.iter().enumerate() {
+        check_instruction(ctx, scope, instruction)
+            .map_err(|error| invalid(format!("instruction {index}: {error}")))?;
+    }
+    Ok(())
+}
+
+fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruction) -> Check {
+    match instruction {
+        Instruction::Bind { bind, value } => {
+            let ty = check_operand(ctx, scope, value)?;
+            scope.bind_register(bind, ty)
+        }
+        Instruction::EmitIntent { intent, bind } => {
+            check_intent(ctx, scope, intent)?;
+            bind_optional(scope, bind.as_deref(), RegisterType::IntentOutcome)
+        }
+        Instruction::ReplaceOriginal {} => {
+            if !scope.replacement {
+                return Err(invalid(
+                    "replace_original is only valid inside a replacement",
+                ));
+            }
+            Ok(())
+        }
+        Instruction::SelectCards {
+            player,
+            filter,
+            count: [min, max],
+            group_constraint,
+            bind,
+            ..
+        } => {
+            if min > max {
+                return Err(invalid("select_cards has a reversed count range"));
+            }
+            check_player(ctx, scope, player)?;
+            check_filter(ctx, scope, filter)?;
+            if let Some(group) = group_constraint {
+                check_group(ctx, scope, group)?;
+            }
+            scope.bind_register(bind, RegisterType::EntitySet)
+        }
+        Instruction::ChooseMode {
+            player,
+            modes,
+            bind,
+        } => {
+            check_player(ctx, scope, player)?;
+            if modes.is_empty() {
+                return Err(invalid("choose_mode requires at least one mode"));
+            }
+            let mut names = BTreeSet::new();
+            for mode in modes {
+                if !names.insert(mode.id.as_str()) {
+                    return Err(invalid(format!("duplicate mode {:?}", mode.id)));
+                }
+                check_mode(ctx, scope, mode)?;
+            }
+            bind_optional(scope, bind.as_deref(), RegisterType::Mode)
+        }
+        Instruction::AllocateBudget {
+            player,
+            candidates,
+            budget,
+            min_each,
+            max_each,
+            bind,
+            ..
+        } => {
+            check_player(ctx, scope, player)?;
+            check_set(ctx, scope, candidates)?;
+            check_int(ctx, scope, budget)?;
+            if let Some(limit) = min_each {
+                check_int(ctx, scope, limit)?;
+            }
+            if let Some(limit) = max_each {
+                check_int(ctx, scope, limit)?;
+            }
+            scope.bind_register(bind, RegisterType::Allocation)
+        }
+        Instruction::OfferPlay {
+            player,
+            grant,
+            bind,
+            ..
+        } => {
+            check_player(ctx, scope, player)?;
+            check_grant(ctx, scope, grant)?;
+            bind_optional(scope, bind.as_deref(), RegisterType::IntentOutcome)
+        }
+        Instruction::Branch {
+            condition,
+            then,
+            otherwise,
+        } => {
+            check_bool(ctx, scope, condition)?;
+            check_body(ctx, &mut scope.clone(), then)?;
+            check_body(ctx, &mut scope.clone(), otherwise)
+        }
+        Instruction::ForEach {
+            entities,
+            bind,
+            body,
+        } => {
+            check_set(ctx, scope, entities)?;
+            let mut iteration = scope.clone();
+            iteration.bind_register(bind, RegisterType::Entity)?;
+            check_body(ctx, &mut iteration, body)
+        }
+        Instruction::RetargetChainItem {
+            item,
+            target_slot,
+            replacement,
+        } => {
+            check_chain_item(scope, item)?;
+            // The referenced slot belongs to the selected chain item, not this frame.
+            require_name(target_slot, "chain target slot")?;
+            check_set(ctx, scope, replacement)
+        }
+        Instruction::RegisterDelayedTrigger {
+            event,
+            duration,
+            body_ref,
+            capture_regs,
+        } => {
+            check_event(ctx, scope, event)?;
+            if let TriggerDuration::UntilEvent { event } = duration {
+                check_event(ctx, scope, event)?;
+            }
+            check_subroutine_args(ctx, scope, body_ref, capture_regs)?;
+            Ok(())
+        }
+        Instruction::EmitReflexiveTrigger {
+            body_ref,
+            capture_regs,
+        } => {
+            check_subroutine_args(ctx, scope, body_ref, capture_regs)?;
+            Ok(())
+        }
+        Instruction::CallSubroutine { name, args, bind } => {
+            let return_type = check_subroutine_args(ctx, scope, name, args)?;
+            match (return_type, bind) {
+                (Some(ty), Some(bind)) => scope.bind_register(bind, ty),
+                (None, Some(bind)) => Err(invalid(format!(
+                    "void subroutine {name:?} cannot bind {bind:?}"
+                ))),
+                (_, None) => Ok(()),
+            }
+        }
+        Instruction::Return { value } => {
+            if !scope.inside_subroutine {
+                return Err(invalid("return is only valid inside a subroutine"));
+            }
+            let actual = value
+                .as_ref()
+                .map(|operand| check_operand(ctx, scope, operand))
+                .transpose()?;
+            if actual != scope.return_type {
+                return Err(invalid(format!(
+                    "return has type {actual:?}, expected {:?}",
+                    scope.return_type
+                )));
+            }
+            Ok(())
+        }
+        Instruction::DialectOp { op_id, imm_args } => check_dialect_op(ctx, op_id, imm_args),
+    }
+}
+
+fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
+    match intent {
+        Intent::DealDamage {
+            target,
+            amount,
+            source,
+        } => {
+            match target {
+                DamageTarget::Entity { entity } => check_entity(ctx, scope, entity)?,
+                DamageTarget::Player { player } => check_player(ctx, scope, player)?,
+            }
+            check_int(ctx, scope, amount)?;
+            check_source(ctx, scope, source.as_ref())
+        }
+        Intent::DealAllocatedDamage { allocation, source } => {
+            check_binding(scope, allocation, RegisterType::Allocation)?;
+            check_source(ctx, scope, source.as_ref())
+        }
+        Intent::Draw { player, count }
+        | Intent::GainLife {
+            player,
+            amount: count,
+        } => {
+            check_player(ctx, scope, player)?;
+            check_int(ctx, scope, count)
+        }
+        Intent::Move { cards, to, .. } => {
+            check_set(ctx, scope, cards)?;
+            check_zone(ctx, scope, to)
+        }
+        Intent::Destroy { cards } => check_set(ctx, scope, cards),
+        Intent::AddResource {
+            player,
+            resource,
+            count,
+        } => {
+            check_player(ctx, scope, player)?;
+            ctx.require("resource", resource)?;
+            check_int(ctx, scope, count)
+        }
+        Intent::ChangeKeyword {
+            target,
+            keyword,
+            duration,
+            ..
+        } => {
+            check_entity(ctx, scope, target)?;
+            ctx.require("keyword", keyword)?;
+            check_duration(ctx, scope, duration)
+        }
+        Intent::AddModifier {
+            target,
+            layer,
+            modifier,
+            duration,
+        } => {
+            check_entity(ctx, scope, target)?;
+            ctx.require("layer", layer)?;
+            check_modifier(ctx, scope, modifier)?;
+            check_duration(ctx, scope, duration)
+        }
+        Intent::SetCounter {
+            target,
+            counter,
+            amount,
+        } => {
+            check_entity(ctx, scope, target)?;
+            ctx.require("counter", counter)?;
+            check_int(ctx, scope, amount)
+        }
+        Intent::SetOrientation { target, .. } => check_entity(ctx, scope, target),
+        Intent::Reveal { cards, audience } => {
+            check_set(ctx, scope, cards)?;
+            if let RevealAudience::Players { players } = audience {
+                for player in players {
+                    check_player(ctx, scope, player)?;
+                }
+            }
+            Ok(())
+        }
+        Intent::Shuffle { zone } => check_zone(ctx, scope, zone),
+    }
+}
+
+fn check_source(ctx: &Context<'_>, scope: &Scope, source: Option<&EntityExpr>) -> Check {
+    if let Some(source) = source {
+        check_entity(ctx, scope, source)?;
+    }
+    Ok(())
+}
+
+fn check_duration(ctx: &Context<'_>, scope: &Scope, duration: &GrantDuration) -> Check {
+    if let GrantDuration::UntilEvent { event } = duration {
+        check_event(ctx, scope, event)?;
+    }
+    Ok(())
+}
+
+fn check_operand(ctx: &Context<'_>, scope: &Scope, operand: &Operand) -> Check<RegisterType> {
+    let (ty, validity) = match operand {
+        Operand::Int { value } => (RegisterType::Int, check_int(ctx, scope, value)),
+        Operand::Bool { value } => (RegisterType::Bool, check_bool(ctx, scope, value)),
+        Operand::Entity { value } => (RegisterType::Entity, check_entity(ctx, scope, value)),
+        Operand::EntitySet { value } => (RegisterType::EntitySet, check_set(ctx, scope, value)),
+        Operand::Player { value } => (RegisterType::Player, check_player(ctx, scope, value)),
+        Operand::Zone { value } => (RegisterType::Zone, check_zone(ctx, scope, value)),
+        Operand::IntentOutcome { value } => (
+            RegisterType::IntentOutcome,
+            check_binding(scope, value, RegisterType::IntentOutcome),
+        ),
+        Operand::Mode { value } => (
+            RegisterType::Mode,
+            check_binding(scope, value, RegisterType::Mode),
+        ),
+        Operand::Allocation { value } => (
+            RegisterType::Allocation,
+            check_binding(scope, value, RegisterType::Allocation),
+        ),
+        Operand::ChainItem { value } => (RegisterType::ChainItem, check_chain_item(scope, value)),
+    };
+    validity?;
+    Ok(ty)
+}
+
+fn check_binding(scope: &Scope, binding: &BindingRef, ty: RegisterType) -> Check {
+    match binding {
+        BindingRef::Register { name } => scope.register(name, ty),
+        BindingRef::Input { name } => scope.input(name, ty),
+    }
+}
+
+fn check_chain_item(scope: &Scope, item: &ChainItemExpr) -> Check {
+    match item {
+        ChainItemExpr::Current {} => Ok(()),
+        ChainItemExpr::Register { name } => scope.register(name, RegisterType::ChainItem),
+        ChainItemExpr::Input { name } => scope.input(name, RegisterType::ChainItem),
+    }
+}
+
+fn bind_optional(scope: &mut Scope, bind: Option<&str>, ty: RegisterType) -> Check {
+    if let Some(bind) = bind {
+        scope.bind_register(bind, ty)?;
+    }
+    Ok(())
+}
+
+fn check_subroutine_args(
+    ctx: &Context<'_>,
+    scope: &Scope,
+    name: &str,
+    arguments: &[Operand],
+) -> Check<Option<RegisterType>> {
+    let subroutine = ctx
+        .subroutines
+        .get(name)
+        .ok_or_else(|| invalid(format!("undeclared subroutine {name:?}")))?;
+    if arguments.len() != subroutine.parameters.len() {
+        return Err(invalid(format!(
+            "subroutine {name:?} expects {} arguments, received {}",
+            subroutine.parameters.len(),
+            arguments.len()
+        )));
+    }
+    for (parameter, argument) in subroutine.parameters.iter().zip(arguments) {
+        let ty = check_operand(ctx, scope, argument)?;
+        if ty != parameter.register_type {
+            return Err(invalid(format!(
+                "subroutine {name:?} argument {:?} has type {ty:?}, expected {:?}",
+                parameter.name, parameter.register_type
+            )));
+        }
+    }
+    Ok(subroutine.return_type)
+}
+
+fn check_dialect_op(ctx: &Context<'_>, name: &str, arguments: &[ImmediateArg]) -> Check {
+    let operation = ctx
+        .dict
+        .dialect_ops
+        .get(name)
+        .ok_or_else(|| invalid(format!("unknown dialect_op {name:?} in SchemaDict")))?;
+    if arguments.len() != operation.args.len() {
+        return Err(invalid(format!(
+            "DialectOp {name:?} expects {} arguments, received {}",
+            operation.args.len(),
+            arguments.len()
+        )));
+    }
+    for (index, (arg, expected)) in arguments.iter().zip(&operation.args).enumerate() {
+        let (actual, symbol) = match arg {
+            ImmediateArg::Int { .. } => (ImmediateKind::Int, None),
+            ImmediateArg::Bool { .. } => (ImmediateKind::Bool, None),
+            ImmediateArg::Text { .. } => (ImmediateKind::Text, None),
+            ImmediateArg::Card { id } => (ImmediateKind::Card, Some(("card", id))),
+            ImmediateArg::Zone { id } => (ImmediateKind::Zone, Some(("zone", id))),
+            ImmediateArg::Stat { id } => (ImmediateKind::Stat, Some(("stat", id))),
+            ImmediateArg::Trait { id } => (ImmediateKind::Trait, Some(("trait", id))),
+            ImmediateArg::Keyword { id } => (ImmediateKind::Keyword, Some(("keyword", id))),
+            ImmediateArg::Resource { id } => (ImmediateKind::Resource, Some(("resource", id))),
+            ImmediateArg::Event { id } => (ImmediateKind::Event, Some(("event", id))),
+        };
+        if actual != *expected {
+            return Err(invalid(format!(
+                "DialectOp {name:?} argument {index} has type {actual:?}, expected {expected:?}"
+            )));
+        }
+        if let Some((kind, id)) = symbol {
+            ctx.require(kind, id)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn calls(body: &[Instruction], names: &mut BTreeSet<String>) {
+    for instruction in body {
+        match instruction {
+            Instruction::CallSubroutine { name, .. }
+            | Instruction::RegisterDelayedTrigger { body_ref: name, .. }
+            | Instruction::EmitReflexiveTrigger { body_ref: name, .. } => {
+                names.insert(name.clone());
+            }
+            Instruction::Branch {
+                then, otherwise, ..
+            } => {
+                calls(then, names);
+                calls(otherwise, names);
+            }
+            Instruction::ForEach { body, .. } => calls(body, names),
+            Instruction::ChooseMode { modes, .. } => {
+                for mode in modes {
+                    calls(&mode.body, names);
+                }
+            }
+            Instruction::Bind { .. }
+            | Instruction::EmitIntent { .. }
+            | Instruction::ReplaceOriginal {}
+            | Instruction::SelectCards { .. }
+            | Instruction::AllocateBudget { .. }
+            | Instruction::OfferPlay { .. }
+            | Instruction::RetargetChainItem { .. }
+            | Instruction::Return { .. }
+            | Instruction::DialectOp { .. } => {}
+        }
+    }
+}
+
+pub(super) fn returns_on_all_paths(body: &[Instruction]) -> bool {
+    body.iter().any(|instruction| match instruction {
+        Instruction::Return { .. } => true,
+        Instruction::Branch {
+            then, otherwise, ..
+        } => returns_on_all_paths(then) && returns_on_all_paths(otherwise),
+        Instruction::ChooseMode { modes, .. } => {
+            !modes.is_empty() && modes.iter().all(|mode| returns_on_all_paths(&mode.body))
+        }
+        // A loop body may never run. Other instructions do not return from this frame.
+        _ => false,
+    })
+}

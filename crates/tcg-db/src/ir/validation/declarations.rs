@@ -1,0 +1,523 @@
+//! 四段式牌效声明的字典绑定、作用域和费用校验。
+
+use std::collections::BTreeSet;
+
+use super::super::{
+    CardBehaviorIR,
+    declarations::{
+        Cost, CostBundle, CostOverride, Effect, EventFilter, GrantDuration, Modifier,
+        ObjectCostAction, PlayGrant, PlayMode, PlaySpec, Replacement, Restriction, StaticAbility,
+        Subroutine, TargetSpec, TimingOverride, UsageLimit, UsageReset,
+    },
+    expr::{BoolExpr, PlayerExpr},
+    instructions::RegisterType,
+};
+use super::{
+    Check, Context, Scope,
+    expressions::{
+        check_bool, check_entity, check_filter, check_group, check_int, check_player, check_zone,
+    },
+    instructions::{check_body, returns_on_all_paths},
+    invalid, require_name,
+};
+
+pub(super) fn check_card(ctx: &Context<'_>, card: &CardBehaviorIR) -> Check {
+    let play_scope = match &card.play {
+        Some(play) => check_play(ctx, play)?,
+        None => Scope::default(),
+    };
+
+    unique_names(
+        "static ability",
+        card.static_abilities.iter().map(|item| item.id.as_str()),
+    )?;
+    for ability in &card.static_abilities {
+        check_static(ctx, ability)?;
+    }
+
+    unique_names(
+        "replacement",
+        card.replacements.iter().map(|item| item.id.as_str()),
+    )?;
+    for replacement in &card.replacements {
+        check_replacement(ctx, replacement)?;
+    }
+
+    unique_names("effect", card.effects.iter().map(effect_id))?;
+    for effect in &card.effects {
+        check_effect(ctx, &play_scope, effect)?;
+    }
+
+    for subroutine in &card.subroutines {
+        check_subroutine(ctx, subroutine)?;
+    }
+    Ok(())
+}
+
+fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
+    let mut scope = Scope::default();
+    check_targets(ctx, &mut scope, &play.targets)?;
+
+    if let Some(grant) = &play.default {
+        if !matches!(grant.cost_override, CostOverride::Base {}) {
+            return Err(invalid(
+                "default play must use the base cost from the snapshot; use an alternative route or an additional cost",
+            ));
+        }
+        check_grant(ctx, &scope, grant)?;
+    }
+    unique_names(
+        "play route",
+        play.default
+            .iter()
+            .chain(&play.alt_routes)
+            .filter_map(|grant| grant.id.as_deref()),
+    )?;
+    for grant in &play.alt_routes {
+        check_grant(ctx, &scope, grant)?;
+    }
+
+    if let Some(cost) = &play.additional_cost {
+        check_cost(ctx, &mut scope, cost)?;
+    }
+    unique_names(
+        "repeat cost",
+        play.repeat_costs.iter().map(|item| item.id.as_str()),
+    )?;
+    for repeat in &play.repeat_costs {
+        if repeat.max_repetitions == 0 {
+            return Err(invalid(format!(
+                "repeat cost {:?} cannot be paid",
+                repeat.id
+            )));
+        }
+        if repeat.extra_mode_selections > 0 && play.modes.is_none() {
+            return Err(invalid(format!(
+                "repeat cost {:?} grants extra mode selections without declared modes",
+                repeat.id
+            )));
+        }
+        check_condition(ctx, &scope, repeat.condition.as_ref())?;
+        // A repeat payment is optional, so its bindings do not escape.
+        check_cost(ctx, &mut scope.clone(), &repeat.cost)?;
+    }
+
+    if let Some(modes) = &play.modes {
+        check_count(modes.count, "mode selection")?;
+        if modes.count[0] > 0
+            && (modes.options.is_empty()
+                || (modes.distinct && usize::from(modes.count[0]) > modes.options.len()))
+        {
+            return Err(invalid(
+                "the mandatory mode choices exceed the declared options",
+            ));
+        }
+        unique_names("mode", modes.options.iter().map(|item| item.id.as_str()))?;
+        for mode in &modes.options {
+            check_mode(ctx, &scope, mode)?;
+        }
+    }
+    Ok(scope)
+}
+
+pub(super) fn check_grant(ctx: &Context<'_>, scope: &Scope, grant: &PlayGrant) -> Check {
+    if let Some(id) = &grant.id {
+        require_name(id, "play grant")?;
+    }
+    if grant.origin_zones.is_empty() {
+        return Err(invalid("a play grant requires at least one origin zone"));
+    }
+    check_zones(ctx, &grant.origin_zones)?;
+    check_timing(ctx, &grant.timing)?;
+
+    let mut scope = scope.clone();
+    if let Some(filter) = &grant.target_filter {
+        check_filter(ctx, &scope, filter)?;
+        scope.candidate = true;
+    }
+    check_condition(ctx, &scope, grant.condition.as_ref())?;
+    if let Some(exit) = &grant.exit_replacement {
+        check_zone(ctx, &scope, exit)?;
+    }
+    if let GrantDuration::UntilEvent { event } = &grant.duration {
+        check_event(ctx, &scope, event)?;
+    }
+    match &grant.cost_override {
+        CostOverride::Base {} | CostOverride::Free {} => Ok(()),
+        CostOverride::Alternative { cost } => check_cost(ctx, &mut scope, cost),
+        CostOverride::Discount { adjustments } => {
+            for adjustment in adjustments {
+                ctx.require("resource", &adjustment.resource)?;
+                check_int(ctx, &scope, &adjustment.amount)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_timing(ctx: &Context<'_>, timing: &TimingOverride) -> Check {
+    match timing {
+        TimingOverride::Named { timing } => ctx.require("timing", timing),
+        TimingOverride::Inherit {} | TimingOverride::Immediate {} => Ok(()),
+    }
+}
+
+fn check_cost(ctx: &Context<'_>, scope: &mut Scope, cost: &CostBundle) -> Check {
+    for stage in &cost.stages {
+        for payment in &stage.payments {
+            match payment {
+                Cost::Resource {
+                    payer,
+                    resource,
+                    amount,
+                } => {
+                    ctx.require("resource", resource)?;
+                    check_optional_player(ctx, scope, payer.as_ref())?;
+                    check_int(ctx, scope, amount)?;
+                }
+                Cost::Object {
+                    action,
+                    candidates,
+                    count,
+                    bind,
+                } => {
+                    check_count(*count, "object cost")?;
+                    check_filter(ctx, scope, candidates)?;
+                    let object_scope = Scope {
+                        candidate: true,
+                        ..scope.clone()
+                    };
+                    match action {
+                        ObjectCostAction::Move { destination } => {
+                            check_zone(ctx, &object_scope, destination)?;
+                        }
+                        ObjectCostAction::RemoveCounter { counter, amount } => {
+                            ctx.require("counter", counter)?;
+                            check_int(ctx, &object_scope, amount)?;
+                        }
+                        ObjectCostAction::Discard {}
+                        | ObjectCostAction::Sacrifice {}
+                        | ObjectCostAction::Destroy {}
+                        | ObjectCostAction::Exhaust {}
+                        | ObjectCostAction::Reveal {} => {}
+                    }
+                    if let Some(bind) = bind {
+                        scope.bind_register(bind, RegisterType::EntitySet)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_targets(ctx: &Context<'_>, scope: &mut Scope, targets: &[TargetSpec]) -> Check {
+    for target in targets {
+        check_filter(ctx, scope, &target.item_filter)?;
+        if let Some(group) = &target.group_constraint {
+            check_group(ctx, scope, group)?;
+        }
+        scope.bind_target(&target.bind, target.count)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_mode(ctx: &Context<'_>, parent: &Scope, mode: &PlayMode) -> Check {
+    require_name(&mode.id, "mode")?;
+    check_condition(ctx, parent, mode.condition.as_ref())?;
+    let mut scope = parent.clone();
+    check_targets(ctx, &mut scope, &mode.targets)?;
+    if let Some(cost) = &mode.additional_cost {
+        check_cost(ctx, &mut scope, cost)?;
+    }
+    check_body(ctx, &mut scope, &mode.body)
+}
+
+fn check_static(ctx: &Context<'_>, ability: &StaticAbility) -> Check {
+    check_zones(ctx, &ability.active_zones)?;
+    ctx.require("layer", &ability.layer)?;
+    let scope = Scope {
+        candidate: true,
+        ..Scope::default()
+    };
+    check_filter(ctx, &scope, &ability.filter)?;
+    check_condition(ctx, &scope, ability.condition.as_ref())?;
+    for modifier in &ability.modifiers {
+        check_modifier(ctx, &scope, modifier)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_modifier(ctx: &Context<'_>, scope: &Scope, modifier: &Modifier) -> Check {
+    match modifier {
+        // The registered layer applies this operation to the derived view.
+        Modifier::Stat { stat, amount, .. } => {
+            ctx.require("stat", stat)?;
+            check_int(ctx, scope, amount)
+        }
+        Modifier::SwapStats { left, right } => {
+            ctx.require("stat", left)?;
+            ctx.require("stat", right)
+        }
+        Modifier::AddKeyword { keyword, argument } => {
+            ctx.require("keyword", keyword)?;
+            if let Some(argument) = argument {
+                check_int(ctx, scope, argument)?;
+            }
+            Ok(())
+        }
+        Modifier::RemoveKeyword { keyword } => ctx.require("keyword", keyword),
+        Modifier::RemoveAllAbilities {} => Ok(()),
+        Modifier::AddTrait { trait_id } | Modifier::RemoveTrait { trait_id } => {
+            ctx.require("trait", trait_id)
+        }
+        Modifier::AddType { card_type } | Modifier::RemoveType { card_type } => {
+            ctx.require("card_type", card_type)
+        }
+        Modifier::SetTypes { card_types } => {
+            for card_type in card_types {
+                ctx.require("card_type", card_type)?;
+            }
+            Ok(())
+        }
+        Modifier::SetController { player } => check_player(ctx, scope, player),
+        Modifier::Restrict { restriction } => check_restriction(ctx, scope, restriction),
+        Modifier::GrantPlay { grant } => check_grant(ctx, scope, grant),
+    }
+}
+
+fn check_restriction(ctx: &Context<'_>, scope: &Scope, restriction: &Restriction) -> Check {
+    match restriction {
+        Restriction::Target { by, source } => {
+            check_optional_player(ctx, scope, by.as_ref())?;
+            if let Some(source) = source {
+                check_filter(ctx, scope, source)?;
+            }
+            Ok(())
+        }
+        Restriction::Action {
+            action,
+            by,
+            condition,
+        } => {
+            ctx.require("action", action)?;
+            check_optional_player(ctx, scope, by.as_ref())?;
+            check_condition(ctx, scope, condition.as_ref())
+        }
+    }
+}
+
+fn check_replacement(ctx: &Context<'_>, replacement: &Replacement) -> Check {
+    check_zones(ctx, &replacement.active_zones)?;
+    let filter = &replacement.filter;
+    ctx.require("intent", &filter.intent)?;
+    let mut scope = Scope {
+        candidate: filter.subject.is_some(),
+        replacement: true,
+        ..Scope::default()
+    };
+    check_choice(
+        ctx,
+        &scope,
+        replacement.optional,
+        replacement.chooser.as_ref(),
+    )?;
+    check_optional_player(ctx, &scope, filter.actor.as_ref())?;
+    if let Some(subject) = &filter.subject {
+        check_filter(ctx, &scope, subject)?;
+    }
+    if let Some(source) = &filter.source {
+        check_entity(ctx, &scope, source)?;
+    }
+    if let Some(from) = &filter.from {
+        check_zone(ctx, &scope, from)?;
+    }
+    if let Some(to) = &filter.to {
+        check_zone(ctx, &scope, to)?;
+    }
+    check_condition(ctx, &scope, filter.condition.as_ref())?;
+    check_body(ctx, &mut scope, &replacement.body)
+}
+
+pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter) -> Check {
+    ctx.require("event", &event.event)?;
+    let mut scope = parent.clone();
+    if let Some(subject) = &event.subject {
+        check_filter(ctx, &scope, subject)?;
+        scope.candidate = true;
+    }
+    check_optional_player(ctx, &scope, event.player.as_ref())?;
+    if let Some(from) = &event.from {
+        check_zone(ctx, &scope, from)?;
+    }
+    if let Some(to) = &event.to {
+        check_zone(ctx, &scope, to)?;
+    }
+    check_condition(ctx, &scope, event.condition.as_ref())
+}
+
+fn effect_id(effect: &Effect) -> &str {
+    match effect {
+        Effect::Resolve { id, .. }
+        | Effect::Triggered { id, .. }
+        | Effect::Activated { id, .. } => id,
+    }
+}
+
+fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check {
+    let mut scope = Scope::default();
+    let (zones, targets, condition, usage_limit, cost, body) = match effect {
+        Effect::Resolve {
+            active_zones,
+            targets,
+            condition,
+            usage_limit,
+            body,
+            ..
+        } => {
+            scope = play_scope.clone();
+            (active_zones, targets, condition, usage_limit, None, body)
+        }
+        Effect::Triggered {
+            active_zones,
+            event,
+            optional,
+            chooser,
+            targets,
+            condition,
+            usage_limit,
+            body,
+            ..
+        } => {
+            check_event(ctx, &scope, event)?;
+            scope.candidate = event.subject.is_some();
+            check_choice(ctx, &scope, *optional, chooser.as_ref())?;
+            (active_zones, targets, condition, usage_limit, None, body)
+        }
+        Effect::Activated {
+            active_zones,
+            timing,
+            cost,
+            targets,
+            condition,
+            usage_limit,
+            body,
+            ..
+        } => {
+            check_timing(ctx, timing)?;
+            (
+                active_zones,
+                targets,
+                condition,
+                usage_limit,
+                Some(cost),
+                body,
+            )
+        }
+    };
+    check_zones(ctx, zones)?;
+    check_targets(ctx, &mut scope, targets)?;
+    check_condition(ctx, &scope, condition.as_ref())?;
+    if let Some(limit) = usage_limit {
+        check_usage_limit(ctx, limit)?;
+    }
+    if let Some(cost) = cost {
+        check_cost(ctx, &mut scope, cost)?;
+    }
+    check_body(ctx, &mut scope, body)
+}
+
+fn check_usage_limit(ctx: &Context<'_>, limit: &UsageLimit) -> Check {
+    let (count, reset) = match limit {
+        UsageLimit::PerIncarnation { count, reset }
+        | UsageLimit::PerEntity { count, reset }
+        | UsageLimit::PerCardDefPerPlayer { count, reset } => (count, reset),
+    };
+    if *count == 0 {
+        return Err(invalid("usage limit count must be positive"));
+    }
+    if let UsageReset::OnEvent { event } = reset {
+        check_event(ctx, &Scope::default(), event)?;
+    }
+    Ok(())
+}
+
+fn check_subroutine(ctx: &Context<'_>, subroutine: &Subroutine) -> Check {
+    let mut scope = Scope {
+        inside_subroutine: true,
+        return_type: subroutine.return_type,
+        ..Scope::default()
+    };
+    for parameter in &subroutine.parameters {
+        require_name(&parameter.name, "subroutine parameter")?;
+        if scope
+            .inputs
+            .insert(parameter.name.clone(), parameter.register_type)
+            .is_some()
+        {
+            return Err(invalid(format!(
+                "duplicate parameter {:?} in subroutine {:?}",
+                parameter.name, subroutine.id
+            )));
+        }
+    }
+    check_body(ctx, &mut scope, &subroutine.body)?;
+    if subroutine.return_type.is_some() && !returns_on_all_paths(&subroutine.body) {
+        return Err(invalid(format!(
+            "subroutine {:?} must return its declared value on all paths",
+            subroutine.id
+        )));
+    }
+    Ok(())
+}
+
+fn check_zones(ctx: &Context<'_>, zones: &[String]) -> Check {
+    for zone in zones {
+        ctx.require("zone", zone)?;
+    }
+    Ok(())
+}
+
+fn check_count([min, max]: [u16; 2], kind: &str) -> Check {
+    if min > max {
+        return Err(invalid(format!("invalid {kind} count [{min}, {max}]")));
+    }
+    Ok(())
+}
+
+fn unique_names<'a>(kind: &str, names: impl IntoIterator<Item = &'a str>) -> Check {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        require_name(name, kind)?;
+        if !seen.insert(name) {
+            return Err(invalid(format!("duplicate {kind} {name:?}")));
+        }
+    }
+    Ok(())
+}
+
+fn check_optional_player(ctx: &Context<'_>, scope: &Scope, player: Option<&PlayerExpr>) -> Check {
+    if let Some(player) = player {
+        check_player(ctx, scope, player)?;
+    }
+    Ok(())
+}
+
+fn check_choice(
+    ctx: &Context<'_>,
+    scope: &Scope,
+    optional: bool,
+    chooser: Option<&PlayerExpr>,
+) -> Check {
+    if chooser.is_some() && !optional {
+        return Err(invalid("a chooser requires an optional effect"));
+    }
+    check_optional_player(ctx, scope, chooser)
+}
+
+fn check_condition(ctx: &Context<'_>, scope: &Scope, condition: Option<&BoolExpr>) -> Check {
+    if let Some(condition) = condition {
+        check_bool(ctx, scope, condition)?;
+    }
+    Ok(())
+}
