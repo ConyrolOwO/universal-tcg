@@ -12,6 +12,7 @@ use super::{ChoiceAnswer, ChoiceKind, ChoiceRequest, ResumePayload, SelectionVis
 pub enum PrefixSelection {
     RevealThenAutomatic,
     LookThenOptionalRevealOne,
+    LookThenChooseOne,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +102,8 @@ pub struct PrefixResolution {
     pub selected: Option<EntityRef>,
     /// Only the selected object becomes public, before it moves.
     pub reveal_selected: bool,
+    /// Transfer the selected live card privately and publish a draw fact.
+    pub draw_selected: bool,
     /// Original prefix order without the selected entity. Use this order for
     /// unshuffled receipts, and the shuffled copy for physical placement.
     pub remainder: Vec<EntityRef>,
@@ -142,7 +145,9 @@ impl PrefixInspection {
             let state = world.entity(entity).ok_or_else(|| {
                 VmError::HostFailure("ordered inspection object is unavailable".into())
             })?;
-            if filter.matches(pack, state.definition)? {
+            if selection == PrefixSelection::LookThenChooseOne
+                || filter.matches(pack, state.definition)?
+            {
                 eligible |= 1 << index;
             }
             cards.push(EntityRef {
@@ -171,18 +176,40 @@ impl PrefixInspection {
         self.zone
     }
 
+    /// Keep the original inspected objects that survived private-look reactions.
+    /// The host finishes those reactions before offering the take-card ballot.
+    pub fn after_private_inspection(mut self, world: &WorldState) -> Result<Option<Self>, VmError> {
+        if self.selection != PrefixSelection::LookThenChooseOne {
+            return Err(VmError::Malformed(
+                "inspection does not have a private draw step",
+            ));
+        }
+        owned_members(world, self.player, self.zone)?;
+        self.cards.retain(|&card| in_zone(world, self.zone, card));
+        self.eligible = (1 << self.cards.len()) - 1;
+        Ok((!self.cards.is_empty()).then_some(self))
+    }
+
     pub fn request(&self) -> Option<ChoiceRequest> {
-        (self.selection == PrefixSelection::LookThenOptionalRevealOne && self.eligible != 0).then(
-            || ChoiceRequest {
-                player: self.player,
-                kind: ChoiceKind::Entities {
+        let kind = match self.selection {
+            PrefixSelection::LookThenOptionalRevealOne if self.eligible != 0 => {
+                ChoiceKind::Entities {
                     candidates: self.eligible_cards().collect(),
                     min: 0,
                     max: 1,
                     visibility: SelectionVisibility::PrivateSearch,
-                },
+                }
+            }
+            PrefixSelection::LookThenChooseOne if self.cards.len() > 1 => ChoiceKind::Entity {
+                candidates: self.cards.clone(),
+                visibility: SelectionVisibility::PrivateSearch,
             },
-        )
+            _ => return None,
+        };
+        Some(ChoiceRequest {
+            player: self.player,
+            kind,
+        })
     }
 
     pub fn payload(&self) -> ResumePayload {
@@ -190,7 +217,11 @@ impl PrefixInspection {
         bytes[..4].copy_from_slice(PREFIX_TAG);
         bytes[4] = self.player.index();
         bytes[5] = self.zone.0;
-        bytes[6] = u8::from(self.selection == PrefixSelection::LookThenOptionalRevealOne);
+        bytes[6] = match self.selection {
+            PrefixSelection::RevealThenAutomatic => 0,
+            PrefixSelection::LookThenOptionalRevealOne => 1,
+            PrefixSelection::LookThenChooseOne => 2,
+        };
         bytes[7] = self.cards.len() as u8;
         bytes[8] = self.eligible;
         for (&entity, output) in self.cards.iter().zip(
@@ -210,12 +241,14 @@ impl PrefixInspection {
         let selection = match bytes[6] {
             0 => PrefixSelection::RevealThenAutomatic,
             1 => PrefixSelection::LookThenOptionalRevealOne,
+            2 => PrefixSelection::LookThenChooseOne,
             _ => return None,
         };
         let (count, eligible) = (bytes[7], bytes[8]);
         if &bytes[..4] != PREFIX_TAG
             || !(1..=4).contains(&count)
             || (selection == PrefixSelection::RevealThenAutomatic && count != 1)
+            || (selection == PrefixSelection::LookThenChooseOne && eligible != (1 << count) - 1)
             || eligible >> count != 0
         {
             return None;
@@ -255,11 +288,18 @@ impl PrefixInspection {
         answer: Option<&ChoiceAnswer>,
     ) -> Result<PrefixResolution, VmError> {
         let ordered = owned_members(world, self.player, self.zone)?;
-        if !ordered.get(..self.cards.len()).is_some_and(|prefix| {
-            prefix.iter().zip(&self.cards).all(|(&entity, &captured)| {
-                entity == captured.entity && world.resolve_entity(captured).is_some()
+        let valid = if self.selection == PrefixSelection::LookThenChooseOne {
+            self.cards
+                .iter()
+                .all(|&card| in_zone(world, self.zone, card))
+        } else {
+            ordered.get(..self.cards.len()).is_some_and(|prefix| {
+                prefix.iter().zip(&self.cards).all(|(&entity, &captured)| {
+                    entity == captured.entity && world.resolve_entity(captured).is_some()
+                })
             })
-        }) {
+        };
+        if !valid {
             return Err(VmError::InvalidChoice);
         }
         let selected = match (self.selection, answer) {
@@ -274,12 +314,25 @@ impl PrefixInspection {
                     _ => return Err(VmError::InvalidChoice),
                 }
             }
+            (PrefixSelection::LookThenChooseOne, None) if self.cards.len() == 1 => {
+                self.cards.first().copied()
+            }
+            (PrefixSelection::LookThenChooseOne, Some(ChoiceAnswer::Entities(items)))
+                if self.cards.len() > 1 =>
+            {
+                match items.as_slice() {
+                    [entity] if self.cards.contains(entity) => Some(*entity),
+                    _ => return Err(VmError::InvalidChoice),
+                }
+            }
             _ => return Err(VmError::InvalidChoice),
         };
         Ok(PrefixResolution {
             selected,
             reveal_selected: selected.is_some()
                 && self.selection == PrefixSelection::LookThenOptionalRevealOne,
+            draw_selected: selected.is_some()
+                && self.selection == PrefixSelection::LookThenChooseOne,
             remainder: self
                 .cards
                 .iter()
@@ -296,6 +349,13 @@ impl PrefixInspection {
             .enumerate()
             .filter_map(|(index, card)| (self.eligible & (1 << index) != 0).then_some(card))
     }
+}
+
+fn in_zone(world: &WorldState, zone: ZoneId, card: EntityRef) -> bool {
+    world.resolve_entity(card).is_some()
+        && world
+            .locate(card.entity)
+            .is_some_and(|location| location.zone == zone)
 }
 
 fn owned_members(world: &WorldState, player: SeatId, zone: ZoneId) -> Result<&[EntityId], VmError> {
@@ -362,6 +422,118 @@ mod tests {
             play_slot: None,
             slots: Span::default(),
         }
+    }
+
+    #[test]
+    fn private_draw_prunes_the_original_prefix_before_issuing_an_option() {
+        let bytes = encode_pack(
+            &PackIdentity {
+                game_id: "fixture".into(),
+                snapshot_id: "private".into(),
+                ir_abi_version: 1,
+                dialect_abi_version: 1,
+            },
+            &GamePack {
+                strings: vec!["fixture".into()],
+                cards: vec![definition(0, None, false)],
+                ..GamePack::default()
+            },
+        )
+        .unwrap();
+        let pack = read_pack(&bytes).unwrap().body;
+        let filter = PrintedCardFilter {
+            card_types: Vec::new(),
+            exclude_tokens: false,
+            stat_bounds: Vec::new(),
+        };
+        let player = SeatId::default();
+        let mut world = WorldState::new(2).unwrap();
+        let pile = world
+            .add_zone(ZoneSpec {
+                owner: Some(player),
+                ..ZoneSpec::default()
+            })
+            .unwrap();
+        let removed = world.add_zone(ZoneSpec::default()).unwrap();
+        let capture = |world: &WorldState| {
+            PrefixInspection::capture(
+                world,
+                pack,
+                player,
+                pile,
+                3,
+                PrefixSelection::LookThenChooseOne,
+                &filter,
+            )
+            .unwrap()
+        };
+        assert!(capture(&world).is_none());
+        let cards = [0, 1, 2, 3].map(|slot| {
+            let id = world
+                .add_entity(EntityState::default(), Location { zone: pile, slot })
+                .unwrap();
+            world.bind_entity(id).unwrap()
+        });
+        let initial = capture(&world).unwrap();
+        world
+            .move_entity(
+                cards[1].entity,
+                Location {
+                    zone: removed,
+                    slot: 0,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        let pending = initial.after_private_inspection(&world).unwrap().unwrap();
+        assert_eq!(
+            pending.request().unwrap().kind,
+            ChoiceKind::Entity {
+                candidates: vec![cards[0], cards[2]],
+                visibility: SelectionVisibility::PrivateSearch,
+            }
+        );
+        let pending = PrefixInspection::from_payload(pending.payload()).unwrap();
+        assert!(pending.resolve(&world, None).is_err());
+        assert!(
+            pending
+                .resolve(&world, Some(&ChoiceAnswer::Entities(vec![cards[3]])))
+                .is_err()
+        );
+        let resolution = pending
+            .resolve(&world, Some(&ChoiceAnswer::Entities(vec![cards[2]])))
+            .unwrap();
+        assert_eq!(resolution.selected, Some(cards[2]));
+        assert!(resolution.draw_selected);
+        assert!(!resolution.reveal_selected);
+        assert_eq!(resolution.remainder, [cards[0]]);
+        world
+            .move_entity(
+                cards[0].entity,
+                Location {
+                    zone: removed,
+                    slot: 1,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        let forced = pending.after_private_inspection(&world).unwrap().unwrap();
+        assert!(forced.request().is_none());
+        assert_eq!(
+            forced.resolve(&world, None).unwrap().selected,
+            Some(cards[2])
+        );
+        world
+            .move_entity(
+                cards[2].entity,
+                Location {
+                    zone: removed,
+                    slot: 2,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        assert!(forced.after_private_inspection(&world).unwrap().is_none());
     }
 
     #[test]

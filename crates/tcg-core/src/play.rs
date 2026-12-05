@@ -5,6 +5,7 @@ use std::{collections::HashSet, fmt};
 use crate::{
     EntityRef, IncarnationChange, Location, Savepoint, SeatId, WorldError, WorldState,
     ZONE_CAPACITY, ZoneId,
+    random::{RngError, RngSource, shuffle},
 };
 
 const RESOURCE_CAPACITY: usize = 64;
@@ -237,6 +238,8 @@ impl PaymentReceipt {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlayError {
     State(WorldError),
+    Random(RngError),
+    MissingPaymentRandomness,
     OpenSavepoint,
     Timing,
     InvalidMode,
@@ -270,10 +273,18 @@ impl From<WorldError> for PlayError {
     }
 }
 
+impl From<RngError> for PlayError {
+    fn from(error: RngError) -> Self {
+        Self::Random(error)
+    }
+}
+
 impl fmt::Display for PlayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::State(error) => error.fmt(f),
+            Self::Random(error) => error.fmt(f),
+            Self::MissingPaymentRandomness => f.write_str("payment needs a random source"),
             Self::OpenSavepoint => {
                 f.write_str("cannot commit resource balances inside a world-only savepoint")
             }
@@ -380,7 +391,29 @@ pub fn quote_play(
     policy: &impl PlayPolicy,
     request: &PlayRequest,
 ) -> Result<PaymentReceipt, PlayError> {
-    let mut trial = PaymentContext::new(world, pools)?;
+    quote_play_transaction(world, pools, policy, request, None)
+}
+
+/// Run the same payment as a commit on a copy of the random cursor or state.
+pub fn quote_play_with_rng(
+    world: &mut WorldState,
+    pools: &mut ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &PlayRequest,
+    rng: &(impl RngSource + Clone),
+) -> Result<PaymentReceipt, PlayError> {
+    let mut trial_rng = rng.clone();
+    quote_play_transaction(world, pools, policy, request, Some(&mut trial_rng))
+}
+
+fn quote_play_transaction<'a>(
+    world: &'a mut WorldState,
+    pools: &'a mut ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &PlayRequest,
+    rng: Option<&'a mut dyn RngSource>,
+) -> Result<PaymentReceipt, PlayError> {
+    let mut trial = PaymentContext::new(world, pools, rng)?;
     let result = attempt(&mut trial, policy, request).map(|paid| paid.receipt);
     trial.rollback()?;
     result
@@ -393,10 +426,34 @@ pub fn play(
     policy: &impl PlayPolicy,
     request: &PlayRequest,
 ) -> Result<PaidPlay, PlayError> {
+    play_transaction(world, pools, policy, request, None)
+}
+
+/// Commit the copied random state only after payments and delivery succeed.
+pub fn play_with_rng(
+    world: &mut WorldState,
+    pools: &mut ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &PlayRequest,
+    rng: &mut (impl RngSource + Clone),
+) -> Result<PaidPlay, PlayError> {
+    let mut transaction_rng = rng.clone();
+    let paid = play_transaction(world, pools, policy, request, Some(&mut transaction_rng))?;
+    *rng = transaction_rng;
+    Ok(paid)
+}
+
+fn play_transaction<'a>(
+    world: &'a mut WorldState,
+    pools: &'a mut ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &PlayRequest,
+    rng: Option<&'a mut dyn RngSource>,
+) -> Result<PaidPlay, PlayError> {
     if world.has_savepoint() {
         return Err(PlayError::OpenSavepoint);
     }
-    let mut transaction = PaymentContext::new(world, pools)?;
+    let mut transaction = PaymentContext::new(world, pools, rng)?;
     let paid = attempt(&mut transaction, policy, request)?;
     transaction.commit()?;
     Ok(paid)
@@ -409,7 +466,7 @@ pub fn quote_trigger_payment(
     policy: &impl PlayPolicy,
     request: &TriggerPaymentRequest<'_>,
 ) -> Result<PaymentReceipt, PlayError> {
-    let mut trial = PaymentContext::new(world, pools)?;
+    let mut trial = PaymentContext::new(world, pools, None)?;
     let result = attempt_trigger_payment(&mut trial, policy, request);
     trial.rollback()?;
     result
@@ -425,7 +482,7 @@ pub fn pay_trigger_payment(
     if world.has_savepoint() {
         return Err(PlayError::OpenSavepoint);
     }
-    let mut transaction = PaymentContext::new(world, pools)?;
+    let mut transaction = PaymentContext::new(world, pools, None)?;
     let receipt = attempt_trigger_payment(&mut transaction, policy, request)?;
     transaction.commit()?;
     Ok(receipt)
@@ -624,17 +681,23 @@ struct PoolUndo {
 pub struct PaymentContext<'a> {
     world: &'a mut WorldState,
     pools: &'a mut ResourcePools,
+    rng: Option<&'a mut dyn RngSource>,
     mark: Option<Savepoint>,
     undo: Vec<PoolUndo>,
     facts: Vec<PaymentFact>,
 }
 
 impl<'a> PaymentContext<'a> {
-    fn new(world: &'a mut WorldState, pools: &'a mut ResourcePools) -> Result<Self, PlayError> {
+    fn new(
+        world: &'a mut WorldState,
+        pools: &'a mut ResourcePools,
+        rng: Option<&'a mut dyn RngSource>,
+    ) -> Result<Self, PlayError> {
         let mark = world.begin()?;
         Ok(Self {
             world,
             pools,
+            rng,
             mark: Some(mark),
             undo: Vec::new(),
             facts: Vec::new(),
@@ -711,6 +774,30 @@ impl<'a> PaymentContext<'a> {
         self.world
             .bind_entity(source.entity)
             .ok_or(PlayError::StaleEntity(source))
+    }
+
+    /// Append the selected batch in shuffled order. The caller supplies the
+    /// stable pre-shuffle order. Existing destination members keep their order.
+    pub fn append_shuffled(
+        &mut self,
+        choices: &[EntityRef],
+        destination: ZoneId,
+    ) -> Result<Vec<EntityRef>, PlayError> {
+        for &entity in choices {
+            require_live(self.world, entity)?;
+        }
+        let mut ordered = choices.to_vec();
+        if ordered.len() > 1 {
+            let rng = self
+                .rng
+                .as_deref_mut()
+                .ok_or(PlayError::MissingPaymentRandomness)?;
+            shuffle(&mut ordered, rng)?;
+        }
+        ordered
+            .into_iter()
+            .map(|entity| self.move_to_end(entity, destination))
+            .collect()
     }
 
     pub fn set_orientation(&mut self, source: EntityRef, orientation: u8) -> Result<(), PlayError> {

@@ -53,6 +53,7 @@ pub(super) fn check(
                     || super::combat_keywords::verifies_intrinsic(slot, payload, name)
                     || super::resource_gear::verifies_intrinsic(slot, payload, name)
                     || super::repeat::verifies_intrinsic(slot, payload, name)
+                    || super::repeat_extra::verifies_intrinsic(slot, payload, name)
                     || super::experience::level::verifies_intrinsic(slot, payload, name)
                     || super::modal_spells::verifies_intrinsic(slot, payload, name)
                     || super::token_composition::verifies_intrinsic(slot, payload, name)

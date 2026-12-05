@@ -366,6 +366,17 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 }
                 Ok(matches)
             }
+            tag::FILTERED => {
+                let filter = node.child("filter")?;
+                let entities = this.set(node.child("entities")?)?;
+                let mut matches = Vec::new();
+                for entity in entities {
+                    if this.filter_for(filter, entity)? {
+                        matches.push(entity);
+                    }
+                }
+                Ok(matches)
+            }
             tag::ZONE_MEMBERS => {
                 let zone = this.zone(node.child("zone")?)?;
                 let filter = node.child("filter")?;
@@ -930,7 +941,8 @@ mod tag {
     tags! {
         SELF = "self", CURRENT_TARGET = "current_target", ROOT_CANDIDATE = "root_candidate",
         REGISTER = "register", INPUT = "input",
-        TARGET = "target", ENTITIES = "entities", MATCHING = "matching", ZONE_MEMBERS = "zone_members", ACTOR = "actor",
+        TARGET = "target", ENTITIES = "entities", MATCHING = "matching", FILTERED = "filtered",
+        ZONE_MEMBERS = "zone_members", ACTOR = "actor",
         OPPONENT = "opponent", CONTROLLER = "controller", OWNER = "owner", ZONE_KIND = "zone_kind",
         OWNED = "owned", ENTITY_ZONE = "entity_zone", ASSOCIATED = "associated",
         OUTCOME_DESTINATION = "outcome_destination",

@@ -588,6 +588,9 @@ pub enum ObjectCostActionRef<'a> {
     Move {
         destination: ExprRef,
     },
+    Recycle {
+        destination: ExprRef,
+    },
     RemoveCounter {
         counter: SymbolRef<'a>,
         amount: ExprRef,
@@ -1198,6 +1201,7 @@ impl<'a> Reader<'a> {
                 "exhaust",
                 "reveal",
                 "move",
+                "recycle",
                 "remove_counter",
             ],
         )? {
@@ -1207,6 +1211,11 @@ impl<'a> Reader<'a> {
             "exhaust" => fields.empty(ObjectCostActionRef::Exhaust),
             "reveal" => fields.empty(ObjectCostActionRef::Reveal),
             "move" => Ok(ObjectCostActionRef::Move {
+                destination: fields
+                    .shape(&["destination"])?
+                    .expr("destination", ExprKind::Zone)?,
+            }),
+            "recycle" => Ok(ObjectCostActionRef::Recycle {
                 destination: fields
                     .shape(&["destination"])?
                     .expr("destination", ExprKind::Zone)?,

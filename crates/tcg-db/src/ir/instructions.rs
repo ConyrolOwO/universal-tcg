@@ -87,6 +87,8 @@ pub enum DamageTarget {
 pub enum PrefixSelection {
     RevealThenAutomatic {},
     LookThenOptionalRevealOne {},
+    /// After private-look reactions, take exactly one surviving card as a draw.
+    LookThenChooseOne {},
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

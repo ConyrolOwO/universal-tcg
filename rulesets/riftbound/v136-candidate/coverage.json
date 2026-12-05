@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 304,
-  "exported_slots": 304,
-  "exported_executable_slots": 272,
+  "lowered_slots": 312,
+  "exported_slots": 312,
+  "exported_executable_slots": 280,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 440,
-  "exported_cards": 293,
+  "archived_candidate_slots": 449,
+  "exported_cards": 301,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 277,
+  "exported_executable_cards": 285,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -329,7 +329,7 @@
     "interceptor/riftbound.standard_move_destinations": 2,
     "interceptor/riftbound.unit_entering_board": 2,
     "metadata.accelerate": 13,
-    "metadata.activation_entry": 38,
+    "metadata.activation_entry": 35,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
     "metadata.attachment_definition": 25,
@@ -397,7 +397,7 @@
     "metadata.dynamic_accelerate_profile": 1,
     "metadata.dynamic_board_version": 7,
     "metadata.dynamic_repeat_profile": 3,
-    "metadata.ending_step_observer": 4,
+    "metadata.ending_step_observer": 2,
     "metadata.ending_step_schedule": 1,
     "metadata.entry_effect_version": 3,
     "metadata.entry_policy_profile": 3,
@@ -464,7 +464,7 @@
     "metadata.paid_unit_group_profile": 2,
     "metadata.pair_location": 1,
     "metadata.pair_targets": 9,
-    "metadata.permanent_definition": 11,
+    "metadata.permanent_definition": 10,
     "metadata.permanent_schema_version": 1,
     "metadata.physical_play_profile": 2,
     "metadata.play_cost_aura": 4,
@@ -480,7 +480,7 @@
     "metadata.recycle_choice_spell": 1,
     "metadata.recycle_conquer_observer": 1,
     "metadata.recycle_watch_observer": 1,
-    "metadata.repeat_cost": 7,
+    "metadata.repeat_cost": 5,
     "metadata.resource_alternate_unit_cost": 1,
     "metadata.resource_spend_reader": 1,
     "metadata.restriction_effect_version": 3,
@@ -1148,12 +1148,11 @@
       "slot": "rules",
       "revision": "d8718f296acc99d7d9a70d0318a6a88da264ecbcd414f1439a1bd2a23a2d89a6",
       "source_program_sha256": "8a6b6d5847aed348037d0d1b878afa94e27112d6f8d8af15458b009d728f9dce",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, object_payment_activation, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:astral-heron",
@@ -2261,12 +2260,12 @@
       "slot": "rules",
       "revision": "7ff2c7150172a276c6fa8e2537cc65075ac22e57a80097749cf5c3634e1693db",
       "source_program_sha256": "6fcdc20957138ce035e4e3e20074a000240540123685e87866ba5561aef2afe6",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "the metadata and resolution do not match a verified single additional execution"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:calm-rune",
@@ -3076,12 +3075,11 @@
       "slot": "rules",
       "revision": "b437a16c3aed28183db4c071e1417e1951a83010f2808179819ebe82c8a58da7",
       "source_program_sha256": "3a1cabf475d316092d34364217863c2e95ba4adcb67f88c689d9dbea798b1d75",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.ending_step_observer",
-        "detail": "ending_step_observer"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-ending"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:daughter-of-the-void",
@@ -5054,12 +5052,11 @@
       "slot": "rules",
       "revision": "f1a4de49d7daecfb639b15a314314b53124af17f7d88e844e227fd259a0c3b18",
       "source_program_sha256": "64b3921a3827a9d5e221dbf96ae9024dbc1b2457853fc0769095478befdd2f18",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, object_payment_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:gardens-of-becoming",
@@ -8076,12 +8073,11 @@
       "slot": "rules",
       "revision": "c1d75792592db1e45432a731cb290afac62475608c016f401c6892a2d62dff5b",
       "source_program_sha256": "a23bb4aa476435924c7cfefac4cb1e7d4a8b09c9d2d1d8c2e9b208b0b909563e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.permanent_definition",
-        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, phase_observer_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-beginning"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:mutated-mouser",
@@ -10088,12 +10084,11 @@
       "slot": "rules",
       "revision": "4362e3e24df5d86784826e176a1f812aa071318d8513f5e73bce167eea12007d",
       "source_program_sha256": "5456403e2e7d8e26290cafdd646e41ba7ecd8ceb14d8bdeadabe3095d69c4a03",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "the metadata and resolution do not match a verified single additional execution"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rockfall-path",
@@ -11384,12 +11379,11 @@
       "slot": "rules",
       "revision": "f2dc81927b43fd2ffc73e6309dfc2d46b3ce689c6855df2ed4ddda97b22f3dee",
       "source_program_sha256": "c6e65788495cd62aea5c70e99bff57fd2c088062cc42a513fd5d82d449822e4d",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.ending_step_observer",
-        "detail": "ending_step_observer"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-ending"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:soraka-wanderer",
@@ -13250,12 +13244,11 @@
       "slot": "rules",
       "revision": "0f33d9da0ef8079f08b50d88c910630e06efeb9d23f436d2abca03d60429e457",
       "source_program_sha256": "36df3911c47543d87bdc3159810b8483dcaa6661c350f669dd0f0a9e3d8edb6c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, object_payment_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:vi-hotheaded",

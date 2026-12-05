@@ -580,6 +580,7 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             tag if tag == symbol_tag("look_then_optional_reveal_one") => {
                 PrefixSelection::LookThenOptionalRevealOne
             }
+            tag if tag == symbol_tag("look_then_choose_one") => PrefixSelection::LookThenChooseOne,
             _ => return Err(VmError::Malformed("invalid inspection selection policy")),
         };
         let remainder = match self.tag(args.node_id("remainder")?)? {
@@ -594,9 +595,6 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 return Err(VmError::Malformed("duplicate printed card type"));
             }
             card_types.push(kind);
-        }
-        if card_types.is_empty() {
-            return Err(VmError::Malformed("empty printed card type filter"));
         }
         let mut stat_bounds: Vec<PrintedStatBounds> = Vec::new();
         for cell in filter.list("stat_bounds")? {
@@ -625,6 +623,16 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 missing,
             });
         }
+        let exclude_tokens = filter.bool("exclude_tokens")?;
+        if selection == PrefixSelection::LookThenChooseOne {
+            if !card_types.is_empty() || exclude_tokens || !stat_bounds.is_empty() {
+                return Err(VmError::Malformed(
+                    "a mandatory private draw must consider the whole prefix",
+                ));
+            }
+        } else if card_types.is_empty() {
+            return Err(VmError::Malformed("empty printed card type filter"));
+        }
         Ok(VmIntent::InspectPrefix {
             player: self.context.player(args.node_id("player")?)?,
             zone: self.context.zone(args.node_id("zone")?)?,
@@ -632,7 +640,7 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             selection,
             filter: PrintedCardFilter {
                 card_types,
-                exclude_tokens: filter.bool("exclude_tokens")?,
+                exclude_tokens,
                 stat_bounds,
             },
             selected_to: self.context.zone(args.node_id("selected_to")?)?,

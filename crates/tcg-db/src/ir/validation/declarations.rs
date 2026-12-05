@@ -264,7 +264,8 @@ fn check_cost(ctx: &Context<'_>, scope: &mut Scope, cost: &CostBundle) -> Check 
                         ..scope.clone()
                     };
                     match action {
-                        ObjectCostAction::Move { destination } => {
+                        ObjectCostAction::Move { destination }
+                        | ObjectCostAction::Recycle { destination } => {
                             check_zone(ctx, &object_scope, destination)?;
                         }
                         ObjectCostAction::RemoveCounter { counter, amount } => {

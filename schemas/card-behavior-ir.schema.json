@@ -1253,6 +1253,28 @@
           ]
         },
         {
+          "description": "Retain matching live objects in the original collection order.",
+          "type": "object",
+          "properties": {
+            "entities": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "filtered"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entities",
+            "filter"
+          ]
+        },
+        {
           "description": "取指定区域内满足过滤器的对象，保留它们的区内顺序。",
           "type": "object",
           "properties": {
@@ -4185,6 +4207,24 @@
           ]
         },
         {
+          "description": "Shuffle only the selected objects and append them to the destination.",
+          "type": "object",
+          "properties": {
+            "destination": {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "recycle"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "destination"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "amount": {
@@ -4852,6 +4892,20 @@
             "kind": {
               "type": "string",
               "const": "look_then_optional_reveal_one"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "After private-look reactions, take exactly one surviving card as a draw.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "look_then_choose_one"
             }
           },
           "additionalProperties": false,

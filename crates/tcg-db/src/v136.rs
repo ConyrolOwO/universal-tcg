@@ -32,10 +32,13 @@ mod linked_exits;
 mod modal_spells;
 mod permanents;
 mod phase_predicates;
+mod player_targets_extra;
 mod predict;
 mod prefix;
 mod ready_entry;
+mod recycle_activations;
 mod repeat;
+mod repeat_extra;
 mod resource_gear;
 mod score_observers;
 mod source;
@@ -586,6 +589,10 @@ fn lower_slot(
         card.effects.extend(effects);
         return Ok(SlotState::GenericIr);
     }
+    if let Some(effect) = player_targets_extra::lower(slot, gameplay)? {
+        card.effects.push(effect);
+        return Ok(SlotState::GenericIr);
+    }
     if let Some(effect) = score_observers::lower(slot, gameplay)? {
         if score_observers::requires_recruit(slot) {
             require_token_template(token_templates, tokens::RECRUIT)?;
@@ -601,6 +608,12 @@ fn lower_slot(
     }
     if board_activations_extra::lower(slot, gameplay, card)? {
         for token in board_activations_extra::dependencies(slot) {
+            require_token_template(token_templates, token)?;
+        }
+        return Ok(SlotState::GenericIr);
+    }
+    if recycle_activations::lower(slot, gameplay, card)? {
+        for token in recycle_activations::dependencies(slot) {
             require_token_template(token_templates, token)?;
         }
         return Ok(SlotState::GenericIr);
@@ -639,7 +652,9 @@ fn lower_slot(
     if modal_spells::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
-    if repeat::lower_verified(slot, gameplay, token_templates, card)? {
+    if repeat_extra::lower(slot, gameplay, card)?
+        || repeat::lower_verified(slot, gameplay, token_templates, card)?
+    {
         return Ok(SlotState::GenericIr);
     }
     if experience::level::lower_slot(slot, gameplay, card)? {

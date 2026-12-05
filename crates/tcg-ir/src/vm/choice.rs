@@ -8,6 +8,10 @@ pub enum SelectionVisibility {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChoiceKind {
+    Entity {
+        candidates: Vec<EntityRef>,
+        visibility: SelectionVisibility,
+    },
     Entities {
         candidates: Vec<EntityRef>,
         min: u16,
@@ -56,7 +60,7 @@ impl ChoiceKind {
         match *self {
             Self::Entities { min, max, .. } => ChoiceSchema::Set { min, max },
             Self::Ordered { min, max, .. } => ChoiceSchema::Ordered { min, max },
-            Self::Modes { .. } => ChoiceSchema::Option,
+            Self::Entity { .. } | Self::Modes { .. } => ChoiceSchema::Option,
             Self::Allocation {
                 budget,
                 min_each,
@@ -76,7 +80,9 @@ impl ChoiceKind {
         let schema = self.schema();
         match (self, answer) {
             (
-                Self::Entities { candidates, .. } | Self::Ordered { candidates, .. },
+                Self::Entity { candidates, .. }
+                | Self::Entities { candidates, .. }
+                | Self::Ordered { candidates, .. },
                 ChoiceAnswer::Entities(items),
             ) => schema.accepts_selection(candidates, items),
             (Self::Modes { candidates }, ChoiceAnswer::Mode(mode)) => {

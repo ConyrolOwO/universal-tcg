@@ -143,6 +143,10 @@ impl PlayPolicy for Rules {
         action: u16,
         choices: &[EntityRef],
     ) -> Result<(), PlayError> {
+        if action == 10 {
+            context.append_shuffled(choices, self.spent)?;
+            return Ok(());
+        }
         if !matches!(action, 7..=9) {
             return Err(PlayError::UnsupportedPayment(action));
         }
@@ -183,6 +187,81 @@ impl PlayPolicy for Rules {
         context.move_to_end(source, self.spent)?;
         context.credit(actor, RESOURCE, 3)
     }
+}
+
+#[test]
+fn randomized_object_payment_commits_only_after_delivery() {
+    use crate::random::ScriptedRng;
+
+    let mut fixture = Fixture::new();
+    let top = fixture
+        .world
+        .add_entity(
+            EntityState::default(),
+            Location {
+                zone: fixture.spent,
+                slot: 0,
+            },
+        )
+        .unwrap();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let payment = Payment::Objects {
+        action: 10,
+        selection: TargetSelection {
+            spec: TargetSpec {
+                count: [2, 2],
+                filter: 1,
+                group_constraint: None,
+            },
+            objects: vec![fixture.first, fixture.second],
+        },
+    };
+    let mut request = fixture.request(CostBundle {
+        stages: vec![vec![payment]],
+    });
+    let mut rng = ScriptedRng::new(&[1]);
+    let quoted = quote_play_with_rng(
+        &mut fixture.world,
+        &mut fixture.pools,
+        &policy,
+        &request,
+        &rng,
+    )
+    .unwrap();
+    assert_eq!(rng.cursor(), 0);
+    assert_eq!(fixture.world.members(fixture.spent), Some(&[top][..]));
+    request.costs.stages.push(vec![fixture.spend(3)]);
+    assert!(matches!(
+        play_with_rng(
+            &mut fixture.world,
+            &mut fixture.pools,
+            &policy,
+            &request,
+            &mut rng
+        ),
+        Err(PlayError::InsufficientResource { .. })
+    ));
+    assert_eq!(rng.cursor(), 0);
+    assert_eq!(fixture.world.members(fixture.spent), Some(&[top][..]));
+    assert!(fixture.world.resolve_entity(fixture.first).is_some());
+    request.costs.stages.pop();
+    let played = play_with_rng(
+        &mut fixture.world,
+        &mut fixture.pools,
+        &policy,
+        &request,
+        &mut rng,
+    )
+    .unwrap();
+    assert_eq!(played.receipt, quoted);
+    assert_eq!(rng.cursor(), 1);
+    assert_eq!(
+        fixture.world.members(fixture.spent),
+        Some(&[top, fixture.second.entity, fixture.first.entity][..])
+    );
+    assert!(fixture.world.resolve_entity(fixture.first).is_none());
 }
 
 #[test]

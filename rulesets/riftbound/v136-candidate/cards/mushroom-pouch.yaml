@@ -1,0 +1,70 @@
+card: riftbound:mushroom-pouch
+effects:
+- kind: triggered
+  id: rules-beginning
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: beginning_phase_start
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition:
+      kind: all
+      conditions:
+      - kind: matches
+        entity:
+          kind: self
+        filter:
+          kind: all
+          filters:
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+          - kind: card_type
+            card_type: gear
+          - kind: controlled_by
+            player:
+              kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: zone_kind
+                zone: concealed
+              - kind: controlled_by
+                player:
+                  kind: actor
+              - kind: orientation
+                orientation: face_down
+        right:
+          kind: constant
+          value: 0
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

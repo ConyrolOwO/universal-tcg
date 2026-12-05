@@ -195,8 +195,17 @@ pub enum ObjectCostAction {
     Destroy {},
     Exhaust {},
     Reveal {},
-    Move { destination: ZoneExpr },
-    RemoveCounter { counter: String, amount: IntExpr },
+    Move {
+        destination: ZoneExpr,
+    },
+    /// Shuffle only the selected objects and append them to the destination.
+    Recycle {
+        destination: ZoneExpr,
+    },
+    RemoveCounter {
+        counter: String,
+        amount: IntExpr,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

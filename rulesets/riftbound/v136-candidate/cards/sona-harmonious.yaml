@@ -1,0 +1,62 @@
+card: riftbound:sona-harmonious
+effects:
+- kind: triggered
+  id: rules-ending
+  active_zones:
+  - battlefield
+  event:
+    event: ending_step
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: zone_kind
+          zone: battlefield
+        - kind: card_type
+          card_type: unit
+        - kind: controlled_by
+          player:
+            kind: actor
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 0
+    - 4
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: rune
+      - kind: zone_kind
+        zone: runes
+      - kind: controlled_by
+        player:
+          kind: actor
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: set_group_orientation
+      targets:
+        kind: filtered
+        entities:
+          kind: target
+          bind: target
+        filter:
+          kind: orientation
+          orientation: exhausted
+      orientation: ready
+    bind: null

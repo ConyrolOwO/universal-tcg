@@ -43,6 +43,11 @@ pub enum EntitySetExpr {
     Matching {
         filter: Box<FilterExpr>,
     },
+    /// Retain matching live objects in the original collection order.
+    Filtered {
+        entities: Box<EntitySetExpr>,
+        filter: Box<FilterExpr>,
+    },
     /// 取指定区域内满足过滤器的对象，保留它们的区内顺序。
     ZoneMembers {
         zone: ZoneExpr,

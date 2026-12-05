@@ -496,6 +496,14 @@ impl Writer {
     fn request(&mut self, request: &ChoiceRequest) -> Result<()> {
         self.seat(request.player);
         match &request.kind {
+            ChoiceKind::Entity {
+                candidates,
+                visibility,
+            } => {
+                self.u8(4);
+                self.entities(candidates)?;
+                self.bool(*visibility == SelectionVisibility::PrivateSearch);
+            }
             ChoiceKind::Entities {
                 candidates,
                 min,
@@ -888,6 +896,21 @@ impl Reader<'_> {
                     min_each,
                     max_each,
                     allow_unused,
+                }
+            }
+            4 => {
+                let candidates = self.entities()?;
+                if candidates.is_empty() || !unique(&candidates) {
+                    return Err(invalid("invalid entity option candidates"));
+                }
+                let visibility = if self.bool()? {
+                    SelectionVisibility::PrivateSearch
+                } else {
+                    SelectionVisibility::Public
+                };
+                ChoiceKind::Entity {
+                    candidates,
+                    visibility,
                 }
             }
             _ => return Err(invalid("unknown ballot kind")),
