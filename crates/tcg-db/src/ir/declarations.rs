@@ -168,6 +168,13 @@ pub struct RepeatCost {
     /// 每支付一次该费用，可以额外选择的模式数量。
     #[serde(default)]
     pub extra_mode_selections: u16,
+    /// 每支付一次该费用，增加的独立目标声明及结算次数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub extra_resolutions: u16,
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

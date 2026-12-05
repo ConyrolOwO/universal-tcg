@@ -2,6 +2,7 @@
 
 mod abilities;
 mod accelerate;
+mod area_damage;
 mod attachments;
 mod counters;
 mod flow;
@@ -12,6 +13,7 @@ mod keywords;
 mod permanents;
 mod predict;
 mod prefix;
+mod repeat;
 mod source;
 mod spells;
 mod tokens;
@@ -472,6 +474,7 @@ fn lower_slot(
     if slot.status != "executable" {
         return Err(Unsupported::new("source_status", &slot.status));
     }
+    let area_metadata = area_damage::verified_metadata(slot)?;
     let accelerated = accelerate::lower_accelerate(slot)?;
     let (metadata, instructions) = match accelerated {
         Some(accelerated) => {
@@ -519,6 +522,7 @@ fn lower_slot(
             return Ok(SlotState::GenericIr);
         }
         if let Some(effect) = abilities::lower_verified_registration(
+            slot,
             metadata,
             &registrations,
             format!("{}-0", slot.slot),
@@ -548,7 +552,9 @@ fn lower_slot(
         } else {
             None
         };
-        let verified_metadata = consumed.map(|field| without_metadata(slot, field));
+        let verified_metadata = consumed
+            .map(|field| without_metadata(slot, field))
+            .or(area_metadata);
         spells::lower_resolution(
             verified_metadata.as_ref().unwrap_or(&slot.metadata),
             &resolution,

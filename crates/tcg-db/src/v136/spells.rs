@@ -10,7 +10,10 @@ use crate::ir::{
     expr::{Comparison, EntityExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr, ZoneExpr},
 };
 
-use super::{Unsupported, flow::lower_flow_route, instructions::lower_body_with_targets};
+use super::{
+    Unsupported, flow::lower_flow_route, instructions::lower_body_with_targets,
+    repeat::lower_repeat_cost,
+};
 
 pub(super) fn lower_resolution(
     metadata: &Value,
@@ -27,7 +30,8 @@ pub(super) fn lower_resolution(
             "explicit entry is required for non-spell instructions",
         ));
     }
-    check_metadata_fields(metadata, true, true)?;
+    let repeat = lower_repeat_cost(metadata, body)?;
+    check_metadata_fields(metadata, true, true, repeat.is_some())?;
     if card.play.is_some() {
         return Err(Unsupported::new(
             "multiple_spell_entries",
@@ -42,7 +46,7 @@ pub(super) fn lower_resolution(
         value => return Err(Unsupported::new("spell_timing", format!("{value:?}"))),
     };
     let alt_routes = lower_flow_route(metadata)?.into_iter().collect();
-    let targets = lower_targets(metadata)?;
+    let targets = lower_targets(metadata, repeat.is_some())?;
     let body = lower_body_with_targets(body, &targets)?;
     card.play = Some(PlaySpec {
         default: Some(PlayGrant {
@@ -56,6 +60,7 @@ pub(super) fn lower_resolution(
             duration: GrantDuration::Static {},
         }),
         alt_routes,
+        repeat_costs: repeat.into_iter().collect(),
         targets,
         ..PlaySpec::default()
     });
@@ -71,13 +76,14 @@ pub(super) fn lower_resolution(
 }
 
 pub(super) fn check_metadata(metadata: &Value, targets_allowed: bool) -> Result<(), Unsupported> {
-    check_metadata_fields(metadata, targets_allowed, false)
+    check_metadata_fields(metadata, targets_allowed, false, false)
 }
 
 fn check_metadata_fields(
     metadata: &Value,
     targets_allowed: bool,
     spell_resolution: bool,
+    verified_repeat: bool,
 ) -> Result<(), Unsupported> {
     let Some(metadata) = metadata.as_object() else {
         return Err(Unsupported::new("slot_metadata", "expected an object"));
@@ -106,10 +112,14 @@ fn check_metadata_fields(
                 | "reviewed_effect_introduced"
                 | "spell_runtime_version"
                 | "permanent_runtime_version" => true,
-                "reviewed_effect_requirements" => value.as_array().is_some_and(Vec::is_empty),
+                "reviewed_effect_requirements" => {
+                    value.as_array().is_some_and(Vec::is_empty)
+                        || (verified_repeat && value == &serde_json::json!(["orientation"]))
+                }
                 "target_count" | "target_filter" => targets_allowed,
                 "target_constraint" => targets_allowed && spell_resolution,
                 "flow_cost" => spell_resolution,
+                "repeat_cost" => verified_repeat,
                 _ => false,
             };
             (!covered).then_some(key.as_str())
@@ -124,7 +134,7 @@ fn check_metadata_fields(
     ))
 }
 
-fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
+fn lower_targets(metadata: &Value, verified_repeat: bool) -> Result<Vec<TargetSpec>, Unsupported> {
     let explicit_count = metadata.get("target_count");
     let constraint = metadata.get("target_constraint");
     let filter = match (metadata.get("target_filter"), explicit_count) {
@@ -213,9 +223,14 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
     let optional_unit_group = ordinary_unit
         && runtime == (Some("catalog"), Some(4))
         && (shape.len() == 1 || friendly_move);
+    let catalog_repeat = verified_repeat && runtime == (Some("catalog"), Some(5));
     let count = match explicit_count {
         Some(count) if count == &serde_json::json!([1, 1]) => [1, 1],
-        Some(count) if reviewed_unit_pair && count == &serde_json::json!([2, 2]) => [2, 2],
+        Some(count)
+            if (reviewed_unit_pair || catalog_repeat) && count == &serde_json::json!([2, 2]) =>
+        {
+            [2, 2]
+        }
         Some(count) if optional_unit_group && count == &serde_json::json!([0, 2]) => [0, 2],
         Some(count) => {
             return Err(Unsupported::new(
@@ -297,6 +312,7 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
     if !shape.contains_key("location") {
         let ordinary_board_default = ordinary_unit
             && (targeted_spell
+                || catalog_repeat
                 || matches!(
                     runtime,
                     (Some("catalog"), Some(4))
@@ -420,7 +436,7 @@ mod tests {
             "target_count": [1, 1],
             "target_filter": {"target_kind": "gear"},
         });
-        let targets = lower_targets(&metadata).unwrap();
+        let targets = lower_targets(&metadata, false).unwrap();
         assert_eq!(targets[0].count, [1, 1]);
         let FilterExpr::All { filters } = &targets[0].item_filter else {
             panic!("the target requires both gear and board membership");
@@ -442,7 +458,10 @@ mod tests {
         ] {
             let mut unsupported = metadata.clone();
             unsupported[field] = value;
-            assert!(lower_targets(&unsupported).is_err(), "accepted {field}");
+            assert!(
+                lower_targets(&unsupported, false).is_err(),
+                "accepted {field}"
+            );
         }
     }
 
@@ -469,7 +488,7 @@ mod tests {
                 metadata["target_filter"]["location"] = json!(location);
             }
 
-            let targets = lower_targets(&metadata).unwrap();
+            let targets = lower_targets(&metadata, false).unwrap();
             let [target] = targets.as_slice() else {
                 panic!("the handler should declare one target binding");
             };
@@ -494,7 +513,7 @@ mod tests {
             "target_count": [1, 1],
         });
         assert_eq!(
-            lower_targets(&nondefault).unwrap_err().mechanism,
+            lower_targets(&nondefault, false).unwrap_err().mechanism,
             "spell_target.filter"
         );
     }
@@ -531,7 +550,10 @@ mod tests {
                 "spell_target.filter",
             ),
         ] {
-            assert_eq!(lower_targets(&metadata).unwrap_err().mechanism, mechanism);
+            assert_eq!(
+                lower_targets(&metadata, false).unwrap_err().mechanism,
+                mechanism
+            );
         }
     }
 
@@ -544,7 +566,7 @@ mod tests {
             "target_count": [2, 2],
             "target_filter": {"controller": "actor", "target_kind": "unit"}
         });
-        let mut targets = lower_targets(&metadata).unwrap();
+        let mut targets = lower_targets(&metadata, false).unwrap();
         let target = targets.pop().unwrap();
         assert!(targets.is_empty());
         assert_eq!(target.count, [2, 2]);
@@ -561,7 +583,7 @@ mod tests {
         let mut other_handler = metadata;
         other_handler["reviewed_effect_introduced"] = json!(49);
         assert_eq!(
-            lower_targets(&other_handler).unwrap_err().mechanism,
+            lower_targets(&other_handler, false).unwrap_err().mechanism,
             "spell_target.cardinality"
         );
     }
@@ -577,7 +599,7 @@ mod tests {
             "target_filter": {"target_kind": "unit", "location": "battlefield"},
             "target_constraint": {"max_total_might": 3}
         });
-        let targets = lower_targets(&metadata).unwrap();
+        let targets = lower_targets(&metadata, false).unwrap();
         assert_eq!(targets[0].count, [1, 1]);
         let FilterExpr::All { filters } = &targets[0].item_filter else {
             panic!("the spell must check each member before the group");
@@ -598,7 +620,7 @@ mod tests {
                 right: IntExpr::Constant { value: 3 }
             })
         );
-        assert!(check_metadata_fields(&metadata, true, true).is_ok());
+        assert!(check_metadata_fields(&metadata, true, true, false).is_ok());
         assert_eq!(
             check_metadata(&metadata, true).unwrap_err().mechanism,
             "metadata.target_constraint"
@@ -612,7 +634,7 @@ mod tests {
         different_bound["target_constraint"]["max_total_might"] = json!(4);
         for unsupported in [other_filter, mixed_constraint, different_bound] {
             assert_eq!(
-                lower_targets(&unsupported).unwrap_err().mechanism,
+                lower_targets(&unsupported, false).unwrap_err().mechanism,
                 "spell_target.group_constraint"
             );
         }
@@ -620,7 +642,7 @@ mod tests {
         orphan.as_object_mut().unwrap().remove("target_filter");
         orphan.as_object_mut().unwrap().remove("target_count");
         assert_eq!(
-            lower_targets(&orphan).unwrap_err().mechanism,
+            lower_targets(&orphan, false).unwrap_err().mechanism,
             "spell_target"
         );
     }

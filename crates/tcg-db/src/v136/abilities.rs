@@ -2,6 +2,8 @@
 
 #[path = "activations.rs"]
 mod activations;
+#[path = "battle_targets.rs"]
+mod battle_targets;
 #[path = "phases.rs"]
 mod phases;
 
@@ -10,6 +12,7 @@ use serde_json::{Map, Value};
 use super::{
     Unsupported,
     instructions::{lower_body, lower_body_with_targets},
+    source::LegacySlot,
 };
 use crate::ir::{
     CardBehaviorIR,
@@ -23,10 +26,14 @@ use crate::ir::{
 type Object = Map<String, Value>;
 
 pub(super) fn lower_verified_registration(
+    slot: &LegacySlot,
     metadata: &Value,
     registrations: &[Value],
     id: String,
 ) -> Result<Option<Effect>, Unsupported> {
+    if let Some(effect) = battle_targets::lower(slot, metadata, registrations, &id)? {
+        return Ok(Some(effect));
+    }
     match metadata["compiler"].as_str() {
         Some("phase_observer") => phases::lower_verified_beginning(metadata, registrations, id),
         Some("buff") => super::counters::lower_peak_registration(metadata, registrations, id),

@@ -84,6 +84,7 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         "repeat cost",
         play.repeat_costs.iter().map(|item| item.id.as_str()),
     )?;
+    let mut max_resolutions = 1u16;
     for repeat in &play.repeat_costs {
         if repeat.max_repetitions == 0 {
             return Err(invalid(format!(
@@ -97,6 +98,11 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
                 repeat.id
             )));
         }
+        max_resolutions = repeat
+            .max_repetitions
+            .checked_mul(repeat.extra_resolutions)
+            .and_then(|extra| max_resolutions.checked_add(extra))
+            .ok_or_else(|| invalid("repeat costs exceed the play resolution limit"))?;
         check_condition(ctx, &scope, repeat.condition.as_ref())?;
         // A repeat payment is optional, so its bindings do not escape.
         check_cost(ctx, &mut scope.clone(), &repeat.cost)?;

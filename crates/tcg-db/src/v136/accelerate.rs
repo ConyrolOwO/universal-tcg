@@ -221,6 +221,7 @@ fn play_spec(power_resource: &str) -> PlaySpec {
             max_repetitions: 1,
             condition: None,
             extra_mode_selections: 0,
+            extra_resolutions: 0,
         }],
         entry_after_cost: Some(EntryAfterCost {
             cost: COST_ID.into(),

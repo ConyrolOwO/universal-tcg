@@ -171,6 +171,14 @@ impl PaymentReceipt {
             .flatten()
             .any(|fact| matches!(fact, PaymentFact::Component { id: paid, .. } if *paid == id))
     }
+
+    pub fn component_count(&self, id: u32) -> usize {
+        self.stages
+            .iter()
+            .flatten()
+            .filter(|fact| matches!(fact, PaymentFact::Component { id: paid, .. } if *paid == id))
+            .count()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -679,10 +687,22 @@ pub fn revalidate_targets(
     fizzle: FizzlePolicy,
     invalid_group: GroupInvalidPolicy,
 ) -> CheckedTargets {
-    let mut selections = Vec::with_capacity(paid.targets.len());
+    revalidate_selected_targets(world, policy, paid, &paid.targets, fizzle, invalid_group)
+}
+
+/// Check the part of an announcement used by the current resolution.
+pub fn revalidate_selected_targets(
+    world: &WorldState,
+    policy: &impl PlayPolicy,
+    paid: &PaidPlay,
+    targets: &[TargetSelection],
+    fizzle: FizzlePolicy,
+    invalid_group: GroupInvalidPolicy,
+) -> CheckedTargets {
+    let mut selections = Vec::with_capacity(targets.len());
     let mut had_targets = false;
     let mut has_targets = false;
-    for selection in &paid.targets {
+    for selection in targets {
         had_targets |= !selection.objects.is_empty();
         let mut surviving: Vec<_> = selection
             .objects

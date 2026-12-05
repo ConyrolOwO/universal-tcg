@@ -193,7 +193,10 @@ impl SlotBuilder<'_, '_> {
             Value::Null => CellValue::Null,
             Value::Bool(value) => CellValue::Bool(*value),
             Value::Number(value) => {
-                if matches!(field, "count" | "max_repetitions" | "extra_mode_selections") {
+                if matches!(
+                    field,
+                    "count" | "max_repetitions" | "extra_mode_selections" | "extra_resolutions"
+                ) {
                     CellValue::Unsigned(value.as_u64().ok_or_else(|| {
                         invalid(format!("expected an unsigned integer in {field}"))
                     })?)

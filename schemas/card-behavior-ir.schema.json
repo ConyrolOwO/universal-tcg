@@ -4504,6 +4504,13 @@
           "maximum": 65535,
           "minimum": 0
         },
+        "extra_resolutions": {
+          "description": "每支付一次该费用，增加的独立目标声明及结算次数。",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
         "id": {
           "type": "string"
         },

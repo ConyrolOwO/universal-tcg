@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, fmt};
 
 use tcg_core::{
     WorldState,
-    play::{Delivery, PaidPlay, PlayGrant, TargetSpec},
+    play::{Delivery, PaidPlay, PaymentReceipt, PlayGrant, TargetSelection, TargetSpec},
 };
 use tcg_pack::{ArchivedCardDef, ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
 
@@ -135,6 +135,39 @@ impl<'a> PlaySpecRef<'a> {
         let source = world.resolve_entity(play.source)?;
         (source.definition == self.card && play.receipt.paid_component(entry.cost.index))
             .then_some(entry.orientation)
+    }
+
+    /// Group announced fixed targets in resolution order. Use the quoted
+    /// receipt to check the announcement before committing the play, then use
+    /// the committed receipt when resolving the single queued item.
+    pub fn resolution_targets<'p>(
+        &self,
+        receipt: &PaymentReceipt,
+        announced: &'p [TargetSelection],
+    ) -> Result<impl ExactSizeIterator<Item = &'p [TargetSelection]> + use<'p>, PlaySpecError> {
+        let count = self.repeat_costs.iter().try_fold(1_u16, |count, cost| {
+            let paid = receipt.component_count(cost.id.index);
+            if paid > usize::from(cost.max_repetitions) {
+                return Err(invalid("repeat_costs.paid_count"));
+            }
+            add_resolutions(count, paid as u16, cost.extra_resolutions)
+        })?;
+        let stride = self.targets.len();
+        let size = stride
+            .checked_mul(usize::from(count))
+            .ok_or_else(|| invalid("targets.resolutions"))?;
+        if announced.len() != size
+            || announced
+                .iter()
+                .zip(self.targets.iter().cycle())
+                .any(|(selection, expected)| selection.spec != TargetSpec::from(expected))
+        {
+            return Err(invalid("targets.resolutions"));
+        }
+        Ok((0..count).map(move |index| {
+            let start = usize::from(index) * stride;
+            &announced[start..start + stride]
+        }))
     }
 
     /// Bridge a static default route with no additional decisions into the core
@@ -295,6 +328,7 @@ pub struct RepeatCostRef<'a> {
     pub max_repetitions: u16,
     pub condition: Option<ExprRef>,
     pub extra_mode_selections: u16,
+    pub extra_resolutions: u16,
 }
 
 #[derive(Debug)]
@@ -393,6 +427,9 @@ pub fn read_play_spec(
         repeat_costs.iter().map(|repeat| repeat.id),
         "repeat_costs.id",
     )?;
+    repeat_costs.iter().try_fold(1_u16, |count, cost| {
+        add_resolutions(count, cost.max_repetitions, cost.extra_resolutions)
+    })?;
     let entry_after_cost = match fields.value("entry_after_cost") {
         Err(PlaySpecError::MissingField(_)) | Ok(ArchivedCellValue::Null) => None,
         Ok(value) => Some(reader.entry_after_cost(value)?),
@@ -738,17 +775,23 @@ impl<'a> Reader<'a> {
                 "max_repetitions",
                 "condition",
                 "extra_mode_selections",
+                "extra_resolutions",
             ])?;
         let max_repetitions = fields.number("max_repetitions")?;
         if max_repetitions == 0 {
             return Err(invalid("max_repetitions"));
         }
+        let extra_resolutions = match fields.number("extra_resolutions") {
+            Err(PlaySpecError::MissingField(_)) => 0,
+            result => result?,
+        };
         Ok(RepeatCostRef {
             id: fields.text("id")?,
             cost: self.cost(fields.value("cost")?, "cost")?,
             max_repetitions,
             condition: fields.optional_expr("condition", ExprKind::Boolean)?,
             extra_mode_selections: fields.number("extra_mode_selections")?,
+            extra_resolutions,
         })
     }
 
@@ -1086,6 +1129,13 @@ fn invalid(field: &'static str) -> PlaySpecError {
     PlaySpecError::InvalidField(field)
 }
 
+fn add_resolutions(count: u16, repetitions: u16, extra: u16) -> Result<u16, PlaySpecError> {
+    repetitions
+        .checked_mul(extra)
+        .and_then(|added| count.checked_add(added))
+        .ok_or_else(|| invalid("repeat_costs.resolutions"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1360,6 +1410,7 @@ mod tests {
                     ("max_repetitions", Unsigned(2)),
                     ("condition", condition),
                     ("extra_mode_selections", Unsigned(1)),
+                    ("extra_resolutions", Unsigned(1)),
                 ],
             );
             fields[3].1 = fixture.list(&[repeat]);
@@ -1593,6 +1644,61 @@ mod tests {
             read_play_spec(read_pack(&bytes).unwrap().body, CardDefId(0)),
             Err(PlaySpecError::InvalidField("entry_after_cost.cost"))
         ));
+    }
+
+    #[test]
+    fn repeated_resolutions_use_separate_fixed_target_groups_from_one_receipt() {
+        let bytes = archive(&fixture(true));
+        let view = read_pack(&bytes).unwrap();
+        let spec = read_play_spec(view.body, CardDefId(0)).unwrap().unwrap();
+        let target = TargetSpec::from(&spec.targets[0]);
+        let selection = TargetSelection {
+            spec: target,
+            objects: Vec::new(),
+        };
+        let proposed = [selection.clone(), selection.clone()];
+        let mut receipt = PaymentReceipt::default();
+        assert_eq!(
+            spec.resolution_targets(&receipt, &proposed[..1])
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(matches!(
+            spec.resolution_targets(&receipt, &proposed),
+            Err(PlaySpecError::InvalidField("targets.resolutions"))
+        ));
+
+        let component = PaymentFact::Component {
+            id: spec.repeat_costs[0].id.index,
+            receipt: PaymentReceipt::default(),
+        };
+        receipt.stages = vec![vec![component.clone()]];
+        let mut executions = spec.resolution_targets(&receipt, &proposed).unwrap();
+        assert_eq!(executions.len(), 2);
+        assert_eq!(executions.next(), Some(&proposed[..1]));
+        assert_eq!(executions.next(), Some(&proposed[1..]));
+        assert_eq!(executions.next(), None);
+        assert!(matches!(
+            spec.resolution_targets(&receipt, &proposed[..1]),
+            Err(PlaySpecError::InvalidField("targets.resolutions"))
+        ));
+        receipt.stages[0].extend([component.clone(), component]);
+        assert!(matches!(
+            spec.resolution_targets(&receipt, &proposed),
+            Err(PlaySpecError::InvalidField("repeat_costs.paid_count"))
+        ));
+    }
+
+    #[test]
+    fn untargeted_play_still_supplies_one_resolution() {
+        let bytes = archive(&fixture(false));
+        let view = read_pack(&bytes).unwrap();
+        let spec = read_play_spec(view.body, CardDefId(0)).unwrap().unwrap();
+        let resolutions = spec
+            .resolution_targets(&PaymentReceipt::default(), &[])
+            .unwrap();
+        assert_eq!(resolutions.collect::<Vec<_>>(), [&[]]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
-use super::Unsupported;
+use super::{Unsupported, area_damage};
 use crate::ir::{
     declarations::{GrantDuration, Modifier, PlayMode, StatOperation, TargetSpec},
     expr::{
@@ -255,6 +255,49 @@ fn lower_rule(
                 require_target_operand(args, "objects", rule)?;
                 single_target("$target", targets, rule, apply)
             }
+        }
+        area_damage::EXHAUST => {
+            shape(args, &["rule", "objects"], &[], rule)?;
+            if args["objects"] != serde_json::json!({"controller":"actor", "kind":"unit"}) {
+                return Err(Unsupported::new(rule, "expected all friendly Board units"));
+            }
+            let targets = friendly_units(None);
+            Ok(branch(
+                count_at_least(targets.clone(), 1),
+                vec![emit(Intent::SetGroupOrientation {
+                    targets,
+                    orientation: Orientation::Exhausted,
+                })],
+                Vec::new(),
+            ))
+        }
+        area_damage::AREA_DAMAGE => {
+            shape(args, &["rule", "selector", "amount"], &[], rule)?;
+            let zone = match text(args, "selector", rule)? {
+                "bases" => "base",
+                "battlefields" => "battlefield",
+                _ => return Err(Unsupported::new(rule, "expected a global Board area")),
+            };
+            let targets = EntitySetExpr::Matching {
+                filter: Box::new(FilterExpr::All {
+                    filters: vec![
+                        FilterExpr::CardType {
+                            card_type: "unit".into(),
+                        },
+                        FilterExpr::ZoneKind { zone: zone.into() },
+                    ],
+                }),
+            };
+            let amount = constant(positive(args, "amount", rule)?);
+            Ok(branch(
+                count_at_least(targets.clone(), 1),
+                vec![emit(Intent::DealGroupDamage {
+                    targets,
+                    amount,
+                    source: Some(EntityExpr::SelfEntity {}),
+                })],
+                Vec::new(),
+            ))
         }
         "riftbound.deal_damage" => {
             shape(args, &["rule", "target", "amount"], &[], rule)?;

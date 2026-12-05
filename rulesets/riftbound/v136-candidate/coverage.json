@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 122,
-  "exported_slots": 122,
-  "exported_executable_slots": 98,
+  "lowered_slots": 134,
+  "exported_slots": 134,
+  "exported_executable_slots": 110,
   "exported_intrinsic_slots": 8,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 172,
-  "exported_cards": 117,
+  "archived_candidate_slots": 193,
+  "exported_cards": 129,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 101,
+  "exported_executable_cards": 113,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -308,13 +308,13 @@
     "riftbound.xp_source_might_damage": 1
   },
   "blocked_by": {
-    "ability/attack": 12,
+    "ability/attack": 11,
     "ability/battlefield_score": 12,
     "ability/cards_discarded": 3,
     "ability/combat_win": 1,
     "ability/hold": 5,
     "ability/move": 2,
-    "ability/play_card": 23,
+    "ability/play_card": 22,
     "ability/riftbound.activated": 9,
     "ability/unit_buffed": 1,
     "ability/unit_dies": 9,
@@ -332,7 +332,6 @@
     "metadata.accelerate": 25,
     "metadata.activation_entry": 64,
     "metadata.applied_move_cost_version": 2,
-    "metadata.area": 1,
     "metadata.astral_quote_version": 1,
     "metadata.attachment_definition": 35,
     "metadata.banish_permission_activation": 1,
@@ -360,7 +359,7 @@
     "metadata.card_types": 1,
     "metadata.chain_counter_profile": 3,
     "metadata.champion_recovery_profile": 2,
-    "metadata.choice_spell": 4,
+    "metadata.choice_spell": 3,
     "metadata.chosen_player_target": 8,
     "metadata.combat_assignment_observer": 1,
     "metadata.combat_board_deploy": 1,
@@ -377,7 +376,7 @@
     "metadata.completed_play_battlefield": 5,
     "metadata.completed_play_observer": 10,
     "metadata.component_quote_profile": 3,
-    "metadata.conditional_card_declaration": 5,
+    "metadata.conditional_card_declaration": 4,
     "metadata.conditional_keyword_aura_version": 2,
     "metadata.context_ready": 1,
     "metadata.contextual_energy_declaration": 3,
@@ -417,7 +416,7 @@
     "metadata.gear_target_declaration": 4,
     "metadata.gear_token_templates": 13,
     "metadata.granted_board_activation_version": 3,
-    "metadata.hand_discard_cost": 3,
+    "metadata.hand_discard_cost": 2,
     "metadata.hidden_scope_capacity": 2,
     "metadata.hidden_scope_recovery": 1,
     "metadata.hunt": 12,
@@ -458,15 +457,15 @@
     "metadata.optional_play_xp": 1,
     "metadata.optional_resource_rebate_profile": 1,
     "metadata.optional_xp_effect_cost": 2,
-    "metadata.ordered_move": 9,
-    "metadata.ordered_spell": 4,
+    "metadata.ordered_move": 8,
+    "metadata.ordered_spell": 3,
     "metadata.ordered_spell_mode_version": 1,
     "metadata.orientation_choice_version": 1,
     "metadata.orientation_observer": 6,
     "metadata.paid_token_followup_profile": 1,
     "metadata.paid_unit_group_profile": 2,
     "metadata.pair_location": 1,
-    "metadata.pair_targets": 10,
+    "metadata.pair_targets": 9,
     "metadata.permanent_definition": 29,
     "metadata.permanent_schema_version": 1,
     "metadata.physical_play_profile": 2,
@@ -532,7 +531,7 @@
     "resolution_entry": 19,
     "riftbound.banish_and_play_unit": 2,
     "riftbound.damage_with_death_watch": 1,
-    "riftbound.deal_area_damage": 4,
+    "riftbound.deal_area_damage": 1,
     "riftbound.deck_prefix": 1,
     "riftbound.discard_then_damage_by_printed_energy": 1,
     "riftbound.draw_for_each": 1,
@@ -1222,12 +1221,12 @@
       "slot": "rules",
       "revision": "6fd0ff3493981170f49a1dbe14c277f4ff93315b3125f15a2a60b5429915b6a4",
       "source_program_sha256": "1ad43b7e283331f91728140c619a27bbeae24b7bb8bf56f60833412b380c82f5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.deal_area_damage",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:azir-ascendant",
@@ -1526,7 +1525,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost"
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -1855,12 +1854,12 @@
       "slot": "rules",
       "revision": "93d733258526be0f6497aa536f81430464acda04e31594175449cc017ba18e32",
       "source_program_sha256": "3da1c63256e89941273dce7139395997ab3db163112b81a6bec1b1f8399124bb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:bloodharbor-ripper",
@@ -1938,12 +1937,12 @@
       "slot": "rules",
       "revision": "5c4553c59d613bd1ba3c88e316d2f0599f8f963b9b9359cb7d98a942fdea48d1",
       "source_program_sha256": "f66a8f2fc8884051b9b76e49592cf993ed678337016984d3f126fdeb691a3cee",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:bone-skewer",
@@ -2287,7 +2286,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost, rulings_completion_version"
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -2310,7 +2309,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "riftbound.deal_area_damage",
-        "detail": "no verified typed resolution for these legacy rules"
+        "detail": "expected the reviewed global damage text, dispatch metadata and ordered tape"
       }
     },
     {
@@ -2855,12 +2854,11 @@
       "slot": "rules",
       "revision": "a41f9430d9a1d545e3d38ca8a5553ff8b2de8e762ce00a41f68f4772642f586d",
       "source_program_sha256": "4709c26213bda27a75a58ba0fc05b2715f893f6ae641545da8899b6833550cfc",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/attack",
-        "detail": "unsupported field \"combat_target\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:crescent-guardian",
@@ -3661,7 +3659,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost, reviewed_effect_requirements"
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -3669,12 +3667,12 @@
       "slot": "rules",
       "revision": "7b7a298af46075916fb90253ff8bcecfbec4379d0f565fe8f4d6a80274387868",
       "source_program_sha256": "1e63c3ae5bd98dc9e78b5ed81086be12c4cc96bb1278e27c0e0b0e1adcd2a750",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:downwell",
@@ -4307,8 +4305,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.conditional_card_declaration",
-        "detail": "conditional_card_declaration, repeat_cost, requires_stun"
+        "mechanism": "metadata.repeat_cost",
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -4543,12 +4541,12 @@
       "slot": "rules",
       "revision": "3694d4606eeaa56b010e27a0535b4a8d34203521822b38162c794ff5398e3e60",
       "source_program_sha256": "e374a5709e8e9bf1c693919a5f5c9dfedddff243ad84927b95ae5ae95b994b10",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ferrous-forerunner",
@@ -4744,12 +4742,12 @@
       "slot": "rules",
       "revision": "2cb4727f4ad09fb582377de34a5f364ed4151c667edb7c424da6a753365a97e5",
       "source_program_sha256": "0951758c89b4deca420cc57c150a4386d66bc88264c2f1f274448ab456692f16",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.deal_area_damage",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:flurry-of-feathers",
@@ -4996,12 +4994,12 @@
       "slot": "rules",
       "revision": "b271563a1c52b45343838eb2d9d895646eb90accfbe90d461d7aa580dd141423",
       "source_program_sha256": "d710d1d3be4ddc3f4f373e49b11a136fcb494838b86548377938d9006c6cf0e1",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:frisky-hunter",
@@ -7567,8 +7565,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.pair_targets",
-        "detail": "pair_targets, repeat_cost"
+        "mechanism": "metadata.repeat_cost",
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -8876,8 +8874,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.ordered_spell",
-        "detail": "ordered_spell, ordered_spell_runtime_version, repeat_cost"
+        "mechanism": "metadata.repeat_cost",
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -10166,8 +10164,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.choice_spell",
-        "detail": "choice_spell, choice_spell_runtime_version, repeat_cost"
+        "mechanism": "metadata.repeat_cost",
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -11742,8 +11740,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.hand_discard_cost",
-        "detail": "hand_discard_cost, repeat_cost"
+        "mechanism": "metadata.repeat_cost",
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -12338,8 +12336,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.ordered_move",
-        "detail": "ordered_move, ordered_move_version, repeat_cost"
+        "mechanism": "metadata.repeat_cost",
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -12626,7 +12624,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost"
+        "detail": "the metadata and resolution do not match a verified single additional execution"
       }
     },
     {
@@ -12646,12 +12644,11 @@
       "slot": "rules",
       "revision": "2f5c073557e6fb025f0a1f1022650fa21a7467792ccb60ea92a10fae22ec3f47",
       "source_program_sha256": "ffd40f72f9dd972594a15e3005884d6c78888c87cc7a260b66cbc430234f8d1c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.deal_area_damage",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:tideturner",
@@ -13038,12 +13035,12 @@
       "slot": "rules",
       "revision": "3ed5d0835910156a3d25043211f5bd20b9af835bb3c55e9414203995e8a43341",
       "source_program_sha256": "fa010986374b63fee414ee683839335d28cab13b930d9dca96d2645c1d228506",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.area",
-        "detail": "area"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:undercover-agent",
@@ -13157,12 +13154,12 @@
       "slot": "rules",
       "revision": "4dfc660d5bf91a9ff19a7d1549c46c098efd51236f7ac5bff29844c0753f53cc",
       "source_program_sha256": "73dbdddc398ad2a26626dabae3f74e36c3578b79800094c3ece183010c5a6ad5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:valley-of-idols",
@@ -14054,12 +14051,11 @@
       "slot": "rules",
       "revision": "74adf963ac14cc872791e1a8e49b27cee96bfaa00d59b10ed52b0837c1e828f7",
       "source_program_sha256": "f96676ce6c9ae6ed55f573d86fdc28c84db8705de3c64af7a720894853ef07a6",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:zed-from-the-shadows",
