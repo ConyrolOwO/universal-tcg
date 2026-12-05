@@ -3,6 +3,11 @@
 #![forbid(unsafe_code)]
 
 mod identity;
+mod world;
 
 pub use identity::{EntityId, EntityRef, Incarnation, SeatId, SeatMask, ZoneId};
 pub use tcg_pack::CardDefId;
+pub use world::{
+    ENTITY_CAPACITY, EntityState, IncarnationChange, KeywordBitset, Location, Savepoint,
+    WorldError, WorldState, ZONE_CAPACITY, ZoneSpec,
+};

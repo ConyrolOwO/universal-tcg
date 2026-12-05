@@ -1,0 +1,382 @@
+//! 紧凑的可变对局数据与原地回滚边界。
+
+mod storage;
+mod undo;
+
+use std::fmt;
+
+use crate::{CardDefId, EntityId, EntityRef, Incarnation, SeatId, SeatMask, ZoneId};
+
+pub use self::undo::Savepoint;
+use self::{
+    storage::Storage,
+    undo::{UndoEntry, UndoTrail},
+};
+
+pub const ENTITY_CAPACITY: usize = 512;
+pub const ZONE_CAPACITY: usize = 128;
+
+/// 可存储 128 个游戏字典关键词的位集。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(transparent)]
+pub struct KeywordBitset([u64; 2]);
+
+impl KeywordBitset {
+    pub const fn from_words(words: [u64; 2]) -> Self {
+        Self(words)
+    }
+
+    pub const fn words(self) -> [u64; 2] {
+        self.0
+    }
+
+    pub fn contains(self, keyword: u8) -> bool {
+        let word = usize::from(keyword / 64);
+        self.0
+            .get(word)
+            .is_some_and(|value| value & (1 << (keyword % 64)) != 0)
+    }
+
+    pub fn with(mut self, keyword: u8, present: bool) -> Option<Self> {
+        let word = self.0.get_mut(usize::from(keyword / 64))?;
+        let bit = 1 << (keyword % 64);
+        if present {
+            *word |= bit;
+        } else {
+            *word &= !bit;
+        }
+        Some(self)
+    }
+}
+
+/// 区域的整数类型、所有席位与揭示范围。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ZoneSpec {
+    pub kind: u8,
+    pub owner: Option<SeatId>,
+    pub visible_to: SeatMask,
+}
+
+/// 区内下标相对该区起点，供实体直接反向定位。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Location {
+    pub zone: ZoneId,
+    pub slot: u16,
+}
+
+/// 绑定冻结包牌定义的局内实体记录。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EntityState {
+    pub definition: CardDefId,
+    pub incarnation: Incarnation,
+    pub owner: SeatId,
+    pub controller: SeatId,
+    pub keywords: KeywordBitset,
+}
+
+impl Default for EntityState {
+    fn default() -> Self {
+        Self {
+            definition: CardDefId(0),
+            incarnation: Incarnation(0),
+            owner: SeatId::default(),
+            controller: SeatId::default(),
+            keywords: KeywordBitset::default(),
+        }
+    }
+}
+
+/// 区域变更是否使旧对象引用失效，由游戏调度器选择。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IncarnationChange {
+    Preserve,
+    Advance,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorldError {
+    SeatCount(u8),
+    SeatUnavailable(SeatId),
+    VisibilityOutsideSession(SeatMask),
+    ZoneCapacity,
+    EntityCapacity,
+    NoZone(ZoneId),
+    NoEntity(EntityId),
+    PositionOutOfRange(Location),
+    IncarnationOverflow(EntityId),
+    InvalidSavepoint,
+    SavepointExhausted,
+}
+
+impl fmt::Display for WorldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SeatCount(count) => write!(f, "invalid seat count {count}; expected 2 through 8"),
+            Self::SeatUnavailable(seat) => write!(f, "no seat {} in this session", seat.index()),
+            Self::VisibilityOutsideSession(mask) => {
+                write!(f, "visibility mask {} includes a missing seat", mask.bits())
+            }
+            Self::ZoneCapacity => f.write_str("zone capacity exhausted"),
+            Self::EntityCapacity => f.write_str("entity capacity exhausted"),
+            Self::NoZone(zone) => write!(f, "unknown zone {}", zone.0),
+            Self::NoEntity(entity) => write!(f, "unknown entity {}", entity.0),
+            Self::PositionOutOfRange(location) => {
+                write!(f, "slot {} outside zone {}", location.slot, location.zone.0)
+            }
+            Self::IncarnationOverflow(entity) => {
+                write!(f, "incarnation exhausted for entity {}", entity.0)
+            }
+            Self::InvalidSavepoint => f.write_str("savepoint is stale, foreign, or out of order"),
+            Self::SavepointExhausted => f.write_str("savepoint identifiers exhausted"),
+        }
+    }
+}
+
+impl std::error::Error for WorldError {}
+
+/// 区位、实体和有序成员位于一个连续数据块内。
+pub struct WorldState {
+    storage: Box<Storage>,
+    trail: UndoTrail,
+    seats: u8,
+}
+
+impl Clone for WorldState {
+    /// 分叉当前事实至独立内存。源会话的试算保存点仍属于源会话。
+    fn clone(&self) -> Self {
+        Self {
+            storage: self.storage.clone(),
+            trail: UndoTrail::default(),
+            seats: self.seats,
+        }
+    }
+}
+
+impl WorldState {
+    pub fn new(seats: u8) -> Result<Self, WorldError> {
+        if !(2..=SeatId::MAX_SEATS).contains(&seats) {
+            return Err(WorldError::SeatCount(seats));
+        }
+        Ok(Self {
+            storage: Box::default(),
+            trail: UndoTrail::default(),
+            seats,
+        })
+    }
+
+    pub const fn seat_count(&self) -> u8 {
+        self.seats
+    }
+
+    pub const fn storage_bytes() -> usize {
+        size_of::<Storage>()
+    }
+
+    pub fn entity_count(&self) -> u16 {
+        self.storage.entity_count
+    }
+
+    pub fn zone_count(&self) -> u8 {
+        self.storage.zone_count
+    }
+
+    pub fn entity(&self, id: EntityId) -> Option<&EntityState> {
+        (id.0 < self.storage.entity_count).then(|| &self.storage.entities[usize::from(id.0)])
+    }
+
+    pub fn zone(&self, id: ZoneId) -> Option<ZoneSpec> {
+        self.storage.zone(id)
+    }
+
+    pub fn members(&self, id: ZoneId) -> Option<&[EntityId]> {
+        self.storage.members(id)
+    }
+
+    pub fn locate(&self, entity: EntityId) -> Option<Location> {
+        (entity.0 < self.storage.entity_count)
+            .then(|| self.storage.locations[usize::from(entity.0)])
+    }
+
+    pub fn bind_entity(&self, entity: EntityId) -> Option<EntityRef> {
+        let incarnation = self.entity(entity)?.incarnation;
+        Some(EntityRef {
+            entity,
+            incarnation,
+        })
+    }
+
+    pub fn resolve_entity(&self, reference: EntityRef) -> Option<&EntityState> {
+        self.entity(reference.entity)
+            .filter(|entity| entity.incarnation == reference.incarnation)
+    }
+
+    pub fn add_zone(&mut self, zone: ZoneSpec) -> Result<ZoneId, WorldError> {
+        if usize::from(self.storage.zone_count) == ZONE_CAPACITY {
+            return Err(WorldError::ZoneCapacity);
+        }
+        if let Some(owner) = zone.owner {
+            self.check_seat(owner)?;
+        }
+        let all_seats = (1u16 << self.seats) - 1;
+        if u16::from(zone.visible_to.bits()) & !all_seats != 0 {
+            return Err(WorldError::VisibilityOutsideSession(zone.visible_to));
+        }
+        let id = self.storage.add_zone(zone);
+        self.trail.record(UndoEntry::AddZone);
+        Ok(id)
+    }
+
+    pub fn add_entity(
+        &mut self,
+        entity: EntityState,
+        to: Location,
+    ) -> Result<EntityId, WorldError> {
+        self.check_seat(entity.owner)?;
+        self.check_seat(entity.controller)?;
+        let zone_len = self.zone_len(to.zone)?;
+        if usize::from(to.slot) > zone_len {
+            return Err(WorldError::PositionOutOfRange(to));
+        }
+        let id = EntityId(self.storage.entity_count);
+        if usize::from(id.0) == ENTITY_CAPACITY {
+            return Err(WorldError::EntityCapacity);
+        }
+        self.storage.entities[usize::from(id.0)] = entity;
+        self.storage.insert(id, to);
+        self.storage.entity_count += 1;
+        self.trail.record(UndoEntry::AddEntity { entity: id });
+        Ok(id)
+    }
+
+    /// 移动实体，`to.slot` 为移除原位置后的最终区内下标。
+    pub fn move_entity(
+        &mut self,
+        entity: EntityId,
+        to: Location,
+        incarnation_change: IncarnationChange,
+    ) -> Result<(), WorldError> {
+        let from = self.locate(entity).ok_or(WorldError::NoEntity(entity))?;
+        let same_zone = from.zone == to.zone;
+        let available = self.zone_len(to.zone)? - usize::from(same_zone);
+        if usize::from(to.slot) > available {
+            return Err(WorldError::PositionOutOfRange(to));
+        }
+        if from == to {
+            return Ok(());
+        }
+        let index = usize::from(entity.0);
+        let prior = self.storage.entities[index].incarnation;
+        let next = if !same_zone && incarnation_change == IncarnationChange::Advance {
+            Incarnation(
+                prior
+                    .0
+                    .checked_add(1)
+                    .ok_or(WorldError::IncarnationOverflow(entity))?,
+            )
+        } else {
+            prior
+        };
+        self.storage.move_to(entity, to);
+        self.storage.entities[index].incarnation = next;
+        self.trail.record(UndoEntry::Move {
+            entity,
+            location: from,
+            incarnation: prior,
+        });
+        Ok(())
+    }
+
+    pub fn set_controller(
+        &mut self,
+        entity: EntityId,
+        controller: SeatId,
+    ) -> Result<(), WorldError> {
+        self.check_seat(controller)?;
+        let prior = self
+            .entity(entity)
+            .ok_or(WorldError::NoEntity(entity))?
+            .controller;
+        if controller != prior {
+            self.storage.entities[usize::from(entity.0)].controller = controller;
+            self.trail.record(UndoEntry::Controller { entity, prior });
+        }
+        Ok(())
+    }
+
+    pub fn set_keywords(
+        &mut self,
+        entity: EntityId,
+        keywords: KeywordBitset,
+    ) -> Result<(), WorldError> {
+        let prior = self
+            .entity(entity)
+            .ok_or(WorldError::NoEntity(entity))?
+            .keywords;
+        if keywords != prior {
+            self.storage.entities[usize::from(entity.0)].keywords = keywords;
+            self.trail.record(UndoEntry::Keywords { entity, prior });
+        }
+        Ok(())
+    }
+
+    pub fn begin(&mut self) -> Result<Savepoint, WorldError> {
+        self.trail.begin().ok_or(WorldError::SavepointExhausted)
+    }
+
+    /// 提交最内层试算。外层试算仍能撤销这段修改。
+    pub fn commit(&mut self, mark: Savepoint) -> Result<(), WorldError> {
+        if self.trail.commit(mark) {
+            Ok(())
+        } else {
+            Err(WorldError::InvalidSavepoint)
+        }
+    }
+
+    pub fn rollback(&mut self, mark: Savepoint) -> Result<(), WorldError> {
+        let entries = self
+            .trail
+            .rollback_entries(mark)
+            .ok_or(WorldError::InvalidSavepoint)?;
+        for entry in entries {
+            match entry {
+                UndoEntry::AddZone => self.storage.remove_last_zone(),
+                UndoEntry::AddEntity { entity } => {
+                    self.storage.remove(entity);
+                    self.storage.entity_count -= 1;
+                }
+                UndoEntry::Move {
+                    entity,
+                    location,
+                    incarnation,
+                } => {
+                    self.storage.move_to(entity, location);
+                    self.storage.entities[usize::from(entity.0)].incarnation = incarnation;
+                }
+                UndoEntry::Controller { entity, prior } => {
+                    self.storage.entities[usize::from(entity.0)].controller = prior;
+                }
+                UndoEntry::Keywords { entity, prior } => {
+                    self.storage.entities[usize::from(entity.0)].keywords = prior;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn zone_len(&self, zone: ZoneId) -> Result<usize, WorldError> {
+        self.members(zone)
+            .map(<[EntityId]>::len)
+            .ok_or(WorldError::NoZone(zone))
+    }
+
+    fn check_seat(&self, seat: SeatId) -> Result<(), WorldError> {
+        if seat.index() < self.seats {
+            Ok(())
+        } else {
+            Err(WorldError::SeatUnavailable(seat))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
