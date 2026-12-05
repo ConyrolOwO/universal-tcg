@@ -5,6 +5,7 @@
 pub mod deck;
 pub mod empower;
 pub mod history;
+pub mod main_deck;
 pub mod points;
 pub mod priority;
 pub mod scoring;
