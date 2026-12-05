@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod empower;
 pub mod history;
 pub mod scoring;
 
@@ -11,4 +12,10 @@ fn pack_symbol(pack: &tcg_pack::ArchivedGamePack, namespace: &str, name: &str) -
         let text = pack.strings.get(symbol.name.to_native() as usize)?;
         (kind.as_str() == namespace && text.as_str() == name).then(|| symbol.id.to_native())
     })
+}
+
+fn has_type(card: &tcg_pack::game_pack::ArchivedCardDef, card_type: u32) -> bool {
+    card.card_type_mask
+        .get((card_type / 64) as usize)
+        .is_some_and(|word| word.to_native() & (1 << (card_type % 64)) != 0)
 }

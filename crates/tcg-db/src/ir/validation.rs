@@ -37,6 +37,10 @@ pub struct SchemaDict {
     pub counters: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub metrics: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub histories: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub play_facts: BTreeSet<String>,
     #[serde(default)]
     pub actions: BTreeSet<String>,
     #[serde(default)]
@@ -216,6 +220,9 @@ pub fn validate_schema_dict(dict: &SchemaDict) -> Result<(), ValidationError> {
     if dict.ir_abi_version == 0 || dict.dialect_abi_version == 0 {
         return Err(invalid("the IR and dialect ABI versions must be nonzero"));
     }
+    if dict.play_facts.len() > u64::BITS as usize {
+        return Err(invalid("too many play facts for the receipt bitset"));
+    }
     for symbols in [
         &dict.zones,
         &dict.keywords,
@@ -227,6 +234,8 @@ pub fn validate_schema_dict(dict: &SchemaDict) -> Result<(), ValidationError> {
         &dict.relations,
         &dict.counters,
         &dict.metrics,
+        &dict.histories,
+        &dict.play_facts,
         &dict.actions,
         &dict.intents,
         &dict.cards,
@@ -447,6 +456,8 @@ impl Context<'_> {
             "relation" => self.dict.relations.contains(id),
             "counter" => self.dict.counters.contains(id),
             "metric" => self.dict.metrics.contains(id),
+            "history" => self.dict.histories.contains(id),
+            "play_fact" => self.dict.play_facts.contains(id),
             "action" => self.dict.actions.contains(id),
             "intent" => self.dict.intents.contains(id),
             "card" => self.dict.cards.contains(id),

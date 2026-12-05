@@ -200,6 +200,15 @@ pub(super) fn check_bool(ctx: &Context<'_>, scope: &Scope, expr: &BoolExpr) -> C
             check_entity(ctx, scope, entity)?;
             check_filter(ctx, scope, filter)
         }
+        BoolExpr::HasPlayerHistory {
+            player,
+            history,
+            excluding,
+        } => {
+            ctx.require("history", history)?;
+            check_player(ctx, scope, player)?;
+            check_entity(ctx, scope, excluding)
+        }
         BoolExpr::OutcomeStatus { outcome, .. }
         | BoolExpr::HasOutcomeDestination { outcome }
         | BoolExpr::HasOutcomeLki { outcome } => {

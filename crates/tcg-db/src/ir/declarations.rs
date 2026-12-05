@@ -451,6 +451,8 @@ pub struct CompletedPlayFilter {
     pub turn_player: Option<PlayTurnRelation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paid_components: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_facts: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]

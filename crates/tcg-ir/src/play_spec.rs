@@ -567,7 +567,7 @@ impl EvaluatedDiscount {
 pub enum GrantDurationRef<'a> {
     Static,
     UntilEndOfTurn,
-    UntilEvent(EventFilterRef<'a>),
+    UntilEvent(Box<EventFilterRef<'a>>),
     OneShotImmediate,
 }
 
@@ -1163,9 +1163,9 @@ impl<'a> Reader<'a> {
         )? {
             "static" => fields.empty(GrantDurationRef::Static),
             "until_end_of_turn" => fields.empty(GrantDurationRef::UntilEndOfTurn),
-            "until_event" => Ok(GrantDurationRef::UntilEvent(
+            "until_event" => Ok(GrantDurationRef::UntilEvent(Box::new(
                 self.event(fields.shape(&["event"])?.value("event")?)?,
-            )),
+            ))),
             _ => fields.empty(GrantDurationRef::OneShotImmediate),
         }
     }
@@ -1187,7 +1187,7 @@ impl<'a> Reader<'a> {
         if completed_play.is_some()
             && !matches!(
                 event.name,
-                "completed_play" | "completed_play_before_observers"
+                "play_card" | "completed_play" | "completed_play_before_observers"
             )
         {
             return Err(invalid("event.completed_play"));
@@ -1645,6 +1645,7 @@ impl ExprKind {
                 "zone_equals",
                 "zone_has_kind",
                 "matches",
+                "has_player_history",
                 "outcome_status",
                 "has_outcome_destination",
                 "has_outcome_lki",
@@ -2316,7 +2317,7 @@ mod tests {
 
         use super::completed_play::{
             CompletedPlay, CompletedPlayFilterRef, CompletedPlayKind, PaidResourceThresholdRef,
-            PlayTurnRelation, PrintedThresholdRef, ReceiptPlacement,
+            PlayFacts, PlayTurnRelation, PrintedThresholdRef, ReceiptPlacement,
         };
 
         let mut pack = fixture(false);
@@ -2413,6 +2414,7 @@ mod tests {
             origin_zone: None,
             turn_player: None,
             paid_components: Vec::new(),
+            required_facts: Vec::new(),
         };
         assert_eq!(
             filter.matches(pack, &world, current_self, &played),
@@ -2499,9 +2501,23 @@ mod tests {
                 Ok(false)
             );
         }
-        filter.paid_components[0].index += 1;
+        filter.required_facts.push(SymbolRef {
+            index: 0,
+            id: 1,
+            name: "earlier",
+        });
         assert_eq!(
             filter.matches_with_receipt(pack, &world, replacement, &played, placement),
+            Ok(false)
+        );
+        let facts = PlayFacts::default().with(1).unwrap();
+        assert_eq!(
+            filter.matches_with_facts(pack, &world, replacement, &played, Some(placement), facts),
+            Ok(true)
+        );
+        filter.paid_components[0].index += 1;
+        assert_eq!(
+            filter.matches_with_facts(pack, &world, replacement, &played, Some(placement), facts),
             Ok(false)
         );
     }

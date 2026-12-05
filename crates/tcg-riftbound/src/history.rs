@@ -2,17 +2,17 @@
 
 use std::fmt;
 
-use tcg_core::{CardDefId, EntityState, SeatId, WorldState, ZoneId};
+use tcg_core::{CardDefId, EntityRef, EntityState, SeatId, WorldState, ZoneId};
 use tcg_ir::{
     ArchivedGamePack,
     play_spec::{
         EvaluatedDiscount,
-        completed_play::{CompletedPlay, CompletedPlayKind},
+        completed_play::{CompletedPlay, CompletedPlayKind, PlayFacts},
     },
 };
 use tcg_pack::game_pack::ArchivedCardDef;
 
-use super::{pack_symbol, scoring::UnitScoringKind};
+use super::{has_type, pack_symbol, scoring::UnitScoringKind};
 
 /// Pre-move state for a committed zone change, available even for tokens which
 /// cease to exist after reaching the destination.
@@ -25,8 +25,10 @@ pub struct MovedUnitCandidate {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TurnHistory {
-    counts: [[i32; 4]; SeatId::MAX_SEATS as usize],
-    metrics: [u32; 4],
+    counts: [[i32; 5]; SeatId::MAX_SEATS as usize],
+    metrics: [Option<u32>; 5],
+    physical_plays: [PhysicalPlays; SeatId::MAX_SEATS as usize],
+    physical_play_symbols: Option<PhysicalPlaySymbols>,
     seat_count: u8,
     base: u32,
     battlefield: u32,
@@ -36,9 +38,40 @@ pub struct TurnHistory {
     spell: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum PhysicalPlays {
+    #[default]
+    None,
+    One(EntityRef),
+    Several,
+}
+
+impl PhysicalPlays {
+    fn has_other(self, world: &WorldState, excluded: EntityRef) -> bool {
+        match self {
+            Self::None => false,
+            Self::Several => true,
+            Self::One(prior) => {
+                let same = prior == excluded
+                    || world.bind_entity(excluded.entity).is_some_and(|current| {
+                        world.same_object(current, excluded) && world.same_object(current, prior)
+                    });
+                !same
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PhysicalPlaySymbols {
+    history: u32,
+    another_play_fact: PlayFacts,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryError {
     MissingSymbol(&'static str),
+    InvalidReceiptFact(u32),
     MissingDefinition(CardDefId),
     MissingZone(ZoneId),
     InvalidSeatCount(u8),
@@ -49,6 +82,7 @@ impl fmt::Display for HistoryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingSymbol(name) => write!(f, "missing Riftbound symbol {name}"),
+            Self::InvalidReceiptFact(id) => write!(f, "invalid play receipt fact {id}"),
             Self::MissingDefinition(id) => write!(f, "missing card definition {}", id.0),
             Self::MissingZone(id) => write!(f, "missing zone {}", id.0),
             Self::InvalidSeatCount(count) => write!(f, "invalid seat count {count}"),
@@ -63,6 +97,7 @@ const PLAYED_TYPE_ENTRIES: usize = 0;
 const CONQUERED_BATTLEFIELDS: usize = 1;
 const PLAYED_TO_BATTLEFIELD: usize = 2;
 const OPPOSING_UNITS_TO_TRASH: usize = 3;
+const HOLD_POINTS: usize = 4;
 
 impl TurnHistory {
     pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
@@ -72,14 +107,30 @@ impl TurnHistory {
         let symbol = |namespace, name| {
             pack_symbol(pack, namespace, name).ok_or(HistoryError::MissingSymbol(name))
         };
+        let history = pack_symbol(pack, "history", "turn_finalized_physical_plays");
+        let fact = pack_symbol(pack, "play_fact", "another_card_played_this_turn");
+        let physical_play_symbols = match (history, fact) {
+            (None, None) => None,
+            (Some(history), Some(id)) => Some(PhysicalPlaySymbols {
+                history,
+                another_play_fact: PlayFacts::default()
+                    .with(id)
+                    .ok_or(HistoryError::InvalidReceiptFact(id))?,
+            }),
+            (None, _) => return Err(HistoryError::MissingSymbol("turn_finalized_physical_plays")),
+            (_, None) => return Err(HistoryError::MissingSymbol("another_card_played_this_turn")),
+        };
         Ok(Self {
-            counts: [[0; 4]; SeatId::MAX_SEATS as usize],
+            counts: [[0; 5]; SeatId::MAX_SEATS as usize],
             metrics: [
-                symbol("metric", "turn_played_card_type_entries")?,
-                symbol("metric", "turn_conquered_battlefields")?,
-                symbol("metric", "turn_played_to_battlefield")?,
-                symbol("metric", "turn_opposing_units_to_trash")?,
+                Some(symbol("metric", "turn_played_card_type_entries")?),
+                Some(symbol("metric", "turn_conquered_battlefields")?),
+                Some(symbol("metric", "turn_played_to_battlefield")?),
+                Some(symbol("metric", "turn_opposing_units_to_trash")?),
+                pack_symbol(pack, "metric", "turn_hold_points"),
             ],
+            physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
+            physical_play_symbols,
             seat_count,
             base: symbol("zone", "base")?,
             battlefield: symbol("zone", "battlefield")?,
@@ -92,13 +143,30 @@ impl TurnHistory {
 
     /// Reset the shared turn window when the game begins its next turn.
     pub fn start_turn(&mut self) {
-        self.counts.fill([0; 4]);
+        self.counts.fill([0; 5]);
+        self.physical_plays.fill(PhysicalPlays::None);
     }
 
     pub fn player_metric(&self, player: SeatId, metric: u32) -> Option<i32> {
-        let index = self.metrics.iter().position(|&known| known == metric)?;
+        let index = self
+            .metrics
+            .iter()
+            .position(|&known| known == Some(metric))?;
         let seat = self.seat_index(player).ok()?;
         Some(self.counts[seat][index])
+    }
+
+    pub fn has_player_history(
+        &self,
+        world: &WorldState,
+        player: SeatId,
+        history: u32,
+        excluding: EntityRef,
+    ) -> Option<bool> {
+        self.physical_play_symbols
+            .filter(|symbols| symbols.history == history)?;
+        let seat = self.seat_index(player).ok()?;
+        Some(self.physical_plays[seat].has_other(world, excluding))
     }
 
     /// Record a regular card once its play and payment finalize, ahead of
@@ -109,7 +177,7 @@ impl TurnHistory {
         world: &WorldState,
         played: &CompletedPlay<'_>,
         declared_destination: Option<ZoneId>,
-    ) -> Result<(), HistoryError> {
+    ) -> Result<PlayFacts, HistoryError> {
         let actor = self.seat_index(played.actor)?;
         let card = card(pack, played.definition)?;
         let [unit, gear, spell] =
@@ -124,13 +192,33 @@ impl TurnHistory {
         };
 
         let counts = &mut self.counts[actor];
+        let mut facts = PlayFacts::default();
         if matches!(played.kind, CompletedPlayKind::Card { .. }) {
             let entries = i32::from(unit) + i32::from(gear) + i32::from(spell);
             counts[PLAYED_TYPE_ENTRIES] = counts[PLAYED_TYPE_ENTRIES].saturating_add(entries);
+            if let Some(symbols) = self.physical_play_symbols
+                && entries > 0
+            {
+                let physical = &mut self.physical_plays[actor];
+                if physical.has_other(world, played.object) {
+                    facts = symbols.another_play_fact;
+                    *physical = PhysicalPlays::Several;
+                } else if *physical == PhysicalPlays::None {
+                    *physical = PhysicalPlays::One(played.object);
+                }
+            }
         }
         if played_to_battlefield {
             counts[PLAYED_TO_BATTLEFIELD] = counts[PLAYED_TO_BATTLEFIELD].saturating_add(1);
         }
+        Ok(facts)
+    }
+
+    /// Record the amount of a committed Hold point event after prevention.
+    pub fn record_hold_points(&mut self, actor: SeatId, amount: u32) -> Result<(), HistoryError> {
+        let seat = self.seat_index(actor)?;
+        let count = &mut self.counts[seat][HOLD_POINTS];
+        *count = count.saturating_add(i32::try_from(amount).unwrap_or(i32::MAX));
         Ok(())
     }
 
@@ -205,12 +293,6 @@ fn card(pack: &ArchivedGamePack, definition: CardDefId) -> Result<&ArchivedCardD
     pack.cards
         .get(definition.0 as usize)
         .ok_or(HistoryError::MissingDefinition(definition))
-}
-
-fn has_type(card: &ArchivedCardDef, card_type: u32) -> bool {
-    card.card_type_mask
-        .get((card_type / 64) as usize)
-        .is_some_and(|word| word.to_native() & (1 << (card_type % 64)) != 0)
 }
 
 #[cfg(test)]

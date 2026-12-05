@@ -52,14 +52,51 @@ stats:
   might: {payload_pointer: /stats/might}
   might_bonus: {payload_pointer: /stats/might_bonus}
 layers: [add_might, keywords, traits]
-counters: [buff, damage]
-metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash]
+counters: [buff, damage, empowered]
+metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash, turn_hold_points]
+histories: [turn_finalized_physical_plays]
+play_facts: [another_card_played_this_turn]
 relations: [attached, site]
 pack_projection:
   keyword_mask:
     payload_pointer: /keywords
     item_pointer: /name
     exclude:
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:punching-poro', 'riftbound:escaped-grayback', 'riftbound:baccai-sandspinner', 'riftbound:frostcoat-mother', 'riftbound:grumpy-rockbear']
+        names: [Empowered]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:tools-of-empire']
+        names: [Empowered]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:baccai-sandspinner', 'riftbound:grumpy-rockbear']
+        names: [Deflect]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:baccai-sandspinner']
+        names: [Assault]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "2", parameters: {kind: amount, value: 2}}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:grumpy-rockbear']
+        names: [Shield]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "3", parameters: {kind: amount, value: 3}}]
       - payload_pointer: /card_types
         equals: [gear]
         card_ids: ['riftbound:hunter-s-machete']

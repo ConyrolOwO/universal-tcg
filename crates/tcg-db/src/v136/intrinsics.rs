@@ -62,6 +62,8 @@ pub(super) fn check(
                     || super::board_activations_extra::verifies_intrinsic(slot, payload, name)
                     || super::hidden_receipt::verifies_intrinsic(slot, payload, name)
                     || super::entry_discounts::verifies_intrinsic(slot, payload, name)
+                    || super::legion::verifies_intrinsic(slot, payload, name)
+                    || super::empower::verifies_intrinsic(slot, payload, name)
             });
         let scoped_reference = slots.iter().any(|slot| {
             super::battlefield_static::verified_mentions(slot, payload).contains(&name)
@@ -76,6 +78,7 @@ pub(super) fn check(
                 || super::board_activations_extra::verified_mentions(slot, payload).contains(&name)
                 || super::hidden_followups::verified_mentions(slot, payload).contains(&name)
                 || super::hidden_receipt::verified_mentions(slot, payload).contains(&name)
+                || super::empower::verified_mentions(slot, payload).contains(&name)
         });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));

@@ -1,0 +1,100 @@
+card: riftbound:dangerous-duo
+effects:
+- kind: triggered
+  id: rules-legion
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+      required_facts:
+      - another_card_played_this_turn
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: all
+      conditions:
+      - kind: compare
+        comparison:
+          kind: equal
+        left:
+          kind: count
+          entities:
+            kind: target
+            bind: target
+        right:
+          kind: constant
+          value: 1
+      - kind: matches
+        entity:
+          kind: target
+          bind: target
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: target
+          bind: target
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 2
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []

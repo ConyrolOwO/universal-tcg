@@ -1,0 +1,72 @@
+card: riftbound:vanguard-captain
+effects:
+- kind: triggered
+  id: rules-legion
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+      required_facts:
+      - another_card_played_this_turn
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: battlefield
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: base
+              owner:
+                kind: actor
+    then:
+    - op: emit_intent
+      intent:
+        kind: play_unit_tokens
+        player:
+          kind: actor
+        token_card: riftbound:recruit
+        count:
+          kind: constant
+          value: 2
+        destination:
+          kind: fixed
+          zone:
+            kind: entity_zone
+            entity:
+              kind: self
+      bind: null
+    else: []

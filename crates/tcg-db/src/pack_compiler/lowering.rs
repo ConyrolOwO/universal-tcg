@@ -336,6 +336,8 @@ fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> 
         "relation" => Some("relation"),
         "counter" => Some("counter"),
         "metric" => Some("metric"),
+        "history" => Some("history"),
+        "required_facts" => Some("play_fact"),
         "action" => Some("action"),
         "intent" => Some("intent"),
         "layer" => Some("layer"),
@@ -378,7 +380,7 @@ impl<'a> Names<'a> {
     }
 }
 
-fn symbol_groups(dict: &SchemaDict) -> [(&'static str, Names<'_>); 16] {
+fn symbol_groups(dict: &SchemaDict) -> [(&'static str, Names<'_>); 18] {
     [
         ("zone", Names::Set(&dict.zones)),
         ("stat", Names::Stat(&dict.stats)),
@@ -391,6 +393,8 @@ fn symbol_groups(dict: &SchemaDict) -> [(&'static str, Names<'_>); 16] {
         ("relation", Names::Set(&dict.relations)),
         ("counter", Names::Set(&dict.counters)),
         ("metric", Names::Set(&dict.metrics)),
+        ("history", Names::Set(&dict.histories)),
+        ("play_fact", Names::Set(&dict.play_facts)),
         ("action", Names::Set(&dict.actions)),
         ("intent", Names::Set(&dict.intents)),
         ("card", Names::Set(&dict.cards)),

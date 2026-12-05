@@ -1,0 +1,188 @@
+card: riftbound:questionable-tome
+effects:
+- kind: activated
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: base
+              owner:
+                kind: actor
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+        - kind: controlled_by
+          player:
+            kind: actor
+        - kind: orientation
+          orientation: ready
+    - kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: counter
+        entity:
+          kind: self
+        counter: empowered
+      right:
+        kind: constant
+        value: 0
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_counters
+      targets:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+          - kind: card_type
+            card_type: gear
+      counter: empowered
+      amount:
+        kind: constant
+        value: 1
+    bind: null
+- kind: activated
+  id: rules-1
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 1
+      - kind: object
+        action:
+          kind: remove_counter
+          counter: empowered
+          amount:
+            kind: constant
+            value: 1
+        candidates:
+          kind: entity
+          entity:
+            kind: self
+        count:
+        - 1
+        - 1
+        bind: null
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: base
+              owner:
+                kind: actor
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+        - kind: controlled_by
+          player:
+            kind: actor
+        - kind: orientation
+          orientation: ready
+    - kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: counter
+        entity:
+          kind: self
+        counter: empowered
+      right:
+        kind: constant
+        value: 1
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

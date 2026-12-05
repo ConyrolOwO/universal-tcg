@@ -89,6 +89,15 @@ pub trait ExprHost {
         None
     }
 
+    fn has_player_history(
+        &self,
+        _player: SeatId,
+        _history: u32,
+        _excluding: EntityRef,
+    ) -> Option<bool> {
+        None
+    }
+
     fn has_card_type(&self, _entity: EntityRef, _card_type: u32) -> Option<bool> {
         None
     }
@@ -598,6 +607,15 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 let entity = this.entity(node.child("entity")?)?;
                 this.filter_for(node.child("filter")?, entity)
             }
+            tag::HAS_PLAYER_HISTORY => {
+                let history = this.symbol(node, "history", "history")?;
+                let player = this.player(node.child("player")?)?;
+                let excluding = this.entity(node.child("excluding")?)?;
+                this.context
+                    .host
+                    .has_player_history(player, history, excluding)
+                    .ok_or(EvalError::Unavailable("player history"))
+            }
             tag::OUTCOME_STATUS => {
                 let status = this.outcome(node)?.status;
                 this.node(node.child("status")?, |_, status_node| {
@@ -1004,6 +1022,7 @@ mod tag {
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
         COMPARE = "compare", ZONE_EQUALS = "zone_equals", ZONE_HAS_KIND = "zone_has_kind", MATCHES = "matches",
+        HAS_PLAYER_HISTORY = "has_player_history",
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",

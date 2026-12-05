@@ -302,6 +302,11 @@ pub enum BoolExpr {
         entity: EntityExpr,
         filter: Box<FilterExpr>,
     },
+    HasPlayerHistory {
+        player: PlayerExpr,
+        history: String,
+        excluding: EntityExpr,
+    },
     OutcomeStatus {
         outcome: String,
         status: OutcomeStatus,

@@ -290,6 +290,31 @@
         {
           "type": "object",
           "properties": {
+            "excluding": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "history": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "has_player_history"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "history",
+            "excluding"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "kind": {
               "type": "string",
               "const": "outcome_status"
@@ -527,6 +552,12 @@
           ]
         },
         "paid_components": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "required_facts": {
           "type": "array",
           "items": {
             "type": "string"

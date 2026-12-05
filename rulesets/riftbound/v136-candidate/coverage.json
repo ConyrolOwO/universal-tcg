@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 352,
-  "exported_slots": 352,
-  "exported_executable_slots": 320,
+  "lowered_slots": 368,
+  "exported_slots": 368,
+  "exported_executable_slots": 336,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 530,
-  "exported_cards": 341,
+  "archived_candidate_slots": 556,
+  "exported_cards": 357,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 325,
+  "exported_executable_cards": 341,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -329,7 +329,7 @@
     "interceptor/riftbound.standard_move_destinations": 2,
     "interceptor/riftbound.unit_entering_board": 2,
     "metadata.accelerate": 12,
-    "metadata.activation_entry": 35,
+    "metadata.activation_entry": 26,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
     "metadata.attachment_definition": 25,
@@ -424,7 +424,6 @@
     "metadata.instructed_origin_profile": 1,
     "metadata.kill_cost_beginning": 1,
     "metadata.kill_cost_trigger": 1,
-    "metadata.legion_declaration": 5,
     "metadata.level_play_costs": 1,
     "metadata.linked_banish_deploy_profile": 1,
     "metadata.linked_cost_unit_profile": 3,
@@ -491,7 +490,7 @@
     "metadata.score_effect_version": 5,
     "metadata.scoring_condition_activation": 1,
     "metadata.scoring_token_effect_version": 1,
-    "metadata.self_play_cost_modifiers": 2,
+    "metadata.self_play_cost_modifiers": 1,
     "metadata.show_off": 3,
     "metadata.source_lifecycle_deck_prefix": 1,
     "metadata.source_lifecycle_version": 3,
@@ -521,7 +520,7 @@
     "play_permission.ambush": 2,
     "play_permission.hidden": 23,
     "play_permission.reaction_unit": 1,
-    "resolution_entry": 16,
+    "resolution_entry": 15,
     "riftbound.banish_and_play_unit": 2,
     "riftbound.damage_with_death_watch": 1,
     "riftbound.deal_area_damage": 1,
@@ -1265,12 +1264,12 @@
       "slot": "rules",
       "revision": "4828d652928babee91f38f7a56015a2f9e8be01323a892ad372a3f44d4d48ac2",
       "source_program_sha256": "9038cdd9e506a23d7fbe3347e8acc409d3d3e766a274d2eaf656b30f6d962cc4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, empower_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "static:rules-empowered"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:baccai-witherclaw",
@@ -3026,12 +3025,11 @@
       "slot": "rules",
       "revision": "3916b123dfe084128cc23b0f02664a611fcb9dd7dec11fdcc45197ba3cd59a99",
       "source_program_sha256": "d84c60abbb3fc1e183848fcfa13e4a500f6e4b671f7a556a5c4604ca3baa844f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.legion_declaration",
-        "detail": "legion_declaration"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-legion"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:daring-poro",
@@ -3049,12 +3047,12 @@
       "slot": "rules",
       "revision": "f3fdf2432511666787c797e56eba50067c46903a3d239533ac5aed4e699bd664",
       "source_program_sha256": "383fa0faffd52cdd4c5dffeb0cb1adfe5552e88026ae2b33ced795683ffe2874",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.legion_declaration",
-        "detail": "legion_declaration"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-legion",
+        "static:rules-local-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:darius-trifarian",
@@ -4185,12 +4183,12 @@
       "slot": "rules",
       "revision": "875f84984655c9b3631c188fbb29513a0f424337408ac801c03878f1eb1c98bc",
       "source_program_sha256": "921b74c30f62fe3321e4d738f16cca6ce7128b3615e4087c3999049b7651b5f2",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, kill_cost_activation, kill_cost_empower"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "static:rules-empowered"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:esteemed-hierophant",
@@ -4993,12 +4991,12 @@
       "slot": "rules",
       "revision": "3729aa2624f96ab2b4b1a7b189a4cca65cb99413a2fd1c638e73ee1c4a5e07bc",
       "source_program_sha256": "1178eee97f17f0c2a1b938cdd501e874d1968790f90374c0bdd66554e2463eb2",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, empower_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "static:rules-empowered"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:frozen-fortress",
@@ -5344,12 +5342,12 @@
       "slot": "rules",
       "revision": "1281b0eb583a656f3693b0991c4bb5fa2ae2bcb3f821fed78c538ee1a66c8b43",
       "source_program_sha256": "56ac934ceb5f70be7bd028d34d1ff5316d1b1457cf69998b9165f835c65f0ba5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, empower_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "static:rules-empowered"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:guardian-angel",
@@ -5804,24 +5802,24 @@
       "slot": "rules",
       "revision": "7b05eeb2d1277a4540da4ccbb8a3738cf63f562989cd83a558677d0933e1dea3",
       "source_program_sha256": "fc63396ef164cef7212f88bed5e47c048d3c725f0532a265b4545339ef0d4939",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, empower_object_activation, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hextech-formula",
       "slot": "rules",
       "revision": "b69da4fcd46c8f2e6e4a3525212f6d9c15bd4ae7cf17cd3c436e1cd8769b49e9",
       "source_program_sha256": "e83b279c16bd79f88c737df723454ec3d296c6cfbf361c8e3a9264f2c9d761e4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, empower_object_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hextech-gauntlets",
@@ -8224,12 +8222,11 @@
       "slot": "rules",
       "revision": "d105f59835bd88ca07c17afe268ac0a0e1d9221d9d8c56aa6803d198d21911a2",
       "source_program_sha256": "612a83a3d439a696dbeefb9ee4e03c2a3127d3d3636e66e4fcb3cb2a2d1783ba",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.self_play_cost_modifiers",
-        "detail": "self_play_cost_modifiers"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:neeko-blending-in",
@@ -8356,12 +8353,11 @@
       "slot": "rules",
       "revision": "23d0fb3e5704d5a69848e087874f2fccfee28d739b8357ca970a9f3adc3716a5",
       "source_program_sha256": "d0fffe79650c8321546170510915941ff42cd1da97e2e1d10a594e37e5a8f28e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "resolution_entry",
-        "detail": "explicit entry is required for non-spell instructions"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:noxus-saboteur",
@@ -9266,12 +9262,12 @@
       "slot": "rules",
       "revision": "c00bcd445446b2bc98a195dca21af7557a2f3d42b2f6b0cce55da8fe111a920a",
       "source_program_sha256": "0fa32670f028ad4427f4b5bf2654634591246b526135d837c05fcef14e05cdf2",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, empower_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "static:rules-empowered"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:purifier",
@@ -9325,12 +9321,12 @@
       "slot": "rules",
       "revision": "f6c0170bd2e768938c28b726c93a1b20e01751d30550a01e9b8f63f899d6a259",
       "source_program_sha256": "17381b1d4623a07ee4e7ef74948b051f10d06f0e87323addbad0c546ad14cada",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, empower_object_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rabadon-s-deathcrown",
@@ -10473,12 +10469,11 @@
       "slot": "rules",
       "revision": "e4488ae5ece91caf2740919e36c2bc96c6f7f6568b7cd60b091f2f779e5d95d1",
       "source_program_sha256": "a56a9948288f7de905cc052be6f547c2b9a83ce325bf5d2d6555c9cabb9db896",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.legion_declaration",
-        "detail": "legion_declaration"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-legion"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:scrutinizing-scope",
@@ -12611,12 +12606,12 @@
       "slot": "rules",
       "revision": "3c88f0cd084bee7bd8febb1f48d88af78b94005ad4e32f6f255659ac3cbbd4d6",
       "source_program_sha256": "7f4f4884aa7dc48802a32668da8a1029db678a4d60345a760e20803ede8e7ab9",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, empower_object_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:tornado-warrior",
@@ -12761,12 +12756,11 @@
       "slot": "rules",
       "revision": "4ef14c37bba3219c2edf73f4bc6d2d30966a96820508cdb98349f455c40d21a2",
       "source_program_sha256": "d767dec7d0ea6e2671c361475ec57bea9afb6e52558c8ab447ee1a691a12c5af",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.legion_declaration",
-        "detail": "legion_declaration"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-legion"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:trifarian-war-camp",
@@ -13101,12 +13095,11 @@
       "slot": "rules",
       "revision": "3631a193ff8ba8e4f58f4b2343fcdf165bee9c6a2b76091ecaa73e69902a4d6a",
       "source_program_sha256": "2c1189b354d8bd53625f2ee1ddfff524d1ff602e236538328eda4c41da1c5ce9",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.legion_declaration",
-        "detail": "legion_declaration, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-legion"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:vanguard-helm",

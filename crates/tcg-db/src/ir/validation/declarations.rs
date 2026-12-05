@@ -471,7 +471,7 @@ pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter
     if let Some(completed) = &event.completed_play {
         if !matches!(
             event.event.as_str(),
-            "completed_play" | "completed_play_before_observers"
+            "play_card" | "completed_play" | "completed_play_before_observers"
         ) || completed.ordinal == Some(0)
         {
             return Err(invalid("invalid completed-play event or ordinal"));
@@ -492,6 +492,13 @@ pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter
             "paid component",
             completed.paid_components.iter().map(String::as_str),
         )?;
+        unique_names(
+            "play fact",
+            completed.required_facts.iter().map(String::as_str),
+        )?;
+        for fact in &completed.required_facts {
+            ctx.require("play_fact", fact)?;
+        }
     }
     let mut scope = parent.clone();
     if let Some(subject) = &event.subject {

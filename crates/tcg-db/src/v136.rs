@@ -17,6 +17,7 @@ mod counters;
 mod death_replacements;
 mod delayed_observers;
 mod delayed_subject_observers;
+mod empower;
 mod entry_discounts;
 mod experience;
 mod extra_turn;
@@ -34,6 +35,7 @@ mod hunt_batch;
 mod instructions;
 mod intrinsics;
 mod keywords;
+mod legion;
 mod linked_exits;
 mod modal_spells;
 mod movement_extra;
@@ -653,6 +655,18 @@ fn lower_slot(
     if history_discounts::lower(slot, gameplay, card)?
         || resource_permanents::lower(slot, gameplay, card)?
     {
+        return Ok(SlotState::GenericIr);
+    }
+    if legion::lower(slot, gameplay, card)? {
+        if legion::requires_recruit(slot) {
+            require_token_template(token_templates, tokens::RECRUIT)?;
+        }
+        return Ok(SlotState::GenericIr);
+    }
+    if empower::lower(slot, gameplay, card)? {
+        for token in empower::dependencies(slot) {
+            require_token_template(token_templates, token)?;
+        }
         return Ok(SlotState::GenericIr);
     }
     if entry_discounts::lower(slot, gameplay, card)? {

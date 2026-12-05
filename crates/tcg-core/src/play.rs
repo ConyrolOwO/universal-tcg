@@ -3,8 +3,8 @@
 use std::{collections::HashSet, fmt};
 
 use crate::{
-    EntityRef, IncarnationChange, Location, Savepoint, SeatId, WorldError, WorldState,
-    ZONE_CAPACITY, ZoneId,
+    EntityRef, IncarnationChange, KeywordBitset, Location, Savepoint, SeatId, WorldError,
+    WorldState, ZONE_CAPACITY, ZoneId,
     random::{RngError, RngSource, shuffle},
 };
 
@@ -803,6 +803,17 @@ impl<'a> PaymentContext<'a> {
     pub fn set_orientation(&mut self, source: EntityRef, orientation: u8) -> Result<(), PlayError> {
         require_live(self.world, source)?;
         self.world.set_orientation(source.entity, orientation)?;
+        Ok(())
+    }
+
+    /// Update a live object's runtime flags inside the payment savepoint.
+    pub fn set_keywords(
+        &mut self,
+        source: EntityRef,
+        keywords: KeywordBitset,
+    ) -> Result<(), PlayError> {
+        require_live(self.world, source)?;
+        self.world.set_keywords(source.entity, keywords)?;
         Ok(())
     }
 

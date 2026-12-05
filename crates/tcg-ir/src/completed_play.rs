@@ -37,6 +37,29 @@ pub struct ReceiptPlacement {
     pub turn_player: SeatId,
 }
 
+/// Game-defined boolean facts captured when play payment commits.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PlayFacts(u64);
+
+impl PlayFacts {
+    pub const fn from_bits(bits: u64) -> Self {
+        Self(bits)
+    }
+
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    pub fn with(self, fact: u32) -> Option<Self> {
+        Some(Self(self.0 | 1u64.checked_shl(fact)?))
+    }
+
+    pub fn contains(self, fact: u32) -> bool {
+        1u64.checked_shl(fact)
+            .is_some_and(|mask| self.0 & mask != 0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlayTurnRelation {
     Own,
@@ -54,6 +77,7 @@ pub struct CompletedPlayFilterRef<'a> {
     pub origin_zone: Option<SymbolRef<'a>>,
     pub turn_player: Option<PlayTurnRelation>,
     pub paid_components: Vec<TextRef<'a>>,
+    pub required_facts: Vec<SymbolRef<'a>>,
 }
 
 #[derive(Debug)]
@@ -78,7 +102,7 @@ impl CompletedPlayFilterRef<'_> {
         source: EntityRef,
         played: &CompletedPlay<'_>,
     ) -> Result<bool, PlaySpecError> {
-        self.matches_impl(pack, world, source, played, None)
+        self.matches_with_facts(pack, world, source, played, None, PlayFacts::default())
     }
 
     pub fn matches_with_receipt(
@@ -89,17 +113,32 @@ impl CompletedPlayFilterRef<'_> {
         played: &CompletedPlay<'_>,
         placement: ReceiptPlacement,
     ) -> Result<bool, PlaySpecError> {
-        self.matches_impl(pack, world, source, played, Some(placement))
+        self.matches_with_facts(
+            pack,
+            world,
+            source,
+            played,
+            Some(placement),
+            PlayFacts::default(),
+        )
     }
 
-    fn matches_impl(
+    pub fn matches_with_facts(
         &self,
         pack: &ArchivedGamePack,
         world: &WorldState,
         source: EntityRef,
         played: &CompletedPlay<'_>,
         placement: Option<ReceiptPlacement>,
+        facts: PlayFacts,
     ) -> Result<bool, PlaySpecError> {
+        if !self
+            .required_facts
+            .iter()
+            .all(|fact| facts.contains(fact.id))
+        {
+            return Ok(false);
+        }
         let card = pack
             .cards
             .get(played.definition.0 as usize)
@@ -191,6 +230,7 @@ impl<'a> Reader<'a> {
                 "origin_zone",
                 "turn_player",
                 "paid_components",
+                "required_facts",
             ])?;
         let ordinal = fields.optional("ordinal", |value| {
             NonZeroU16::new(unsigned(value, "ordinal")?).ok_or_else(|| invalid("ordinal"))
@@ -210,6 +250,21 @@ impl<'a> Reader<'a> {
             Err(error) => return Err(error),
         };
         unique(paid_components.iter().copied(), "paid_components")?;
+        let required_facts = match fields.value("required_facts") {
+            Ok(_) => fields.list("required_facts", |value| {
+                let fact = self.symbol(value, "play_fact")?;
+                (fact.id < u64::BITS)
+                    .then_some(fact)
+                    .ok_or_else(|| invalid("required_facts"))
+            })?,
+            Err(PlaySpecError::MissingField(_)) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let unique_fact_ids: std::collections::BTreeSet<_> =
+            required_facts.iter().map(|fact| fact.id).collect();
+        if unique_fact_ids.len() != required_facts.len() {
+            return Err(invalid("required_facts"));
+        }
         Ok(CompletedPlayFilterRef {
             card_type: fields.optional("card_type", |value| self.symbol(value, "card_type"))?,
             card_only: fields.boolean("card_only")?,
@@ -241,6 +296,7 @@ impl<'a> Reader<'a> {
                 .optional_extension("origin_zone", |value| self.symbol(value, "zone"))?,
             turn_player,
             paid_components,
+            required_facts,
         })
     }
 }
