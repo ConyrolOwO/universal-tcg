@@ -1,5 +1,6 @@
 //! Authoritative match state and native Chain resolution.
 
+mod completed_play;
 #[cfg(test)]
 mod priority_tests;
 #[cfg(test)]
@@ -43,7 +44,7 @@ use crate::{
     },
     deployment::{
         AnnouncedDeployment, DeploymentChoice, DeploymentContext, DeploymentState, Deployments,
-        EnteredDeployment,
+        EnteredDeployment, OptionalDeploymentOption, PendingDeploymentPayment,
     },
     main_deck::{self, DeckAction, DeckOutcome, DeckRequest},
     movement::{
@@ -167,11 +168,13 @@ pub enum ChainProgress {
 pub enum PriorityPrompt {
     Wait(Window),
     Choice { request: NonZeroU32, actor: SeatId },
+    DeploymentPayment { request: NonZeroU32, actor: SeatId },
 }
 
 /// Completion or the next trusted continuation for a submitted priority option.
 pub enum PrioritySubmission {
     Deployment(ChainId),
+    DeploymentPayment(NonZeroU32),
     Move(PreparedMove),
     Rune(PaymentReceipt),
     EndTurn,
@@ -182,7 +185,14 @@ pub enum PrioritySubmission {
 enum ProjectedChoice {
     None,
     External,
-    Priority { turn: u32, ballot: PriorityBallot },
+    Priority {
+        turn: u32,
+        ballot: PriorityBallot,
+    },
+    DeploymentPayment {
+        request: NonZeroU32,
+        pending: PendingDeploymentPayment,
+    },
 }
 
 pub struct DuelObservation<'a> {
@@ -190,6 +200,7 @@ pub struct DuelObservation<'a> {
     hidden_reserve: ZoneId,
     candidates: Option<&'a [CandidateAction]>,
     ballot: Option<&'a PriorityBallot>,
+    deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
     pub turn: u32,
     pub phase: TurnPhase,
     pub active: SeatId,
@@ -217,6 +228,9 @@ impl<'a> DuelObservation<'a> {
     pub fn priority_cost(&self, id: u16) -> Option<ActionCost> {
         self.ballot?.cost(id)
     }
+    pub fn deployment_payment(&self) -> Option<(NonZeroU32, &'a [OptionalDeploymentOption])> {
+        self.deployment_payment
+    }
 }
 
 /// Holds one frozen pack and the real physical and random state from opening.
@@ -239,6 +253,7 @@ pub struct Duel<'p, R> {
     usage: UsageTracker,
     resolving: Option<(ChainId, Vm<'p>)>,
     ordinals: [u16; 2],
+    completed_ordinals: [u16; 2],
     threshold: NonZeroU32,
     deck_actions: Vec<DeckOutcome>,
     // Effective policies are sampled by the enclosing rules before in-line resolution.
@@ -282,6 +297,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             usage: UsageTracker::default(),
             resolving: None,
             ordinals: [0; 2],
+            completed_ordinals: [0; 2],
             threshold: THRESHOLD,
             deck_actions: Vec::new(),
             point_prevention: [false; 2],
@@ -434,6 +450,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
+        if self.deployment_payment().is_some() {
+            return Err(BallotError::StaleRequest.into());
+        }
         self.rebuild_observers(ballot)?;
         self.projected_choice = if ballot.is_some() {
             ProjectedChoice::External
@@ -450,17 +469,19 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         deferred: &[DeferredAction],
     ) -> Result<PriorityPrompt> {
+        if let Some((request, pending)) = self.deployment_payment() {
+            return Ok(PriorityPrompt::DeploymentPayment {
+                request,
+                actor: pending.actor(),
+            });
+        }
         let window = self.turn.priority().window();
         if window.seat().is_none() {
             self.project(None)?;
             return Ok(PriorityPrompt::Wait(window));
         }
         self.require_no_pending_triggers()?;
-        let request = self
-            .priority_sequence
-            .checked_add(1)
-            .and_then(NonZeroU32::new)
-            .ok_or(MatchError::PrioritySequenceExhausted)?;
+        let request = self.next_priority_request()?;
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields,
@@ -523,6 +544,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )?;
         let result = match action {
             PriorityAction::Deploy(option) => {
+                if let Some(pending) = self.quote_deployment_payment(option.choice)? {
+                    let request = self.next_priority_request()?;
+                    self.rebuild_observers(None)?;
+                    self.priority_sequence = request.get();
+                    self.projected_choice = ProjectedChoice::DeploymentPayment { request, pending };
+                    return Ok(PrioritySubmission::DeploymentPayment(request));
+                }
                 PrioritySubmission::Deployment(self.deploy(option.choice)?)
             }
             PriorityAction::Move(command) => {
@@ -560,6 +588,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             board,
             ballot,
             candidates,
+            deployment_payment: self
+                .deployment_payment()
+                .filter(|(_, pending)| pending.actor() == seat)
+                .map(|(request, pending)| (request, pending.options_for(seat))),
             hidden_reserve: self
                 .entry
                 .zones
@@ -616,6 +648,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.require_no_pending_triggers()?;
         let next = self.turn.finish_ending(&mut self.resources)?;
         self.ordinals = [0; 2];
+        self.completed_ordinals = [0; 2];
         self.beginning_dispatched = false;
         if let Some(damage) = pack_symbol(self.pack, "counter", "damage") {
             for (entity, state) in self.entry.world.entities() {
@@ -980,6 +1013,78 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         Ok(id)
     }
 
+    fn quote_deployment_payment(
+        &mut self,
+        choice: DeploymentChoice,
+    ) -> Result<Option<PendingDeploymentPayment>> {
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields,
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        Ok(self.deployment.optional_payment(
+            &DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.runes,
+                board: &board,
+            },
+            self.turn.priority(),
+            choice,
+        )?)
+    }
+
+    /// Commit the actor's quoted option once, after checking the live price.
+    pub fn submit_deployment_payment(
+        &mut self,
+        actor: SeatId,
+        response: PriorityResponse,
+    ) -> Result<ChainId> {
+        let (request, pending) = self.deployment_payment().ok_or(BallotError::StaleRequest)?;
+        if request != response.request {
+            return Err(BallotError::StaleRequest.into());
+        }
+        if actor != pending.actor() {
+            return Err(BallotError::WrongSeat.into());
+        }
+        let answer = pending
+            .options_for(actor)
+            .get(usize::from(response.option))
+            .ok_or(BallotError::InvalidOption)?
+            .answer;
+        let pending = pending.clone();
+        let ordinal = self.next_ordinal(actor)?;
+        let (history, priority) = self.turn.history_and_priority();
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields,
+            services: BoardServices {
+                history,
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let id = self.deployment.submit_optional_payment(
+            &mut DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.runes,
+                board: &board,
+            },
+            priority,
+            &pending,
+            actor,
+            answer,
+        )?;
+        self.record_announced(actor, id, ordinal)?;
+        self.invalidate_priority_ballot();
+        Ok(id)
+    }
+
     pub fn begin_chain_resolution(&mut self, fizzle: FizzlePolicy) -> Result<ChainProgress> {
         if self.resolving.is_some() {
             return Err(MatchError::PendingResolution.into());
@@ -1047,6 +1152,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     &item,
                 )?;
                 priority.finish_resolution(id)?;
+                self.capture_completed_deployment(&item, entered)?;
                 Ok(ChainProgress::CleaningUp {
                     id,
                     entered: Some(entered),
@@ -1211,8 +1317,30 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
     }
 
+    fn next_priority_request(&self) -> Result<NonZeroU32> {
+        self.priority_sequence
+            .checked_add(1)
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| MatchError::PrioritySequenceExhausted.into())
+    }
+
+    fn deployment_payment(&self) -> Option<(NonZeroU32, &PendingDeploymentPayment)> {
+        match &self.projected_choice {
+            ProjectedChoice::DeploymentPayment { request, pending }
+                if self.turn.priority().window().seat() == Some(pending.actor())
+                    && self.pending_triggers.is_empty() =>
+            {
+                Some((*request, pending))
+            }
+            _ => None,
+        }
+    }
+
     fn invalidate_priority_ballot(&mut self) {
-        if matches!(self.projected_choice, ProjectedChoice::Priority { .. }) {
+        if matches!(
+            self.projected_choice,
+            ProjectedChoice::Priority { .. } | ProjectedChoice::DeploymentPayment { .. }
+        ) {
             self.projected_choice = ProjectedChoice::None;
         }
     }

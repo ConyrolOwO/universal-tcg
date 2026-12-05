@@ -19,6 +19,7 @@ const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 const SNAPSHOT: &str = "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f";
 const OPENING: &str = include_str!("../setup/tests/v136-seed-1.txt");
+const OPENING_2: &str = include_str!("../setup/tests/v136-seed-2.txt");
 
 fn archive() -> PackBytes {
     let path = std::env::var_os("TCG_RIFTBOUND_V136_PACK")
@@ -87,8 +88,8 @@ fn bashful_deck() -> DeckSpec {
     }
 }
 
-fn tape() -> Vec<u64> {
-    OPENING
+fn tape(opening: &str) -> Vec<u64> {
+    opening
         .lines()
         .find_map(|line| line.strip_prefix("random|"))
         .unwrap()
@@ -103,10 +104,19 @@ fn tape() -> Vec<u64> {
 }
 
 fn open_seed<'p, 'r>(pack: &PackView<'p>, tape: &'r [u64]) -> Duel<'p, ScriptedRng<'r>> {
+    open_bashful(pack, tape, Some(A), [(A, &[3, 0]), (B, &[2])])
+}
+
+fn open_bashful<'p, 'r>(
+    pack: &PackView<'p>,
+    tape: &'r [u64],
+    first: Option<SeatId>,
+    answers: [(SeatId, &[usize]); 2],
+) -> Duel<'p, ScriptedRng<'r>> {
     assert_eq!(pack.header.snapshot_id, SNAPSHOT);
     let deck = bashful_deck();
-    let mut opening = Opening::new(pack, [&deck, &deck], Some(A), ScriptedRng::new(tape)).unwrap();
-    for (seat, picks) in [(A, &[3, 0][..]), (B, &[2][..])] {
+    let mut opening = Opening::new(pack, [&deck, &deck], first, ScriptedRng::new(tape)).unwrap();
+    for (seat, picks) in answers {
         let OpeningProgress::Mulligan { actor, request_id } = opening.advance() else {
             panic!("expected the signed opening mulligan");
         };
@@ -193,11 +203,171 @@ fn members(duel: &Duel<'_, impl RngSource + Clone>, seat: SeatId, role: SeatZone
 }
 
 #[test]
+#[ignore = "requires a real V136 candidate translating Clockwork Keeper at TCG_RIFTBOUND_V136_PACK"]
+fn v136_clockwork_private_fee_and_native_completion_in_seed_2() {
+    use crate::deployment::OptionalDeploymentAnswer::{Pay, Skip};
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let tape = tape(OPENING_2);
+    for paid in [true, false] {
+        let mut duel = open_bashful(&pack, &tape, None, [(B, &[3, 1]), (A, &[])]);
+        let main = request(&mut duel, B);
+        let unit = PriorityActionKind::PlayUnit as u16;
+        let recycle = RuneActionKind::Recycle as u16;
+        let exhaust = RuneActionKind::Exhaust as u16;
+        let end = PriorityActionKind::EndTurn as u16;
+        let pass = PriorityActionKind::Pass as u16;
+        assert_eq!(
+            options(&duel, B),
+            [
+                (unit, 65, 2),
+                (unit, 61, 2),
+                (unit, 62, 2),
+                (unit, 68, 2),
+                (unit, 76, 2),
+                (exhaust, 98, 0),
+                (recycle, 98, 0),
+                (exhaust, 99, 0),
+                (recycle, 99, 0),
+                (end, 0, 0)
+            ]
+        );
+        let before = duel.world().snapshot(signed_identity(&pack)).unwrap();
+        let pools = duel.resources.clone();
+        let declaration = PriorityResponse {
+            request: main,
+            option: 2,
+        };
+        let PrioritySubmission::DeploymentPayment(fee) = duel
+            .submit_priority(B, declaration, ordinary_route)
+            .unwrap()
+        else {
+            panic!("Clockwork Keeper requires the signed optional payment");
+        };
+        assert_eq!(
+            duel.world().snapshot(signed_identity(&pack)).unwrap(),
+            before
+        );
+        assert_eq!(duel.resources, pools);
+        assert_eq!(
+            duel.open_priority(ordinary_route, &[]).unwrap(),
+            PriorityPrompt::DeploymentPayment {
+                request: fee,
+                actor: B
+            }
+        );
+        let view = duel.observe(B).unwrap();
+        assert!(view.candidates().is_none());
+        let (id, fees) = view.deployment_payment().unwrap();
+        assert_eq!(id, fee);
+        assert_eq!(
+            fees.iter()
+                .map(|option| (option.answer, option.calm))
+                .collect::<Vec<_>>(),
+            [(Pay, Some(1)), (Skip, None)]
+        );
+        assert!(duel.observe(A).unwrap().deployment_payment().is_none());
+        let answer = PriorityResponse {
+            request: fee,
+            option: u16::from(!paid),
+        };
+        for (actor, response, error) in [
+            (A, answer, BallotError::WrongSeat),
+            (B, declaration, BallotError::StaleRequest),
+            (
+                B,
+                PriorityResponse {
+                    option: 2,
+                    ..answer
+                },
+                BallotError::InvalidOption,
+            ),
+        ] {
+            let received = duel.submit_deployment_payment(actor, response).unwrap_err();
+            assert_eq!(received.downcast_ref::<BallotError>(), Some(&error));
+        }
+        assert_eq!(
+            duel.world().snapshot(signed_identity(&pack)).unwrap(),
+            before
+        );
+        assert_eq!(duel.resources, pools);
+        let id = duel.submit_deployment_payment(B, answer).unwrap();
+        assert!(duel.submit_deployment_payment(B, answer).is_err());
+        assert_eq!(members(&duel, B, SeatZone::Chain), [62]);
+        assert_eq!(
+            members(&duel, B, SeatZone::Runes),
+            if paid { &[98][..] } else { &[98, 99][..] }
+        );
+        let ChainProgress::CleaningUp {
+            entered: Some(_), ..
+        } = duel
+            .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap()
+        else {
+            panic!("the unit resolves without a response window");
+        };
+        assert_eq!(members(&duel, B, SeatZone::Base), [62]);
+
+        if paid {
+            duel.begin_trigger_placement().unwrap();
+            assert_eq!(duel.trigger_placement_options().collect::<Vec<_>>(), [0]);
+            let draw = duel
+                .place_trigger(
+                    B,
+                    0,
+                    Announcement {
+                        accepted: true,
+                        targets: Default::default(),
+                        payment: None,
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                duel.finish_trigger_placement().unwrap(),
+                Window::SpellPriority(B)
+            );
+            for (seat, ballot) in [
+                (B, vec![(recycle, 98, 0), (pass, 0, 0)]),
+                (A, vec![(pass, 0, 0)]),
+            ] {
+                let player_request = request(&mut duel, seat);
+                assert_eq!(options(&duel, seat), ballot);
+                duel.submit_priority(
+                    seat,
+                    PriorityResponse {
+                        request: player_request,
+                        option: (ballot.len() - 1) as u16,
+                    },
+                    ordinary_route,
+                )
+                .unwrap();
+            }
+            duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                .unwrap();
+            assert_eq!(
+                duel.advance_effect(16).unwrap(),
+                ChainProgress::CleaningUp {
+                    id: draw,
+                    entered: None
+                }
+            );
+            assert_eq!(duel.finish_chain_cleanup(draw).unwrap(), Window::Main(B));
+            assert_eq!(members(&duel, B, SeatZone::Hand), [65, 61, 68, 76, 63]);
+        } else {
+            assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(B));
+            assert_eq!(members(&duel, B, SeatZone::Hand), [65, 61, 68, 76]);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires the real V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
 fn v136_native_duel_replays_bashful_seed_1_priority_actions() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    let tape = tape();
+    let tape = tape(OPENING);
     let mut duel = open_seed(&pack, &tape);
     let snapshot = signed_identity(&pack);
     let unit = PriorityActionKind::PlayUnit as u16;
@@ -407,7 +577,7 @@ fn v136_native_duel_replays_bashful_seed_1_priority_actions() {
 fn v136_native_duel_rejects_hidden_projection_and_hands_off_deferred_activation() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    let tape = tape();
+    let tape = tape(OPENING);
     let mut duel = open_seed(&pack, &tape);
     let prior = request(&mut duel, A);
     let options_before = options(&duel, A);
