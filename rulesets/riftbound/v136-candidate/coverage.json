@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 446,
-  "exported_slots": 446,
-  "exported_executable_slots": 414,
+  "lowered_slots": 458,
+  "exported_slots": 458,
+  "exported_executable_slots": 426,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 683,
-  "exported_cards": 424,
+  "archived_candidate_slots": 698,
+  "exported_cards": 436,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 408,
+  "exported_executable_cards": 420,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -309,9 +309,9 @@
   },
   "blocked_by": {
     "ability/attack": 7,
-    "ability/battlefield_score": 7,
+    "ability/battlefield_score": 3,
     "ability/cards_discarded": 3,
-    "ability/hold": 5,
+    "ability/hold": 4,
     "ability/move": 1,
     "ability/play_card": 9,
     "ability/riftbound.activated": 1,
@@ -368,7 +368,7 @@
     "metadata.combat_contributor_version": 3,
     "metadata.combat_excess_observer": 5,
     "metadata.combat_outcome_role_fee": 1,
-    "metadata.combat_outcome_version": 3,
+    "metadata.combat_outcome_version": 2,
     "metadata.combat_support_profile": 4,
     "metadata.completed_activation_profile": 2,
     "metadata.completed_play_battlefield": 5,
@@ -428,7 +428,7 @@
     "metadata.linked_cost_unit_profile": 3,
     "metadata.linked_permanent_play_profile": 1,
     "metadata.live_board_empower": 2,
-    "metadata.live_board_features": 11,
+    "metadata.live_board_features": 10,
     "metadata.live_board_runtime_version": 6,
     "metadata.live_card_count_damage": 1,
     "metadata.live_card_count_version": 1,
@@ -448,7 +448,7 @@
     "metadata.named_damage_requires_equipped": 1,
     "metadata.next_play_profile": 3,
     "metadata.open_activation_profile": 2,
-    "metadata.optional_play_cost": 7,
+    "metadata.optional_play_cost": 6,
     "metadata.optional_play_xp": 1,
     "metadata.optional_resource_rebate_profile": 1,
     "metadata.optional_xp_effect_cost": 2,
@@ -461,11 +461,11 @@
     "metadata.paid_unit_group_profile": 2,
     "metadata.pair_location": 1,
     "metadata.pair_targets": 1,
-    "metadata.permanent_definition": 10,
+    "metadata.permanent_definition": 7,
     "metadata.permanent_schema_version": 1,
     "metadata.physical_play_profile": 2,
     "metadata.play_cost_aura": 4,
-    "metadata.play_observation_runtime_version": 4,
+    "metadata.play_observation_runtime_version": 3,
     "metadata.play_orientation_history_profile": 3,
     "metadata.play_tag_choices": 1,
     "metadata.player_choice_effect": 6,
@@ -2543,12 +2543,12 @@
       "slot": "rules",
       "revision": "804861a6c30f807d39be68e9172d9a2decedf78d0d22e27abaa5f7df04faf842",
       "source_program_sha256": "ad39d7dd027729db3e25d2a7a1e75da6360e4be285cdb570275054c19fa7f6a7",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.optional_play_cost",
-        "detail": "optional_play_cost"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_before_observers",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:cloth-armor",
@@ -2782,12 +2782,11 @@
       "slot": "rules",
       "revision": "84eee34ea8ab62fc6d8946cbe58edcb4994a78c8df3482419dec4c6fa9f39a46",
       "source_program_sha256": "d7533a881ab73fb41f7260e87316a7faeafc143db37443ef24756414df926b71",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield_hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:counter-strike",
@@ -4137,12 +4136,11 @@
       "slot": "rules",
       "revision": "d57e259bc2115f3a2ba3f1741f0446940e245379922c3f9ea00a282602823833",
       "source_program_sha256": "796c4b3e25e49081cc94ef822f4fc269986f64b99811f684200762ff697c16b1",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/hold",
-        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:entrenched-boar",
@@ -4752,12 +4750,12 @@
       "slot": "rules",
       "revision": "8f0bcc022f81b97f449279fc3220ca9b84c5d80cf9aa560e189af9cfad778ce5",
       "source_program_sha256": "0275606052a0449d2fc922a6d237a503265291ce904c7150fbec477e81eaa58b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.live_board_features",
-        "detail": "live_board_features, live_board_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_after_observers",
+        "static:rules-vision-aura"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:forge-of-the-fluft",
@@ -5690,12 +5688,11 @@
       "slot": "rules",
       "revision": "2ae406d2a3697a1e3279eb56309af3afedc21db9eabd71b1b5c0b871fa270d05",
       "source_program_sha256": "e34faf7516f78d8eed56036eca788d5bdb7545dbfe2d904a2ddf8958fe8d7dc2",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.play_observation_runtime_version",
-        "detail": "play_observation_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:here-to-help",
@@ -6842,12 +6839,11 @@
       "slot": "rules",
       "revision": "74f323fb69a9d5ceb03c2cf99cfdf16c7becc696d67917e735f4c5208ea41ba6",
       "source_program_sha256": "ce12372164904b91e44eafdfd46df7d35e1bc5544750f1074a46c06a8f17563f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.permanent_definition",
-        "detail": "permanent_definition, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_before_observers"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:kinkou-lifeblade",
@@ -7895,12 +7891,11 @@
       "slot": "rules",
       "revision": "ff716d1f30576d97379aec1c8909de11f0346ca10f248c9b91664f5c32592ef0",
       "source_program_sha256": "723f376cad40be953733c749e2985f9c5e4f0680df5ad7a476acb53f8afbe0f8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield_conquer"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:monch",
@@ -8038,12 +8033,12 @@
       "slot": "rules",
       "revision": "d52407d947401f8e92ad2700d82541c83085464711606c9d3e197c8e8d1ac15f",
       "source_program_sha256": "4daea721e6245febae5b4fa3c2843f33f6d1810749b5739e0c70451562a23143",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.combat_outcome_version",
-        "detail": "combat_outcome_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-combat_member_end",
+        "static:rules-empowered-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:mushroom-pouch",
@@ -9021,12 +9016,11 @@
       "slot": "rules",
       "revision": "109490e4530bd27c37cc1bcf2cf9e04ef9299318f45454c26898fe4c55f75776",
       "source_program_sha256": "07f2622d61d9d3d55ac88126730f0f16cce260989989a1c421a4588e2e870924",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield_hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:premonition",
@@ -10584,12 +10578,11 @@
       "slot": "rules",
       "revision": "e07de68c2a8cdb69840abea44797466db77e97e1a30af14a136d32df6aac939b",
       "source_program_sha256": "bc123ffd278f8213e148c908e499ca3cb5573d91647efe858e1ad920dc9e58cb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield_conquer"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sentinel-adept",
@@ -10904,12 +10897,11 @@
       "slot": "rules",
       "revision": "94e91a5cdb81732750d9efa0ddc1d72710323994a4bc50e1cf16cb4ce56ab05f",
       "source_program_sha256": "97dac2b81f364be72cc597ced19cd422db12d6dc754d3443fecb38ff817248d4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.permanent_definition",
-        "detail": "permanent_definition, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:shen-scourge-of-shadows",
@@ -12983,12 +12975,11 @@
       "slot": "rules",
       "revision": "47779aed51db90bf1e8e02bb234643e4101682358a2e71912f27bb52512ff853",
       "source_program_sha256": "f21a3da1ddb1fdeb8ccd46107db5d29514ee74a38d6c56d3748b9bdaccdfb409",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.permanent_definition",
-        "detail": "permanent_definition, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-unit_dies"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:unyielding-spirit",

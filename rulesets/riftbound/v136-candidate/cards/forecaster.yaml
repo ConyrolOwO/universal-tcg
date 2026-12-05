@@ -1,0 +1,93 @@
+card: riftbound:forecaster
+static_abilities:
+- id: rules-vision-aura
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: any_of
+      filters:
+      - kind: zone_kind
+        zone: base
+      - kind: zone_kind
+        zone: battlefield
+    - kind: controlled_by
+      player:
+        kind: actor
+    - kind: any_of
+      filters:
+      - kind: trait
+        trait_name: Mech
+      - kind: printed_list_contains
+        field: tags
+        item_field: name
+        value: Mech
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Vision
+    argument: null
+effects:
+- kind: triggered
+  id: rules-completed_play_after_observers
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_after_observers
+    player:
+      kind: actor
+    subject:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: controller
+          entity:
+            kind: self
+      - kind: any_of
+        filters:
+        - kind: trait
+          trait_name: Mech
+        - kind: printed_list_contains
+          field: tags
+          item_field: name
+          value: Mech
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  capture: subject_as_source
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: inspect_top
+      player:
+        kind: actor
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+    bind: null

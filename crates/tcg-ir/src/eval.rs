@@ -508,6 +508,15 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 }
                 Ok(best.unwrap_or(0))
             }
+            tag::SUM_STAT => {
+                let stat = this.symbol(node, "stat", "stat")?;
+                this.set(node.child("entities")?)?
+                    .into_iter()
+                    .try_fold(0i32, |sum, entity| {
+                        sum.checked_add(this.derived_stat(entity, stat)?)
+                            .ok_or(EvalError::Overflow)
+                    })
+            }
             tag::IF => {
                 let condition = this.bool(node.child("condition")?)?;
                 this.int(node.child(if condition { "then" } else { "else" })?)

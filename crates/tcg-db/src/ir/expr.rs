@@ -204,6 +204,10 @@ pub enum IntExpr {
         entities: Box<EntitySetExpr>,
         stat: String,
     },
+    SumStat {
+        entities: Box<EntitySetExpr>,
+        stat: String,
+    },
     If {
         condition: Box<BoolExpr>,
         then: Box<IntExpr>,

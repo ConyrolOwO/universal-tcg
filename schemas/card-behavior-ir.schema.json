@@ -3029,6 +3029,27 @@
         {
           "type": "object",
           "properties": {
+            "entities": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "sum_stat"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entities",
+            "stat"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "condition": {
               "$ref": "#/$defs/BoolExpr"
             },

@@ -1,0 +1,49 @@
+card: riftbound:power-nexus
+effects:
+- kind: triggered
+  id: rules-battlefield_hold
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_hold
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: any_resource
+        payer: null
+        resources:
+        - power_body
+        - power_calm
+        - power_chaos
+        - power_fury
+        - power_mind
+        - power_order
+        amount:
+          kind: constant
+          value: 4
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: award_points
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

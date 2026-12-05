@@ -1,0 +1,75 @@
+card: riftbound:kinkou-initiate
+effects:
+- kind: triggered
+  id: rules-completed_play_before_observers
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: sum_stat
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: any_of
+              filters:
+              - kind: zone_kind
+                zone: base
+              - kind: zone_kind
+                zone: battlefield
+            - kind: controlled_by
+              player:
+                kind: actor
+            - kind: not
+              filter:
+                kind: entity
+                entity:
+                  kind: self
+        stat: might
+      right:
+        kind: constant
+        value: 5
+    then:
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: actor
+        count:
+          kind: constant
+          value: 1
+      bind: null
+    else: []

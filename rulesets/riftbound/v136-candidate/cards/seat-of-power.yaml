@@ -1,0 +1,74 @@
+card: riftbound:seat-of-power
+effects:
+- kind: triggered
+  id: rules-battlefield_conquer
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_conquer
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+            - kind: zone_kind
+              zone: battlefields
+            - kind: controlled_by
+              player:
+                kind: actor
+            - kind: not
+              filter:
+                kind: entity
+                entity:
+                  kind: self
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: actor
+        count:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: zone_kind
+                zone: battlefields
+              - kind: controlled_by
+                player:
+                  kind: actor
+              - kind: not
+                filter:
+                  kind: entity
+                  entity:
+                    kind: self
+      bind: null
+    else: []

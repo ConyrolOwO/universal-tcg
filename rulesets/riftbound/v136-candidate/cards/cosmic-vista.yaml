@@ -1,0 +1,50 @@
+card: riftbound:cosmic-vista
+effects:
+- kind: triggered
+  id: rules-battlefield_hold
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_hold
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition:
+      kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: count
+        entities:
+          kind: zone_members
+          zone:
+            kind: owned
+            zone: rune_deck
+            owner:
+              kind: actor
+          filter:
+            kind: any
+      right:
+        kind: constant
+        value: 0
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: award_points
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

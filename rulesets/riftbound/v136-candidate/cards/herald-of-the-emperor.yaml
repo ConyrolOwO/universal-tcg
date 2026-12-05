@@ -1,0 +1,75 @@
+card: riftbound:herald-of-the-emperor
+effects:
+- kind: triggered
+  id: rules-completed_play
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: unit
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: unit
+        layer: set_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: set
+          amount:
+            kind: constant
+            value: 5
+        duration:
+          kind: until_end_of_turn
+      bind: null

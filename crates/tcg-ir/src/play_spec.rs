@@ -1222,7 +1222,10 @@ impl<'a> Reader<'a> {
         if completed_play.is_some()
             && !matches!(
                 event.name,
-                "play_card" | "completed_play" | "completed_play_before_observers"
+                "play_card"
+                    | "completed_play"
+                    | "completed_play_before_observers"
+                    | "completed_play_after_observers"
             )
         {
             return Err(invalid("event.completed_play"));

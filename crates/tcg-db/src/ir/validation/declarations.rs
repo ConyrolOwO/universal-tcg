@@ -555,7 +555,10 @@ pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter
     if let Some(completed) = &event.completed_play {
         if !matches!(
             event.event.as_str(),
-            "play_card" | "completed_play" | "completed_play_before_observers"
+            "play_card"
+                | "completed_play"
+                | "completed_play_before_observers"
+                | "completed_play_after_observers"
         ) || completed.ordinal == Some(0)
         {
             return Err(invalid("invalid completed-play event or ordinal"));

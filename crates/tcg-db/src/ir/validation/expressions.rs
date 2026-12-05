@@ -146,7 +146,7 @@ pub(super) fn check_int(ctx: &Context<'_>, scope: &Scope, expr: &IntExpr) -> Che
         IntExpr::Register { name } => scope.register(name, RegisterType::Int),
         IntExpr::Input { name } => scope.input(name, RegisterType::Int),
         IntExpr::Count { entities } => check_set(ctx, scope, entities),
-        IntExpr::MaxStat { entities, stat } => {
+        IntExpr::MaxStat { entities, stat } | IntExpr::SumStat { entities, stat } => {
             ctx.require("stat", stat)?;
             check_set(ctx, scope, entities)
         }
