@@ -1,0 +1,68 @@
+card: riftbound:loose-cannon
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - legend
+  event:
+    event: beginning_phase_start
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: legend
+        - kind: controlled_by
+          player:
+            kind: actor
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: legend
+            owner:
+              kind: actor
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: less_or_equal
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: in_zone
+            zone:
+              kind: owned
+              zone: hand
+              owner:
+                kind: actor
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: actor
+        count:
+          kind: constant
+          value: 1
+      bind: null
+    else: []

@@ -141,6 +141,11 @@ pub enum Intent {
         player: PlayerExpr,
         count: IntExpr,
     },
+    /// 私下查看玩家所属区域的顶牌，可保持原位或移至同一区域的底部。
+    InspectTop {
+        player: PlayerExpr,
+        zone: ZoneExpr,
+    },
     /// 按顺序登记待打出的单位衍生物。每个条目到达结算时，各自选择合法部署区并应用默认入场规则。
     PlayUnitTokens {
         player: PlayerExpr,
@@ -156,6 +161,14 @@ pub enum Intent {
         reason: Option<MoveReason>,
         #[serde(default)]
         preserve_orientation: bool,
+    },
+    /// 依原顺序移动来源区的顶端一批牌，以同一个提交确定入场朝向。
+    MovePrefix {
+        player: PlayerExpr,
+        from: ZoneExpr,
+        to: ZoneExpr,
+        count: IntExpr,
+        orientation: Orientation,
     },
     /// 同批返回至各实体所有者的对应区域，应用返回事件及对象离区政策。
     ReturnToOwner {
@@ -174,6 +187,14 @@ pub enum Intent {
         target: EntityExpr,
         keyword: String,
         present: bool,
+        duration: Box<GrantDuration>,
+    },
+    /// 向仍合格的不同对象一并授予关键字，并以单个事件报告整批结果。
+    GrantKeywords {
+        targets: EntitySetExpr,
+        grants: Vec<KeywordGrant>,
+        active_zones: Vec<String>,
+        card_type: String,
         duration: Box<GrantDuration>,
     },
     AddModifier {
@@ -214,6 +235,14 @@ pub enum Intent {
         player: PlayerExpr,
         amount: IntExpr,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordGrant {
+    pub keyword: String,
+    #[serde(default)]
+    pub argument: Option<IntExpr>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]

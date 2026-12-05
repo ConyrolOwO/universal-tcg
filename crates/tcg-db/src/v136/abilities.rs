@@ -2,6 +2,8 @@
 
 #[path = "activations.rs"]
 mod activations;
+#[path = "phases.rs"]
+mod phases;
 
 use serde_json::{Map, Value};
 
@@ -12,12 +14,23 @@ use super::{
 use crate::ir::{
     CardBehaviorIR,
     declarations::{Effect, EventFilter, Modifier, StatOperation, StaticAbility, TargetSpec},
-    expr::{Comparison, EntityExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
+    expr::{BoolExpr, Comparison, EntityExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
+    instructions::Instruction,
 };
 
 type Object = Map<String, Value>;
 
-pub(super) use activations::lower_verified_activation;
+pub(super) fn lower_verified_registration(
+    metadata: &Value,
+    registrations: &[Value],
+    id: String,
+) -> Result<Option<Effect>, Unsupported> {
+    if metadata["compiler"] == "phase_observer" {
+        phases::lower_verified_beginning(metadata, registrations, id)
+    } else {
+        activations::lower_verified_activation(metadata, registrations, id)
+    }
+}
 
 /// The old targeting host fell back to the card's selector when the ability
 /// supplied none. Admit only an unambiguous one-target entering-unit ability.
@@ -169,6 +182,7 @@ fn lower_ability(
             "origin_kind",
             "destination_kind",
             "track_source_since",
+            "requires_live_source",
         ],
         &mechanism,
     )?;
@@ -211,6 +225,28 @@ fn lower_ability(
     let self_unit_move = kind == "unit" && event_name == "move";
     let selector = event.get("effect_target");
     let exclude_source = selector.is_some_and(|target| target["exclude_source"] == true);
+    let needs_live_source = flag(event, "requires_live_source", &mechanism)?;
+    if event.contains_key("requires_live_source")
+        && !(needs_live_source
+            && self_unit_move
+            && event
+                .get("origin_kind")
+                .is_some_and(|zone| zone == "battlefield")
+            && event.get("destination_kind").is_none()
+            && selector.is_none()
+            && !optional
+            && matches!(body.as_slice(), [instruction]
+                if instruction["op"] == "ModifyStat"
+                && instruction["args"]["targets"] == "source"
+                && instruction["args"]["duration"] == "end_of_turn"
+                && instruction["args"]["stat"] == "might"
+                && instruction["args"]["delta"].as_i64().is_some_and(|delta| delta > 0)))
+    {
+        return Err(Unsupported::new(
+            &mechanism,
+            "live-source guarding is only verified for an untargeted self Might trigger moving from a battlefield",
+        ));
+    }
     if let Some(track) = event.get("track_source_since") {
         // These bodies use the captured source only for target exclusion.
         // An exact EntityRef excludes that incarnation even if the physical
@@ -268,6 +304,27 @@ fn lower_ability(
         lower_body(body)?
     } else {
         lower_body_with_targets(body, &targets)?
+    };
+    let body = if needs_live_source {
+        // The VM's source is the original EntityRef captured on triggering.
+        // V1 skips the body if that Board object has left before resolution.
+        vec![Instruction::Branch {
+            condition: Box::new(BoolExpr::Matches {
+                entity: EntityExpr::SelfEntity {},
+                filter: Box::new(FilterExpr::All {
+                    filters: vec![
+                        board_filter(),
+                        FilterExpr::CardType {
+                            card_type: "unit".into(),
+                        },
+                    ],
+                }),
+            }),
+            then: body,
+            otherwise: Vec::new(),
+        }]
+    } else {
+        body
     };
     card.effects.push(Effect::Triggered {
         id,
@@ -947,6 +1004,52 @@ mod tests {
                 .unwrap_err()
                 .detail
                 .contains("source tracking")
+        );
+    }
+
+    #[test]
+    fn battlefield_departure_guards_the_captured_unit_at_resolution() {
+        let mut event = json!({
+            "kind": "move", "unit": "source", "origin_kind": "battlefield", "requires_live_source": true
+        });
+        let body = json!([{"op": "ModifyStat", "args": {
+            "delta": 2, "duration": "end_of_turn", "stat": "might", "targets": "source"
+        }}]);
+        let card = lower(metadata(), vec![triggered(event.clone(), body.clone())]).unwrap();
+        let effect = serde_json::to_value(&card.effects[0]).unwrap();
+        assert_eq!(effect["active_zones"], json!(["base", "battlefield"]));
+        assert_eq!(effect["event"]["subject"]["entity"]["kind"], "self");
+        assert_eq!(effect["event"]["from"]["zone"], "battlefield");
+        assert!(effect["event"]["to"].is_null());
+        assert!(effect["condition"].is_null());
+        let branch = &effect["body"][0];
+        assert_eq!(branch["op"], "branch");
+        assert_eq!(branch["condition"]["kind"], "matches");
+        assert_eq!(branch["condition"]["entity"]["kind"], "self");
+        let filters = &branch["condition"]["filter"]["filters"];
+        assert_eq!(filters[0]["filters"][0]["zone"], "base");
+        assert_eq!(filters[0]["filters"][1]["zone"], "battlefield");
+        assert_eq!(filters[1]["card_type"], "unit");
+        assert_eq!(
+            branch["then"][0]["intent"]["modifier"]["amount"]["value"],
+            2
+        );
+        assert_eq!(branch["else"], json!([]));
+
+        event["requires_live_source"] = json!(false);
+        assert_eq!(
+            lower(metadata(), vec![triggered(event.clone(), body.clone())])
+                .unwrap_err()
+                .mechanism,
+            "ability/move"
+        );
+        event["requires_live_source"] = json!(true);
+        event["destination_kind"] = json!("base");
+        assert_eq!(
+            lower(metadata(), vec![triggered(event, body)])
+                .unwrap_err()
+                .mechanism,
+            "ability/move"
         );
     }
 }

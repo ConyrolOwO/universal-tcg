@@ -1,0 +1,44 @@
+card: riftbound:stormclaw-ursine
+effects:
+- kind: triggered
+  id: rules-1
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: move_prefix
+      player:
+        kind: actor
+      from:
+        kind: owned
+        zone: rune_deck
+        owner:
+          kind: actor
+      to:
+        kind: owned
+        zone: runes
+        owner:
+          kind: actor
+      count:
+        kind: constant
+        value: 1
+      orientation: exhausted
+    bind: null

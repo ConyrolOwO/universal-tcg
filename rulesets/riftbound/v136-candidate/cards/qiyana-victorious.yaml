@@ -1,0 +1,67 @@
+card: riftbound:qiyana-victorious
+effects:
+- kind: triggered
+  id: rules-1
+  active_zones:
+  - battlefield
+  event:
+    event: conquer
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: choose_mode
+    player:
+      kind: actor
+    modes:
+    - id: draw
+      condition: null
+      additional_cost: null
+      targets: []
+      body:
+      - op: emit_intent
+        intent:
+          kind: draw
+          player:
+            kind: actor
+          count:
+            kind: constant
+            value: 1
+        bind: null
+    - id: channel
+      condition: null
+      additional_cost: null
+      targets: []
+      body:
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player:
+            kind: actor
+          from:
+            kind: owned
+            zone: rune_deck
+            owner:
+              kind: actor
+          to:
+            kind: owned
+            zone: runes
+            owner:
+              kind: actor
+          count:
+            kind: constant
+            value: 1
+          orientation: exhausted
+        bind: null
+    bind: null

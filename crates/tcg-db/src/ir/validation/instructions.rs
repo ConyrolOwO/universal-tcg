@@ -225,6 +225,10 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_player(ctx, scope, player)?;
             check_int(ctx, scope, count)
         }
+        Intent::InspectTop { player, zone } => {
+            check_player(ctx, scope, player)?;
+            check_zone(ctx, scope, zone)
+        }
         Intent::PlayUnitTokens {
             player,
             token_card,
@@ -237,6 +241,18 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
         Intent::Move { cards, to, .. } => {
             check_set(ctx, scope, cards)?;
             check_zone(ctx, scope, to)
+        }
+        Intent::MovePrefix {
+            player,
+            from,
+            to,
+            count,
+            ..
+        } => {
+            check_player(ctx, scope, player)?;
+            check_zone(ctx, scope, from)?;
+            check_zone(ctx, scope, to)?;
+            check_int(ctx, scope, count)
         }
         Intent::ReturnToOwner { cards, zone } => {
             check_set(ctx, scope, cards)?;
@@ -260,6 +276,33 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
         } => {
             check_entity(ctx, scope, target)?;
             ctx.require("keyword", keyword)?;
+            check_duration(ctx, scope, duration)
+        }
+        Intent::GrantKeywords {
+            targets,
+            grants,
+            active_zones,
+            card_type,
+            duration,
+        } => {
+            check_set(ctx, scope, targets)?;
+            ctx.require("card_type", card_type)?;
+            if grants.is_empty() || active_zones.is_empty() {
+                return Err(invalid("keyword grants need keywords and active zones"));
+            }
+            let mut names = BTreeSet::new();
+            for grant in grants {
+                ctx.require("keyword", &grant.keyword)?;
+                if !names.insert(&grant.keyword) {
+                    return Err(invalid("duplicate keyword in grant"));
+                }
+                if let Some(argument) = &grant.argument {
+                    check_int(ctx, scope, argument)?;
+                }
+            }
+            for zone in active_zones {
+                ctx.require("zone", zone)?;
+            }
             check_duration(ctx, scope, duration)
         }
         Intent::AddModifier {

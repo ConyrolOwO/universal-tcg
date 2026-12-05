@@ -10,11 +10,13 @@ use crate::ir::{
     expr::{
         BoolExpr, Comparison, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr,
     },
-    instructions::{DamageTarget, Instruction, Intent, Orientation},
+    instructions::{DamageTarget, Instruction, Intent, Operand, Orientation},
 };
 
 const MIGHT_LAYER: &str = "add_might";
 const MEMBER: &str = "v136_member";
+const CHANNEL_FALLBACK: &str = "riftbound.channel_or_draw";
+const DRAW_FOR_EACH: &str = "riftbound.draw_for_each";
 
 pub(super) fn lower_body(instructions: &[Value]) -> Result<Vec<Instruction>, Unsupported> {
     lower_body_with_targets(instructions, &[])
@@ -24,10 +26,97 @@ pub(super) fn lower_body_with_targets(
     instructions: &[Value],
     targets: &[TargetSpec],
 ) -> Result<Vec<Instruction>, Unsupported> {
-    instructions
-        .iter()
-        .map(|instruction| lower_instruction(instruction, targets))
-        .collect()
+    let mut body = Vec::with_capacity(instructions.len());
+    for instruction in instructions {
+        let rule = instruction.pointer("/args/rule").and_then(Value::as_str);
+        match (instruction["op"].as_str(), rule) {
+            (Some("CallRule"), Some(CHANNEL_FALLBACK)) => {
+                body.extend(lower_channel_fallback(instruction)?)
+            }
+            (Some("CallRule"), Some(DRAW_FOR_EACH)) => {
+                body.extend(lower_draw_for_each(instruction)?)
+            }
+            _ => body.push(lower_instruction(instruction, targets)?),
+        }
+    }
+    Ok(body)
+}
+
+fn lower_draw_for_each(node: &Value) -> Result<[Instruction; 2], Unsupported> {
+    const NUMBER: &str = "v136_counted_units";
+    let node = object(node, DRAW_FOR_EACH)?;
+    shape(node, &["op", "args"], &[], DRAW_FOR_EACH)?;
+    let args = object(&node["args"], DRAW_FOR_EACH)?;
+    shape(args, &["rule", "count", "selector"], &[], DRAW_FOR_EACH)?;
+    if args["count"] != 1
+        || args["selector"]
+            != serde_json::json!({"controller":"actor", "kind":"unit", "min_might":5})
+    {
+        return Err(Unsupported::new(
+            DRAW_FOR_EACH,
+            "only drawings counted by friendly Mighty units are covered",
+        ));
+    }
+    let entities = friendly_units(Some(FilterExpr::Compare {
+        comparison: Comparison::GreaterOrEqual {},
+        left: IntExpr::DerivedStat {
+            entity: EntityExpr::CurrentTarget {},
+            stat: "might".into(),
+        },
+        right: constant(5),
+    }));
+    let count = IntExpr::Register {
+        name: NUMBER.into(),
+    };
+    Ok([
+        Instruction::Bind {
+            bind: NUMBER.into(),
+            value: Operand::Int {
+                value: IntExpr::Count { entities },
+            },
+        },
+        branch(
+            BoolExpr::Compare {
+                comparison: Comparison::Greater {},
+                left: count.clone(),
+                right: constant(0),
+            },
+            vec![emit(Intent::Draw {
+                player: PlayerExpr::Actor {},
+                count,
+            })],
+            Vec::new(),
+        ),
+    ])
+}
+
+fn lower_channel_fallback(node: &Value) -> Result<[Instruction; 2], Unsupported> {
+    const RESULT: &str = "v136_channel_result";
+    let node = object(node, CHANNEL_FALLBACK)?;
+    shape(node, &["op", "args"], &[], CHANNEL_FALLBACK)?;
+    let args = object(&node["args"], CHANNEL_FALLBACK)?;
+    shape(args, &["rule", "count"], &[], CHANNEL_FALLBACK)?;
+    let count = positive(args, "count", CHANNEL_FALLBACK)?;
+    Ok([
+        Instruction::EmitIntent {
+            intent: Box::new(channel(count, Orientation::Exhausted)),
+            bind: Some(RESULT.into()),
+        },
+        branch(
+            BoolExpr::Compare {
+                comparison: Comparison::Less {},
+                left: IntExpr::OutcomeActualCount {
+                    outcome: RESULT.into(),
+                },
+                right: constant(count),
+            },
+            vec![emit(Intent::Draw {
+                player: PlayerExpr::Actor {},
+                count: constant(1),
+            })],
+            Vec::new(),
+        ),
+    ])
 }
 
 fn lower_instruction(
@@ -82,7 +171,7 @@ fn lower_instruction(
                 duration: duration.clone(),
             };
             if args["targets"] == serde_json::json!({"type":"unit", "controller":"actor"}) {
-                return Ok(emit(group(friendly_units())));
+                return Ok(emit(group(friendly_units(None))));
             }
             let selector = text(args, "targets", op)?;
             if selector == "source" {
@@ -114,11 +203,21 @@ fn lower_rule(
 ) -> Result<Instruction, Unsupported> {
     let rule = text(args, "rule", "CallRule")?;
     match rule {
+        "riftbound.channel_runes" => {
+            shape(args, &["rule", "player", "count", "ready"], &[], rule)?;
+            require_actor(args, rule)?;
+            let orientation = match args["ready"].as_bool() {
+                Some(true) => Orientation::Ready,
+                Some(false) => Orientation::Exhausted,
+                None => return Err(Unsupported::new(rule, "ready must be a boolean")),
+            };
+            Ok(emit(channel(positive(args, "count", rule)?, orientation)))
+        }
         "riftbound.ready" => {
             shape(args, &["rule", "objects"], &[], rule)?;
             if args["objects"] == serde_json::json!({"kind":"unit", "controller":"actor"}) {
                 return Ok(emit(Intent::SetGroupOrientation {
-                    targets: friendly_units(),
+                    targets: friendly_units(None),
                     orientation: Orientation::Ready,
                 }));
             }
@@ -225,6 +324,18 @@ fn lower_rule(
             ))
         }
         "riftbound.discard_from_hand" => super::hand::lower_discard_from_hand(args),
+        "riftbound.predict" => super::predict::lower_predict(args),
+        "riftbound.grant_keywords" => {
+            let (target, cards) = declared_target("$target", targets, rule)?;
+            if target.count != [1, 1] {
+                return Err(Unsupported::new(
+                    rule,
+                    "only a declared single recipient is covered",
+                ));
+            }
+            let grant = super::keywords::lower_grant(args, cards.clone())?;
+            Ok(branch(count_at_least(cards, 1), vec![grant], Vec::new()))
+        }
         "riftbound.play_unit_tokens" => super::tokens::lower_recruit(args),
         "riftbound.gain_experience" => {
             shape(args, &["rule", "count", "player"], &[], rule)?;
@@ -239,6 +350,22 @@ fn lower_rule(
             rule,
             "no verified typed resolution for these legacy rules",
         )),
+    }
+}
+
+fn channel(count: i32, orientation: Orientation) -> Intent {
+    Intent::MovePrefix {
+        player: PlayerExpr::Actor {},
+        from: ZoneExpr::Owned {
+            zone: "rune_deck".into(),
+            owner: PlayerExpr::Actor {},
+        },
+        to: ZoneExpr::Owned {
+            zone: "runes".into(),
+            owner: PlayerExpr::Actor {},
+        },
+        count: constant(count),
+        orientation,
     }
 }
 
@@ -384,24 +511,24 @@ fn for_each(entities: EntitySetExpr, apply: impl FnOnce(EntityExpr) -> Intent) -
     }
 }
 
-fn friendly_units() -> EntitySetExpr {
+fn friendly_units(extra_filter: Option<FilterExpr>) -> EntitySetExpr {
+    let mut filters = vec![
+        FilterExpr::ControlledBy {
+            player: PlayerExpr::Actor {},
+        },
+        FilterExpr::CardType {
+            card_type: "unit".into(),
+        },
+        FilterExpr::AnyOf {
+            filters: ["base", "battlefield"]
+                .into_iter()
+                .map(|zone| FilterExpr::ZoneKind { zone: zone.into() })
+                .collect(),
+        },
+    ];
+    filters.extend(extra_filter);
     EntitySetExpr::Matching {
-        filter: Box::new(FilterExpr::All {
-            filters: vec![
-                FilterExpr::ControlledBy {
-                    player: PlayerExpr::Actor {},
-                },
-                FilterExpr::CardType {
-                    card_type: "unit".into(),
-                },
-                FilterExpr::AnyOf {
-                    filters: ["base", "battlefield"]
-                        .into_iter()
-                        .map(|zone| FilterExpr::ZoneKind { zone: zone.into() })
-                        .collect(),
-                },
-            ],
-        }),
+        filter: Box::new(FilterExpr::All { filters }),
     }
 }
 
@@ -630,6 +757,19 @@ mod tests {
             body[0]["intent"]["targets"]["filter"]["filters"][0]["kind"],
             "controlled_by"
         );
+    }
+
+    #[test]
+    fn channel_fallback_uses_the_same_requested_count_and_resolved_outcome() {
+        let source = json!({"op":"CallRule","args":{"rule":CHANNEL_FALLBACK,"count":2}});
+        let body = serde_json::to_value(lower_body(&[source]).unwrap()).unwrap();
+        assert_eq!(body[0]["intent"]["kind"], "move_prefix");
+        assert_eq!(body[0]["intent"]["from"]["zone"], "rune_deck");
+        assert_eq!(body[0]["intent"]["to"]["zone"], "runes");
+        assert_eq!(body[0]["intent"]["orientation"], "exhausted");
+        assert_eq!(body[1]["condition"]["left"]["outcome"], body[0]["bind"]);
+        assert_eq!(body[1]["condition"]["right"], body[0]["intent"]["count"]);
+        assert_eq!(body[1]["then"][0]["intent"]["kind"], "draw");
     }
 
     #[test]

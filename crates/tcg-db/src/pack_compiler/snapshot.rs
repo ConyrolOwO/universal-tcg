@@ -197,7 +197,9 @@ fn compile_mask(
                 projection.payload_pointer
             )));
         }
-        selected.insert(name);
+        if !projection.excludes(source, name) {
+            selected.insert(name);
+        }
     }
     for (index, name) in symbols.iter().enumerate() {
         if selected.contains(name.as_str()) {
@@ -434,5 +436,32 @@ fn number_cell(value: &Number) -> Result<CellValue, CompileError> {
             .filter(|value| value.is_finite())
             .map(|value| CellValue::FloatBits(value.to_bits()))
             .ok_or_else(|| CompileError::Invalid(format!("invalid payload number {value}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn mask_exclusions_match_both_source_context_and_symbol() {
+        let keys = BTreeSet::from(["ability".into(), "timing".into()]);
+        let projection = serde_json::from_value(json!({
+            "payload_pointer":"/keywords", "item_pointer":"/name",
+            "exclude":{"payload_pointer":"/class","equals":["one"],"names":["ability"]}
+        }))
+        .unwrap();
+        let mut source = json!({"class":["one"],"keywords":[{"name":"ability"},{"name":"timing"}]});
+        assert_eq!(
+            compile_mask(&source, Some(&projection), &keys).unwrap(),
+            [2]
+        );
+        source["class"] = json!(["one", "other"]);
+        assert_eq!(
+            compile_mask(&source, Some(&projection), &keys).unwrap(),
+            [3]
+        );
     }
 }

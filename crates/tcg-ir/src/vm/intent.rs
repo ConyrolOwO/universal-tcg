@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use tcg_core::{CardDefId, EntityRef, SeatId, ZoneId};
 use tcg_pack::game_pack::symbol_tag;
 
@@ -8,7 +10,7 @@ use crate::{
 
 use super::{
     DeclarationRef, Duration, VmError, VmValue,
-    fields::{Fields, symbol_id, unsigned},
+    fields::{Fields, cell_node, symbol_id, unsigned},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +68,12 @@ pub enum VmModifier {
     GrantPlay(DeclarationRef),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VmKeywordGrant {
+    pub keyword: u32,
+    pub argument: Option<i32>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VmIntent {
     DealDamage {
@@ -81,6 +89,12 @@ pub enum VmIntent {
         player: SeatId,
         count: i32,
     },
+    /// Privately inspect the player's top object. It may stay in place or move
+    /// to the bottom of the same zone. An empty zone needs no choice.
+    InspectTop {
+        player: SeatId,
+        zone: ZoneId,
+    },
     /// Queue individual unit plays owned and controlled by the player. After
     /// the producer resolves, each play gets the player's legal deployment
     /// choice and the host's default entry orientation and replacements.
@@ -95,6 +109,16 @@ pub enum VmIntent {
         position: Option<Placement>,
         reason: Option<MoveReason>,
         preserve_orientation: bool,
+    },
+    /// Transfer the available ordered prefix in one host transaction. Resolve
+    /// entry conditions and additional cards before committing. The outcome's
+    /// actual count covers the requested portion of the transfer.
+    MovePrefix {
+        player: SeatId,
+        from: ZoneId,
+        to: ZoneId,
+        count: i32,
+        orientation: Orientation,
     },
     /// One owner-directed return, with the host's return replacement and
     /// exit rules applied to the entire group before committing.
@@ -114,6 +138,19 @@ pub enum VmIntent {
         target: EntityRef,
         keyword: u32,
         present: bool,
+        duration: Duration,
+    },
+    /// Apply all grants before emitting a single event for the successful batch.
+    /// Recheck recipient incarnation, zone and type. Keep each grant attached to
+    /// its recipient, preserving it through movement within the active zones
+    /// and expiring it on exit or at the stated duration boundary. Grants
+    /// persist after the source leaves. The host combines each keyword's
+    /// arguments by its game policy. An empty application produces no event.
+    GrantKeywords {
+        targets: Vec<EntityRef>,
+        grants: Vec<VmKeywordGrant>,
+        active_zones: Vec<u32>,
+        card_type: u32,
         duration: Duration,
     },
     AddModifier {
@@ -217,6 +254,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 player: self.context.player(args.node_id("player")?)?,
                 count: self.context.int(args.node_id("count")?)?,
             },
+            t if t == symbol_tag("inspect_top") => VmIntent::InspectTop {
+                player: self.context.player(args.node_id("player")?)?,
+                zone: self.context.zone(args.node_id("zone")?)?,
+            },
             t if t == symbol_tag("play_unit_tokens") => VmIntent::PlayUnitTokens {
                 player: self.context.player(args.node_id("player")?)?,
                 token_card: self.token_definition(args.value("token_card")?)?,
@@ -229,6 +270,13 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 position: optional_enum(args, "position", placement)?,
                 reason: optional_enum(args, "reason", reason)?,
                 preserve_orientation: args.bool("preserve_orientation")?,
+            },
+            t if t == symbol_tag("move_prefix") => VmIntent::MovePrefix {
+                player: self.context.player(args.node_id("player")?)?,
+                from: self.context.zone(args.node_id("from")?)?,
+                to: self.context.zone(args.node_id("to")?)?,
+                count: self.context.int(args.node_id("count")?)?,
+                orientation: orientation(unsigned(args.value("orientation")?)?)?,
             },
             t if t == symbol_tag("return_to_owner") => VmIntent::ReturnToOwner {
                 cards: self.context.set(args.node_id("cards")?)?,
@@ -248,6 +296,7 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 present: args.bool("present")?,
                 duration: self.duration(args.node_id("duration")?)?,
             },
+            t if t == symbol_tag("grant_keywords") => self.grant_keywords(args)?,
             t if t == symbol_tag("add_modifier") => VmIntent::AddModifier {
                 target: self.context.entity(args.node_id("target")?)?,
                 layer: self.symbol(args, "layer", "layer")?,
@@ -296,6 +345,56 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
         args.optional_node(field)?
             .map(|node| self.context.entity(node).map_err(Into::into))
             .transpose()
+    }
+
+    fn grant_keywords(&self, args: Fields<'_>) -> Result<VmIntent, VmError> {
+        let mut seen = BTreeSet::new();
+        let mut targets = self.context.set(args.node_id("targets")?)?;
+        targets.retain(|target| seen.insert(*target));
+
+        let mut names = BTreeSet::new();
+        let grants = args
+            .list("grants")?
+            .iter()
+            .map(|cell| {
+                let node = cell_node(&cell.value)?;
+                if self.tag(node)? != symbol_tag("grants") {
+                    return Err(VmError::Malformed("expected a keyword grant"));
+                }
+                let grant = self.keyword_grant(Fields::node(self.program, node)?)?;
+                if !names.insert(grant.keyword) {
+                    return Err(VmError::Malformed("duplicate keyword in grant"));
+                }
+                Ok(grant)
+            })
+            .collect::<Result<Vec<_>, VmError>>()?;
+        let active_zones = args
+            .list("active_zones")?
+            .iter()
+            .map(|cell| symbol_id(self.pack, &cell.value, "zone"))
+            .collect::<Result<Vec<_>, _>>()?;
+        if grants.is_empty() || active_zones.is_empty() {
+            return Err(VmError::Malformed(
+                "keyword grants need keywords and active zones",
+            ));
+        }
+        Ok(VmIntent::GrantKeywords {
+            targets,
+            grants,
+            active_zones,
+            card_type: self.symbol(args, "card_type", "card_type")?,
+            duration: self.duration(args.node_id("duration")?)?,
+        })
+    }
+
+    fn keyword_grant(&self, args: Fields<'_>) -> Result<VmKeywordGrant, VmError> {
+        Ok(VmKeywordGrant {
+            keyword: self.symbol(args, "keyword", "keyword")?,
+            argument: args
+                .optional_node("argument")?
+                .map(|node| self.context.int(node))
+                .transpose()?,
+        })
     }
 
     fn tag(&self, node: u32) -> Result<u32, VmError> {
@@ -388,13 +487,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 left: self.symbol(args, "left", "stat")?,
                 right: self.symbol(args, "right", "stat")?,
             },
-            t if t == symbol_tag("add_keyword") => VmModifier::AddKeyword {
-                keyword: self.symbol(args, "keyword", "keyword")?,
-                argument: args
-                    .optional_node("argument")?
-                    .map(|node| self.context.int(node))
-                    .transpose()?,
-            },
+            t if t == symbol_tag("add_keyword") => {
+                let VmKeywordGrant { keyword, argument } = self.keyword_grant(args)?;
+                VmModifier::AddKeyword { keyword, argument }
+            }
             t if t == symbol_tag("remove_keyword") => {
                 VmModifier::RemoveKeyword(self.symbol(args, "keyword", "keyword")?)
             }
@@ -508,6 +604,110 @@ mod tests {
                 destination: None,
                 lki: None,
             }))
+        }
+    }
+
+    #[test]
+    fn keyword_grant_reaches_the_host_once_with_ordered_distinct_recipients() {
+        // The archived operand uses namespace indices, which differ from
+        // the host IDs supplied by the corresponding schema symbols.
+        for (second_keyword, valid) in [(1, true), (0, false), (2, false)] {
+            let mut body = Body::default();
+            let targets = body.node("target", &[("bind", CellValue::String(1))]);
+            let amount = body.constant(2);
+            let assault = body.node(
+                "grants",
+                &[("keyword", CellValue::Symbol(0)), ("argument", amount)],
+            );
+            let ganking = body.node("grants", &[("keyword", CellValue::Symbol(second_keyword))]);
+            let grants = body.list([assault, ganking]);
+            let zones = body.list([CellValue::Symbol(2), CellValue::Symbol(3)]);
+            let duration = body.node("until_end_of_turn", &[]);
+            let intent = body.node(
+                "grant_keywords",
+                &[
+                    ("targets", targets),
+                    ("grants", grants),
+                    ("active_zones", zones),
+                    ("card_type", CellValue::Symbol(4)),
+                    ("duration", duration),
+                ],
+            );
+            let emit = body.instruction(
+                crate::Opcode::EmitIntent,
+                &[("intent", intent), ("bind", CellValue::Null)],
+            );
+            let root = body.root([emit]);
+            let bytes = packed(
+                vec![(body, root, SlotKind::Effect, None)],
+                &[
+                    "fixture",
+                    "target",
+                    "keyword",
+                    "zone",
+                    "card_type",
+                    "powerful",
+                    "mobile",
+                    "reserve",
+                    "field",
+                    "piece",
+                ],
+                [(2, 5, 7), (2, 6, 9), (3, 7, 4), (3, 8, 2), (4, 9, 5)]
+                    .map(|(kind, name, id)| SchemaSymbol {
+                        kind,
+                        name,
+                        id,
+                        arg_kinds: Vec::new(),
+                    })
+                    .to_vec(),
+            );
+            let view = read_pack(&bytes).unwrap();
+            let mut host = QueueHost::default();
+            let [first, second] = [2, 1].map(|id| EntityRef {
+                entity: EntityId(id),
+                incarnation: Incarnation(0),
+            });
+            let origin = Origin {
+                actor: SeatId::default(),
+                source: first,
+                chain_item: None,
+            };
+            let mut vm = Vm::new(
+                view.body,
+                CardDefId(0),
+                0,
+                origin,
+                TargetBindings::from([(1, vec![first, second, first])]),
+                Vec::new(),
+            )
+            .unwrap();
+
+            let result = vm.advance(&mut host, 16);
+            if valid {
+                assert_eq!(result.unwrap(), Progress::Complete(None));
+                assert_eq!(
+                    host.0,
+                    [VmIntent::GrantKeywords {
+                        targets: vec![first, second],
+                        grants: vec![
+                            VmKeywordGrant {
+                                keyword: 7,
+                                argument: Some(2)
+                            },
+                            VmKeywordGrant {
+                                keyword: 9,
+                                argument: None
+                            }
+                        ],
+                        active_zones: vec![4, 2],
+                        card_type: 5,
+                        duration: Duration::UntilEndOfTurn,
+                    }]
+                );
+            } else {
+                assert!(matches!(result, Err(VmError::Malformed(_))));
+                assert!(host.0.is_empty());
+            }
         }
     }
 

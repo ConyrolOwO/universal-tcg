@@ -79,6 +79,26 @@ pub struct SymbolListProjection {
     /// 数组成员为对象时，使用此指针从每项读取字典名称。
     #[serde(default)]
     pub item_pointer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<SymbolExclusion>,
+}
+
+/// Names mentioned by a definition that are inapplicable to its source type.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolExclusion {
+    pub payload_pointer: String,
+    pub equals: serde_json::Value,
+    pub names: BTreeSet<String>,
+}
+
+impl SymbolListProjection {
+    pub(crate) fn excludes(&self, payload: &serde_json::Value, name: &str) -> bool {
+        self.exclude.as_ref().is_some_and(|excluded| {
+            excluded.names.contains(name)
+                && payload.pointer(&excluded.payload_pointer) == Some(&excluded.equals)
+        })
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -202,19 +222,28 @@ pub fn validate_schema_dict(dict: &SchemaDict) -> Result<(), ValidationError> {
         }
     }
     if let Some(projection) = &dict.pack_projection {
-        validate_pack_projection(projection)?;
+        validate_pack_projection(projection, dict)?;
     }
     Ok(())
 }
 
-fn validate_pack_projection(projection: &PackProjection) -> Check {
-    for mask in [&projection.keyword_mask, &projection.card_type_mask]
-        .into_iter()
-        .flatten()
-    {
+fn validate_pack_projection(projection: &PackProjection, dict: &SchemaDict) -> Check {
+    for (mask, names) in [
+        (projection.keyword_mask.as_ref(), &dict.keywords),
+        (projection.card_type_mask.as_ref(), &dict.card_types),
+    ] {
+        let Some(mask) = mask else {
+            continue;
+        };
         require_projection_pointer(&mask.payload_pointer)?;
         if let Some(pointer) = &mask.item_pointer {
             require_projection_pointer(pointer)?;
+        }
+        if let Some(excluded) = &mask.exclude {
+            require_projection_pointer(&excluded.payload_pointer)?;
+            if excluded.names.is_empty() || !excluded.names.is_subset(names) {
+                return Err(invalid("mask exclusion must name known dictionary symbols"));
+            }
         }
     }
     for (name, section) in &projection.deck_sections {

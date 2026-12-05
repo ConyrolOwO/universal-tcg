@@ -6,12 +6,12 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 70,
-  "exported_slots": 70,
-  "exported_executable_slots": 54,
-  "exported_cards": 70,
+  "lowered_slots": 82,
+  "exported_slots": 82,
+  "exported_executable_slots": 66,
+  "exported_cards": 82,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 54,
+  "exported_executable_cards": 66,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -310,7 +310,7 @@
     "ability/combat_win": 1,
     "ability/conquer": 4,
     "ability/hold": 10,
-    "ability/move": 3,
+    "ability/move": 2,
     "ability/play_card": 23,
     "ability/riftbound.activated": 9,
     "ability/unit_buffed": 1,
@@ -462,7 +462,7 @@
     "metadata.paid_unit_group_profile": 2,
     "metadata.pair_location": 1,
     "metadata.pair_targets": 10,
-    "metadata.permanent_definition": 43,
+    "metadata.permanent_definition": 42,
     "metadata.permanent_schema_version": 1,
     "metadata.physical_play_profile": 2,
     "metadata.play_cost_aura": 4,
@@ -485,7 +485,7 @@
     "metadata.resource_gear_profile": 1,
     "metadata.resource_spend_reader": 1,
     "metadata.restriction_effect_version": 3,
-    "metadata.reviewed_effect_requirements": 35,
+    "metadata.reviewed_effect_requirements": 34,
     "metadata.rulings_completion_version": 20,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -526,13 +526,11 @@
     "play_permission.reaction_unit": 1,
     "resolution_entry": 22,
     "riftbound.banish_and_play_unit": 2,
-    "riftbound.channel_or_draw": 2,
-    "riftbound.channel_runes": 2,
     "riftbound.damage_with_death_watch": 1,
     "riftbound.deal_area_damage": 3,
     "riftbound.deck_prefix": 1,
     "riftbound.discard_then_damage_by_printed_energy": 1,
-    "riftbound.draw_for_each": 2,
+    "riftbound.draw_for_each": 1,
     "riftbound.each_player_discard_hand_then_draw": 1,
     "riftbound.each_player_kill_controlled_units": 1,
     "riftbound.kill_all_units": 1,
@@ -542,7 +540,6 @@
     "riftbound.play_from_trash": 4,
     "riftbound.play_token": 1,
     "riftbound.play_trash_spell": 2,
-    "riftbound.predict": 1,
     "riftbound.predict_many": 1,
     "riftbound.queue_extra_turn": 1,
     "riftbound.reflexive_damage": 1,
@@ -556,7 +553,7 @@
     "riftbound.spend_buffs_to_ready_and_buff": 1,
     "snapshot_keyword.no_intrinsic_header": 3,
     "spell_target.cardinality": 3,
-    "spell_target.filter": 8,
+    "spell_target.filter": 5,
     "typed_ir_validation": 1
   },
   "slot_results": [
@@ -2212,11 +2209,7 @@
       "slot": "rules",
       "revision": "7f5039806266e259a09ae18acf12ca8f20621a835bcbd414c26f9dcc222b44f7",
       "source_program_sha256": "7fb12d8d7f6216db89b7aa823425ed871d1f83a1583d535306ac995986507d58",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.channel_or_draw",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:cemetery-attendant",
@@ -2362,11 +2355,7 @@
       "slot": "rules",
       "revision": "d4e16da9986c150fd6d58d309bd67bf2f8ad9319eac9be95c9da01df6107f79e",
       "source_program_sha256": "60742a778078d4aa794d7893756f0be0e6d066d6945811c9504fcd543d163416",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit location for this legacy handler"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:clocktower-guardian",
@@ -2523,11 +2512,7 @@
       "slot": "rules",
       "revision": "891b1b25879f2d03039a37961dea1ecc2f7e74968338c59ee10a8cd8c799bdf8",
       "source_program_sha256": "975b6032116a5887be630ee3e09e6767f9907af27c1b819ee60e66b149b2d0b2",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit location for this legacy handler"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:consult-the-past",
@@ -3618,11 +3603,7 @@
       "slot": "rules",
       "revision": "6710058f3059840660336b7b5287a409a39f8aa66dc1ff7e042f2b646f68f7bb",
       "source_program_sha256": "be47d2d7dc83cbc0fb561cbe88c33e5346a5c4665f582b4239c112252dd3c1fa",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.predict",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:eclipse-dragon",
@@ -5118,11 +5099,7 @@
       "slot": "rules",
       "revision": "5709dab762752e1aa3026cf3809f092cf954bcb44d432ea4fd99e3e62b19a3f6",
       "source_program_sha256": "906ec036d15f02094361330364a5ca03e472998f690ddb81ebbf846a5f858d8b",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/move",
-        "detail": "unsupported field \"requires_live_source\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:heart-of-dark-ice",
@@ -6667,11 +6644,7 @@
       "slot": "rules",
       "revision": "c05156c19e3030722d42610a6988d32d1374be6e427962739c5784164e89a3a8",
       "source_program_sha256": "5394ab6900c79f31cb8c24ba8d363ccdf7b6f74d8cfffd3e95182fd62bcc00af",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.permanent_definition",
-        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, phase_observer_runtime_version"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:lord-broadmane",
@@ -7234,11 +7207,7 @@
       "slot": "rules",
       "revision": "0ff345ea1daac03414957f6e87d405f814896e1ab18ee17b6006d7f71703bedf",
       "source_program_sha256": "7b55761ffca3d57bdbe69e17a20c66d3e8bd9804d09718bc4a5cd2a29d38a09a",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.channel_or_draw",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:momentary-companion",
@@ -7998,11 +7967,7 @@
       "slot": "rules",
       "revision": "900cfa7555c5e6c65cca08a6eba2f8a9f89c1ccc10b7c09edd42bbdc66542d13",
       "source_program_sha256": "d2f403f6050a38eb368579a9c6e3b5a1693aeac3d7b64bd86abd76e93cfdeb16",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:petal-pixie",
@@ -8498,11 +8463,7 @@
       "slot": "rules",
       "revision": "c6c8b31552814ea95716fac00c337188197461f5fc475a286f7b79376716b98e",
       "source_program_sha256": "31c30fe2a97b50099e47b6cce9b27de936326bdf6320e22d4df6007b2bf5ff76",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.channel_runes",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:questionable-tome",
@@ -9097,7 +9058,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "riftbound.draw_for_each",
-        "detail": "no verified typed resolution for these legacy rules"
+        "detail": "only drawings counted by friendly Mighty units are covered"
       }
     },
     {
@@ -10035,11 +9996,7 @@
       "slot": "rules",
       "revision": "2fe9d92ce1dca5aa8870cc0744fb6015c193cecf29146fda236d29ed31c7d968",
       "source_program_sha256": "2b2d396ec50f112e6203799c4d85fd3846102433b8352a0f43e0ba5894e5e2a0",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.draw_for_each",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:showstopper",
@@ -10863,11 +10820,7 @@
       "slot": "rules",
       "revision": "4d9d16df9325bb4262b8f7a9946dd964290e6697bbe58aeb964e8987c3410b2b",
       "source_program_sha256": "bd44cd0386fe2a69fbb9fbbea796b2fe87cc2ca3749af9ad6f20d3d0e8bb9ad6",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.channel_runes",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:strigian-oracle",
@@ -11979,11 +11932,7 @@
       "slot": "rules",
       "revision": "bd5208977a9b445a453c48a66f4d2915d6a344958d7aef81eae07a83ba9029d0",
       "source_program_sha256": "eb623287886c1bdc299539dffde72aaa07a0825d725768b92273163e431bab65",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit location for this legacy handler"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:vaults-of-helia",

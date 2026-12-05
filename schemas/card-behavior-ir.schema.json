@@ -2655,6 +2655,28 @@
           ]
         },
         {
+          "description": "私下查看玩家所属区域的顶牌，可保持原位或移至同一区域的底部。",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inspect_top"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "zone"
+          ]
+        },
+        {
           "description": "按顺序登记待打出的单位衍生物。每个条目到达结算时，各自选择合法部署区并应用默认入场规则。",
           "type": "object",
           "properties": {
@@ -2725,6 +2747,40 @@
             "kind",
             "cards",
             "to"
+          ]
+        },
+        {
+          "description": "依原顺序移动来源区的顶端一批牌，以同一个提交确定入场朝向。",
+          "type": "object",
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "from": {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "move_prefix"
+            },
+            "orientation": {
+              "$ref": "#/$defs/Orientation"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "to": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "from",
+            "to",
+            "count",
+            "orientation"
           ]
         },
         {
@@ -2817,6 +2873,46 @@
             "target",
             "keyword",
             "present",
+            "duration"
+          ]
+        },
+        {
+          "description": "向仍合格的不同对象一并授予关键字，并以单个事件报告整批结果。",
+          "type": "object",
+          "properties": {
+            "active_zones": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "card_type": {
+              "type": "string"
+            },
+            "duration": {
+              "$ref": "#/$defs/GrantDuration"
+            },
+            "grants": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/KeywordGrant"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "grant_keywords"
+            },
+            "targets": {
+              "$ref": "#/$defs/EntitySetExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "targets",
+            "grants",
+            "active_zones",
+            "card_type",
             "duration"
           ]
         },
@@ -3084,6 +3180,29 @@
       "additionalProperties": false,
       "required": [
         "intent"
+      ]
+    },
+    "KeywordGrant": {
+      "type": "object",
+      "properties": {
+        "argument": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "keyword": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "keyword"
       ]
     },
     "ModeSelection": {

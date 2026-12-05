@@ -1,12 +1,14 @@
 use serde_json::Value;
 
 use super::{Unsupported, source::LegacySlot};
+use crate::ir::validation::SymbolListProjection;
 
 /// 候选包会把快照中的关键词投影为自身关键词，导出前先用旧槽正文校验。
 pub(super) fn check(
     payload: &Value,
     slots: &[&LegacySlot],
     has_flow_route: bool,
+    projection: Option<&SymbolListProjection>,
 ) -> Result<(), Unsupported> {
     let keywords = match payload.get("keywords") {
         None => &[][..],
@@ -41,7 +43,17 @@ pub(super) fn check(
         if let Some((mechanism, detail)) = permission {
             return Err(Unsupported::new(mechanism, detail));
         }
-        if !has_intrinsic_heading(keyword, name, slots) {
+        let printed_as_intrinsic = has_intrinsic_heading(keyword, name, slots);
+        if projection.is_some_and(|projection| projection.excludes(payload, name)) {
+            if printed_as_intrinsic {
+                return Err(Unsupported::new(
+                    "snapshot_keyword.projection_excludes_intrinsic",
+                    format!("keyword {name:?} is printed as an intrinsic heading"),
+                ));
+            }
+            continue;
+        }
+        if !printed_as_intrinsic {
             return Err(Unsupported::new(
                 "snapshot_keyword.no_intrinsic_header",
                 format!("keyword {name:?} has no matching printed heading in its V136 slot"),
@@ -79,11 +91,7 @@ fn has_intrinsic_heading(keyword: &Value, name: &str, slots: &[&LegacySlot]) -> 
                     if slot.slot != slot_name {
                         return false;
                     }
-                    let trailing = if name == "Flow" {
-                        trailing_flow_heading(&slot.source_text)
-                    } else {
-                        None
-                    };
+                    let trailing = trailing_heading(name, &slot.source_text);
                     headings(&slot.source_text).chain(trailing).any(|label| {
                         if argument.is_empty() {
                             label == name
@@ -99,17 +107,26 @@ fn has_intrinsic_heading(keyword: &Value, name: &str, slots: &[&LegacySlot]) -> 
         })
 }
 
-fn trailing_flow_heading(text: &str) -> Option<&str> {
+fn trailing_heading<'a>(name: &str, text: &'a str) -> Option<&'a str> {
     let last = text
         .lines()
         .rev()
         .map(str::trim)
         .find(|line| !line.is_empty())?;
     let (label, suffix) = last.strip_prefix('[')?.split_once(']')?;
-    (label.starts_with("Flow ")
-        && suffix.trim()
-            == "_(You may play this from your trash for its Flow cost. Then banish it.)_")
-        .then_some(label)
+    let printed_ability = match name {
+        "Flow" => {
+            label.starts_with("Flow ")
+                && suffix.trim()
+                    == "_(You may play this from your trash for its Flow cost. Then banish it.)_"
+        }
+        "Predict" => {
+            label == "Predict"
+                && suffix == ". _(Look at the top card of your Main Deck. You may recycle it.)_"
+        }
+        _ => false,
+    };
+    printed_ability.then_some(label)
 }
 
 fn headings(text: &str) -> impl Iterator<Item = &str> {
@@ -154,12 +171,12 @@ mod tests {
             "normal",
         );
         let exact = json!({"keywords": [keyword("Shield", "2"), keyword("Tank", "")]});
-        assert!(check(&exact, &[&printed], false).is_ok());
+        assert!(check(&exact, &[&printed], false, None).is_ok());
 
         let wrong_amount = json!({"keywords": [keyword("Shield", "")]});
-        assert!(check(&wrong_amount, &[&printed], false).is_err());
+        assert!(check(&wrong_amount, &[&printed], false, None).is_err());
         let wrong_slot = json!({"keywords": [{"name": "Tank", "occurrences": [{"slot": "effect", "argument": ""}]}]});
-        assert!(check(&wrong_slot, &[&printed], false).is_err());
+        assert!(check(&wrong_slot, &[&printed], false, None).is_err());
     }
 
     #[test]
@@ -169,14 +186,16 @@ mod tests {
             "normal",
         );
         let payload = json!({"keywords": [keyword("Flow", ":rb_energy_2:")]});
-        assert!(check(&payload, &[&rendered], true).is_ok());
+        assert!(check(&payload, &[&rendered], true, None).is_ok());
         assert_eq!(
-            check(&payload, &[&rendered], false).unwrap_err().mechanism,
+            check(&payload, &[&rendered], false, None)
+                .unwrap_err()
+                .mechanism,
             "play_permission.flow"
         );
         let other_cost = json!({"keywords": [keyword("Flow", ":rb_energy_4:")]});
         assert_eq!(
-            check(&other_cost, &[&rendered], true)
+            check(&other_cost, &[&rendered], true, None)
                 .unwrap_err()
                 .mechanism,
             "snapshot_keyword.no_intrinsic_header"
@@ -192,7 +211,7 @@ mod tests {
             ("[Empowered] [>] I have +1 Might.", "Empowered"),
         ] {
             let payload = json!({"keywords": [keyword(name, "")]});
-            let error = check(&payload, &[&slot(text, "normal")], false).unwrap_err();
+            let error = check(&payload, &[&slot(text, "normal")], false, None).unwrap_err();
             assert_eq!(error.mechanism, "snapshot_keyword.no_intrinsic_header");
         }
     }
@@ -202,10 +221,10 @@ mod tests {
         let reaction = slot("[Reaction] _(Play any time.)_", "reaction");
         let timing = keyword("Reaction", "");
         let spell = json!({"card_types": ["spell"], "keywords": [timing]});
-        assert!(check(&spell, &[&reaction], false).is_ok());
+        assert!(check(&spell, &[&reaction], false, None).is_ok());
         let champion =
             json!({"card_types": ["unit"], "super_types": ["champion"], "keywords": [timing]});
-        let error = check(&champion, &[&reaction], false).unwrap_err();
+        let error = check(&champion, &[&reaction], false, None).unwrap_err();
         assert_eq!(error.mechanism, "play_permission.reaction_unit");
         for (name, mechanism) in [
             ("Ambush", "play_permission.ambush"),
@@ -214,9 +233,28 @@ mod tests {
         ] {
             let payload = json!({"keywords": [keyword(name, "")]});
             assert_eq!(
-                check(&payload, &[], false).unwrap_err().mechanism,
+                check(&payload, &[], false, None).unwrap_err().mechanism,
                 mechanism
             );
         }
+    }
+
+    #[test]
+    fn keyword_projection_cannot_remove_a_frozen_intrinsic_heading() {
+        let projection = serde_json::from_value(json!({
+            "payload_pointer":"/keywords", "item_pointer":"/name",
+            "exclude":{"payload_pointer":"/card_types","equals":["spell"],"names":["Assault"]}
+        }))
+        .unwrap();
+        let payload = json!({"card_types":["spell"],"keywords":[keyword("Assault", "3")]});
+        let grant = slot("Give a unit [Assault 3] this turn.", "normal");
+        assert!(check(&payload, &[&grant], false, Some(&projection)).is_ok());
+        let printed = slot("[Assault 3]\nGive a unit +1 this turn.", "normal");
+        assert_eq!(
+            check(&payload, &[&printed], false, Some(&projection))
+                .unwrap_err()
+                .mechanism,
+            "snapshot_keyword.projection_excludes_intrinsic"
+        );
     }
 }

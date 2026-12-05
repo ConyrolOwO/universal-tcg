@@ -2,6 +2,7 @@
 
 mod choice;
 mod fields;
+mod inspect_top;
 mod intent;
 mod snapshot;
 
@@ -17,8 +18,10 @@ use crate::{
 
 pub use choice::{Ballot, ChoiceAnswer, ChoiceKind, ChoiceRequest, SelectionVisibility};
 use fields::{Fields, cell_node, integer, string_id, symbol_id, unsigned};
+pub use inspect_top::{TopInspection, TopInspectionDecision};
 pub use intent::{
-    Audience, DamageTarget, MoveReason, Orientation, Placement, VmIntent, VmModifier,
+    Audience, DamageTarget, MoveReason, Orientation, Placement, VmIntent, VmKeywordGrant,
+    VmModifier,
 };
 pub use snapshot::VmSnapshotError;
 
@@ -157,7 +160,7 @@ pub enum Immediate {
     Event(u32),
 }
 
-/// A dialect continuation stores its schema-specific bytes in this fixed buffer.
+/// A suspended host operation stores its schema-specific bytes in this fixed buffer.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResumePayload(pub [u8; 64]);

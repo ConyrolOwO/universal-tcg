@@ -259,7 +259,10 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
                     (Some("catalog"), Some(4))
                         | (Some("composable"), Some(10))
                         | (Some("reviewed_effects"), Some(24))
-                ));
+                )
+                || (matches!(runtime, (Some("keyword_grant"), Some(13)))
+                    && shape.len() == 1
+                    && count == [1, 1]));
         if !ordinary_board_default && !reviewed_gear {
             return Err(Unsupported::new(
                 "spell_target.filter",
@@ -408,6 +411,7 @@ mod tests {
             ("catalog", 3, false, None),
             ("catalog", 4, true, None),
             ("composable", 10, true, None),
+            ("keyword_grant", 13, true, None),
             ("reviewed_effects", 24, true, None),
         ] {
             let mut metadata = json!({
@@ -439,6 +443,17 @@ mod tests {
             assert_eq!(filters.len(), 2);
             assert!(filters.contains(&board) && filters.contains(&unit));
         }
+
+        let nondefault = json!({
+            "compiler": "keyword_grant",
+            "spell_runtime_version": 13,
+            "target_filter": {"target_kind": "unit", "controller":"actor"},
+            "target_count": [1, 1],
+        });
+        assert_eq!(
+            lower_targets(&nondefault).unwrap_err().mechanism,
+            "spell_target.filter"
+        );
     }
 
     #[test]

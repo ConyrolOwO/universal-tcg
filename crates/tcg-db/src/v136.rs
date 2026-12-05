@@ -5,6 +5,8 @@ mod flow;
 mod hand;
 mod instructions;
 mod intrinsics;
+mod keywords;
+mod predict;
 mod source;
 mod spells;
 mod tokens;
@@ -258,10 +260,15 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
                 .iter()
                 .any(|route| route.id.as_deref() == Some(flow::FLOW_ROUTE_ID))
         });
-        let validation = intrinsics::check(&payload, &slots, has_flow_route).and_then(|()| {
-            validate_card_with_dictionary(&dict, &parsed)
-                .map_err(|error| Unsupported::new("typed_ir_validation", error.to_string()))
-        });
+        let keyword_projection = dict
+            .pack_projection
+            .as_ref()
+            .and_then(|projection| projection.keyword_mask.as_ref());
+        let validation = intrinsics::check(&payload, &slots, has_flow_route, keyword_projection)
+            .and_then(|()| {
+                validate_card_with_dictionary(&dict, &parsed)
+                    .map_err(|error| Unsupported::new("typed_ir_validation", error.to_string()))
+            });
         if let Err(reason) = validation {
             for result in &mut report.slot_results[start..] {
                 result.state = SlotState::Blocked;
@@ -337,7 +344,7 @@ fn lower_slot(
         ));
     }
     if !registrations.is_empty() {
-        if let Some(effect) = abilities::lower_verified_activation(
+        if let Some(effect) = abilities::lower_verified_registration(
             &slot.metadata,
             &registrations,
             format!("{}-0", slot.slot),
@@ -359,22 +366,30 @@ fn lower_slot(
             )?;
         }
     } else {
-        let verified_metadata;
-        let metadata = if slot.metadata.get("unit_token_templates").is_some() {
+        let consumed = if slot.metadata.get("unit_token_templates").is_some() {
             tokens::check_recruit_producer(&slot.metadata, &resolution)?;
             recruit_template.clone()?;
+            Some("unit_token_templates")
+        } else if keywords::check_perfect_execution(&slot.metadata, &resolution).is_ok() {
+            Some("reviewed_effect_requirements")
+        } else {
+            None
+        };
+        let verified_metadata = consumed.map(|field| {
             let mut fields = slot
                 .metadata
                 .as_object()
                 .expect("audited source metadata")
                 .clone();
-            fields.remove("unit_token_templates");
-            verified_metadata = Value::Object(fields);
-            &verified_metadata
-        } else {
-            &slot.metadata
-        };
-        spells::lower_resolution(metadata, &resolution, &slot.slot, card)?;
+            fields.remove(field);
+            Value::Object(fields)
+        });
+        spells::lower_resolution(
+            verified_metadata.as_ref().unwrap_or(&slot.metadata),
+            &resolution,
+            &slot.slot,
+            card,
+        )?;
     }
     Ok(SlotState::GenericIr)
 }

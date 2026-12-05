@@ -1,0 +1,84 @@
+card: riftbound:show-of-strength
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: reaction
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets: []
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: bind
+    bind: v136_counted_units
+    value:
+      kind: int
+      value:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+            - kind: controlled_by
+              player:
+                kind: actor
+            - kind: card_type
+              card_type: unit
+            - kind: any_of
+              filters:
+              - kind: zone_kind
+                zone: base
+              - kind: zone_kind
+                zone: battlefield
+            - kind: compare
+              comparison:
+                kind: greater_or_equal
+              left:
+                kind: derived_stat
+                entity:
+                  kind: current_target
+                stat: might
+              right:
+                kind: constant
+                value: 5
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: register
+        name: v136_counted_units
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: actor
+        count:
+          kind: register
+          name: v136_counted_units
+      bind: null
+    else: []
