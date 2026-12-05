@@ -1,6 +1,6 @@
 //! Ordered delivery of typed trigger invocations emitted by resolution frames.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, num::NonZeroU16};
 
 use tcg_core::{EntityRef, WorldState, ZoneId};
 
@@ -153,15 +153,31 @@ impl TriggerQueue {
         let mut decisions = Vec::with_capacity(self.delayed.len());
         for trigger in &self.delayed {
             let origin = trigger.invocation.origin;
-            let decision = if let TriggerDuration::UntilEvent(expiry) = trigger.duration
+            let expires = match trigger.duration {
+                TriggerDuration::UntilEvent(expiry)
+                | TriggerDuration::NextOccurrences {
+                    expires: expiry, ..
+                } => Some(expiry),
+                _ => None,
+            };
+            let decision = if let Some(expiry) = expires
                 && matches(expiry, origin, event)?
             {
                 Decision::Expire
             } else if matches(trigger.event, origin, event)? {
-                if trigger.duration == TriggerDuration::NextOccurrence {
-                    Decision::ReadyOnce
-                } else {
-                    Decision::ReadyAndKeep
+                match trigger.duration {
+                    TriggerDuration::NextOccurrence => Decision::ReadyOnce,
+                    TriggerDuration::NextOccurrences { remaining, expires } => {
+                        if let Some(remaining) = NonZeroU16::new(remaining.get() - 1) {
+                            Decision::ReadyAndKeep(TriggerDuration::NextOccurrences {
+                                remaining,
+                                expires,
+                            })
+                        } else {
+                            Decision::ReadyOnce
+                        }
+                    }
+                    duration => Decision::ReadyAndKeep(duration),
                 }
             } else {
                 Decision::Keep
@@ -184,8 +200,9 @@ impl TriggerQueue {
                     });
                     false
                 }
-                Decision::ReadyAndKeep => {
+                Decision::ReadyAndKeep(duration) => {
                     ready.push_back(trigger.invocation.clone());
+                    trigger.duration = duration;
                     true
                 }
                 Decision::Keep => true,
@@ -208,7 +225,7 @@ enum Decision {
     Keep,
     Expire,
     ReadyOnce,
-    ReadyAndKeep,
+    ReadyAndKeep(TriggerDuration),
 }
 
 #[cfg(test)]
@@ -430,5 +447,33 @@ mod tests {
         assert_eq!(queue.pop_ready().unwrap().body_slot, 10);
         assert_eq!(queue.pop_ready().unwrap().body_slot, 1);
         assert_eq!(queue.pop_ready().unwrap().body_slot, 2);
+    }
+
+    #[test]
+    fn counted_registrations_expire_and_spend_only_matching_occurrences() {
+        let mut queue = TriggerQueue::default();
+        for (body, remaining, expires) in [(1, 2, 8), (2, 3, 9)] {
+            queue.register(request(
+                body,
+                TriggerSchedule::Delayed {
+                    event: reference(1),
+                    duration: TriggerDuration::NextOccurrences {
+                        remaining: NonZeroU16::new(remaining).unwrap(),
+                        expires: reference(expires),
+                    },
+                },
+            ));
+        }
+        assert_eq!(queue.observe(&[3][..], matcher), Ok(0));
+        assert_eq!(queue.observe(&[1][..], matcher), Ok(2));
+        assert_eq!(queue.observe(&[1, 9][..], matcher), Ok(1));
+        assert_eq!(queue.delayed_len(), 0);
+        assert_eq!(queue.observe(&[1][..], matcher), Ok(0));
+        let ready = std::iter::from_fn(|| queue.pop_ready()).collect::<Vec<_>>();
+        assert_eq!(
+            ready.iter().map(|item| item.body_slot).collect::<Vec<_>>(),
+            [1, 2, 1]
+        );
+        assert_eq!(ready.first(), ready.last());
     }
 }

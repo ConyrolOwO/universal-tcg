@@ -7,7 +7,7 @@ mod inspect_top;
 mod intent;
 mod snapshot;
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, num::NonZeroU16};
 
 use tcg_core::{CardDefId, EntityRef, SeatId, ZoneId, derived::STAT_CAPACITY};
 use tcg_pack::game_pack::{ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
@@ -15,6 +15,10 @@ use tcg_pack::game_pack::{ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
 use crate::{
     ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell, Opcode, ProgramError, RuleProgram,
     eval::{EvalContext, EvalError, ExprHost},
+    play_spec::{
+        declared_zone::{DeclaredZoneChoice, DeclaredZoneRef},
+        read_play_spec,
+    },
 };
 
 pub use choice::{Ballot, ChoiceAnswer, ChoiceKind, ChoiceRequest, SelectionVisibility};
@@ -131,6 +135,10 @@ pub enum TriggerDuration {
     NextOccurrence,
     UntilEndOfTurn,
     UntilEvent(DeclarationRef),
+    NextOccurrences {
+        remaining: NonZeroU16,
+        expires: DeclarationRef,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -500,10 +508,15 @@ impl<'p> Frame<'p> {
             }
             (inputs, return_kind)
         } else {
-            if !arguments.is_empty() {
-                return Err(VmError::InvalidArguments(slot));
-            }
-            (Bindings::new(), None)
+            let input = trigger_origin_input(pack, program)?;
+            let inputs = match (input, arguments.as_slice()) {
+                (None, []) => Bindings::new(),
+                (Some(name), [VmValue::Zone(zone)]) => {
+                    Bindings::from([(name, VmValue::Zone(*zone))])
+                }
+                _ => return Err(VmError::InvalidArguments(slot)),
+            };
+            (inputs, None)
         };
         let initial = Block::new(
             fields.list("body")?,
@@ -630,6 +643,41 @@ impl<'p> Vm<'p> {
     ) -> Result<Self, VmError> {
         let card_slots = entry_slots(pack, card, slot)?;
         let frame = Frame::open(pack, slot, targets, arguments, None)?;
+        if declared_entry_zone(pack, card, frame.program)?.is_some() {
+            return Err(VmError::InvalidArguments(slot));
+        }
+        Ok(Self::from_frame(pack, card, card_slots, origin, frame))
+    }
+
+    /// Start the resolution with the accepted physical zone from declaration.
+    /// The original target may already have been omitted by revalidation.
+    pub fn new_with_declared_zone(
+        pack: &'p ArchivedGamePack,
+        card: CardDefId,
+        slot: u32,
+        origin: Origin,
+        targets: TargetBindings,
+        choice: DeclaredZoneChoice,
+    ) -> Result<Self, VmError> {
+        let card_slots = entry_slots(pack, card, slot)?;
+        let mut frame = Frame::open(pack, slot, targets, Vec::new(), None)?;
+        let declared = declared_entry_zone(pack, card, frame.program)?
+            .ok_or(VmError::InvalidArguments(slot))?;
+        if declared.play_slot != choice.play_slot
+            || declared.bind.index != choice.bind
+            || frame.blocks[0]
+                .scope
+                .targets
+                .get(&declared.target.index)
+                .is_some_and(|selected| {
+                    !selected.is_empty() && selected.as_slice() != [choice.target]
+                })
+        {
+            return Err(VmError::InvalidArguments(slot));
+        }
+        frame
+            .inputs
+            .insert(choice.bind, VmValue::Zone(choice.destination));
         Ok(Self::from_frame(pack, card, card_slots, origin, frame))
     }
 
@@ -1129,6 +1177,17 @@ impl<'p> Vm<'p> {
                         tag if tag == symbol_tag("until_event") => TriggerDuration::UntilEvent(
                             declaration(Fields::node(program, node)?.node_id("event")?)?,
                         ),
+                        tag if tag == symbol_tag("next_occurrences") => {
+                            let config = Fields::node(program, node)?;
+                            let remaining = u16::try_from(unsigned(config.value("count")?)?)
+                                .ok()
+                                .and_then(NonZeroU16::new)
+                                .ok_or(VmError::Malformed("invalid delayed occurrence count"))?;
+                            TriggerDuration::NextOccurrences {
+                                remaining,
+                                expires: declaration(config.node_id("event")?)?,
+                            }
+                        }
                         _ => return Err(VmError::Malformed("unknown trigger duration")),
                     };
                     TriggerSchedule::Delayed {
@@ -1492,6 +1551,59 @@ fn choice_range(fields: Fields<'_>) -> Result<(u16, u16), VmError> {
         return Err(VmError::Malformed("choice count bounds are reversed"));
     }
     Ok((min, max))
+}
+
+fn trigger_origin_input(
+    pack: &ArchivedGamePack,
+    program: RuleProgram<'_>,
+) -> Result<Option<u32>, VmError> {
+    let Some(root) = program
+        .root()
+        .filter(|root| root.tag.to_native() == symbol_tag("triggered"))
+    else {
+        return Ok(None);
+    };
+    let fields = Fields::new(program, program.operands_in(&root.fields)?);
+    let Some(name) = fields.optional_string("capture")? else {
+        return Ok(None);
+    };
+    let name = string_id(pack, name)?;
+    Ok((pack.strings[name as usize].as_str() == "event_origin").then_some(name))
+}
+
+fn declared_entry_zone<'p>(
+    pack: &'p ArchivedGamePack,
+    card: CardDefId,
+    program: RuleProgram<'p>,
+) -> Result<Option<DeclaredZoneRef<'p>>, VmError> {
+    if program
+        .root()
+        .is_none_or(|root| root.tag.to_native() != symbol_tag("resolve"))
+    {
+        return Ok(None);
+    }
+    let Some(slot) = pack
+        .cards
+        .get(card.0 as usize)
+        .and_then(|definition| definition.play_slot.as_ref())
+        .map(|slot| slot.to_native())
+    else {
+        return Ok(None);
+    };
+    let play = RuleProgram::new(pack, slot)?;
+    let Some(root) = play.root() else {
+        return Ok(None);
+    };
+    let fields = Fields::new(play, play.operands_in(&root.fields)?);
+    if matches!(
+        fields.optional("declared_zone"),
+        None | Some(ArchivedCellValue::Null)
+    ) {
+        return Ok(None);
+    }
+    Ok(read_play_spec(pack, card)
+        .map_err(|_| VmError::Malformed("invalid declared zone for the resolution"))?
+        .and_then(|play| play.declared_zone))
 }
 
 fn entry_slots(

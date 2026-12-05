@@ -555,6 +555,16 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 this.predicates(node, "conditions", node.tag == tag::ALL, Self::bool)
             }
             tag::COMPARE => this.compare(node),
+            tag::ZONE_HAS_KIND => {
+                let zone = this.zone(node.child("zone")?)?;
+                let expected = this.symbol(node, "zone_kind", "zone")?;
+                let actual = this
+                    .context
+                    .host
+                    .zone_kind(zone)
+                    .ok_or(EvalError::Unavailable("zone kind"))?;
+                Ok(actual == expected)
+            }
             tag::ZONE_EQUALS => {
                 Ok(this.zone(node.child("left")?)? == this.zone(node.child("right")?)?)
             }
@@ -953,7 +963,7 @@ mod tag {
         PLAYER_RESOURCE = "player_resource", ADD = "add",
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
-        COMPARE = "compare", ZONE_EQUALS = "zone_equals", MATCHES = "matches",
+        COMPARE = "compare", ZONE_EQUALS = "zone_equals", ZONE_HAS_KIND = "zone_has_kind", MATCHES = "matches",
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",

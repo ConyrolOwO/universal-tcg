@@ -7,7 +7,7 @@ use super::super::{
     declarations::{
         Cost, CostBundle, CostOverride, Effect, EventFilter, GrantDuration, Modifier,
         ObjectCostAction, PlayGrant, PlayMode, PlaySpec, Replacement, Restriction, StaticAbility,
-        Subroutine, TargetSpec, TimingOverride, UsageLimit, UsageReset,
+        Subroutine, TargetSpec, TimingOverride, TriggerCapture, UsageLimit, UsageReset,
     },
     expr::{BoolExpr, PlayerExpr},
     instructions::RegisterType,
@@ -57,6 +57,25 @@ pub(super) fn check_card(ctx: &Context<'_>, card: &CardBehaviorIR) -> Check {
 fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     let mut scope = Scope::default();
     check_targets(ctx, &mut scope, &play.targets)?;
+    if let Some(zone) = &play.declared_zone {
+        require_name(&zone.bind, "declared zone")?;
+        if scope.targets.get(&zone.target) != Some(&[1, 1])
+            || scope.targets.contains_key(&zone.bind)
+            || (zone.public_zones.is_empty() && zone.target_controller_zones.is_empty())
+        {
+            return Err(invalid(
+                "a declared zone needs one required target and at least one zone kind",
+            ));
+        }
+        let kinds = zone
+            .public_zones
+            .iter()
+            .chain(&zone.target_controller_zones);
+        unique_names("declared zone kind", kinds.clone().map(String::as_str))?;
+        for kind in kinds {
+            ctx.require("zone", kind)?;
+        }
+    }
 
     if let Some(grant) = &play.default {
         if !matches!(
@@ -157,6 +176,14 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         for mode in &modes.options {
             check_mode(ctx, &scope, mode)?;
         }
+    }
+    if let Some(zone) = &play.declared_zone {
+        if play.modes.is_some() || max_resolutions != 1 {
+            return Err(invalid(
+                "a declared zone binds to one resolution of its required target",
+            ));
+        }
+        scope.inputs.insert(zone.bind.clone(), RegisterType::Zone);
     }
     Ok(scope)
 }
@@ -489,6 +516,7 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
         Effect::Triggered {
             active_zones,
             event,
+            capture,
             keyword,
             optional,
             chooser,
@@ -500,6 +528,11 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             ..
         } => {
             check_event(ctx, &scope, event)?;
+            if matches!(capture, TriggerCapture::EventOrigin) {
+                scope
+                    .inputs
+                    .insert("event_origin".into(), RegisterType::Zone);
+            }
             if let Some(keyword) = keyword {
                 ctx.require("keyword", keyword)?;
             }

@@ -16,7 +16,7 @@ use super::{
 use crate::{
     ArchivedGamePack, RuleProgram,
     usage_spec::{UsageSpecError, read_usage_limit},
-    vm::Origin,
+    vm::{Origin, VmValue},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +74,7 @@ impl std::error::Error for TriggerSpecError {
 pub enum TriggerCapture {
     Current,
     SourceLastKnown,
+    EventOrigin,
 }
 
 pub struct TriggerSpecRef<'a> {
@@ -111,6 +112,22 @@ impl fmt::Debug for TriggerSpecRef<'_> {
 impl<'a> TriggerSpecRef<'a> {
     pub fn program(&self) -> RuleProgram<'a> {
         self.program
+    }
+
+    /// After the other event predicates match, bind the origin from the
+    /// committed payload. The new invocation keeps this input across responses.
+    pub fn capture_event_origin<E>(
+        &self,
+        event: &Event<E>,
+        origin: impl FnOnce(&E) -> Option<ZoneId>,
+    ) -> Option<VmValue> {
+        if self.capture != TriggerCapture::EventOrigin
+            || u32::from(event.kind.0) != self.event.event.id
+            || (self.event.require_last_timing && event.timing != TimingFlag::Last)
+        {
+            return None;
+        }
+        origin(&event.payload).map(VmValue::Zone)
     }
 
     /// Use the committed event's dictionary ID and the source snapshot.
@@ -240,6 +257,7 @@ pub fn read_trigger_spec(
     ])?;
     let capture = match fields.text("capture") {
         Ok(value) if value.value == "source_last_known" => TriggerCapture::SourceLastKnown,
+        Ok(value) if value.value == "event_origin" => TriggerCapture::EventOrigin,
         Ok(value) if value.value == "current" => TriggerCapture::Current,
         Err(PlaySpecError::MissingField("capture")) => TriggerCapture::Current,
         Ok(_) => return Err(PlaySpecError::InvalidField("capture").into()),

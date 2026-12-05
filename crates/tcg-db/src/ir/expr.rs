@@ -275,6 +275,10 @@ pub enum BoolExpr {
         left: ZoneExpr,
         right: ZoneExpr,
     },
+    ZoneHasKind {
+        zone: ZoneExpr,
+        zone_kind: String,
+    },
     Matches {
         entity: EntityExpr,
         filter: Box<FilterExpr>,

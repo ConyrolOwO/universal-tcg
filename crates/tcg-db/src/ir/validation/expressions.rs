@@ -174,6 +174,10 @@ pub(super) fn check_bool(ctx: &Context<'_>, scope: &Scope, expr: &BoolExpr) -> C
             check_zone(ctx, scope, left)?;
             check_zone(ctx, scope, right)
         }
+        BoolExpr::ZoneHasKind { zone, zone_kind } => {
+            ctx.require("zone", zone_kind)?;
+            check_zone(ctx, scope, zone)
+        }
         BoolExpr::Matches { entity, filter } => {
             check_entity(ctx, scope, entity)?;
             check_filter(ctx, scope, filter)

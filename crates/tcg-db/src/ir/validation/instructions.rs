@@ -148,8 +148,17 @@ fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruc
             capture_regs,
         } => {
             check_event(ctx, scope, event)?;
-            if let TriggerDuration::UntilEvent { event } = duration {
-                check_event(ctx, scope, event)?;
+            match duration {
+                TriggerDuration::UntilEvent { event } => check_event(ctx, scope, event)?,
+                TriggerDuration::NextOccurrences { count, expires } => {
+                    if *count == 0 {
+                        return Err(invalid(
+                            "a delayed trigger requires at least one occurrence",
+                        ));
+                    }
+                    check_event(ctx, scope, expires)?;
+                }
+                TriggerDuration::NextOccurrence {} | TriggerDuration::UntilEndOfTurn {} => {}
             }
             check_subroutine_args(ctx, scope, body_ref, capture_regs)?;
             Ok(())

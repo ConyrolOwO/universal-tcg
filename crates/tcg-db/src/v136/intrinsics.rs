@@ -71,6 +71,7 @@ pub(super) fn check(
                 || super::accelerate_composition::verified_mentions(slot, payload).contains(&name)
                 || super::hunt_batch::verified_mentions(slot, payload).contains(&name)
                 || super::board_activations_extra::verified_mentions(slot, payload).contains(&name)
+                || super::hidden_followups::verified_mentions(slot, payload).contains(&name)
         });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));

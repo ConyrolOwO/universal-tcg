@@ -1,0 +1,92 @@
+card: riftbound:pyke-returned
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  concealed:
+    origin_zones:
+    - hand
+    - champion
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing:
+      kind: named
+      timing: own_main_priority
+    cover_cost:
+      stages:
+      - payments:
+        - kind: any_resource
+          payer: null
+          resources:
+          - power_body
+          - power_calm
+          - power_chaos
+          - power_fury
+          - power_mind
+          - power_order
+          amount:
+            kind: constant
+            value: 1
+    reveal_timing:
+      kind: named
+      timing: reaction
+    reveal_base_cost:
+      kind: free
+    target_scope: declared
+  targets: []
+  modes: null
+effects:
+- kind: triggered
+  id: rules-1
+  active_zones:
+  - battlefield
+  event:
+    event: unit_dies
+    player:
+      kind: opponent
+      player:
+        kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit:
+    kind: per_entity
+    count: 1
+    reset:
+      kind: per_turn
+  body:
+  - op: emit_intent
+    intent:
+      kind: queue_token_plays
+      player:
+        kind: actor
+      token_card: riftbound:gold
+      count:
+        kind: constant
+        value: 1
+      destination:
+        kind: owned
+        zone: base
+        owner:
+          kind: actor
+    bind: null

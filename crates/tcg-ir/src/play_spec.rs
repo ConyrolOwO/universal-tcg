@@ -4,6 +4,8 @@
 pub mod activation_spec;
 #[path = "completed_play.rs"]
 pub mod completed_play;
+#[path = "declared_zone.rs"]
+pub mod declared_zone;
 #[path = "replacement_spec.rs"]
 pub mod replacement_spec;
 #[path = "static_spec.rs"]
@@ -120,6 +122,7 @@ pub struct PlaySpecRef<'a> {
     pub entry_orientation: Option<Orientation>,
     pub concealed: Option<ConcealedPlaySpecRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
+    pub declared_zone: Option<declared_zone::DeclaredZoneRef<'a>>,
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
     program: RuleProgram<'a>,
@@ -286,6 +289,7 @@ impl<'a> PlaySpecRef<'a> {
             (self.entry_orientation.is_some(), "entry_orientation"),
             (self.concealed.is_some(), "concealed"),
             (!self.targets.is_empty(), "targets"),
+            (self.declared_zone.is_some(), "declared_zone"),
             (self.modes.is_some(), "modes"),
             (grant.target_filter.is_some(), "target_filter"),
             (grant.condition.is_some(), "condition"),
@@ -543,6 +547,18 @@ pub struct EventFilterRef<'a> {
     pub completed_play: Option<CompletedPlayFilterRef<'a>>,
 }
 
+/// Decode the checked event filter referenced by a delayed registration.
+pub fn read_event_filter(
+    pack: &ArchivedGamePack,
+    reference: DeclarationRef,
+) -> Result<EventFilterRef<'_>, PlaySpecError> {
+    let program = RuleProgram::new(pack, reference.slot)?;
+    if !matches!(program.slot().status, ArchivedSlotStatus::Executable) {
+        return Err(PlaySpecError::InvalidSlot(reference.slot));
+    }
+    Reader { pack, program }.event(&ArchivedCellValue::Node(reference.node.into()))
+}
+
 #[derive(Debug)]
 pub struct CostBundleRef<'a> {
     pub stages: Vec<CostStageRef<'a>>,
@@ -718,6 +734,7 @@ pub fn read_play_spec(
         "entry_orientation",
         "concealed",
         "targets",
+        "declared_zone",
         "modes",
     ])?;
     let default = fields.optional("default", |value| reader.grant(value, "default"))?;
@@ -742,7 +759,7 @@ pub fn read_play_spec(
         repeat_costs.iter().map(|repeat| repeat.id),
         "repeat_costs.id",
     )?;
-    repeat_costs.iter().try_fold(1_u16, |count, cost| {
+    let max_resolutions = repeat_costs.iter().try_fold(1_u16, |count, cost| {
         add_resolutions(count, cost.max_repetitions, cost.extra_resolutions)
     })?;
     let entry_after_cost =
@@ -764,6 +781,20 @@ pub fn read_play_spec(
     {
         return Err(invalid("repeat_costs.extra_mode_selections"));
     }
+    let targets = fields.targets()?;
+    let declared_zone = fields.optional_extension("declared_zone", |value| {
+        declared_zone::read_declared_zone(reader, value, slot_index)
+    })?;
+    if let Some(zone) = &declared_zone
+        && (modes.is_some()
+            || max_resolutions != 1
+            || targets.iter().any(|target| target.bind == zone.bind)
+            || !targets
+                .iter()
+                .any(|target| target.bind == zone.target && target.count == [1, 1]))
+    {
+        return Err(invalid("declared_zone.target"));
+    }
     Ok(Some(PlaySpecRef {
         card,
         slot_index,
@@ -776,7 +807,8 @@ pub fn read_play_spec(
         entry_after_cost,
         entry_orientation,
         concealed,
-        targets: fields.targets()?,
+        targets,
+        declared_zone,
         modes,
         definition,
         program,
@@ -1560,6 +1592,7 @@ impl ExprKind {
                 "any",
                 "compare",
                 "zone_equals",
+                "zone_has_kind",
                 "matches",
                 "outcome_status",
                 "has_outcome_destination",

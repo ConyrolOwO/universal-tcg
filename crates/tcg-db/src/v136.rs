@@ -15,6 +15,7 @@ mod completed_play;
 mod continuous;
 mod counters;
 mod death_replacements;
+mod delayed_observers;
 mod experience;
 mod extra_turn;
 mod flow;
@@ -22,6 +23,7 @@ mod gear_tokens;
 mod hand;
 mod hidden;
 mod hidden_extra;
+mod hidden_followups;
 mod hidden_spells;
 mod hidden_units;
 mod hunt_batch;
@@ -30,6 +32,7 @@ mod intrinsics;
 mod keywords;
 mod linked_exits;
 mod modal_spells;
+mod movement_extra;
 mod permanents;
 mod phase_predicates;
 mod player_targets_extra;
@@ -634,8 +637,17 @@ fn lower_slot(
     if hidden_spells::lower(slot, gameplay, card)? || hidden_units::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
+    if movement_extra::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
     if hidden_extra::lower(slot, gameplay, card)? {
         if hidden_extra::requires_gold(slot) {
+            require_token_template(token_templates, resource_gear::GOLD)?;
+        }
+        return Ok(SlotState::GenericIr);
+    }
+    if hidden_followups::lower(slot, gameplay, card)? {
+        if hidden_followups::requires_gold(slot) {
             require_token_template(token_templates, resource_gear::GOLD)?;
         }
         return Ok(SlotState::GenericIr);
@@ -644,6 +656,9 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if extra_turn::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if delayed_observers::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if trash_replay::lower(slot, gameplay, card)? {

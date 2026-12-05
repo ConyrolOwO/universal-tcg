@@ -374,7 +374,14 @@ pub enum SelectionVisibility {
 pub enum TriggerDuration {
     NextOccurrence {},
     UntilEndOfTurn {},
-    UntilEvent { event: Box<EventFilter> },
+    UntilEvent {
+        event: Box<EventFilter>,
+    },
+    NextOccurrences {
+        count: u16,
+        #[serde(rename = "event")]
+        expires: Box<EventFilter>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]

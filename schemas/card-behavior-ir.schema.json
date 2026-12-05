@@ -248,6 +248,27 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "zone_has_kind"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            "zone_kind": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone",
+            "zone_kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "entity": {
               "$ref": "#/$defs/EntityExpr"
             },
@@ -822,6 +843,41 @@
             "player"
           ]
         }
+      ]
+    },
+    "DeclaredZoneSelection": {
+      "description": "Select a physical zone after the named target is announced. Its binding is\navailable to the resolution after intervening actions and target rechecks.",
+      "type": "object",
+      "properties": {
+        "bind": {
+          "type": "string"
+        },
+        "exclude_current": {
+          "type": "boolean"
+        },
+        "public_zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "target": {
+          "type": "string"
+        },
+        "target_controller_zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "bind",
+        "public_zones",
+        "target_controller_zones",
+        "exclude_current"
       ]
     },
     "Effect": {
@@ -4657,6 +4713,16 @@
             }
           ]
         },
+        "declared_zone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeclaredZoneSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "default": {
           "anyOf": [
             {
@@ -5575,10 +5641,19 @@
     },
     "TriggerCapture": {
       "description": "Selects the state used for the source's identity, active zone and controller.",
-      "type": "string",
-      "enum": [
-        "current",
-        "source_last_known"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "current",
+            "source_last_known"
+          ]
+        },
+        {
+          "description": "Capture the committed event's origin zone as the `event_origin` input.",
+          "type": "string",
+          "const": "event_origin"
+        }
       ]
     },
     "TriggerDuration": {
@@ -5623,6 +5698,30 @@
           "additionalProperties": false,
           "required": [
             "kind",
+            "event"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "event": {
+              "$ref": "#/$defs/EventFilter"
+            },
+            "kind": {
+              "type": "string",
+              "const": "next_occurrences"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
             "event"
           ]
         }

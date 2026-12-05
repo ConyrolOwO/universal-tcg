@@ -104,7 +104,9 @@ impl<'p> Vm<'p> {
         let ticket = input.u64()?;
         let faulted = input.bool()?;
         let result = input.option(|input| input.value(pack))?;
-        let frames = input.sequence(13, FRAME_LIMIT, |input| input.frame(pack, &card_slots))?;
+        let frames = input.sequence(13, FRAME_LIMIT, |input| {
+            input.frame(pack, card, &card_slots)
+        })?;
         validate_frames(pack, &frames)?;
         if let Some(entry) = frames.first()
             && matches!(entry.program.slot().kind, ArchivedSlotKind::Play)
@@ -745,6 +747,7 @@ impl Reader<'_> {
     fn frame<'p>(
         &mut self,
         pack: &'p ArchivedGamePack,
+        card: CardDefId,
         card_slots: &std::ops::Range<u32>,
     ) -> Result<Frame<'p>> {
         let slot = self.u32()?;
@@ -778,9 +781,17 @@ impl Reader<'_> {
                 targets,
             )?
         } else {
-            let arguments = frame_arguments(program, &inputs)?;
+            let arguments = frame_arguments(pack, program, &inputs)?;
             Frame::open(pack, slot, targets, arguments, return_bind)?
         };
+        if let Some(declared) = super::declared_entry_zone(pack, card, program)? {
+            let Some(VmValue::Zone(zone)) = inputs.get(&declared.bind.index) else {
+                return Err(invalid("frame is missing its declared zone"));
+            };
+            frame
+                .inputs
+                .insert(declared.bind.index, VmValue::Zone(*zone));
+        }
         if frame.inputs != inputs || !std::ptr::eq(frame.blocks[0].body, first.body) {
             return Err(invalid("frame inputs or root body do not match the slot"));
         }
@@ -919,8 +930,18 @@ impl Reader<'_> {
     }
 }
 
-fn frame_arguments(program: RuleProgram<'_>, inputs: &Bindings) -> Result<Vec<VmValue>> {
+fn frame_arguments(
+    pack: &ArchivedGamePack,
+    program: RuleProgram<'_>,
+    inputs: &Bindings,
+) -> Result<Vec<VmValue>> {
     if !matches!(program.slot().kind, ArchivedSlotKind::Subroutine) {
+        if let Some(name) = super::trigger_origin_input(pack, program)? {
+            let value = inputs
+                .get(&name)
+                .ok_or_else(|| invalid("frame is missing its event origin"))?;
+            return Ok(vec![value.clone()]);
+        }
         return Ok(Vec::new());
     }
     let root = program
@@ -1728,7 +1749,9 @@ mod tests {
             input.bool().unwrap();
             assert!(!input.bool().unwrap());
             input
-                .sequence(13, FRAME_LIMIT, |input| input.frame(view.body, &(0..1)))
+                .sequence(13, FRAME_LIMIT, |input| {
+                    input.frame(view.body, CardDefId(0), &(0..1))
+                })
                 .unwrap();
             assert!(input.bool().unwrap());
             input.seat().unwrap();

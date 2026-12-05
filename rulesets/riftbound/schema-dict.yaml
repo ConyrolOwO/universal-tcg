@@ -41,7 +41,7 @@ traits: [Mech, champion]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # These two completion passes share the same play receipt and ordering ballot.
-events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, unit_dies, completed_play, completed_play_before_observers]
+events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers]
 intents: [destroy]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
@@ -77,6 +77,13 @@ pack_projection:
         equals: [unit]
         card_ids: ['riftbound:crowd-favorite', 'riftbound:enthralling-protector', 'riftbound:iridescent-avian']
         names: [Buff]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:pyke-returned']
+        names: [Add, Reaction]
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]
@@ -145,7 +152,7 @@ pack_projection:
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:sprite-mother', 'riftbound:sprite-queen', 'riftbound:trevor-snoozebottom']
+        card_ids: ['riftbound:lillia-fae-fawn', 'riftbound:sprite-mother', 'riftbound:sprite-queen', 'riftbound:trevor-snoozebottom']
         names: [Temporary]
         item_matches:
           pointer: /occurrences

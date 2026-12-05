@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 312,
-  "exported_slots": 312,
-  "exported_executable_slots": 280,
+  "lowered_slots": 321,
+  "exported_slots": 321,
+  "exported_executable_slots": 289,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 449,
-  "exported_cards": 301,
+  "archived_candidate_slots": 469,
+  "exported_cards": 310,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 285,
+  "exported_executable_cards": 294,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -328,7 +328,7 @@
     "interceptor/riftbound.play_cost_query": 1,
     "interceptor/riftbound.standard_move_destinations": 2,
     "interceptor/riftbound.unit_entering_board": 2,
-    "metadata.accelerate": 13,
+    "metadata.accelerate": 12,
     "metadata.activation_entry": 35,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
@@ -443,7 +443,7 @@
     "metadata.mix_domains": 1,
     "metadata.mixed_board_action_profile": 1,
     "metadata.mixed_kill_batch_version": 1,
-    "metadata.move_destination_mode": 7,
+    "metadata.move_destination_mode": 3,
     "metadata.move_stun_version": 2,
     "metadata.movement_followup_profile": 5,
     "metadata.movement_receipt_version": 3,
@@ -518,9 +518,9 @@
     "metadata.unit_play_cost": 4,
     "metadata.unit_token_templates": 10,
     "metadata.weaponmaster_damage_profile": 2,
-    "mixed_registration_and_resolution": 35,
+    "mixed_registration_and_resolution": 34,
     "play_permission.ambush": 2,
-    "play_permission.hidden": 29,
+    "play_permission.hidden": 26,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 19,
     "riftbound.banish_and_play_unit": 2,
@@ -2423,12 +2423,12 @@
       "slot": "rules",
       "revision": "b747800e17bb4c665e012998798d9733c6c0dcd66a3c4d4e433c8f6d853f839c",
       "source_program_sha256": "34e6cd3b0f5db7dbc4d36cc76f8ecae1713eee0d1b43a74827ff42ebcbd07e50",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.move_destination_mode",
-        "detail": "move_destination_mode, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:chem-baroness",
@@ -4483,12 +4483,13 @@
       "slot": "rules",
       "revision": "49228fab56ffb25d2dc4929d518c7edef9e47ecc188600ec5bed3849e7322434",
       "source_program_sha256": "a9b338f89ccf4083a462e53f19ce2502e58f5cfea846f8d79ce6ba7fa1efcc19",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play",
+        "subroutine:draw-after-unit-play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:fate-weaver",
@@ -7195,12 +7196,12 @@
       "slot": "rules",
       "revision": "5ddc6f869990c111b6c9636f8f099d597807dea999a5c999f89956a5aa3cc52a",
       "source_program_sha256": "958b44e30e2906bfc41c3cd030d0dbbbee5f7f9a72531f030b307014522e0b9d",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the other printed clauses require an independent verified program"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:lillia-protector-of-dreams",
@@ -9303,12 +9304,12 @@
       "slot": "rules",
       "revision": "d6af27e41c903c5779155cc10da967d3154893348f1759694a973c8436be977a",
       "source_program_sha256": "ba9b5bdf1672a05498e7258fefdb8ce13f6ea8fed9a0238e9603d66c239b2b6a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:qiyana-victorious",
@@ -9953,12 +9954,12 @@
       "slot": "rules",
       "revision": "15928ef50862c3f9fc505cdacd98fe23bbaae95d0f4481bae81c8bf01876824e",
       "source_program_sha256": "37ea6d3f0c1fa487c20fc6fabc5b7180cc2481691a4170a0cab721f814a983a2",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.move_destination_mode",
-        "detail": "move_destination_mode, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rift-herald",
@@ -11020,12 +11021,12 @@
       "slot": "rules",
       "revision": "307896a9e49bb79a8fb9359de572215883a4094d69c76e772816e5dcdd4fd33c",
       "source_program_sha256": "af77e2648c0b219aa1d60fa747b345972513928ee007370890d99acdbc40278f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.move_destination_mode",
-        "detail": "move_destination_mode, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:shurelya-s-requiem",
@@ -12088,12 +12089,13 @@
       "slot": "rules",
       "revision": "f3acf9bf1004b006d77ade7b5369382ba55d6fe64037bf8e03b8dc4b532f03b6",
       "source_program_sha256": "b1bab0c7e95c9d704c690b35b344240ef2abadac3734187d8c27e2050ee890e6",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play",
+        "subroutine:swap_captured_might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:symbol-of-the-solari",
@@ -12889,12 +12891,12 @@
       "slot": "rules",
       "revision": "17bbab7a9f25178f389311a79e999f8c706250cc1974a6aff1c83ee711e6343f",
       "source_program_sha256": "34e6cd3b0f5db7dbc4d36cc76f8ecae1713eee0d1b43a74827ff42ebcbd07e50",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.move_destination_mode",
-        "detail": "move_destination_mode, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:twisted-fate-gambler",
@@ -13696,12 +13698,12 @@
       "slot": "rules",
       "revision": "301e265d58a62b9a5de99ca00db31a3198f1cebe6510a1820e169e95caece4b7",
       "source_program_sha256": "193b28d58ae57b7c73207c95191744a5595995738dbefa24eca232edba1795a1",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:windswept-hillock",

@@ -26,8 +26,22 @@ pub struct PlaySpec {
     pub concealed: Option<ConcealedPlaySpec>,
     #[serde(default)]
     pub targets: Vec<TargetSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_zone: Option<DeclaredZoneSelection>,
     #[serde(default)]
     pub modes: Option<ModeSelection>,
+}
+
+/// Select a physical zone after the named target is announced. Its binding is
+/// available to the resolution after intervening actions and target rechecks.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredZoneSelection {
+    pub target: String,
+    pub bind: String,
+    pub public_zones: Vec<String>,
+    pub target_controller_zones: Vec<String>,
+    pub exclude_current: bool,
 }
 
 /// A private placement in an eligible zone, followed by a play on a later turn.
@@ -442,6 +456,8 @@ pub enum TriggerCapture {
     #[default]
     Current,
     SourceLastKnown,
+    /// Capture the committed event's origin zone as the `event_origin` input.
+    EventOrigin,
 }
 
 impl TriggerCapture {

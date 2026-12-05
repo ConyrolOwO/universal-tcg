@@ -1,0 +1,72 @@
+card: riftbound:fanfare
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets: []
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: register_delayed_trigger
+    event:
+      event: completed_play
+      player:
+        kind: actor
+      subject: null
+      from: null
+      to: null
+      condition: null
+      require_last_timing: false
+      completed_play:
+        card_type: unit
+        card_only: false
+        exclude_source: false
+        minimum_printed: []
+        minimum_paid: []
+        ordinal: null
+    duration:
+      kind: next_occurrences
+      count: 3
+      event:
+        event: turn_ended
+        player: null
+        subject: null
+        from: null
+        to: null
+        condition: null
+        require_last_timing: false
+    body_ref: draw-after-unit-play
+    capture_regs: []
+subroutines:
+- id: draw-after-unit-play
+  parameters: []
+  return_type: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

@@ -20,7 +20,7 @@ use crate::ir::{
 
 use super::{
     Unsupported, accelerate, instructions::lower_body, phase_predicates::rune_count,
-    require_token_template, source::LegacySlot, tokens,
+    require_token_template, source::LegacySlot, temporary_tokens, tokens,
 };
 
 const MECHANISM: &str = "accelerate_composition.signed_slot";
@@ -35,6 +35,7 @@ enum Profile {
     JinxDemolitionist,
     KSanteCourageous,
     LeeSinCentered,
+    LilliaFaeFawn,
     RenektonRageFueled,
     RengarUnseen,
     Sharkling,
@@ -115,6 +116,15 @@ const PINS: &[Pin] = &[
         gameplay: "c8baf770d4a11ff4ac4d030e9210e6f278062b2db20ec1aecc9e1796189a5348",
     },
     Pin {
+        card: "riftbound:lillia-fae-fawn",
+        profile: Profile::LilliaFaeFawn,
+        revision: "5ddc6f869990c111b6c9636f8f099d597807dea999a5c999f89956a5aa3cc52a",
+        source: "6b6a78658fbc8fdf25a027f3116417b3647aaecd6efa1b3b46113f2b4ed0c9ba",
+        program: "958b44e30e2906bfc41c3cd030d0dbbbee5f7f9a72531f030b307014522e0b9d",
+        metadata: "0f406b9585fe2b5b2469afff54cc9b7c52fed7ab5ed150e7e1002847e14cc99c",
+        gameplay: "032392facbe7b1f9aadff79061a67812dcd586a6f8b827270250fcc3616d5784",
+    },
+    Pin {
         card: "riftbound:renekton-rage-fueled",
         profile: Profile::RenektonRageFueled,
         revision: "ffad7353c77c4a7216eb96196f54f6beadc34e7560226a9f9d3e534127cc1ece",
@@ -176,6 +186,7 @@ pub(super) fn verified_mentions(slot: &LegacySlot, gameplay: &Value) -> &'static
     match verified(slot, gameplay) {
         Ok(Some(Profile::AncientWarmonger)) => &["Assault"],
         Ok(Some(Profile::JaullFish)) => &["Mighty"],
+        Ok(Some(Profile::LilliaFaeFawn)) => &["Temporary"],
         _ => &[],
     }
 }
@@ -192,6 +203,7 @@ pub(super) fn lower(
     let resource = match profile {
         Profile::AncientWarmonger => "power_chaos",
         Profile::CorinaVeraza => "power_order",
+        Profile::LilliaFaeFawn => "power_mind",
         Profile::JaullFish | Profile::KSanteCourageous | Profile::LeeSinCentered => "power_body",
         _ => "power_fury",
     };
@@ -269,6 +281,10 @@ pub(super) fn lower(
             card.effects.push(trigger(event, lower_body(body)?));
         }
         Profile::LeeSinCentered => card.static_abilities.push(buffed_allies()),
+        Profile::LilliaFaeFawn => {
+            require_token_template(templates, temporary_tokens::SPRITE)?;
+            card.effects.push(sprite_at_origin());
+        }
         Profile::RenektonRageFueled => {
             let mut attack = event("attack");
             attack.condition = Some(at_most_four_runes());
@@ -351,12 +367,56 @@ fn event(name: &str) -> EventFilter {
     }
 }
 
+fn sprite_at_origin() -> Effect {
+    let origin = ZoneExpr::Input {
+        name: "event_origin".into(),
+    };
+    let allowed = BoolExpr::Any {
+        conditions: vec![
+            BoolExpr::ZoneHasKind {
+                zone: origin.clone(),
+                zone_kind: "battlefield".into(),
+            },
+            BoolExpr::ZoneEquals {
+                left: origin.clone(),
+                right: ZoneExpr::Owned {
+                    zone: "base".into(),
+                    owner: PlayerExpr::Actor {},
+                },
+            },
+        ],
+    };
+    trigger_with_capture(
+        event("move"),
+        TriggerCapture::EventOrigin,
+        vec![Instruction::Branch {
+            condition: Box::new(allowed),
+            then: vec![emit(Intent::PlayUnitTokens {
+                player: PlayerExpr::Actor {},
+                token_card: temporary_tokens::SPRITE.into(),
+                count: integer(1),
+                destination: TokenDestination::Fixed { zone: origin },
+                ready: false,
+            })],
+            otherwise: Vec::new(),
+        }],
+    )
+}
+
 fn trigger(event: EventFilter, body: Vec<Instruction>) -> Effect {
+    trigger_with_capture(event, TriggerCapture::Current, body)
+}
+
+fn trigger_with_capture(
+    event: EventFilter,
+    capture: TriggerCapture,
+    body: Vec<Instruction>,
+) -> Effect {
     Effect::Triggered {
         id: "rules-0".into(),
         active_zones: board_zones(),
         event: Box::new(event),
-        capture: TriggerCapture::Current,
+        capture,
         keyword: None,
         optional: false,
         chooser: None,

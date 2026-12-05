@@ -314,7 +314,14 @@ fn opcode(op: &str) -> Result<Opcode, CompileError> {
 
 fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> {
     match field {
-        "active_zones" | "origin_zones" | "zone" | "private_zone" | "locked_zone" => Some("zone"),
+        "active_zones"
+        | "origin_zones"
+        | "public_zones"
+        | "target_controller_zones"
+        | "zone"
+        | "zone_kind"
+        | "private_zone"
+        | "locked_zone" => Some("zone"),
         "stat" => Some("stat"),
         "left" | "right" if variant == Some("swap_stats") => Some("stat"),
         "trait_id" | "trait_name" => Some("trait"),
