@@ -5,9 +5,10 @@ use std::collections::BTreeSet;
 use super::super::{
     CardBehaviorIR,
     declarations::{
-        Cost, CostBundle, CostOverride, Effect, EventFilter, GrantDuration, Modifier,
-        ObjectCostAction, PlayGrant, PlayMode, PlaySpec, Replacement, Restriction, StaticAbility,
-        Subroutine, TargetSpec, TimingOverride, TriggerCapture, UsageLimit, UsageReset,
+        ChainEntryKind, ChainTarget, Cost, CostBundle, CostOverride, Effect, EventFilter,
+        GrantDuration, Modifier, ObjectCostAction, PlayGrant, PlayMode, PlaySpec, Replacement,
+        Restriction, StaticAbility, Subroutine, TargetSpec, TimingOverride, TriggerCapture,
+        UsageLimit, UsageReset,
     },
     expr::{BoolExpr, PlayerExpr},
     instructions::RegisterType,
@@ -196,7 +197,89 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         }
         scope.inputs.insert(zone.bind.clone(), RegisterType::Zone);
     }
+    if let Some(chain) = &play.chain_target {
+        if play.modes.is_some()
+            || play.declared_zone.is_some()
+            || play.ordered_pair.is_some()
+            || max_resolutions != 1
+        {
+            return Err(invalid("a chain target binds to one ordinary resolution"));
+        }
+        check_chain_target(ctx, &mut scope, chain)?;
+    }
     Ok(scope)
+}
+
+fn check_chain_target(ctx: &Context<'_>, scope: &mut Scope, chain: &ChainTarget) -> Check {
+    if chain.kinds.is_empty()
+        || chain
+            .kinds
+            .iter()
+            .enumerate()
+            .any(|(index, kind)| chain.kinds[..index].contains(kind))
+        || (chain.card_type.is_some() && !chain.kinds.contains(&ChainEntryKind::Card))
+        || ((!chain.printed_limits.is_empty() || chain.read_printed_stat.is_some())
+            && chain.kinds.as_slice() != [ChainEntryKind::Card])
+    {
+        return Err(invalid(
+            "invalid chain item kinds for the requested card constraints",
+        ));
+    }
+    if let Some(role) = &chain.after_target
+        && scope.targets.get(role) != Some(&[1, 1])
+    {
+        return Err(invalid(
+            "a preceding chain selection target must be a required object",
+        ));
+    }
+    if let Some(card_type) = &chain.card_type {
+        ctx.require("card_type", card_type)?;
+    }
+    unique_names(
+        "chain printed stat",
+        chain.printed_limits.iter().map(|limit| limit.stat.as_str()),
+    )?;
+    for limit in &chain.printed_limits {
+        ctx.require("stat", &limit.stat)?;
+        if limit.maximum < limit.minimum {
+            return Err(invalid("invalid chain printed stat range"));
+        }
+    }
+    if let Some(read) = &chain.read_printed_stat {
+        ctx.require("stat", &read.stat)?;
+    }
+    if let Some(objects) = &chain.objects {
+        if objects.maximum < objects.minimum
+            || (objects.includes_previous_target
+                && (chain.after_target.is_none() || objects.minimum == 0))
+        {
+            return Err(invalid("invalid required chain object selection"));
+        }
+        check_target_filter(ctx, scope, &objects.filter)?;
+    }
+    let bindings = [
+        Some((chain.bind.as_str(), RegisterType::ChainItem)),
+        Some((chain.valid.as_str(), RegisterType::Bool)),
+        chain
+            .controlled_by_actor
+            .as_deref()
+            .map(|bind| (bind, RegisterType::Bool)),
+        chain
+            .read_printed_stat
+            .as_ref()
+            .map(|read| (read.bind.as_str(), RegisterType::Int)),
+    ];
+    unique_names(
+        "chain input",
+        bindings.iter().flatten().map(|(name, _)| *name),
+    )?;
+    for (name, ty) in bindings.into_iter().flatten() {
+        if scope.targets.contains_key(name) || scope.inputs.contains_key(name) {
+            return Err(invalid("chain input shadows an existing play binding"));
+        }
+        scope.inputs.insert(name.to_owned(), ty);
+    }
+    Ok(())
 }
 
 pub(super) fn check_grant(ctx: &Context<'_>, scope: &Scope, grant: &PlayGrant) -> Check {

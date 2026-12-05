@@ -200,6 +200,7 @@ impl SlotBuilder<'_, '_> {
                         | "extra_mode_selections"
                         | "extra_resolutions"
                         | "minimum"
+                        | "maximum"
                         | "floor"
                         | "ordinal"
                 ) {
@@ -250,7 +251,7 @@ impl SlotBuilder<'_, '_> {
 
         match field {
             "register_type" | "return_type" | "visibility" | "position" | "reason"
-            | "orientation" | "entry_orientation" | "target_scope" => {
+            | "orientation" | "entry_orientation" | "target_scope" | "kinds" => {
                 Ok(CellValue::Unsigned(u64::from(self.tag(value)?)))
             }
             _ => self.string(value),
@@ -323,7 +324,8 @@ fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> 
         | "zone_kind"
         | "private_zone"
         | "locked_zone"
-        | "origin_zone" => Some("zone"),
+        | "origin_zone"
+        | "owner_zone" => Some("zone"),
         "stat" => Some("stat"),
         "left" | "right" if variant == Some("swap_stats") => Some("stat"),
         "trait_id" | "trait_name" => Some("trait"),

@@ -13,6 +13,7 @@ mod combat_keywords;
 mod combat_observers;
 mod completed_play;
 mod continuous;
+mod counter_targets;
 mod counters;
 mod death_replacements;
 mod delayed_observers;
@@ -665,6 +666,9 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if reviewed_board_effects::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if counter_targets::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if ordered_pairs::lower(slot, gameplay, card)? || mutual_damage::lower(slot, gameplay, card)? {

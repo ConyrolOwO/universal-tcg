@@ -369,6 +369,14 @@
         }
       ]
     },
+    "ChainEntryKind": {
+      "type": "string",
+      "enum": [
+        "card",
+        "activated",
+        "triggered"
+      ]
+    },
     "ChainItemExpr": {
       "oneOf": [
         {
@@ -418,6 +426,151 @@
             "name"
           ]
         }
+      ]
+    },
+    "ChainPrintedLimit": {
+      "type": "object",
+      "properties": {
+        "maximum": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "minimum": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "stat": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stat",
+        "minimum",
+        "maximum"
+      ]
+    },
+    "ChainPrintedRead": {
+      "type": "object",
+      "properties": {
+        "bind": {
+          "type": "string"
+        },
+        "stat": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stat",
+        "bind"
+      ]
+    },
+    "ChainTarget": {
+      "description": "A finalized item declared before commitment and revalidated for resolution.",
+      "type": "object",
+      "properties": {
+        "after_target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bind": {
+          "type": "string"
+        },
+        "card_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "controlled_by_actor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChainEntryKind"
+          }
+        },
+        "objects": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChainTargetObjects"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "opponent_only": {
+          "type": "boolean"
+        },
+        "printed_limits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChainPrintedLimit"
+          }
+        },
+        "read_printed_stat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChainPrintedRead"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valid": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bind",
+        "valid",
+        "kinds",
+        "opponent_only",
+        "printed_limits"
+      ]
+    },
+    "ChainTargetObjects": {
+      "type": "object",
+      "properties": {
+        "filter": {
+          "$ref": "#/$defs/FilterExpr"
+        },
+        "includes_previous_target": {
+          "type": "boolean"
+        },
+        "maximum": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "minimum": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "filter",
+        "minimum",
+        "maximum",
+        "includes_previous_target"
       ]
     },
     "Comparison": {
@@ -3201,6 +3354,28 @@
       "description": "提交给替代与提交管线的状态变化。牌面基础定义仍由卡库快照提供。",
       "oneOf": [
         {
+          "description": "Counter the preceding chain item and route its physical card to its owner.",
+          "type": "object",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/ChainItemExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "counter_chain_item"
+            },
+            "owner_zone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "item",
+            "owner_zone"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "amount": {
@@ -4943,6 +5118,16 @@
           "items": {
             "$ref": "#/$defs/PlayGrant"
           }
+        },
+        "chain_target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChainTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "concealed": {
           "anyOf": [

@@ -30,6 +30,8 @@ pub struct PlaySpec {
     pub declared_zone: Option<DeclaredZoneSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ordered_pair: Option<OrderedTargetPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_target: Option<ChainTarget>,
     #[serde(default)]
     pub modes: Option<ModeSelection>,
 }
@@ -52,6 +54,54 @@ pub struct DeclaredZoneSelection {
 pub struct OrderedTargetPair {
     pub first: String,
     pub second: String,
+}
+
+/// A finalized item declared before commitment and revalidated for resolution.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChainTarget {
+    pub bind: String,
+    pub valid: String,
+    pub controlled_by_actor: Option<String>,
+    pub kinds: Vec<ChainEntryKind>,
+    pub card_type: Option<String>,
+    pub opponent_only: bool,
+    pub after_target: Option<String>,
+    pub printed_limits: Vec<ChainPrintedLimit>,
+    pub read_printed_stat: Option<ChainPrintedRead>,
+    pub objects: Option<ChainTargetObjects>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainEntryKind {
+    Card,
+    Activated,
+    Triggered,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChainPrintedLimit {
+    pub stat: String,
+    pub minimum: u16,
+    pub maximum: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChainPrintedRead {
+    pub stat: String,
+    pub bind: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChainTargetObjects {
+    pub filter: FilterExpr,
+    pub minimum: u16,
+    pub maximum: u16,
+    pub includes_previous_target: bool,
 }
 
 /// A private placement in an eligible zone, followed by a play on a later turn.

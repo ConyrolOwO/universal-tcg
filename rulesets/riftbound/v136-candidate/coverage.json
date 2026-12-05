@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 425,
-  "exported_slots": 425,
-  "exported_executable_slots": 393,
+  "lowered_slots": 433,
+  "exported_slots": 433,
+  "exported_executable_slots": 401,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 652,
-  "exported_cards": 403,
+  "archived_candidate_slots": 668,
+  "exported_cards": 411,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 387,
+  "exported_executable_cards": 395,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -356,7 +356,6 @@
     "metadata.burn_sequence_profile": 4,
     "metadata.card_declaration": 1,
     "metadata.card_types": 1,
-    "metadata.chain_counter_profile": 3,
     "metadata.champion_recovery_profile": 2,
     "metadata.choice_spell": 3,
     "metadata.chosen_player_target": 8,
@@ -382,7 +381,7 @@
     "metadata.contextual_placement_profile": 2,
     "metadata.copy_and_control_profile": 10,
     "metadata.cost_entry_ready": 1,
-    "metadata.counter_spell_target": 7,
+    "metadata.counter_spell_target": 2,
     "metadata.death_deck_placement_version": 1,
     "metadata.deathknell_amplification_version": 2,
     "metadata.deck_observation_profile": 3,
@@ -551,12 +550,12 @@
       "slot": "rules",
       "revision": "ff0afc4bd841da65e7af67bc27d22bf3acacb8092f9aa2bcafa5fd822c418078",
       "source_program_sha256": "7215fc979d22a1792e601e7b852e5192ff577b9116a5fa3a72bd9d06cf1f4003",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.counter_spell_target",
-        "detail": "counter_spell_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:abandoned-hall",
@@ -2891,12 +2890,12 @@
       "slot": "rules",
       "revision": "99d2687d378b1fe61b6ec0f000bd0ba328a19abf4942d7478d91dc589c298e80",
       "source_program_sha256": "dd6b6a4a08a6e428a807020126a7709eb6f63104fa563b9446f3200a3ebaf097",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.counter_spell_target",
-        "detail": "counter_spell_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:cull",
@@ -3294,12 +3293,12 @@
       "slot": "rules",
       "revision": "cf27428ed6af1efb3dd6819afef411fe2fdc642d1f2aaddc9c0bef995311d810",
       "source_program_sha256": "db746b46af785a28e14720b73bd15af3e7da2f40a0f0f36e84ed9c2c1ad7caf4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.counter_spell_target",
-        "detail": "counter_spell_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:demacian-diplomat",
@@ -6030,12 +6029,12 @@
       "slot": "rules",
       "revision": "9ff7b1059033767ae93f58c6302a72de64c8603c76414e08934af0973670e123",
       "source_program_sha256": "db746b46af785a28e14720b73bd15af3e7da2f40a0f0f36e84ed9c2c1ad7caf4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.counter_spell_target",
-        "detail": "counter_spell_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hwei-brooding-painter",
@@ -8279,12 +8278,12 @@
       "slot": "rules",
       "revision": "d86082ff6040b43df847fe20fdc31fa6ebefcb1ed18f1e049bee7728d2d4cb2c",
       "source_program_sha256": "5a0a4ccc1913505c411e31b115127aa07c9f08c7cea1760933fd4d49c6a29e43",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.chain_counter_profile",
-        "detail": "chain_counter_profile, chain_counter_target_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:noxian-demolitionist",
@@ -9838,12 +9837,12 @@
       "slot": "rules",
       "revision": "529200ee36b60ba119843e3cbbeb7bc4c77e943ca97c3b6486bacc9bbb2d78a8",
       "source_program_sha256": "7b652c1b509488ddb7f0df13c1fdac2d36f7a17c94b61a978ce5a184ead26273",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.chain_counter_profile",
-        "detail": "chain_counter_profile, chain_counter_target_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:resonating-strike",
@@ -9968,12 +9967,12 @@
       "slot": "rules",
       "revision": "9bfd4077f8a63e263fae7829446ceabb09d926b60022e0e6af108c9a4febfaf1",
       "source_program_sha256": "cc4d583f8794ed141beb5db68a6033dd668192e8719d1df575fd0df69dd5de82",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.chain_counter_profile",
-        "detail": "chain_counter_profile, chain_counter_target_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ripper-s-bay",
@@ -13658,12 +13657,12 @@
       "slot": "rules",
       "revision": "5ac3297577fe30d0d328c614f2071a5ba0b3406923b32d874d053373323c07d8",
       "source_program_sha256": "db746b46af785a28e14720b73bd15af3e7da2f40a0f0f36e84ed9c2c1ad7caf4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.counter_spell_target",
-        "detail": "counter_spell_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:windsinger",

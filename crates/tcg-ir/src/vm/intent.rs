@@ -111,6 +111,12 @@ pub enum AttachmentEligibility {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VmIntent {
+    /// Remove the original lower chain item if game rules permit this counter.
+    /// A physical card is sent to the corresponding zone of its owner.
+    CounterChainItem {
+        item: u32,
+        owner_zone: u32,
+    },
     DealDamage {
         target: DamageTarget,
         amount: i32,
@@ -303,6 +309,16 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
         let args = Fields::node(self.program, node)?;
         let tag = self.tag(node)?;
         Ok(match tag {
+            t if t == symbol_tag("counter_chain_item") => VmIntent::CounterChainItem {
+                item: super::chain_item(
+                    self.program,
+                    self.context.registers,
+                    self.context.inputs,
+                    args.node_id("item")?,
+                    None,
+                )?,
+                owner_zone: self.symbol(args, "owner_zone", "zone")?,
+            },
             t if t == symbol_tag("deal_damage") => {
                 let target = args.node_id("target")?;
                 let params = Fields::node(self.program, target)?;

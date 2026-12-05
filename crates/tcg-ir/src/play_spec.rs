@@ -2,6 +2,8 @@
 
 #[path = "activation_spec.rs"]
 pub mod activation_spec;
+#[path = "chain_target.rs"]
+pub mod chain_target;
 #[path = "completed_play.rs"]
 pub mod completed_play;
 #[path = "declared_zone.rs"]
@@ -125,6 +127,7 @@ pub struct PlaySpecRef<'a> {
     pub concealed: Option<ConcealedPlaySpecRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub declared_zone: Option<declared_zone::DeclaredZoneRef<'a>>,
+    pub chain_target: Option<chain_target::ChainTargetRef<'a>>,
     pub ordered_pair: Option<ordered_pair::OrderedTargetPairRef<'a>>,
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
@@ -301,6 +304,7 @@ impl<'a> PlaySpecRef<'a> {
             (self.concealed.is_some(), "concealed"),
             (!self.targets.is_empty(), "targets"),
             (self.declared_zone.is_some(), "declared_zone"),
+            (self.chain_target.is_some(), "chain_target"),
             (self.modes.is_some(), "modes"),
             (grant.target_filter.is_some(), "target_filter"),
             (grant.condition.is_some(), "condition"),
@@ -789,6 +793,7 @@ pub fn read_play_spec(
         "concealed",
         "targets",
         "declared_zone",
+        "chain_target",
         "ordered_pair",
         "modes",
     ])?;
@@ -856,6 +861,17 @@ pub fn read_play_spec(
     {
         return Err(invalid("declared_zone.target"));
     }
+    let chain_target = fields.optional_extension("chain_target", |value| {
+        chain_target::read_chain_target(reader, value, slot_index, &targets)
+    })?;
+    if chain_target.is_some()
+        && (modes.is_some()
+            || declared_zone.is_some()
+            || ordered_pair.is_some()
+            || max_resolutions != 1)
+    {
+        return Err(invalid("chain_target"));
+    }
     Ok(Some(PlaySpecRef {
         card,
         slot_index,
@@ -870,6 +886,7 @@ pub fn read_play_spec(
         concealed,
         targets,
         declared_zone,
+        chain_target,
         ordered_pair,
         modes,
         definition,

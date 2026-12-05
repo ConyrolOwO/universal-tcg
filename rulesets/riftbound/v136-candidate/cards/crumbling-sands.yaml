@@ -1,0 +1,80 @@
+card: riftbound:crumbling-sands
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: reaction
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets: []
+  chain_target:
+    bind: counter_item
+    valid: counter_item_valid
+    controlled_by_actor: counter_item_controlled
+    kinds:
+    - card
+    card_type: spell
+    opponent_only: false
+    after_target: null
+    printed_limits: []
+    read_printed_stat: null
+    objects: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: input
+      name: counter_item_valid
+    then:
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: player_metric
+          player:
+            kind: opponent
+            player:
+              kind: actor
+          metric: turn_finalized_non_token_spells
+        right:
+          kind: if
+          condition:
+            kind: input
+            name: counter_item_controlled
+          then:
+            kind: constant
+            value: 0
+          else:
+            kind: constant
+            value: 1
+      then:
+      - op: emit_intent
+        intent:
+          kind: counter_chain_item
+          item:
+            kind: input
+            name: counter_item
+          owner_zone: trash
+        bind: null
+      else: []
+    else: []

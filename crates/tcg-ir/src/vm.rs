@@ -15,10 +15,7 @@ use tcg_pack::game_pack::{ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
 use crate::{
     ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell, Opcode, ProgramError, RuleProgram,
     eval::{EvalContext, EvalError, ExprHost},
-    play_spec::{
-        declared_zone::{DeclaredZoneChoice, DeclaredZoneRef},
-        read_play_spec,
-    },
+    play_spec::{declared_zone::DeclaredZoneChoice, read_play_spec},
 };
 
 pub use choice::{Ballot, ChoiceAnswer, ChoiceKind, ChoiceRequest, SelectionVisibility};
@@ -649,7 +646,9 @@ impl<'p> Vm<'p> {
     ) -> Result<Self, VmError> {
         let card_slots = entry_slots(pack, card, slot)?;
         let frame = Frame::open(pack, slot, targets, arguments, None)?;
-        if declared_entry_zone(pack, card, frame.program)?.is_some() {
+        if declared_entry(pack, card, frame.program, "declared_zone")?.is_some()
+            || declared_entry(pack, card, frame.program, "chain_target")?.is_some()
+        {
             return Err(VmError::InvalidArguments(slot));
         }
         Ok(Self::from_frame(pack, card, card_slots, origin, frame))
@@ -667,7 +666,8 @@ impl<'p> Vm<'p> {
     ) -> Result<Self, VmError> {
         let card_slots = entry_slots(pack, card, slot)?;
         let mut frame = Frame::open(pack, slot, targets, Vec::new(), None)?;
-        let declared = declared_entry_zone(pack, card, frame.program)?
+        let declared = declared_entry(pack, card, frame.program, "declared_zone")?
+            .and_then(|play| play.declared_zone)
             .ok_or(VmError::InvalidArguments(slot))?;
         if declared.play_slot != choice.play_slot
             || declared.bind.index != choice.bind
@@ -684,6 +684,38 @@ impl<'p> Vm<'p> {
         frame
             .inputs
             .insert(choice.bind, VmValue::Zone(choice.destination));
+        Ok(Self::from_frame(pack, card, card_slots, origin, frame))
+    }
+
+    /// Start with the locked chain target and the host's current finalized
+    /// entries. Entity targets should already reflect ordinary revalidation.
+    pub fn new_with_declared_chain(
+        pack: &'p ArchivedGamePack,
+        card: CardDefId,
+        slot: u32,
+        origin: Origin,
+        targets: TargetBindings,
+        chain: crate::play_spec::chain_target::ChainResolution<'_, impl ExprHost>,
+    ) -> Result<Self, VmError> {
+        let card_slots = entry_slots(pack, card, slot)?;
+        let mut frame = Frame::open(pack, slot, targets, Vec::new(), None)?;
+        let declared = declared_entry(pack, card, frame.program, "chain_target")?
+            .and_then(|play| play.chain_target)
+            .ok_or(VmError::InvalidArguments(slot))?;
+        let scope = &frame.blocks[0].scope;
+        let context = EvalContext {
+            program: frame.program,
+            pack,
+            host: chain.host,
+            registers: &scope.registers,
+            inputs: &frame.inputs,
+            targets: &scope.targets,
+            actor: origin.actor,
+            source: origin.source,
+        };
+        frame.inputs = declared
+            .resolution_inputs(&context, origin, chain.choice, chain.items)?
+            .ok_or(VmError::InvalidArguments(slot))?;
         Ok(Self::from_frame(pack, card, card_slots, origin, frame))
     }
 
@@ -1594,11 +1626,12 @@ fn trigger_zone_input(
     .then_some(name))
 }
 
-fn declared_entry_zone<'p>(
+fn declared_entry<'p>(
     pack: &'p ArchivedGamePack,
     card: CardDefId,
     program: RuleProgram<'p>,
-) -> Result<Option<DeclaredZoneRef<'p>>, VmError> {
+    field: &'static str,
+) -> Result<Option<crate::play_spec::PlaySpecRef<'p>>, VmError> {
     if program
         .root()
         .is_none_or(|root| root.tag.to_native() != symbol_tag("resolve"))
@@ -1618,15 +1651,11 @@ fn declared_entry_zone<'p>(
         return Ok(None);
     };
     let fields = Fields::new(play, play.operands_in(&root.fields)?);
-    if matches!(
-        fields.optional("declared_zone"),
-        None | Some(ArchivedCellValue::Null)
-    ) {
+    if matches!(fields.optional(field), None | Some(ArchivedCellValue::Null)) {
         return Ok(None);
     }
-    Ok(read_play_spec(pack, card)
-        .map_err(|_| VmError::Malformed("invalid declared zone for the resolution"))?
-        .and_then(|play| play.declared_zone))
+    read_play_spec(pack, card)
+        .map_err(|_| VmError::Malformed("invalid play declaration for the resolution"))
 }
 
 fn entry_slots(

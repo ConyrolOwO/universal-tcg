@@ -25,8 +25,8 @@ pub struct MovedUnitCandidate {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TurnHistory {
-    counts: [[i32; 5]; SeatId::MAX_SEATS as usize],
-    metrics: [Option<u32>; 5],
+    counts: [[i32; 6]; SeatId::MAX_SEATS as usize],
+    metrics: [Option<u32>; 6],
     physical_plays: [PhysicalPlays; SeatId::MAX_SEATS as usize],
     physical_play_symbols: Option<PhysicalPlaySymbols>,
     seat_count: u8,
@@ -98,6 +98,7 @@ const CONQUERED_BATTLEFIELDS: usize = 1;
 const PLAYED_TO_BATTLEFIELD: usize = 2;
 const OPPOSING_UNITS_TO_TRASH: usize = 3;
 const HOLD_POINTS: usize = 4;
+const FINALIZED_NON_TOKEN_SPELLS: usize = 5;
 
 impl TurnHistory {
     pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
@@ -121,13 +122,14 @@ impl TurnHistory {
             (_, None) => return Err(HistoryError::MissingSymbol("another_card_played_this_turn")),
         };
         Ok(Self {
-            counts: [[0; 5]; SeatId::MAX_SEATS as usize],
+            counts: [[0; 6]; SeatId::MAX_SEATS as usize],
             metrics: [
                 Some(symbol("metric", "turn_played_card_type_entries")?),
                 Some(symbol("metric", "turn_conquered_battlefields")?),
                 Some(symbol("metric", "turn_played_to_battlefield")?),
                 Some(symbol("metric", "turn_opposing_units_to_trash")?),
                 pack_symbol(pack, "metric", "turn_hold_points"),
+                pack_symbol(pack, "metric", "turn_finalized_non_token_spells"),
             ],
             physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
             physical_play_symbols,
@@ -143,7 +145,7 @@ impl TurnHistory {
 
     /// Reset the shared turn window when the game begins its next turn.
     pub fn start_turn(&mut self) {
-        self.counts.fill([0; 5]);
+        self.counts.fill([0; 6]);
         self.physical_plays.fill(PhysicalPlays::None);
     }
 
@@ -196,6 +198,10 @@ impl TurnHistory {
         if matches!(played.kind, CompletedPlayKind::Card { .. }) {
             let entries = i32::from(unit) + i32::from(gear) + i32::from(spell);
             counts[PLAYED_TYPE_ENTRIES] = counts[PLAYED_TYPE_ENTRIES].saturating_add(entries);
+            if spell {
+                counts[FINALIZED_NON_TOKEN_SPELLS] =
+                    counts[FINALIZED_NON_TOKEN_SPELLS].saturating_add(1);
+            }
             if let Some(symbols) = self.physical_play_symbols
                 && entries > 0
             {

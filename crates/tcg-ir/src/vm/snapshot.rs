@@ -105,7 +105,7 @@ impl<'p> Vm<'p> {
         let faulted = input.bool()?;
         let result = input.option(|input| input.value(pack))?;
         let frames = input.sequence(13, FRAME_LIMIT, |input| {
-            input.frame(pack, card, &card_slots)
+            input.frame(pack, card, &card_slots, origin)
         })?;
         validate_frames(pack, &frames)?;
         if let Some(entry) = frames.first()
@@ -749,6 +749,7 @@ impl Reader<'_> {
         pack: &'p ArchivedGamePack,
         card: CardDefId,
         card_slots: &std::ops::Range<u32>,
+        origin: Origin,
     ) -> Result<Frame<'p>> {
         let slot = self.u32()?;
         if !card_slots.contains(&slot) {
@@ -784,13 +785,48 @@ impl Reader<'_> {
             let arguments = frame_arguments(pack, program, &inputs)?;
             Frame::open(pack, slot, targets, arguments, return_bind)?
         };
-        if let Some(declared) = super::declared_entry_zone(pack, card, program)? {
+        if let Some(declared) = super::declared_entry(pack, card, program, "declared_zone")?
+            .and_then(|play| play.declared_zone)
+        {
             let Some(VmValue::Zone(zone)) = inputs.get(&declared.bind.index) else {
                 return Err(invalid("frame is missing its declared zone"));
             };
             frame
                 .inputs
                 .insert(declared.bind.index, VmValue::Zone(*zone));
+        }
+        if let Some(declared) = super::declared_entry(pack, card, program, "chain_target")?
+            .and_then(|play| play.chain_target)
+        {
+            let Some(VmValue::ChainItem(item)) = inputs.get(&declared.bind.index) else {
+                return Err(invalid("frame is missing its declared chain target"));
+            };
+            if origin.chain_item.is_none_or(|resolving| *item >= resolving) {
+                return Err(invalid(
+                    "frame chain target does not precede its resolving item",
+                ));
+            }
+            let Some(valid @ VmValue::Bool(_)) = inputs.get(&declared.valid.index) else {
+                return Err(invalid("frame is missing its chain target status"));
+            };
+            frame
+                .inputs
+                .insert(declared.bind.index, VmValue::ChainItem(*item));
+            frame.inputs.insert(declared.valid.index, valid.clone());
+            if let Some(bind) = declared.controlled_by_actor {
+                let Some(controller @ VmValue::Bool(_)) = inputs.get(&bind.index) else {
+                    return Err(invalid(
+                        "frame is missing its chain target control relation",
+                    ));
+                };
+                frame.inputs.insert(bind.index, controller.clone());
+            }
+            if let Some(read) = declared.read_printed_stat {
+                let Some(stat @ VmValue::Int(_)) = inputs.get(&read.bind.index) else {
+                    return Err(invalid("frame is missing its chain target printed stat"));
+                };
+                frame.inputs.insert(read.bind.index, stat.clone());
+            }
         }
         if frame.inputs != inputs || !std::ptr::eq(frame.blocks[0].body, first.body) {
             return Err(invalid("frame inputs or root body do not match the slot"));
@@ -1744,13 +1780,13 @@ mod tests {
             let mut input = Reader(&bytes);
             input.take::<48>().unwrap();
             input.u32().unwrap();
-            input.origin().unwrap();
+            let origin = input.origin().unwrap();
             input.u64().unwrap();
             input.bool().unwrap();
             assert!(!input.bool().unwrap());
             input
                 .sequence(13, FRAME_LIMIT, |input| {
-                    input.frame(view.body, CardDefId(0), &(0..1))
+                    input.frame(view.body, CardDefId(0), &(0..1), origin)
                 })
                 .unwrap();
             assert!(input.bool().unwrap());

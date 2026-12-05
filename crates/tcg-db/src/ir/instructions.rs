@@ -192,6 +192,11 @@ impl TokenDestination {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Intent {
+    /// Counter the preceding chain item and route its physical card to its owner.
+    CounterChainItem {
+        item: ChainItemExpr,
+        owner_zone: String,
+    },
     DealDamage {
         target: DamageTarget,
         amount: IntExpr,

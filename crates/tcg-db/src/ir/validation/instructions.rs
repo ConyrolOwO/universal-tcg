@@ -207,6 +207,13 @@ fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruc
 
 fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
     match intent {
+        Intent::CounterChainItem { item, owner_zone } => {
+            if matches!(item, ChainItemExpr::Current {}) {
+                return Err(invalid("a counter must refer to a lower item"));
+            }
+            check_chain_item(scope, item)?;
+            ctx.require("zone", owner_zone)
+        }
         Intent::DealDamage {
             target,
             amount,

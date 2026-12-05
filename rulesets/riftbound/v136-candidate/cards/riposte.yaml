@@ -1,0 +1,133 @@
+card: riftbound:riposte
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: reaction
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: unit
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  chain_target:
+    bind: counter_item
+    valid: counter_item_valid
+    controlled_by_actor: null
+    kinds:
+    - card
+    card_type: spell
+    opponent_only: false
+    after_target: unit
+    printed_limits: []
+    read_printed_stat:
+      stat: energy
+      bind: counter_item_energy
+    objects: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: input
+      name: counter_item_valid
+    then:
+    - op: emit_intent
+      intent:
+        kind: counter_chain_item
+        item:
+          kind: input
+          name: counter_item
+        owner_zone: trash
+      bind: null
+    - op: for_each
+      entities:
+        kind: target
+        bind: unit
+      bind: riposte_unit
+      body:
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+          - kind: matches
+            entity:
+              kind: register
+              name: riposte_unit
+            filter:
+              kind: all
+              filters:
+              - kind: card_type
+                card_type: unit
+              - kind: controlled_by
+                player:
+                  kind: actor
+              - kind: any_of
+                filters:
+                - kind: zone_kind
+                  zone: base
+                - kind: zone_kind
+                  zone: battlefield
+          - kind: compare
+            comparison:
+              kind: greater
+            left:
+              kind: input
+              name: counter_item_energy
+            right:
+              kind: constant
+              value: 0
+        then:
+        - op: emit_intent
+          intent:
+            kind: add_modifier
+            target:
+              kind: register
+              name: riposte_unit
+            layer: add_might
+            modifier:
+              kind: stat
+              stat: might
+              operation:
+                kind: add
+              amount:
+                kind: input
+                name: counter_item_energy
+            duration:
+              kind: until_end_of_turn
+          bind: null
+        else: []
+    else: []
