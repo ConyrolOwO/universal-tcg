@@ -224,6 +224,18 @@ impl<T> Priority<T> {
         Ok(())
     }
 
+    /// Queue a paid action whose native timing has no initial response window.
+    pub fn announce_immediate(
+        &mut self,
+        seat: SeatId,
+        timing: Timing,
+        payload: T,
+    ) -> Result<ChainId, PriorityError> {
+        let id = self.announce(seat, timing, payload)?;
+        self.open(Window::ReadyToResolve(id));
+        Ok(id)
+    }
+
     /// Record a successful immediate resource action without adding a Chain
     /// entry, transferring priority or moving Focus.
     pub fn resource_committed(

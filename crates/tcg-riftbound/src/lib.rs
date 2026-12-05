@@ -5,6 +5,7 @@
 pub mod board_view;
 pub mod combat;
 pub mod deck;
+pub mod deployment;
 pub mod empower;
 pub mod history;
 pub mod main_deck;
