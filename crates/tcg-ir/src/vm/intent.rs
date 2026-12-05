@@ -129,6 +129,10 @@ pub enum VmIntent {
         player: SeatId,
         count: i32,
     },
+    AwardPoints {
+        player: SeatId,
+        count: u32,
+    },
     /// Privately inspect the player's top object. It may stay in place or move
     /// to the bottom of the same zone. An empty zone needs no choice.
     InspectTop {
@@ -462,6 +466,14 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             t if t == symbol_tag("queue_extra_turn") => VmIntent::QueueExtraTurn {
                 player: self.context.player(args.node_id("player")?)?,
             },
+            t if t == symbol_tag("award_points") => {
+                let count = self.context.int(args.node_id("count")?)?;
+                VmIntent::AwardPoints {
+                    player: self.context.player(args.node_id("player")?)?,
+                    count: u32::try_from(count)
+                        .map_err(|_| VmError::Malformed("negative point award"))?,
+                }
+            }
             t if t == symbol_tag("add_resource") => VmIntent::AddResource {
                 player: self.context.player(args.node_id("player")?)?,
                 resource: self.symbol(args, "resource", "resource")?,

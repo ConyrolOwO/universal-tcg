@@ -245,6 +245,7 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
         }
         Intent::QueueExtraTurn { player } => check_player(ctx, scope, player),
         Intent::Draw { player, count }
+        | Intent::AwardPoints { player, count }
         | Intent::GainLife {
             player,
             amount: count,

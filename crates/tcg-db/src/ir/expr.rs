@@ -175,6 +175,10 @@ pub enum FilterExpr {
     Not {
         filter: Box<FilterExpr>,
     },
+    /// Restrict a target when declaring it. This conjunct is skipped once the target has been announced.
+    AtDeclaration {
+        filter: Box<FilterExpr>,
+    },
 }
 
 /// 读取整数值、计数、派生属性或意图结果，并在这些值上求值。

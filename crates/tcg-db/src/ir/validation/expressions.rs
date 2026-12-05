@@ -116,6 +116,20 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
             .iter()
             .try_for_each(|filter| check_filter(ctx, scope, filter)),
         FilterExpr::Not { filter } => check_filter(ctx, scope, filter),
+        FilterExpr::AtDeclaration { .. } => Err(invalid(
+            "a declaration-only filter must be a top-level target conjunct",
+        )),
+    }
+}
+
+pub(super) fn check_target_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) -> Check {
+    let check_conjunct = |expr: &FilterExpr| match expr {
+        FilterExpr::AtDeclaration { filter } => check_filter(ctx, scope, filter),
+        _ => check_filter(ctx, scope, expr),
+    };
+    match expr {
+        FilterExpr::All { filters } => filters.iter().try_for_each(check_conjunct),
+        _ => check_conjunct(expr),
     }
 }
 

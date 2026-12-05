@@ -360,6 +360,30 @@ fn zones() -> Vec<String> {
 }
 
 pub(super) fn equip_activation(resource: String) -> Effect {
+    equip_with_payments(vec![equip_resource(resource)])
+}
+
+fn equip_resource(resource: String) -> Cost {
+    Cost::Resource {
+        payer: Some(PlayerExpr::Actor {}),
+        resource,
+        amount: IntExpr::Constant { value: 1 },
+    }
+}
+
+fn equip_with_any_power() -> Effect {
+    equip_with_payments(vec![Cost::AnyResource {
+        payer: Some(PlayerExpr::Actor {}),
+        resources: super::hidden::POWER_RESOURCES
+            .into_iter()
+            .chain(["power_wild"])
+            .map(str::to_owned)
+            .collect(),
+        amount: IntExpr::Constant { value: 1 },
+    }])
+}
+
+fn equip_with_payments(payments: Vec<Cost>) -> Effect {
     Effect::Activated {
         allow_consumed_source: false,
         objects_before_targets: false,
@@ -369,13 +393,7 @@ pub(super) fn equip_activation(resource: String) -> Effect {
             timing: "own_main_priority".into(),
         },
         cost: CostBundle {
-            stages: vec![CostStage {
-                payments: vec![Cost::Resource {
-                    payer: Some(PlayerExpr::Actor {}),
-                    resource,
-                    amount: IntExpr::Constant { value: 1 },
-                }],
-            }],
+            stages: vec![CostStage { payments }],
         },
         targets: equip_targets(),
         condition: Some(BoolExpr::All {

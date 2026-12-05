@@ -28,6 +28,27 @@ fn rejects(yaml: &str, message: &str) {
 }
 
 #[test]
+fn declaration_only_filters_are_confined_to_target_conjuncts() {
+    let valid = r#"card: example:sample
+play:
+  default: {origin_zones: [hand]}
+  targets:
+  - bind: recipient
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: any}
+      - {kind: at_declaration, filter: {kind: zone_kind, zone: board}}
+"#;
+    check(valid).unwrap();
+    rejects(
+        &valid.replace("kind: all", "kind: any_of"),
+        "declaration-only filter must be a top-level target conjunct",
+    );
+}
+
+#[test]
 fn validates_turn_registration_against_a_bound_replacement_of_the_same_card() {
     let valid = r#"card: example:sample
 replacements:

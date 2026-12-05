@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ir::{
     declarations::{
-        CompletedPlayFilter, Cost, Effect, EventFilter, Modifier, StaticAbility, TriggerCapture,
+        CompletedPlayFilter, Effect, EventFilter, Modifier, StaticAbility, TriggerCapture,
     },
     expr::{Comparison, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
     instructions::{Instruction, Intent, Orientation},
@@ -14,9 +14,8 @@ use crate::ir::{
 
 use super::{
     LegacySlot, LoweredAttachment, Unsupported, actor_control, attached_effect, attached_might,
-    equip_activation, kind, linked_host, zones,
+    equip_activation, equip_with_any_power, kind, linked_host, zones,
 };
-use crate::v136::hidden::POWER_RESOURCES;
 
 const SHURELYA: &str = "riftbound:shurelya-s-requiem";
 const HEIRLOOM: &str = "riftbound:shepherd-s-heirloom";
@@ -142,22 +141,9 @@ fn heirloom() -> LoweredAttachment {
 }
 
 fn shurelya() -> LoweredAttachment {
-    let mut activation = equip_activation("power_wild".into());
-    let Effect::Activated { cost, .. } = &mut activation else {
-        unreachable!("the shared Equip declaration is an activation")
-    };
-    cost.stages[0].payments[0] = Cost::AnyResource {
-        payer: Some(PlayerExpr::Actor {}),
-        resources: POWER_RESOURCES
-            .into_iter()
-            .chain(["power_wild"])
-            .map(str::to_owned)
-            .collect(),
-        amount: IntExpr::Constant { value: 1 },
-    };
     LoweredAttachment {
         play: None,
-        activation,
+        activation: equip_with_any_power(),
         on_play: Some(on_play(ready_friendly_units())),
         static_abilities: vec![attached_might("effect-might", 2), local_ganking()],
         granted_effects: Vec::new(),

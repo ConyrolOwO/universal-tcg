@@ -685,6 +685,24 @@ pub struct TargetSpecRef<'a> {
     pub stat_budget: Option<StatBudgetRef<'a>>,
 }
 
+impl TargetSpecRef<'_> {
+    pub fn matches_announcement(
+        &self,
+        context: &EvalContext<'_, '_, impl ExprHost + ?Sized>,
+        target: EntityRef,
+    ) -> Result<bool, EvalError> {
+        context.filter(self.item_filter.index, target)
+    }
+
+    pub fn matches_resolution(
+        &self,
+        context: &EvalContext<'_, '_, impl ExprHost + ?Sized>,
+        target: EntityRef,
+    ) -> Result<bool, EvalError> {
+        context.filter_at_resolution(self.item_filter.index, target)
+    }
+}
+
 impl From<&TargetSpecRef<'_>> for TargetSpec {
     fn from(target: &TargetSpecRef<'_>) -> Self {
         Self {
@@ -1625,6 +1643,7 @@ impl ExprKind {
                 "all",
                 "any_of",
                 "not",
+                "at_declaration",
             ],
             Self::Group => &[
                 "same_zone",

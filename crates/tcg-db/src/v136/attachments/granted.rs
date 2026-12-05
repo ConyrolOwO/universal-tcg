@@ -16,7 +16,8 @@ use crate::ir::{
 
 use super::{
     LegacySlot, LoweredAttachment, Unsupported, actor_control, attached_might, board,
-    equip_activation, kind, linked_host, zones,
+    equip_activation, equip_resource, equip_with_any_power, equip_with_payments, kind, linked_host,
+    zones,
 };
 use crate::v136::{instructions::lower_body, resource_gear::GOLD, tokens::RECRUIT};
 
@@ -24,6 +25,7 @@ const TARGET: &str = "target";
 
 #[derive(Clone, Copy)]
 enum Profile {
+    Boneshiver,
     Cull,
     DoranRing,
     PendulumBlade,
@@ -31,6 +33,8 @@ enum Profile {
     WorldAtlas,
     WarmogArmor,
     RecurveBow,
+    TrinityForce,
+    ForgefireCape,
 }
 
 struct SlotPin {
@@ -51,6 +55,57 @@ struct Pin {
 }
 
 const PINS: &[Pin] = &[
+    Pin {
+        card: "riftbound:boneshiver",
+        profile: Profile::Boneshiver,
+        domain: "body",
+        might: 2,
+        revision: "a324484ce6dbcee2bc6871e5678c50a7112874720fcc754bdcc3ef5ac4315419",
+        metadata: "50834eaf614162c057a00d3222a9e4509efaf3ca59d52ba903f6f8dc5cec55cd",
+        gameplay: "265e3b5bc68cbdfba55d342d2de2eaa3c979eae57d2958861bd80c98c1feb7b5",
+        rules: SlotPin {
+            program: "2990ccc76cc0314cadb5e5ba3e45db99d7d7221c888ea7456e84a0aedb37e533",
+            source: "4b9c7c95231f877fc9de5749c6e81b84532df4bd6691944564a4eb27e028c22a",
+        },
+        effect: SlotPin {
+            program: "dd2e77bb97f2eedf611ba0a76e2e027868cec79df71262339b112fad4b0ca3d6",
+            source: "164680c972f53cdb2ac49204c20f9a35648414c8ec45091645ec5315c61a4270",
+        },
+    },
+    Pin {
+        card: "riftbound:trinity-force",
+        profile: Profile::TrinityForce,
+        domain: "body",
+        might: 2,
+        revision: "bd57b5b3cb3b73b7135f38c5571874e197e3fc3c1dbb8ef5268513ccc2687061",
+        metadata: "af3d0ff546b01e51cb6faafae5ecd8a4c06fe9a95d8d8ba41fbcd5d1fd975452",
+        gameplay: "e225b69a070e60c75a5cfb51b65ee61e504289e33004fd6d236492ad397fe273",
+        rules: SlotPin {
+            program: "4dc0b070074650ce6bb8de50bdd8e72ea5622ee0d9b6c328bc3dc51252e9be52",
+            source: "1ef433b0ae1942fd75a244cbbb98a62256ee7e332e8ba185fa5e9b7e132e7e8c",
+        },
+        effect: SlotPin {
+            program: "8fcef288f07383e1ceef930d9ff0223ee09849ee9f84cf5cef4792177b39f133",
+            source: "e645bbee8df9c7fc2524c36579400c1a37b37594e2d97935632845116dd5ae30",
+        },
+    },
+    Pin {
+        card: "riftbound:forgefire-cape",
+        profile: Profile::ForgefireCape,
+        domain: "any",
+        might: 3,
+        revision: "ac89ed7071c853a1872299bbadfd7f816ce6fc170008cc3d2fce728e57f950d8",
+        metadata: "8399011565f83ae0282c030b4e766c0437b409b71bf3e15e2c3c52bccee909a1",
+        gameplay: "382f1fd28c941bbc53425556ad3cc45d6c30e9c03cd45adba4ccb53b97f999de",
+        rules: SlotPin {
+            program: "cdc44d8d094e282a35f027754a01aa88de3feddf217a47dcdc1e831c4d2b35b9",
+            source: "14760eef2103e67151a73c30abedc37602f32e5ff3770ee467b114d23780614e",
+        },
+        effect: SlotPin {
+            program: "2c9b7feb5c978b55867a36677ff74c2ed44780ed330c4dedda314360f6d5dcff",
+            source: "165d056380bbdefb35f7467b380ac1a5ab168b27e0cc5680537c41f5bcc43827",
+        },
+    },
     Pin {
         card: "riftbound:cull",
         profile: Profile::Cull,
@@ -220,7 +275,14 @@ pub(super) fn lower(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(LoweredAttachment {
         play: None,
-        activation: equip_activation(format!("power_{}", pin.domain)),
+        activation: match pin.profile {
+            Profile::Boneshiver => equip_with_payments(vec![
+                equip_resource("energy".into()),
+                equip_resource("power_body".into()),
+            ]),
+            Profile::ForgefireCape => equip_with_any_power(),
+            _ => equip_activation(format!("power_{}", pin.domain)),
+        },
         on_play: None,
         granted_effects,
         static_abilities,
@@ -247,10 +309,10 @@ fn matches_digest(bytes: &[u8], expected: &str) -> bool {
 impl Profile {
     fn events(self) -> &'static [&'static str] {
         match self {
-            Self::Cull | Self::DoranRing | Self::WarmogArmor => &["conquer"],
-            Self::WorldAtlas => &["hold"],
+            Self::Boneshiver | Self::Cull | Self::DoranRing | Self::WarmogArmor => &["conquer"],
+            Self::TrinityForce | Self::WorldAtlas => &["hold"],
             Self::EyeOfHerald | Self::PendulumBlade => &["move"],
-            Self::RecurveBow => &["attack", "defend"],
+            Self::ForgefireCape | Self::RecurveBow => &["attack", "defend"],
         }
     }
 
@@ -321,7 +383,7 @@ impl Profile {
                 destination: actor_base,
                 ready: false,
             })],
-            Self::DoranRing => {
+            Self::Boneshiver | Self::DoranRing => {
                 let instructions = &slot.instructions[1]["args"]["then"];
                 lower_body(instructions.as_array().ok_or_else(|| {
                     Unsupported::new(
@@ -393,6 +455,25 @@ impl Profile {
                 amount: integer(2),
                 source: Some(source()),
             })]),
+            Self::ForgefireCape => live_recipient(vec![emit(Intent::DealGroupDamage {
+                targets: EntitySetExpr::Matching {
+                    filter: Box::new(FilterExpr::All {
+                        filters: vec![
+                            kind("unit"),
+                            here(),
+                            FilterExpr::Not {
+                                filter: Box::new(actor_control()),
+                            },
+                        ],
+                    }),
+                },
+                amount: integer(2),
+                source: Some(source()),
+            })]),
+            Self::TrinityForce => vec![emit(Intent::AwardPoints {
+                player: actor,
+                count: integer(1),
+            })],
         };
         Ok(body)
     }

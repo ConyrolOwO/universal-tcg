@@ -352,6 +352,16 @@ pub trait PlayPolicy {
         filter: u32,
         target: EntityRef,
     ) -> bool;
+    fn matches_resolution_target(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        filter: u32,
+        target: EntityRef,
+    ) -> bool {
+        self.matches_target(world, actor, source, filter, target)
+    }
     fn matches_group(
         &self,
         world: &WorldState,
@@ -1191,7 +1201,7 @@ fn matches_live_target(
     target: EntityRef,
 ) -> bool {
     world.resolve_entity(target).is_some()
-        && policy.matches_target(world, actor, source, spec.filter, target)
+        && policy.matches_resolution_target(world, actor, source, spec.filter, target)
 }
 
 #[cfg(test)]

@@ -111,11 +111,28 @@ impl PlayPolicy for Rules {
         if filter == 3 {
             return target == source && world.resolve_entity(target).is_some();
         }
-        filter == 1
+        let allowed = filter == 1
+            || filter == 4
+                && world
+                    .locate(target.entity)
+                    .is_some_and(|location| location.zone != self.spent);
+        allowed
             && source.entity != target.entity
             && world
                 .resolve_entity(target)
                 .is_some_and(|entity| entity.controller == actor && entity.keywords.contains(0))
+    }
+
+    fn matches_resolution_target(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        filter: u32,
+        target: EntityRef,
+    ) -> bool {
+        let filter = if filter == 4 { 1 } else { filter };
+        self.matches_target(world, actor, source, filter, target)
     }
 
     fn matches_group(
@@ -797,6 +814,67 @@ fn a_failed_late_stage_restores_resources_and_all_earlier_object_moves() {
     );
     assert!(fixture.world.resolve_entity(fixture.first).is_some());
     assert!(fixture.world.members(fixture.queue).unwrap().is_empty());
+}
+
+#[test]
+fn a_declaration_only_restriction_does_not_cancel_the_same_object_at_resolution() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let mut request = fixture.request(CostBundle::default());
+    request.targets.push(TargetSelection {
+        spec: TargetSpec {
+            count: [1, 1],
+            filter: 4,
+            group_constraint: None,
+        },
+        objects: vec![fixture.first],
+    });
+    let active = Location {
+        zone: fixture.active,
+        slot: 0,
+    };
+    let spent = Location {
+        zone: fixture.spent,
+        slot: 0,
+    };
+    let target = fixture.first;
+    fixture
+        .world
+        .move_entity(target.entity, spent, IncarnationChange::Preserve)
+        .unwrap();
+    assert_eq!(
+        quote_play(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::IllegalTarget(target))
+    );
+    fixture
+        .world
+        .move_entity(target.entity, active, IncarnationChange::Preserve)
+        .unwrap();
+    let paid = play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    fixture
+        .world
+        .move_entity(target.entity, spent, IncarnationChange::Preserve)
+        .unwrap();
+    let recheck = |world: &WorldState| {
+        revalidate_targets(
+            world,
+            &policy,
+            &paid,
+            FizzlePolicy::LoseItemIfAllTargetsFail,
+            GroupInvalidPolicy::LoseGroup,
+        )
+    };
+    assert_eq!(
+        recheck(&fixture.world),
+        CheckedTargets::Resolve(vec![CheckedGroup::Targets(vec![target])])
+    );
+    fixture
+        .world
+        .move_entity(target.entity, active, IncarnationChange::Advance)
+        .unwrap();
+    assert_eq!(recheck(&fixture.world), CheckedTargets::CancelItem);
 }
 
 #[test]

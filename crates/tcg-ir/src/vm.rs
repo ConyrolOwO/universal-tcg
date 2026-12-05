@@ -1733,6 +1733,63 @@ fn operands(
         .collect()
 }
 
+/// Recover the named lexical bindings in a delayed trigger's frozen captures.
+/// A capture of an expression still supplies a body argument but does not
+/// create a named binding for evaluating the event. Both the registration
+/// event and its expiry can refer to the original captured registers or inputs.
+pub fn delayed_event_bindings(
+    pack: &ArchivedGamePack,
+    event: DeclarationRef,
+    captures: &[VmValue],
+) -> Result<(Bindings, Bindings), VmError> {
+    let mut registers = Bindings::new();
+    let mut inputs = Bindings::new();
+    if captures.is_empty() {
+        return Ok((registers, inputs));
+    }
+
+    let program = RuleProgram::new(pack, event.slot)?;
+    let mut registration = None;
+    for index in 0..program.slot().instructions.len.to_native() {
+        if program.opcode(index)? != Opcode::RegisterDelayedTrigger {
+            continue;
+        }
+        let fields = Fields::new(program, program.instruction_fields(index)?);
+        let expiry = Fields::node(program, fields.node_id("duration")?)?.optional_node("event")?;
+        if fields.node_id("event")? != event.node && expiry != Some(event.node) {
+            continue;
+        }
+        if registration.replace(fields).is_some() {
+            return Err(VmError::Malformed(
+                "delayed filter has multiple registrations",
+            ));
+        }
+    }
+    let Some(fields) = registration else {
+        return Err(VmError::Malformed("missing delayed filter registration"));
+    };
+    let operands = fields.list("capture_regs")?;
+    if operands.len() != captures.len() {
+        return Err(VmError::Malformed("wrong number of delayed captures"));
+    }
+    for (operand, captured) in operands.iter().zip(captures) {
+        let operand = Fields::node(program, cell_node(&operand.value)?)?;
+        let value = operand.node_id("value")?;
+        let bindings = match program.node(value)?.tag.to_native() {
+            tag if tag == symbol_tag("register") => &mut registers,
+            tag if tag == symbol_tag("input") => &mut inputs,
+            _ => continue,
+        };
+        let name = string_id(pack, Fields::node(program, value)?.string("name")?)?;
+        if let Some(prior) = bindings.insert(name, captured.clone())
+            && prior != *captured
+        {
+            return Err(VmError::Malformed("delayed capture has conflicting values"));
+        }
+    }
+    Ok((registers, inputs))
+}
+
 fn immediate(
     pack: &ArchivedGamePack,
     program: RuleProgram<'_>,

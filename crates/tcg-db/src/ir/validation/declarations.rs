@@ -15,7 +15,8 @@ use super::super::{
 use super::{
     Check, Context, Scope,
     expressions::{
-        check_bool, check_entity, check_filter, check_group, check_int, check_player, check_zone,
+        check_bool, check_entity, check_filter, check_group, check_int, check_player,
+        check_target_filter, check_zone,
     },
     instructions::{check_body, returns_on_all_paths},
     invalid, require_name,
@@ -327,7 +328,7 @@ fn check_cost(ctx: &Context<'_>, scope: &mut Scope, cost: &CostBundle) -> Check 
 
 fn check_targets(ctx: &Context<'_>, scope: &mut Scope, targets: &[TargetSpec]) -> Check {
     for target in targets {
-        check_filter(ctx, scope, &target.item_filter)?;
+        check_target_filter(ctx, scope, &target.item_filter)?;
         if let Some(group) = &target.group_constraint {
             check_group(ctx, scope, group)?;
         }

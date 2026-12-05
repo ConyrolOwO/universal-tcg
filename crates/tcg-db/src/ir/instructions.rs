@@ -217,6 +217,11 @@ pub enum Intent {
         player: PlayerExpr,
         count: IntExpr,
     },
+    /// Award match points through the game's scoring policy.
+    AwardPoints {
+        player: PlayerExpr,
+        count: IntExpr,
+    },
     /// 私下查看玩家所属区域的顶牌，可保持原位或移至同一区域的底部。
     InspectTop {
         player: PlayerExpr,

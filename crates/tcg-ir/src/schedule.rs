@@ -166,9 +166,22 @@ impl TriggerQueue {
         subject: Option<EntityRef>,
         mut matches: impl FnMut(DeclarationRef, Origin, &E) -> Result<bool, Error>,
     ) -> Result<usize, Error> {
+        self.observe_with_captures(event, subject, |filter, invocation, event| {
+            matches(filter, invocation.origin, event)
+        })
+    }
+
+    /// Supply the registration's original captures while matching either its event
+    /// or its expiry. A committed event subject is appended only as the invocation
+    /// becomes ready, so the matcher can distinguish it from registered bindings.
+    pub fn observe_with_captures<E: ?Sized, Error>(
+        &mut self,
+        event: &E,
+        subject: Option<EntityRef>,
+        mut matches: impl FnMut(DeclarationRef, &ReadyTrigger, &E) -> Result<bool, Error>,
+    ) -> Result<usize, Error> {
         let mut decisions = Vec::with_capacity(self.delayed.len());
         for trigger in &self.delayed {
-            let origin = trigger.invocation.origin;
             let expires = match trigger.duration {
                 TriggerDuration::UntilEvent(expiry)
                 | TriggerDuration::NextOccurrences {
@@ -177,11 +190,11 @@ impl TriggerQueue {
                 _ => None,
             };
             let decision = if let Some(expiry) = expires
-                && matches(expiry, origin, event)?
+                && matches(expiry, &trigger.invocation, event)?
             {
                 Decision::Expire
             } else if (!trigger.capture_subject || subject.is_some())
-                && matches(trigger.event, origin, event)?
+                && matches(trigger.event, &trigger.invocation, event)?
             {
                 match trigger.duration {
                     TriggerDuration::NextOccurrence => Decision::ReadyOnce,
@@ -446,6 +459,45 @@ mod tests {
             [11, 12, 13, 14, 13]
         );
         assert_eq!(ready[3].captures, [VmValue::Int(14), VmValue::Bool(true)]);
+    }
+
+    #[test]
+    fn matcher_receives_frozen_captures_before_appending_subject() {
+        let watched = EntityRef {
+            entity: EntityId(5),
+            incarnation: Incarnation(1),
+        };
+        let returned = EntityRef {
+            incarnation: Incarnation(2),
+            ..watched
+        };
+        let mut queue = TriggerQueue::default();
+        for candidate in [watched, returned] {
+            let mut request = request(
+                4,
+                TriggerSchedule::DelayedWithSubject {
+                    event: reference(1),
+                    duration: TriggerDuration::UntilEvent(reference(2)),
+                },
+            );
+            request.captures = vec![VmValue::Entity(candidate)];
+            queue.register(request);
+        }
+        let count = queue.observe_with_captures(
+            &returned,
+            Some(returned),
+            |reference, trigger, subject| {
+                assert_eq!(trigger.captures.len(), 1);
+                let is_subject = trigger.captures == [VmValue::Entity(*subject)];
+                Ok::<_, Infallible>(reference.node == 1 && is_subject)
+            },
+        );
+        assert_eq!(count, Ok(1));
+        let ready = queue.pop_ready().unwrap();
+        assert_eq!(
+            ready.captures,
+            [VmValue::Entity(returned), VmValue::Entity(returned)]
+        );
     }
 
     #[test]

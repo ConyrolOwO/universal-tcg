@@ -157,6 +157,14 @@ impl<H: ExprHost + ?Sized> EvalContext<'_, '_, H> {
         Evaluator::new(self).filter_for(node, candidate)
     }
 
+    /// Revalidate an announced target's live incarnation and resolution predicates.
+    pub fn filter_at_resolution(&self, node: u32, candidate: EntityRef) -> Result<bool> {
+        let mut evaluator = Evaluator::new(self);
+        let root = self.program.node(node)?.tag.to_native();
+        evaluator.declaration_conjunct_depth = Some(if root == tag::ALL { 2 } else { 1 });
+        evaluator.filter_for(node, candidate)
+    }
+
     pub fn group(&self, node: u32, members: &[EntityRef]) -> Result<bool> {
         Evaluator::new(self).group(node, members)
     }
@@ -286,6 +294,7 @@ struct Evaluator<'ctx, 'a, 'p, H: ?Sized> {
     root_candidate: Option<EntityRef>,
     active: [u32; MAX_DEPTH],
     depth: usize,
+    declaration_conjunct_depth: Option<usize>,
 }
 
 impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
@@ -296,6 +305,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             root_candidate: None,
             active: [0; MAX_DEPTH],
             depth: 0,
+            declaration_conjunct_depth: None,
         }
     }
 
@@ -763,6 +773,14 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                     this.predicates(node, "filters", node.tag == tag::ALL, Self::filter)
                 }
                 tag::NOT => Ok(!this.filter(node.child("filter")?)?),
+                tag::AT_DECLARATION => {
+                    let filter = node.child("filter")?;
+                    match this.declaration_conjunct_depth {
+                        Some(depth) if depth == this.depth => Ok(true),
+                        Some(_) => Err(node.unknown("a top-level target conjunct")),
+                        None => this.filter(filter),
+                    }
+                }
                 _ => Err(node.unknown("an entity filter")),
             }
         })
@@ -1031,6 +1049,7 @@ mod tag {
         CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
         CONTROLLED_BY = "controlled_by",
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",
+        AT_DECLARATION = "at_declaration",
         SAME_ZONE = "same_zone", SUM_STAT = "sum_stat", SUM_NONNEGATIVE_STAT = "sum_nonnegative_stat",
         EQUAL = "equal", NOT_EQUAL = "not_equal",
         LESS = "less", LESS_OR_EQUAL = "less_or_equal", GREATER = "greater", GREATER_OR_EQUAL = "greater_or_equal",
@@ -1177,6 +1196,48 @@ mod tests {
             targets: &targets,
             actor: SeatId::default(),
             source: FIRST,
+        });
+    }
+
+    #[test]
+    fn resolution_skips_only_the_declaration_conjunct_and_still_checks_live_targets() {
+        let mut pack = GamePack {
+            strings: vec!["entry".into()],
+            ..GamePack::default()
+        };
+        let source = node(&mut pack, "self", &[]);
+        let same_source = node(&mut pack, "entity", &[("entity", CellValue::Node(source))]);
+        let different_source = node(
+            &mut pack,
+            "not",
+            &[("filter", CellValue::Node(same_source))],
+        );
+        let declaration = node(
+            &mut pack,
+            "at_declaration",
+            &[("filter", CellValue::Node(different_source))],
+        );
+        let filters = list(&mut pack, &[same_source, declaration]);
+        let target = node(&mut pack, "all", &[("filters", filters)]);
+        let malformed = node(
+            &mut pack,
+            "not",
+            &[("filter", CellValue::Node(declaration))],
+        );
+
+        evaluate(&mut pack, |context| {
+            assert!(!context.filter(target, FIRST).unwrap());
+            assert!(context.filter_at_resolution(target, FIRST).unwrap());
+            assert!(!context.filter_at_resolution(target, SECOND).unwrap());
+            let stale = EntityRef {
+                incarnation: Incarnation(1),
+                ..FIRST
+            };
+            assert!(!context.filter_at_resolution(target, stale).unwrap());
+            assert!(matches!(
+                context.filter_at_resolution(malformed, FIRST),
+                Err(EvalError::UnknownNode { .. })
+            ));
         });
     }
 

@@ -4,6 +4,7 @@
 use std::{fmt, num::NonZeroU32};
 
 use tcg_core::{EntityRef, SeatId, ZoneId};
+use tcg_ir::vm::VmIntent;
 
 use crate::scoring::UnitScoringKind;
 
@@ -110,6 +111,32 @@ pub struct ScoreTrack {
 }
 
 impl ScoreTrack {
+    /// Apply points awarded by a resolving effect. The host supplies its current
+    /// prevention policy and performs victory cleanup at the enclosing boundary.
+    pub fn resolve_points_intent(
+        &mut self,
+        intent: &VmIntent,
+        prevented: bool,
+    ) -> Result<Option<PointOutcome>, ScoreError> {
+        let VmIntent::AwardPoints { player, count } = *intent else {
+            return Ok(None);
+        };
+        if count == 0 {
+            return Ok(None);
+        }
+        self.gain_points(
+            PointAward {
+                actor: player,
+                amount: count,
+                reason: PointReason::CardEffect,
+                site: None,
+            },
+            prevented,
+            false,
+        )
+        .map(Some)
+    }
+
     pub fn new(seat_count: u8, battlefields: &[ZoneId]) -> Result<Self, ScoreError> {
         if !(2..=SeatId::MAX_SEATS).contains(&seat_count) {
             return Err(ScoreError::InvalidSeatCount(seat_count));

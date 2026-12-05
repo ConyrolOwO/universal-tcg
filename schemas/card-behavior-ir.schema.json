@@ -1911,6 +1911,24 @@
             "kind",
             "filter"
           ]
+        },
+        {
+          "description": "Restrict a target when declaring it. This conjunct is skipped once the target has been announced.",
+          "type": "object",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "at_declaration"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "filter"
+          ]
         }
       ]
     },
@@ -3304,6 +3322,28 @@
             "kind": {
               "type": "string",
               "const": "draw"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "count"
+          ]
+        },
+        {
+          "description": "Award match points through the game's scoring policy.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "award_points"
             },
             "player": {
               "$ref": "#/$defs/PlayerExpr"

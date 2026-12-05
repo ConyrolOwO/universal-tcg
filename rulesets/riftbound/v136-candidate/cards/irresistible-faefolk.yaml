@@ -1,0 +1,105 @@
+card: riftbound:irresistible-faefolk
+effects:
+- kind: triggered
+  id: rules-move
+  active_zones:
+  - battlefield
+  event:
+    event: move
+    player: null
+    subject:
+      kind: all
+      filters:
+      - kind: entity
+        entity:
+          kind: self
+      - kind: zone_kind
+        zone: battlefield
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  capture: event_destination
+  optional: true
+  chooser:
+    kind: actor
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+        - kind: not
+          filter:
+            kind: controlled_by
+            player:
+              kind: actor
+      - kind: at_declaration
+        filter:
+          kind: not
+          filter:
+            kind: in_zone
+            zone:
+              kind: input
+              name: event_destination
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: move_subject
+    body:
+    - op: branch
+      condition:
+        kind: all
+        conditions:
+        - kind: zone_has_kind
+          zone:
+            kind: input
+            name: event_destination
+          zone_kind: battlefield
+        - kind: not
+          value:
+            kind: zone_equals
+            left:
+              kind: entity_zone
+              entity:
+                kind: register
+                name: move_subject
+            right:
+              kind: input
+              name: event_destination
+      then:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards:
+            kind: entities
+            entities:
+            - kind: register
+              name: move_subject
+          to:
+            kind: input
+            name: event_destination
+          position: null
+          reason: relocate
+          preserve_orientation: true
+        bind: null
+      else: []
