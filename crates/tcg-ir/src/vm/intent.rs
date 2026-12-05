@@ -1,4 +1,4 @@
-use tcg_core::{EntityRef, SeatId, ZoneId};
+use tcg_core::{CardDefId, EntityRef, SeatId, ZoneId};
 use tcg_pack::game_pack::symbol_tag;
 
 use crate::{
@@ -81,6 +81,14 @@ pub enum VmIntent {
         player: SeatId,
         count: i32,
     },
+    /// Queue individual unit plays owned and controlled by the player. After
+    /// the producer resolves, each play gets the player's legal deployment
+    /// choice and the host's default entry orientation and replacements.
+    PlayUnitTokens {
+        player: SeatId,
+        token_card: CardDefId,
+        count: u16,
+    },
     Move {
         cards: Vec<EntityRef>,
         to: ZoneId,
@@ -128,6 +136,10 @@ pub enum VmIntent {
     },
     SetOrientation {
         target: EntityRef,
+        orientation: Orientation,
+    },
+    SetGroupOrientation {
+        targets: Vec<EntityRef>,
         orientation: Orientation,
     },
     Reveal {
@@ -188,9 +200,28 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                     source: self.optional_entity(args, "source")?,
                 }
             }
+            t if t == symbol_tag("deal_group_damage") => {
+                let amount = self.context.int(args.node_id("amount")?)?;
+                let allocation = self
+                    .context
+                    .set(args.node_id("targets")?)?
+                    .into_iter()
+                    .map(|target| (target, amount))
+                    .collect();
+                VmIntent::DealAllocatedDamage {
+                    allocation,
+                    source: self.optional_entity(args, "source")?,
+                }
+            }
             t if t == symbol_tag("draw") => VmIntent::Draw {
                 player: self.context.player(args.node_id("player")?)?,
                 count: self.context.int(args.node_id("count")?)?,
+            },
+            t if t == symbol_tag("play_unit_tokens") => VmIntent::PlayUnitTokens {
+                player: self.context.player(args.node_id("player")?)?,
+                token_card: self.token_definition(args.value("token_card")?)?,
+                count: u16::try_from(self.context.int(args.node_id("count")?)?)
+                    .map_err(|_| VmError::Malformed("unit-token count must fit u16"))?,
             },
             t if t == symbol_tag("move") => VmIntent::Move {
                 cards: self.context.set(args.node_id("cards")?)?,
@@ -238,6 +269,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 target: self.context.entity(args.node_id("target")?)?,
                 orientation: orientation(unsigned(args.value("orientation")?)?)?,
             },
+            t if t == symbol_tag("set_group_orientation") => VmIntent::SetGroupOrientation {
+                targets: self.context.set(args.node_id("targets")?)?,
+                orientation: orientation(unsigned(args.value("orientation")?)?)?,
+            },
             t if t == symbol_tag("reveal") => VmIntent::Reveal {
                 cards: self.context.set(args.node_id("cards")?)?,
                 audience: self.audience(args.node_id("audience")?)?,
@@ -265,6 +300,31 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
 
     fn tag(&self, node: u32) -> Result<u32, VmError> {
         Ok(self.program.node(node)?.tag.to_native())
+    }
+
+    fn token_definition(&self, cell: &ArchivedCellValue) -> Result<CardDefId, VmError> {
+        let id = symbol_id(self.pack, cell, "card")?;
+        let ArchivedCellValue::Symbol(index) = cell else {
+            return Err(VmError::Malformed("expected a token card symbol"));
+        };
+        let name = self
+            .pack
+            .schema
+            .symbols
+            .get(index.to_native() as usize)
+            .map(|symbol| symbol.name.to_native())
+            .ok_or(VmError::Malformed("token card symbol is outside the pack"))?;
+        let matches_card = self
+            .pack
+            .cards
+            .get(id as usize)
+            .is_some_and(|definition| definition.card_id.to_native() == name);
+        if !matches_card || self.pack.strings.get(name as usize).is_none() {
+            return Err(VmError::Malformed(
+                "token card symbol does not match its card definition",
+            ));
+        }
+        Ok(CardDefId(id))
     }
 
     fn symbol(
@@ -410,5 +470,116 @@ fn orientation(tag: u64) -> Result<Orientation, VmError> {
         t if t == u64::from(symbol_tag("attack")) => Ok(Orientation::Attack),
         t if t == u64::from(symbol_tag("defense")) => Ok(Orientation::Defense),
         _ => Err(VmError::Malformed("unknown orientation")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tcg_core::{EntityId, Incarnation};
+    use tcg_pack::game_pack::{CellValue, SchemaSymbol, SlotKind, read_pack};
+
+    use crate::vm::{
+        HostStep, Origin, OutcomeStatus, Progress, TargetBindings, Vm, VmHost, VmOutcome,
+        tests::{Body, packed},
+    };
+
+    use super::*;
+
+    #[derive(Default)]
+    struct QueueHost(Vec<VmIntent>);
+
+    impl ExprHost for QueueHost {
+        fn entities(&self) -> Vec<EntityRef> {
+            Vec::new()
+        }
+    }
+
+    impl VmHost for QueueHost {
+        fn emit(
+            &mut self,
+            _origin: Origin,
+            intent: VmIntent,
+        ) -> Result<HostStep<VmOutcome>, VmError> {
+            self.0.push(intent);
+            Ok(HostStep::Complete(VmOutcome {
+                status: OutcomeStatus::Applied,
+                actual_count: 0,
+                excess: 0,
+                destination: None,
+                lki: None,
+            }))
+        }
+    }
+
+    #[test]
+    fn unit_token_requests_require_an_exact_card_definition_identity() {
+        for (id, name, count, valid) in [
+            (0, 0, 4, true),
+            (0, 2, 4, false),
+            (1, 0, 4, false),
+            (0, 0, -1, false),
+        ] {
+            let mut body = Body::default();
+            let actor = body.node("actor", &[]);
+            let count = body.constant(count);
+            let intent = body.node(
+                "play_unit_tokens",
+                &[
+                    ("player", actor),
+                    ("token_card", CellValue::Symbol(0)),
+                    ("count", count),
+                ],
+            );
+            let emit = body.instruction(
+                crate::Opcode::EmitIntent,
+                &[("intent", intent), ("bind", CellValue::Null)],
+            );
+            let root = body.root([emit]);
+            let bytes = packed(
+                vec![(body, root, SlotKind::Effect, None)],
+                &["unit-token", "card", "different-card"],
+                vec![SchemaSymbol {
+                    kind: 1,
+                    name,
+                    id,
+                    arg_kinds: Vec::new(),
+                }],
+            );
+            let view = read_pack(&bytes).unwrap();
+            let mut host = QueueHost::default();
+            let origin = Origin {
+                actor: SeatId::default(),
+                source: EntityRef {
+                    entity: EntityId(0),
+                    incarnation: Incarnation(0),
+                },
+                chain_item: None,
+            };
+            let mut vm = Vm::new(
+                view.body,
+                CardDefId(0),
+                0,
+                origin,
+                TargetBindings::new(),
+                Vec::new(),
+            )
+            .unwrap();
+
+            let result = vm.advance(&mut host, 16);
+            if valid {
+                assert_eq!(result.unwrap(), Progress::Complete(None));
+                assert_eq!(
+                    host.0,
+                    [VmIntent::PlayUnitTokens {
+                        player: origin.actor,
+                        token_card: CardDefId(0),
+                        count: 4,
+                    }]
+                );
+            } else {
+                assert!(matches!(result, Err(VmError::Malformed(_))));
+                assert!(host.0.is_empty());
+            }
+        }
     }
 }

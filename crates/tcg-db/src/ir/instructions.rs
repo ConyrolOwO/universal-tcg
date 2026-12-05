@@ -125,6 +125,13 @@ pub enum Intent {
         #[serde(default)]
         source: Option<EntityExpr>,
     },
+    /// 向每个成员施加同一伤害值，成员共用一次提交窗口。
+    DealGroupDamage {
+        targets: EntitySetExpr,
+        amount: IntExpr,
+        #[serde(default)]
+        source: Option<EntityExpr>,
+    },
     DealAllocatedDamage {
         allocation: BindingRef,
         #[serde(default)]
@@ -132,6 +139,12 @@ pub enum Intent {
     },
     Draw {
         player: PlayerExpr,
+        count: IntExpr,
+    },
+    /// 按顺序登记待打出的单位衍生物。每个条目到达结算时，各自选择合法部署区并应用默认入场规则。
+    PlayUnitTokens {
+        player: PlayerExpr,
+        token_card: String,
         count: IntExpr,
     },
     Move {
@@ -183,6 +196,11 @@ pub enum Intent {
     },
     SetOrientation {
         target: EntityExpr,
+        orientation: Orientation,
+    },
+    /// 在同一事件内改变每个合格成员的朝向。
+    SetGroupOrientation {
+        targets: EntitySetExpr,
         orientation: Orientation,
     },
     Reveal {

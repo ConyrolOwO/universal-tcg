@@ -1,0 +1,81 @@
+card: riftbound:heart-of-dark-ice
+effects:
+- kind: activated
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: inherit
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: entity
+          entity:
+            kind: self
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+    group_constraint: null
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: any_of
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: base
+          owner:
+            kind: actor
+      - kind: zone_kind
+        zone: battlefield
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: v136_member
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 3
+        duration:
+          kind: until_end_of_turn
+      bind: null

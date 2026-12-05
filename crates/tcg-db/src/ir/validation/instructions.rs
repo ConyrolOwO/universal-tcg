@@ -208,12 +208,30 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_binding(scope, allocation, RegisterType::Allocation)?;
             check_source(ctx, scope, source.as_ref())
         }
+        Intent::DealGroupDamage {
+            targets,
+            amount,
+            source,
+        } => {
+            check_set(ctx, scope, targets)?;
+            check_int(ctx, scope, amount)?;
+            check_source(ctx, scope, source.as_ref())
+        }
         Intent::Draw { player, count }
         | Intent::GainLife {
             player,
             amount: count,
         } => {
             check_player(ctx, scope, player)?;
+            check_int(ctx, scope, count)
+        }
+        Intent::PlayUnitTokens {
+            player,
+            token_card,
+            count,
+        } => {
+            check_player(ctx, scope, player)?;
+            ctx.require("card", token_card)?;
             check_int(ctx, scope, count)
         }
         Intent::Move { cards, to, .. } => {
@@ -276,6 +294,7 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_int(ctx, scope, amount)
         }
         Intent::SetOrientation { target, .. } => check_entity(ctx, scope, target),
+        Intent::SetGroupOrientation { targets, .. } => check_set(ctx, scope, targets),
         Intent::Reveal { cards, audience } => {
             check_set(ctx, scope, cards)?;
             if let RevealAudience::Players { players } = audience {

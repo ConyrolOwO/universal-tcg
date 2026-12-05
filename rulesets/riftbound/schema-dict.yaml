@@ -1,7 +1,7 @@
 game_id: riftbound
 ir_abi_version: 1
 dialect_abi_version: 1
-zones: [base, battlefield, deck, hand, legend, trash]
+zones: [banish, base, battlefield, deck, hand, legend, trash]
 keywords:
   - Accelerate
   - Action
@@ -41,7 +41,9 @@ traits: [Mech]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, reaction]
 events: [attack, conquer, defend, hold, move, play_card, unit_dies]
-resources: [experience]
+# Power entries are requirements in the named domain. The Riftbound payment
+# planner can satisfy them using matching sources and applicable flexible Power.
+resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
 stats:
   energy: {payload_pointer: /cost/energy}
   power: {payload_pointer: /cost/power}

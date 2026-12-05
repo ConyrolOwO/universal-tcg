@@ -116,6 +116,12 @@ fn lower_rule(
     match rule {
         "riftbound.ready" => {
             shape(args, &["rule", "objects"], &[], rule)?;
+            if args["objects"] == serde_json::json!({"kind":"unit", "controller":"actor"}) {
+                return Ok(emit(Intent::SetGroupOrientation {
+                    targets: friendly_units(),
+                    orientation: Orientation::Ready,
+                }));
+            }
             let selector = text(args, "objects", rule)?;
             let apply = |target| Intent::SetOrientation {
                 target,
@@ -155,16 +161,50 @@ fn lower_rule(
             shape(args, &["rule", "target", "amount"], &[], rule)?;
             require_target_operand(args, "target", rule)?;
             let amount = positive(args, "amount", rule)?;
-            single_target("$target", targets, rule, |entity| Intent::DealDamage {
+            let (spec, entities) = declared_target("$target", targets, rule)?;
+            if spec.count[1] > 1 {
+                return Ok(branch(
+                    count_at_least(entities.clone(), 1),
+                    vec![emit(Intent::DealGroupDamage {
+                        targets: entities,
+                        amount: constant(amount),
+                        source: Some(EntityExpr::SelfEntity {}),
+                    })],
+                    Vec::new(),
+                ));
+            }
+            Ok(for_each(entities, |entity| Intent::DealDamage {
                 target: DamageTarget::Entity { entity },
                 amount: constant(amount),
                 source: Some(EntityExpr::SelfEntity {}),
-            })
+            }))
         }
         "riftbound.kill" => {
             shape(args, &["rule", "target"], &[], rule)?;
             require_target_operand(args, "target", rule)?;
             let cards = declared_target("$target", targets, rule)?.1;
+            Ok(branch(
+                count_at_least(cards.clone(), 1),
+                vec![emit(Intent::Destroy { cards })],
+                Vec::new(),
+            ))
+        }
+        "riftbound.exit_gear" => {
+            shape(args, &["rule", "targets", "destination"], &[], rule)?;
+            require_target_operand(args, "targets", rule)?;
+            let (target, cards) = declared_target("$target", targets, rule)?;
+            let gear = FilterExpr::CardType {
+                card_type: "gear".into(),
+            };
+            if text(args, "destination", rule)? != "trash"
+                || target.count != [1, 1]
+                || !matches!(&target.item_filter, FilterExpr::All { filters } if filters.contains(&gear))
+            {
+                return Err(Unsupported::new(
+                    rule,
+                    "only the declared single gear kill is covered",
+                ));
+            }
             Ok(branch(
                 count_at_least(cards.clone(), 1),
                 vec![emit(Intent::Destroy { cards })],
@@ -185,6 +225,7 @@ fn lower_rule(
             ))
         }
         "riftbound.discard_from_hand" => super::hand::lower_discard_from_hand(args),
+        "riftbound.play_unit_tokens" => super::tokens::lower_recruit(args),
         "riftbound.gain_experience" => {
             shape(args, &["rule", "count", "player"], &[], rule)?;
             require_actor(args, rule)?;
@@ -543,7 +584,10 @@ mod tests {
         );
 
         target.count = [0, 3];
-        assert!(lower_body_with_targets(&[damage], std::slice::from_ref(&target)).is_err());
+        let lowered = lower_body_with_targets(&[damage], std::slice::from_ref(&target)).unwrap();
+        let body = serde_json::to_value(lowered).unwrap();
+        assert_eq!(body[0]["then"][0]["intent"]["kind"], "deal_group_damage");
+        assert_eq!(body[0]["then"][0]["intent"]["targets"]["bind"], "target");
         let kill = json!({"op":"CallRule", "args":{"rule":"riftbound.kill","target":"$target"}});
         let body =
             serde_json::to_value(lower_body_with_targets(&[kill], &[target]).unwrap()).unwrap();

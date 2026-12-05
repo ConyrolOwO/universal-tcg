@@ -1,11 +1,13 @@
 //! 从冻结的旧发行提取可验证的强类型牌效，并报告未转译的槽位。
 
 mod abilities;
+mod flow;
 mod hand;
 mod instructions;
 mod intrinsics;
 mod source;
 mod spells;
+mod tokens;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -154,6 +156,15 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             "dictionary names a card outside the snapshot".into(),
         ));
     }
+    let recruit_template = match (gameplay.get(tokens::RECRUIT), by_card.get(tokens::RECRUIT)) {
+        (Some(card), Some(slots)) if matches!(slots.as_slice(), [slot] if slot.status == "base_rules" && slot.instructions.is_empty()) => {
+            tokens::check_recruit_base(&serde_json::from_str(&card.gameplay_payload_json)?)
+        }
+        _ => Err(Unsupported::new(
+            "unit_token_templates",
+            "Recruit must have one base-rules-only source slot",
+        )),
+    };
     dict.cards = snapshot_cards;
     validate_schema_dict(&dict).map_err(|error| MigrationError::Invalid(error.to_string()))?;
     let mut pin = catalog.prepare(
@@ -219,7 +230,7 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             }
             tally(&mut report.source_opcode_slots, opcodes);
             tally(&mut report.source_rule_slots, rules);
-            let state = lower_slot(slot, &payload, &mut card);
+            let state = lower_slot(slot, &payload, &recruit_template, &mut card);
             let (state, reason) = match state {
                 Ok(state) => (state, None),
                 Err(reason) => {
@@ -242,7 +253,12 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         let yaml = serde_saphyr::to_string(&card)
             .map_err(|error| MigrationError::Invalid(error.to_string()))?;
         let parsed = parse_card_behavior(&yaml)?;
-        let validation = intrinsics::check(&payload, &slots).and_then(|()| {
+        let has_flow_route = card.play.as_ref().is_some_and(|play| {
+            play.alt_routes
+                .iter()
+                .any(|route| route.id.as_deref() == Some(flow::FLOW_ROUTE_ID))
+        });
+        let validation = intrinsics::check(&payload, &slots, has_flow_route).and_then(|()| {
             validate_card_with_dictionary(&dict, &parsed)
                 .map_err(|error| Unsupported::new("typed_ir_validation", error.to_string()))
         });
@@ -298,6 +314,7 @@ fn group_slots(slots: &[LegacySlot]) -> BTreeMap<&str, Vec<&LegacySlot>> {
 fn lower_slot(
     slot: &LegacySlot,
     gameplay: &Value,
+    recruit_template: &Result<(), Unsupported>,
     card: &mut CardBehaviorIR,
 ) -> Result<SlotState, Unsupported> {
     if slot.status == "base_rules" && slot.instructions.is_empty() {
@@ -320,6 +337,14 @@ fn lower_slot(
         ));
     }
     if !registrations.is_empty() {
+        if let Some(effect) = abilities::lower_verified_activation(
+            &slot.metadata,
+            &registrations,
+            format!("{}-0", slot.slot),
+        )? {
+            card.effects.push(effect);
+            return Ok(SlotState::GenericIr);
+        }
         let mut registration_target =
             abilities::legacy_metadata_target(&slot.metadata, &registrations)?;
         spells::check_metadata(&slot.metadata, registration_target.is_some())?;
@@ -334,7 +359,22 @@ fn lower_slot(
             )?;
         }
     } else {
-        spells::lower_resolution(&slot.metadata, &resolution, &slot.slot, card)?;
+        let verified_metadata;
+        let metadata = if slot.metadata.get("unit_token_templates").is_some() {
+            tokens::check_recruit_producer(&slot.metadata, &resolution)?;
+            recruit_template.clone()?;
+            let mut fields = slot
+                .metadata
+                .as_object()
+                .expect("audited source metadata")
+                .clone();
+            fields.remove("unit_token_templates");
+            verified_metadata = Value::Object(fields);
+            &verified_metadata
+        } else {
+            &slot.metadata
+        };
+        spells::lower_resolution(metadata, &resolution, &slot.slot, card)?;
     }
     Ok(SlotState::GenericIr)
 }

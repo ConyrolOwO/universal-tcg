@@ -1,4 +1,7 @@
-//! Checked views of the declarations in a card's archived play slot.
+//! Checked views of archived play declarations and their shared operands.
+
+#[path = "activation_spec.rs"]
+pub mod activation_spec;
 
 use std::{collections::BTreeSet, fmt};
 
@@ -749,15 +752,7 @@ impl<'a> Reader<'a> {
                 self.cost(value, "additional_cost")
             })?,
             targets: fields.targets()?,
-            body: fields.list("body", |value| {
-                let ArchivedCellValue::Instruction(index) = value else {
-                    return Err(invalid("body"));
-                };
-                let index = index.to_native();
-                self.program.opcode(index)?;
-                self.program.instruction_fields(index)?;
-                Ok(index)
-            })?,
+            body: fields.body()?,
         })
     }
 }
@@ -770,6 +765,18 @@ struct Fields<'a> {
 }
 
 impl<'a> Fields<'a> {
+    fn body(self) -> Result<Vec<u32>, PlaySpecError> {
+        self.list("body", |value| {
+            let ArchivedCellValue::Instruction(index) = value else {
+                return Err(invalid("body"));
+            };
+            let index = index.to_native();
+            self.reader.program.opcode(index)?;
+            self.reader.program.instruction_fields(index)?;
+            Ok(index)
+        })
+    }
+
     fn expect_tag(self, expected: &'static str) -> Result<Self, PlaySpecError> {
         self.variant(expected, &[expected])?;
         Ok(self)
@@ -1490,6 +1497,133 @@ mod tests {
         assert!(matches!(
             read_play_spec(read_pack(&bytes).unwrap().body, CardDefId(0)),
             Err(PlaySpecError::InvalidSlot(0))
+        ));
+    }
+
+    fn activation_fixture() -> GamePack {
+        use CellValue::{Bool, Instruction, Null, String, Symbol, Unsigned};
+
+        let mut fixture = Fixture::default();
+        let zones = fixture.list(&[Symbol(0)]);
+        let timing = fixture.node("named", &[("timing", Symbol(1))]);
+        let source = fixture.node("self", &[]);
+        let candidates = fixture.node("entity", &[("entity", source)]);
+        let exhaust = fixture.node("exhaust", &[]);
+        let count = fixture.list(&[Unsigned(1), Unsigned(1)]);
+        let payment = fixture.node(
+            "object",
+            &[
+                ("action", exhaust),
+                ("candidates", candidates),
+                ("count", count),
+                ("bind", Null),
+            ],
+        );
+        let cost = fixture.cost("cost", &[payment]);
+        let any = fixture.node("any", &[]);
+        let target = fixture.node(
+            "targets",
+            &[
+                ("bind", String(11)),
+                ("count", count),
+                ("item_filter", any),
+                ("group_constraint", Null),
+            ],
+        );
+        let targets = fixture.list(&[target]);
+        let condition = fixture.node("constant", &[("value", Bool(true))]);
+        let reset = fixture.node("per_turn", &[]);
+        let usage_limit = fixture.node("per_entity", &[("count", Unsigned(2)), ("reset", reset)]);
+        let body = fixture.list(&[Instruction(0)]);
+        let root = fixture.node(
+            "activated",
+            &[
+                ("id", String(9)),
+                ("active_zones", zones),
+                ("timing", timing),
+                ("cost", cost),
+                ("targets", targets),
+                ("condition", condition),
+                ("usage_limit", usage_limit),
+                ("body", body),
+            ],
+        );
+        let mut pack = fixture.pack(root);
+        pack.cards[0].play_slot = None;
+        pack.bytecode.slots[1].kind = SlotKind::Effect;
+        pack.bytecode.slots[1].binding = Some(9);
+        pack
+    }
+
+    #[test]
+    fn reads_activation_cost_targets_usage_and_local_body() {
+        use activation_spec::read_activation_spec;
+        use tcg_core::usage::{UsageLimit, UsageReset, UsageScope};
+
+        let bytes = archive(&activation_fixture());
+        let pack = read_pack(&bytes).unwrap().body;
+        let activation = read_activation_spec(pack, CardDefId(0), 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(activation.id.value, "mode");
+        assert_eq!(activation.active_zones[0].id, 7);
+        assert!(matches!(
+            activation.timing,
+            TimingRef::Named(SymbolRef { id: 11, .. })
+        ));
+        assert!(matches!(
+            activation.cost.stages[0].payments[0],
+            PaymentRef::Object {
+                action: ObjectCostActionRef::Exhaust,
+                count: [1, 1],
+                ..
+            }
+        ));
+        assert_eq!(activation.targets[0].bind.value, "target");
+        assert_eq!(activation.condition.unwrap().kind, ExprKind::Boolean);
+        assert_eq!(
+            activation.usage_limit,
+            Some(UsageLimit {
+                scope: UsageScope::PerEntity,
+                count: 2,
+                reset: UsageReset::PerTurn,
+            })
+        );
+        assert_eq!(activation.body, [0]);
+        assert_eq!(activation.program().opcode(0), Ok(Opcode::Return));
+    }
+
+    #[test]
+    fn activation_reader_rejects_foreign_slots_incorrect_bindings_and_bad_body_refs() {
+        use crate::usage_spec::UsageSpecError;
+        use activation_spec::{ActivationSpecError, read_activation_spec};
+
+        let mut pack = activation_fixture();
+        pack.bytecode.slots[1].binding = Some(11);
+        let bytes = archive(&pack);
+        let body = read_pack(&bytes).unwrap().body;
+        assert!(matches!(
+            read_activation_spec(body, CardDefId(0), 0),
+            Err(ActivationSpecError::InvalidSlot(0))
+        ));
+        assert!(matches!(
+            read_activation_spec(body, CardDefId(0), 1),
+            Err(ActivationSpecError::Usage(UsageSpecError::InvalidField(
+                "id"
+            )))
+        ));
+
+        let mut pack = activation_fixture();
+        pack.expressions
+            .operands
+            .iter_mut()
+            .find(|cell| cell.value == CellValue::Instruction(0))
+            .unwrap()
+            .value = CellValue::Instruction(1);
+        let bytes = archive(&pack);
+        assert!(matches!(
+            read_activation_spec(read_pack(&bytes).unwrap().body, CardDefId(0), 1),
+            Err(ActivationSpecError::Declaration(PlaySpecError::Program(_)))
         ));
     }
 }

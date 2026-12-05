@@ -6,12 +6,12 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 61,
-  "exported_slots": 61,
-  "exported_executable_slots": 45,
-  "exported_cards": 61,
+  "lowered_slots": 70,
+  "exported_slots": 70,
+  "exported_executable_slots": 54,
+  "exported_cards": 70,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 45,
+  "exported_executable_cards": 54,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -325,7 +325,7 @@
     "interceptor/riftbound.play_cost_query": 1,
     "interceptor/riftbound.standard_move_destinations": 3,
     "interceptor/riftbound.unit_entering_board": 5,
-    "metadata.activation_entry": 65,
+    "metadata.activation_entry": 64,
     "metadata.applied_move_cost_version": 2,
     "metadata.area": 1,
     "metadata.astral_quote_version": 1,
@@ -335,7 +335,7 @@
     "metadata.banish_play_trigger_version": 1,
     "metadata.banished_replay_profile": 1,
     "metadata.baron_pit_producer": 1,
-    "metadata.battlefield_target_filter": 5,
+    "metadata.battlefield_target_filter": 4,
     "metadata.beginning_conditional_death": 1,
     "metadata.beginning_death_watch": 1,
     "metadata.beginning_gear_death": 1,
@@ -350,13 +350,12 @@
     "metadata.brush_producer": 1,
     "metadata.buff_play_cost": 2,
     "metadata.buff_transition_observer": 1,
-    "metadata.burn_and_gold_play_profile": 1,
     "metadata.burn_sequence_profile": 4,
     "metadata.card_declaration": 1,
     "metadata.card_types": 1,
     "metadata.chain_counter_profile": 3,
     "metadata.champion_recovery_profile": 2,
-    "metadata.choice_spell": 5,
+    "metadata.choice_spell": 4,
     "metadata.chosen_player_target": 8,
     "metadata.combat_assignment_observer": 1,
     "metadata.combat_board_deploy": 1,
@@ -376,7 +375,7 @@
     "metadata.conditional_card_declaration": 5,
     "metadata.conditional_keyword_aura_version": 2,
     "metadata.context_ready": 1,
-    "metadata.contextual_energy_declaration": 4,
+    "metadata.contextual_energy_declaration": 3,
     "metadata.contextual_placement_profile": 2,
     "metadata.copy_and_control_profile": 10,
     "metadata.cost_entry_ready": 1,
@@ -403,7 +402,7 @@
     "metadata.equipment": 2,
     "metadata.equipment_pair_activation": 1,
     "metadata.equipment_target_pair": 1,
-    "metadata.flow_cost": 12,
+    "metadata.flow_power_any": 1,
     "metadata.gated_hand_play_profile": 2,
     "metadata.gear_event_receipt_profile": 2,
     "metadata.gear_exit_choices": 6,
@@ -438,11 +437,11 @@
     "metadata.live_combat_context_profile": 6,
     "metadata.local_quote_profile": 3,
     "metadata.location_action_receipt_profile": 2,
-    "metadata.might_spell": 5,
+    "metadata.might_spell": 6,
     "metadata.mix_domains": 1,
     "metadata.mixed_board_action_profile": 1,
     "metadata.mixed_kill_batch_version": 1,
-    "metadata.move_destination_mode": 6,
+    "metadata.move_destination_mode": 7,
     "metadata.move_stun_version": 2,
     "metadata.movement_followup_profile": 5,
     "metadata.movement_receipt_version": 3,
@@ -454,9 +453,9 @@
     "metadata.optional_play_xp": 1,
     "metadata.optional_resource_rebate_profile": 1,
     "metadata.optional_xp_effect_cost": 2,
-    "metadata.ordered_move": 7,
+    "metadata.ordered_move": 9,
     "metadata.ordered_spell": 4,
-    "metadata.ordered_spell_mode_version": 2,
+    "metadata.ordered_spell_mode_version": 1,
     "metadata.orientation_choice_version": 1,
     "metadata.orientation_observer": 6,
     "metadata.paid_token_followup_profile": 1,
@@ -480,13 +479,13 @@
     "metadata.recycle_choice_spell": 1,
     "metadata.recycle_conquer_observer": 1,
     "metadata.recycle_watch_observer": 1,
-    "metadata.repeat_cost": 11,
+    "metadata.repeat_cost": 10,
     "metadata.repeat_costs": 1,
     "metadata.resource_alternate_unit_cost": 1,
     "metadata.resource_gear_profile": 1,
     "metadata.resource_spend_reader": 1,
-    "metadata.restriction_effect_version": 2,
-    "metadata.reviewed_effect_requirements": 34,
+    "metadata.restriction_effect_version": 3,
+    "metadata.reviewed_effect_requirements": 35,
     "metadata.rulings_completion_version": 20,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -495,7 +494,7 @@
     "metadata.scoring_condition_activation": 1,
     "metadata.scoring_token_effect_version": 1,
     "metadata.self_play_cost_modifiers": 2,
-    "metadata.show_off": 4,
+    "metadata.show_off": 3,
     "metadata.source_lifecycle_deck_prefix": 1,
     "metadata.source_lifecycle_version": 3,
     "metadata.source_move": 4,
@@ -519,11 +518,11 @@
     "metadata.unit_deployment": 2,
     "metadata.unit_play_cost": 4,
     "metadata.unit_token_profile": 2,
-    "metadata.unit_token_templates": 5,
+    "metadata.unit_token_templates": 15,
     "metadata.weaponmaster_damage_profile": 2,
     "mixed_registration_and_resolution": 74,
     "play_permission.ambush": 2,
-    "play_permission.hidden": 44,
+    "play_permission.hidden": 42,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 22,
     "riftbound.banish_and_play_unit": 2,
@@ -531,7 +530,6 @@
     "riftbound.channel_runes": 2,
     "riftbound.damage_with_death_watch": 1,
     "riftbound.deal_area_damage": 3,
-    "riftbound.deal_damage": 1,
     "riftbound.deck_prefix": 1,
     "riftbound.discard_then_damage_by_printed_energy": 1,
     "riftbound.draw_for_each": 2,
@@ -547,7 +545,6 @@
     "riftbound.predict": 1,
     "riftbound.predict_many": 1,
     "riftbound.queue_extra_turn": 1,
-    "riftbound.ready": 2,
     "riftbound.reflexive_damage": 1,
     "riftbound.register_damage_kill": 2,
     "riftbound.register_damage_prevention": 1,
@@ -558,7 +555,7 @@
     "riftbound.spend_buffs_to_channel": 1,
     "riftbound.spend_buffs_to_ready_and_buff": 1,
     "snapshot_keyword.no_intrinsic_header": 3,
-    "spell_target.cardinality": 4,
+    "spell_target.cardinality": 3,
     "spell_target.filter": 8,
     "typed_ir_validation": 1
   },
@@ -1051,7 +1048,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.unit_token_templates",
-        "detail": "unit_token_templates"
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -1473,11 +1470,7 @@
       "slot": "rules",
       "revision": "f115a427f26bfd76cd221ce110af4ecf2a9741588051848b0a50f0bc889dfa8c",
       "source_program_sha256": "a4cc720e9fde034b3f5556ad9db9213abfa06944fd1119e193d0da8f0e0a5ccd",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.deal_damage",
-        "detail": "the legacy operation applies to a simultaneous group"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:bird",
@@ -1949,11 +1942,7 @@
       "slot": "rules",
       "revision": "ff0640f138f19a5d1647e6289d51bab17cf05008434517568168f993531191fa",
       "source_program_sha256": "2536e33784baf3589796fe0738da13310c4ac35dc32a2c2c9b0bd7e2062b3a8f",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:brush",
@@ -2950,8 +2939,8 @@
       "source_program_sha256": "e975babf804a92e9bdfd6e0b45695a1983c8b6caea6fd120272dd5b4ae2e27d9",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.burn_and_gold_play_profile",
-        "detail": "burn_and_gold_play_profile, burn_and_gold_play_version, flow_cost, flow_power_domains, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -3133,8 +3122,8 @@
       "source_program_sha256": "a9907bbd1677bd8fc5cb05ae6d8e9fab1638423375b4843f57c5af004ebdcd2e",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -3426,8 +3415,8 @@
       "source_program_sha256": "9d611bf519e498efeab92f7a9f933bff3027af0d3499fd604a0e6475ff0e30c0",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, might_spell, might_spell_version"
+        "mechanism": "metadata.might_spell",
+        "detail": "might_spell, might_spell_version"
       }
     },
     {
@@ -3523,11 +3512,7 @@
       "slot": "rules",
       "revision": "161eabb9049a273db86334e9e384ac33f00beca247a53b9922b0746e3dc3338a",
       "source_program_sha256": "1e63c3ae5bd98dc9e78b5ed81086be12c4cc96bb1278e27c0e0b0e1adcd2a750",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:dropboarder",
@@ -3811,8 +3796,8 @@
       "source_program_sha256": "b6e5e608831347f4c22d070831049d190e09232c4b5fd5e12997b3e76017acfa",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.ordered_spell_mode_version",
-        "detail": "ordered_spell_mode_version, ordered_spell_modes, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -4363,8 +4348,8 @@
       "source_program_sha256": "55443994c8a9669d44719610d3db7896aec5a88f552bbb14c29b1414f6f8f4f0",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.choice_spell",
-        "detail": "choice_spell, choice_spell_runtime_version, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -4978,8 +4963,8 @@
       "source_program_sha256": "9a7a2f2af21112e20f7abe8b8881049904b47be63eb1fd29ef69a14307aa4a4d",
       "state": "blocked",
       "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -5144,11 +5129,7 @@
       "slot": "rules",
       "revision": "5664e2b3b37454cd759a03b12a93fb1bea2e7323e46d653f1b42ff531ffcbc12",
       "source_program_sha256": "526561a5bbc2763e982af9ae4a5718f9f2377f80cf88b3f4ec015bf00c87fe2d",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, gear_runtime_version, reviewed_effect_requirements"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:heart-of-the-tempest",
@@ -5834,8 +5815,8 @@
       "source_program_sha256": "6c5204454b8cb9275342201345070bb5cda814abb1230b372da23b9c78cef2ff",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -6385,7 +6366,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.disempower_then_kill",
-        "detail": "disempower_then_kill, flow_cost"
+        "detail": "disempower_then_kill"
       }
     },
     {
@@ -6612,7 +6593,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.deck_observation_profile",
-        "detail": "deck_observation_profile, deck_observation_version, flow_cost"
+        "detail": "deck_observation_profile, deck_observation_version"
       }
     },
     {
@@ -7743,11 +7724,7 @@
       "slot": "rules",
       "revision": "d745549dd92c2d67981a0a8dc2bc2073fccd7d9c69d5c58be9bed84ebe0728c9",
       "source_program_sha256": "4e54e3b2e342c45c686c54968a2937be3d847533435f4cd998dac8d6a1d08210",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.ready",
-        "detail": "\"objects\" must be a string"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:one-two-punch",
@@ -7765,11 +7742,7 @@
       "slot": "rules",
       "revision": "30872ee86c393b4dabe38c1f99fe9c253c32d8cee70b8b20267677945387140b",
       "source_program_sha256": "24715f7219264b6b8752d994b446c53fcd563ae83b97c66401a6e0d8141d3b10",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:orb-of-regret",
@@ -8027,8 +8000,8 @@
       "source_program_sha256": "d2f403f6050a38eb368579a9c6e3b5a1693aeac3d7b64bd86abd76e93cfdeb16",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, reviewed_effect_requirements"
+        "mechanism": "metadata.reviewed_effect_requirements",
+        "detail": "reviewed_effect_requirements"
       }
     },
     {
@@ -8392,8 +8365,8 @@
       "source_program_sha256": "13f68994df0117f33c16ef2d0d2c5961e648e5ccc2d281644b12be8f7795215e",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.contextual_energy_declaration",
-        "detail": "contextual_energy_declaration, play_energy_discount, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -8465,8 +8438,8 @@
       "source_program_sha256": "d656df33e0bc603a5aa13a3a0bd2e064060cde1b7610c010dd5b97341513e4d6",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, flow_power_any, pair_targets, paired_object_value_profile, paired_object_value_version"
+        "mechanism": "metadata.flow_power_any",
+        "detail": "flow_power_any, pair_targets, paired_object_value_profile, paired_object_value_version"
       }
     },
     {
@@ -8626,8 +8599,8 @@
       "source_program_sha256": "bf8704cfeef64b2176081b9d24db9dbd59e3e5b63f0b1878d2dc4d6e0e29d7b3",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.battlefield_target_filter",
-        "detail": "battlefield_target_filter, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -8657,11 +8630,7 @@
       "slot": "rules",
       "revision": "cea7abaaf01af1c7d6994715b7ecf12ae37ab8d67032dd097a3d6626b40aa12f",
       "source_program_sha256": "32eb6cb683cd90375951ae8fca066f45938fb5f2b6dc26375306bf4e8d233666",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.ready",
-        "detail": "\"objects\" must be a string"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ravenbloom-conservatory",
@@ -8792,11 +8761,7 @@
       "slot": "rules",
       "revision": "65ec1cc799ebd2d8db938a4e7591ee704d97da5c238f0cc667cf4e33474c0c09",
       "source_program_sha256": "4b410f9c268df5205e05db30ca0549149fd1392458e75c5f9b9b13762a9b619f",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.unit_token_templates",
-        "detail": "unit_token_templates"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:recurve-bow",
@@ -9259,8 +9224,8 @@
       "source_program_sha256": "94c24ac1c6486d48bef5bdaebdd822d66f96f8b300b97e383b798caed4d951c1",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.show_off",
-        "detail": "show_off, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -9856,8 +9821,8 @@
       "source_program_sha256": "75fe4b7ce579e1da59ca1ed08803ccdfe41a79e6872b8d4774dff4ad7327caf0",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, ordered_move, source_move, source_move_version"
+        "mechanism": "metadata.ordered_move",
+        "detail": "ordered_move, source_move, source_move_version"
       }
     },
     {
@@ -10116,8 +10081,8 @@
       "source_program_sha256": "9b783439a542a6b09837ee461aba6fe1638164a5a4d66f4dbb7c7af5d05e5197",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, ordered_move, ordered_move_version"
+        "mechanism": "metadata.ordered_move",
+        "detail": "ordered_move, ordered_move_version"
       }
     },
     {
@@ -10147,11 +10112,7 @@
       "slot": "rules",
       "revision": "88f3f00dc33672ea82a4c8c787019328847191e4685600f359cd85c0268505b5",
       "source_program_sha256": "cb3405667442c5fb6ee893df278aa456328a1ae66adfc54cbcf8fc8bfcba9770",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.cardinality",
-        "detail": "[0,2]"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sinister-poro",
@@ -10608,7 +10569,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.unit_token_templates",
-        "detail": "unit_token_templates"
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -10618,8 +10579,8 @@
       "source_program_sha256": "9abfcf1fcd38625370e314c0e22e6df9899570cfa49062806a943c5af4d7e2e3",
       "state": "blocked",
       "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {
@@ -11782,8 +11743,8 @@
       "source_program_sha256": "78100585c0b0778cd1bd37bc36de67bb981e4318124a74936190e94a44a2d308",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, restriction_effect_version, restriction_spell"
+        "mechanism": "metadata.restriction_effect_version",
+        "detail": "restriction_effect_version, restriction_spell"
       }
     },
     {
@@ -11793,8 +11754,8 @@
       "source_program_sha256": "34e6cd3b0f5db7dbc4d36cc76f8ecae1713eee0d1b43a74827ff42ebcbd07e50",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, move_destination_mode, reviewed_effect_requirements"
+        "mechanism": "metadata.move_destination_mode",
+        "detail": "move_destination_mode, reviewed_effect_requirements"
       }
     },
     {
@@ -11936,8 +11897,8 @@
       "source_program_sha256": "653a0ad38e0c3b8545f0d91ab16fde65848e4060721dc28d24fa3ab979878118",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.flow_cost",
-        "detail": "flow_cost, unit_token_templates"
+        "mechanism": "metadata.unit_token_templates",
+        "detail": "only the signed four-Recruit Action with individual legal deployments is covered"
       }
     },
     {

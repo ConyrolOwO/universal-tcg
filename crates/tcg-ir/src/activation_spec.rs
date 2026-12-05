@@ -1,0 +1,149 @@
+//! Checked activation headers and the slot-local references for their resolution.
+
+use std::fmt;
+
+use tcg_core::usage::UsageLimit;
+use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
+
+use crate::{
+    ArchivedGamePack, RuleProgram,
+    usage_spec::{UsageSpecError, read_usage_limit},
+};
+
+use super::{
+    CostBundleRef, ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TargetSpecRef, TextRef,
+    TimingRef,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActivationSpecError {
+    InvalidSlot(u32),
+    Declaration(PlaySpecError),
+    Usage(UsageSpecError),
+}
+
+impl From<PlaySpecError> for ActivationSpecError {
+    fn from(error: PlaySpecError) -> Self {
+        Self::Declaration(error)
+    }
+}
+
+impl From<UsageSpecError> for ActivationSpecError {
+    fn from(error: UsageSpecError) -> Self {
+        Self::Usage(error)
+    }
+}
+
+impl fmt::Display for ActivationSpecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSlot(slot) => {
+                write!(f, "slot {slot} is not an executable effect of this card")
+            }
+            Self::Declaration(error) => error.fmt(f),
+            Self::Usage(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ActivationSpecError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Declaration(error) => Some(error),
+            Self::Usage(error) => Some(error),
+            Self::InvalidSlot(_) => None,
+        }
+    }
+}
+
+pub struct ActivationSpecRef<'a> {
+    pub card: CardDefId,
+    pub slot_index: u32,
+    pub id: TextRef<'a>,
+    pub active_zones: Vec<SymbolRef<'a>>,
+    pub timing: TimingRef<'a>,
+    pub cost: CostBundleRef<'a>,
+    pub targets: Vec<TargetSpecRef<'a>>,
+    pub condition: Option<ExprRef>,
+    pub usage_limit: Option<UsageLimit>,
+    pub body: Vec<u32>,
+    program: RuleProgram<'a>,
+}
+
+impl fmt::Debug for ActivationSpecRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActivationSpecRef")
+            .field("card", &self.card)
+            .field("slot_index", &self.slot_index)
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> ActivationSpecRef<'a> {
+    pub fn program(&self) -> RuleProgram<'a> {
+        self.program
+    }
+}
+
+/// Read an executable effect slot owned by the named card. Resolve and trigger
+/// declarations return `None`; invalid ownership, references and tags fail.
+pub fn read_activation_spec(
+    pack: &ArchivedGamePack,
+    card: CardDefId,
+    slot_index: u32,
+) -> Result<Option<ActivationSpecRef<'_>>, ActivationSpecError> {
+    let definition = pack
+        .cards
+        .get(card.0 as usize)
+        .ok_or(PlaySpecError::UnknownCard(card))?;
+    let start = definition.slots.start.to_native();
+    let end = start
+        .checked_add(definition.slots.len.to_native())
+        .filter(|&end| end as usize <= pack.bytecode.slots.len())
+        .ok_or(ActivationSpecError::InvalidSlot(slot_index))?;
+    if !(start..end).contains(&slot_index) {
+        return Err(ActivationSpecError::InvalidSlot(slot_index));
+    }
+    let program = RuleProgram::new(pack, slot_index).map_err(PlaySpecError::from)?;
+    let slot = program.slot();
+    if !matches!(slot.kind, ArchivedSlotKind::Effect)
+        || !matches!(slot.status, ArchivedSlotStatus::Executable)
+    {
+        return Err(ActivationSpecError::InvalidSlot(slot_index));
+    }
+    let root = program
+        .root()
+        .ok_or(ActivationSpecError::InvalidSlot(slot_index))?;
+    let tag = root.tag.to_native();
+    if tag == symbol_tag("resolve") || tag == symbol_tag("triggered") {
+        return Ok(None);
+    }
+    let reader = Reader { pack, program };
+    let fields = reader.fields(root)?.expect_tag("activated")?.shape(&[
+        "id",
+        "active_zones",
+        "timing",
+        "cost",
+        "targets",
+        "condition",
+        "usage_limit",
+        "body",
+    ])?;
+    let id = fields.text("id")?;
+    let usage_limit = read_usage_limit(pack, slot_index)?;
+    let active_zones = fields.list("active_zones", |value| reader.symbol(value, "zone"))?;
+    Ok(Some(ActivationSpecRef {
+        card,
+        slot_index,
+        id,
+        active_zones,
+        timing: reader.timing(fields.value("timing")?)?,
+        cost: reader.cost(fields.value("cost")?, "cost")?,
+        targets: fields.targets()?,
+        condition: fields.optional_expr("condition", ExprKind::Boolean)?,
+        usage_limit,
+        body: fields.body()?,
+        program,
+    }))
+}

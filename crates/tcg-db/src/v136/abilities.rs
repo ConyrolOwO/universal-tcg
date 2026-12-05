@@ -1,5 +1,8 @@
 //! 将可逐项核对的注册式牌效转换为触发式和持续式声明。
 
+#[path = "activations.rs"]
+mod activations;
+
 use serde_json::{Map, Value};
 
 use super::{
@@ -13,6 +16,8 @@ use crate::ir::{
 };
 
 type Object = Map<String, Value>;
+
+pub(super) use activations::lower_verified_activation;
 
 /// The old targeting host fell back to the card's selector when the ability
 /// supplied none. Admit only an unambiguous one-target entering-unit ability.
@@ -811,7 +816,7 @@ mod tests {
             effects: Vec::new(),
             subroutines: Vec::new(),
         };
-        lower_slot(&slot, &json!({}), &mut card)?;
+        lower_slot(&slot, &json!({}), &Ok(()), &mut card)?;
         Ok(card)
     }
 

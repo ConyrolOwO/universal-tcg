@@ -309,6 +309,7 @@ fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> 
         "left" | "right" if variant == Some("swap_stats") => Some("stat"),
         "trait_id" | "trait_name" => Some("trait"),
         "card_type" | "card_types" => Some("card_type"),
+        "token_card" => Some("card"),
         "keyword" => Some("keyword"),
         "timing" => Some("timing"),
         "event" => Some("event"),

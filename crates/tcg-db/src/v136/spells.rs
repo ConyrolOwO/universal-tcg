@@ -10,7 +10,7 @@ use crate::ir::{
     expr::{Comparison, EntityExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr},
 };
 
-use super::{Unsupported, instructions::lower_body_with_targets};
+use super::{Unsupported, flow::lower_flow_route, instructions::lower_body_with_targets};
 
 pub(super) fn lower_resolution(
     metadata: &Value,
@@ -41,6 +41,7 @@ pub(super) fn lower_resolution(
         },
         value => return Err(Unsupported::new("spell_timing", format!("{value:?}"))),
     };
+    let alt_routes = lower_flow_route(metadata)?.into_iter().collect();
     let targets = lower_targets(metadata)?;
     let body = lower_body_with_targets(body, &targets)?;
     card.play = Some(PlaySpec {
@@ -54,6 +55,7 @@ pub(super) fn lower_resolution(
             exit_replacement: None,
             duration: GrantDuration::Static {},
         }),
+        alt_routes,
         targets,
         ..PlaySpec::default()
     });
@@ -75,7 +77,7 @@ pub(super) fn check_metadata(metadata: &Value, targets_allowed: bool) -> Result<
 fn check_metadata_fields(
     metadata: &Value,
     targets_allowed: bool,
-    group_constraint_allowed: bool,
+    spell_resolution: bool,
 ) -> Result<(), Unsupported> {
     let Some(metadata) = metadata.as_object() else {
         return Err(Unsupported::new("slot_metadata", "expected an object"));
@@ -106,7 +108,8 @@ fn check_metadata_fields(
                 | "permanent_runtime_version" => true,
                 "reviewed_effect_requirements" => value.as_array().is_some_and(Vec::is_empty),
                 "target_count" | "target_filter" => targets_allowed,
-                "target_constraint" => targets_allowed && group_constraint_allowed,
+                "target_constraint" => targets_allowed && spell_resolution,
+                "flow_cost" => spell_resolution,
                 _ => false,
             };
             (!covered).then_some(key.as_str())
@@ -151,6 +154,11 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
         && shape
             .keys()
             .all(|key| matches!(key.as_str(), "controller" | "location" | "target_kind"));
+    let reviewed_gear = matches!(runtime, (Some("reviewed_effects"), Some(24)))
+        && shape.len() == 1
+        && shape.get("target_kind").and_then(Value::as_str) == Some("gear")
+        && metadata.get("shared_declaration").is_none()
+        && metadata.get("shared_declaration_version").is_none();
     let targeted_spell = matches!(runtime, (Some("catalog" | "phase1"), Some(3)));
     let reviewed_unit_pair = ordinary_unit
         && matches!(runtime, (Some("reviewed_effects"), Some(24)))
@@ -160,9 +168,12 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
             == Some(48)
         && shape.len() == 2
         && shape.get("controller").and_then(Value::as_str) == Some("actor");
+    let optional_unit_group =
+        ordinary_unit && matches!(runtime, (Some("catalog"), Some(4))) && shape.len() == 1;
     let count = match explicit_count {
         Some(count) if count == &serde_json::json!([1, 1]) => [1, 1],
         Some(count) if reviewed_unit_pair && count == &serde_json::json!([2, 2]) => [2, 2],
+        Some(count) if optional_unit_group && count == &serde_json::json!([0, 2]) => [0, 2],
         Some(count) => {
             return Err(Unsupported::new(
                 "spell_target.cardinality",
@@ -241,14 +252,15 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
         ));
     }
     if !shape.contains_key("location") {
-        let known_board_default = targeted_spell
-            || matches!(
-                runtime,
-                (Some("catalog"), Some(4))
-                    | (Some("composable"), Some(10))
-                    | (Some("reviewed_effects"), Some(24))
-            );
-        if !ordinary_unit || !known_board_default {
+        let ordinary_board_default = ordinary_unit
+            && (targeted_spell
+                || matches!(
+                    runtime,
+                    (Some("catalog"), Some(4))
+                        | (Some("composable"), Some(10))
+                        | (Some("reviewed_effects"), Some(24))
+                ));
+        if !ordinary_board_default && !reviewed_gear {
             return Err(Unsupported::new(
                 "spell_target.filter",
                 "implicit location for this legacy handler",
@@ -307,6 +319,85 @@ mod tests {
             check_metadata(&metadata, false).unwrap_err().mechanism,
             "metadata.accelerate"
         );
+    }
+
+    #[test]
+    fn flow_keeps_the_default_hand_route_and_shared_resolution() {
+        let metadata = json!({
+            "compiler": "reviewed_effects",
+            "spell_runtime_version": 24,
+            "reviewed_effect_introduced": 49,
+            "reviewed_effect_requirements": [],
+            "kind": "spell",
+            "hidden": false,
+            "timing": "normal",
+            "domains": ["mind"],
+            "energy": 2,
+            "power": 0,
+            "keywords": ["Flow"],
+            "flow_cost": {"energy": 2, "power": 0},
+        });
+        let body = [json!({"op": "Draw", "args": {"count": 1, "player": "actor"}})];
+        let mut card = serde_json::from_value(json!({"card": "riftbound:dredge-up"})).unwrap();
+        lower_resolution(&metadata, &body, "rules", &mut card).unwrap();
+        let play = card.play.unwrap();
+        let default = play.default.unwrap();
+        assert_eq!(default.origin_zones, ["hand"]);
+        assert!(matches!(default.cost_override, CostOverride::Base {}));
+        assert!(default.exit_replacement.is_none());
+        assert!(play.targets.is_empty());
+        assert_eq!(play.alt_routes.len(), 1);
+        assert_eq!(play.alt_routes[0].origin_zones, ["trash"]);
+        assert!(matches!(card.effects.as_slice(), [Effect::Resolve { id, .. }] if id == "rules"));
+        assert_eq!(
+            check_metadata(&metadata, false).unwrap_err().mechanism,
+            "metadata.flow_cost",
+        );
+
+        let mut invalid = metadata;
+        invalid["flow_cost"]["power"] = json!(0.0);
+        let mut card = serde_json::from_value(json!({"card": "riftbound:dredge-up"})).unwrap();
+        assert_eq!(
+            lower_resolution(&invalid, &body, "rules", &mut card)
+                .unwrap_err()
+                .mechanism,
+            "metadata.flow_cost"
+        );
+        assert!(card.play.is_none() && card.effects.is_empty());
+    }
+
+    #[test]
+    fn reviewed_gear_target_defaults_to_any_board_gear_only_for_its_exact_handler() {
+        let metadata = json!({
+            "compiler": "reviewed_effects",
+            "spell_runtime_version": 24,
+            "target_count": [1, 1],
+            "target_filter": {"target_kind": "gear"},
+        });
+        let targets = lower_targets(&metadata).unwrap();
+        assert_eq!(targets[0].count, [1, 1]);
+        let FilterExpr::All { filters } = &targets[0].item_filter else {
+            panic!("the target requires both gear and board membership");
+        };
+        assert_eq!(filters.len(), 2);
+        assert!(filters.contains(&on_board()));
+        assert!(filters.contains(&FilterExpr::CardType {
+            card_type: "gear".into(),
+        }));
+        for (field, value) in [
+            ("compiler", json!("shared_declaration")),
+            ("spell_runtime_version", json!(23)),
+            ("target_count", json!([0, 1])),
+            (
+                "target_filter",
+                json!({"target_kind": "gear", "controller": "actor"}),
+            ),
+            ("shared_declaration", json!({})),
+        ] {
+            let mut unsupported = metadata.clone();
+            unsupported[field] = value;
+            assert!(lower_targets(&unsupported).is_err(), "accepted {field}");
+        }
     }
 
     #[test]

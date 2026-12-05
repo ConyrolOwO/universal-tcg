@@ -3,7 +3,11 @@ use serde_json::Value;
 use super::{Unsupported, source::LegacySlot};
 
 /// 候选包会把快照中的关键词投影为自身关键词，导出前先用旧槽正文校验。
-pub(super) fn check(payload: &Value, slots: &[&LegacySlot]) -> Result<(), Unsupported> {
+pub(super) fn check(
+    payload: &Value,
+    slots: &[&LegacySlot],
+    has_flow_route: bool,
+) -> Result<(), Unsupported> {
     let keywords = match payload.get("keywords") {
         None => &[][..],
         Some(Value::Array(keywords)) => keywords.as_slice(),
@@ -28,9 +32,9 @@ pub(super) fn check(payload: &Value, slots: &[&LegacySlot]) -> Result<(), Unsupp
                 "play_permission.hidden",
                 "Hidden requires a distinct play route",
             )),
-            "Flow" => Some((
+            "Flow" if !has_flow_route => Some((
                 "play_permission.flow",
-                "Flow requires an explicit play-history condition",
+                "Flow requires its printed alternative cost and owner-directed exit",
             )),
             _ => None,
         };
@@ -72,20 +76,40 @@ fn has_intrinsic_heading(keyword: &Value, name: &str, slots: &[&LegacySlot]) -> 
                     return false;
                 };
                 slots.iter().any(|slot| {
-                    slot.slot == slot_name
-                        && headings(&slot.source_text).any(|label| {
-                            if argument.is_empty() {
-                                label == name
-                            } else {
-                                label
-                                    .strip_prefix(name)
-                                    .and_then(|suffix| suffix.strip_prefix(char::is_whitespace))
-                                    .is_some_and(|suffix| suffix.trim_start() == argument)
-                            }
-                        })
+                    if slot.slot != slot_name {
+                        return false;
+                    }
+                    let trailing = if name == "Flow" {
+                        trailing_flow_heading(&slot.source_text)
+                    } else {
+                        None
+                    };
+                    headings(&slot.source_text).chain(trailing).any(|label| {
+                        if argument.is_empty() {
+                            label == name
+                        } else {
+                            label
+                                .strip_prefix(name)
+                                .and_then(|suffix| suffix.strip_prefix(char::is_whitespace))
+                                .is_some_and(|suffix| suffix.trim_start() == argument)
+                        }
+                    })
                 })
             })
         })
+}
+
+fn trailing_flow_heading(text: &str) -> Option<&str> {
+    let last = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let (label, suffix) = last.strip_prefix('[')?.split_once(']')?;
+    (label.starts_with("Flow ")
+        && suffix.trim()
+            == "_(You may play this from your trash for its Flow cost. Then banish it.)_")
+        .then_some(label)
 }
 
 fn headings(text: &str) -> impl Iterator<Item = &str> {
@@ -130,12 +154,33 @@ mod tests {
             "normal",
         );
         let exact = json!({"keywords": [keyword("Shield", "2"), keyword("Tank", "")]});
-        assert!(check(&exact, &[&printed]).is_ok());
+        assert!(check(&exact, &[&printed], false).is_ok());
 
         let wrong_amount = json!({"keywords": [keyword("Shield", "")]});
-        assert!(check(&wrong_amount, &[&printed]).is_err());
+        assert!(check(&wrong_amount, &[&printed], false).is_err());
         let wrong_slot = json!({"keywords": [{"name": "Tank", "occurrences": [{"slot": "effect", "argument": ""}]}]});
-        assert!(check(&wrong_slot, &[&printed]).is_err());
+        assert!(check(&wrong_slot, &[&printed], false).is_err());
+    }
+
+    #[test]
+    fn flow_requires_a_lowered_route_and_its_exact_printed_cost() {
+        let rendered = slot(
+            "Draw 1.\n[Flow :rb_energy_2:] _(You may play this from your trash for its Flow cost. Then banish it.)_",
+            "normal",
+        );
+        let payload = json!({"keywords": [keyword("Flow", ":rb_energy_2:")]});
+        assert!(check(&payload, &[&rendered], true).is_ok());
+        assert_eq!(
+            check(&payload, &[&rendered], false).unwrap_err().mechanism,
+            "play_permission.flow"
+        );
+        let other_cost = json!({"keywords": [keyword("Flow", ":rb_energy_4:")]});
+        assert_eq!(
+            check(&other_cost, &[&rendered], true)
+                .unwrap_err()
+                .mechanism,
+            "snapshot_keyword.no_intrinsic_header"
+        );
     }
 
     #[test]
@@ -147,7 +192,7 @@ mod tests {
             ("[Empowered] [>] I have +1 Might.", "Empowered"),
         ] {
             let payload = json!({"keywords": [keyword(name, "")]});
-            let error = check(&payload, &[&slot(text, "normal")]).unwrap_err();
+            let error = check(&payload, &[&slot(text, "normal")], false).unwrap_err();
             assert_eq!(error.mechanism, "snapshot_keyword.no_intrinsic_header");
         }
     }
@@ -157,10 +202,10 @@ mod tests {
         let reaction = slot("[Reaction] _(Play any time.)_", "reaction");
         let timing = keyword("Reaction", "");
         let spell = json!({"card_types": ["spell"], "keywords": [timing]});
-        assert!(check(&spell, &[&reaction]).is_ok());
+        assert!(check(&spell, &[&reaction], false).is_ok());
         let champion =
             json!({"card_types": ["unit"], "super_types": ["champion"], "keywords": [timing]});
-        let error = check(&champion, &[&reaction]).unwrap_err();
+        let error = check(&champion, &[&reaction], false).unwrap_err();
         assert_eq!(error.mechanism, "play_permission.reaction_unit");
         for (name, mechanism) in [
             ("Ambush", "play_permission.ambush"),
@@ -168,7 +213,10 @@ mod tests {
             ("Flow", "play_permission.flow"),
         ] {
             let payload = json!({"keywords": [keyword(name, "")]});
-            assert_eq!(check(&payload, &[]).unwrap_err().mechanism, mechanism);
+            assert_eq!(
+                check(&payload, &[], false).unwrap_err().mechanism,
+                mechanism
+            );
         }
     }
 }

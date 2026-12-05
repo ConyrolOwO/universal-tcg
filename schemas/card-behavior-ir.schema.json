@@ -2573,6 +2573,39 @@
           ]
         },
         {
+          "description": "向每个成员施加同一伤害值，成员共用一次提交窗口。",
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "deal_group_damage"
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EntityExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "targets": {
+              "$ref": "#/$defs/EntitySetExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "targets",
+            "amount"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "allocation": {
@@ -2618,6 +2651,32 @@
           "required": [
             "kind",
             "player",
+            "count"
+          ]
+        },
+        {
+          "description": "按顺序登记待打出的单位衍生物。每个条目到达结算时，各自选择合法部署区并应用默认入场规则。",
+          "type": "object",
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "play_unit_tokens"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "token_card": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "token_card",
             "count"
           ]
         },
@@ -2863,6 +2922,28 @@
           "required": [
             "kind",
             "target",
+            "orientation"
+          ]
+        },
+        {
+          "description": "在同一事件内改变每个合格成员的朝向。",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "set_group_orientation"
+            },
+            "orientation": {
+              "$ref": "#/$defs/Orientation"
+            },
+            "targets": {
+              "$ref": "#/$defs/EntitySetExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "targets",
             "orientation"
           ]
         },
