@@ -10,7 +10,8 @@ use super::{
 };
 
 const MAGIC: &[u8; 8] = b"TCGWLD\0\0";
-const VERSION: u16 = 1;
+const DENSE_VERSION: u16 = 1;
+const SLOT_VERSION: u16 = 2;
 const HASH_OFFSET: usize = 52;
 const HEAD_LEN: usize = HASH_OFFSET + 32;
 
@@ -30,6 +31,8 @@ pub enum SnapshotError {
     Truncated,
     TrailingBytes,
     Capacity,
+    InvalidSlotTag(u8),
+    InvalidAllocationStart(EntityId),
     InvalidEntityIndex(u16),
     DuplicateEntity(EntityId),
     MissingEntity,
@@ -49,6 +52,10 @@ impl fmt::Display for SnapshotError {
             Self::Truncated => f.write_str("truncated world snapshot"),
             Self::TrailingBytes => f.write_str("trailing bytes in world snapshot"),
             Self::Capacity => f.write_str("world snapshot exceeds storage capacity"),
+            Self::InvalidSlotTag(tag) => write!(f, "invalid snapshot entity slot tag {tag}"),
+            Self::InvalidAllocationStart(id) => {
+                write!(f, "invalid snapshot allocation start for entity {}", id.0)
+            }
             Self::InvalidEntityIndex(index) => write!(f, "invalid snapshot entity index {index}"),
             Self::DuplicateEntity(id) => {
                 write!(f, "snapshot entity {} occurs more than once", id.0)
@@ -75,19 +82,40 @@ impl WorldState {
             return Err(SnapshotError::OpenSavepoint);
         }
         check_identity(identity)?;
+        let bound = self.storage.entity_bound;
+        let slot_records = bound != self.entity_count()
+            || self.storage.allocation_starts[..usize::from(bound)]
+                .iter()
+                .any(|start| start.0 != 0);
+        let version = if slot_records {
+            SLOT_VERSION
+        } else {
+            DENSE_VERSION
+        };
         let mut output = Vec::with_capacity(
-            HEAD_LEN + usize::from(self.entity_count()) * 29 + usize::from(self.zone_count()) * 5,
+            HEAD_LEN + usize::from(bound) * 34 + usize::from(self.zone_count()) * 5,
         );
         output.extend(MAGIC);
-        output.extend(VERSION.to_le_bytes());
+        output.extend(version.to_le_bytes());
         output.extend(identity.ir_abi_version.to_le_bytes());
         output.extend(identity.dialect_abi_version.to_le_bytes());
         output.extend([self.seat_count(), 0]);
         output.extend(u16::from(self.zone_count()).to_le_bytes());
-        output.extend(self.entity_count().to_le_bytes());
+        output.extend(bound.to_le_bytes());
         output.extend(identity.pack_sha256);
         output.extend([0; 32]);
-        for (_, entity) in self.entities() {
+        for index in 0..bound {
+            let offset = usize::from(index);
+            let entity = &self.storage.entities[offset];
+            if slot_records {
+                let live = self.locate(EntityId(index)).is_some();
+                output.push(u8::from(live));
+                output.extend(self.storage.allocation_starts[offset].0.to_le_bytes());
+                if !live {
+                    output.extend(entity.incarnation.0.to_le_bytes());
+                    continue;
+                }
+            }
             output.extend(entity.definition.0.to_le_bytes());
             output.extend(entity.incarnation.0.to_le_bytes());
             output.extend([
@@ -127,7 +155,11 @@ impl WorldState {
             return Err(SnapshotError::Truncated);
         }
         let mut input = Input(bytes);
-        if &input.take::<8>()? != MAGIC || input.u16()? != VERSION {
+        if &input.take::<8>()? != MAGIC {
+            return Err(SnapshotError::InvalidHeader);
+        }
+        let version = input.u16()?;
+        if !matches!(version, DENSE_VERSION | SLOT_VERSION) {
             return Err(SnapshotError::InvalidHeader);
         }
         let ir_abi_version = input.u16()?;
@@ -137,7 +169,7 @@ impl WorldState {
             return Err(SnapshotError::InvalidHeader);
         }
         let zones = input.u16()?;
-        let count = input.u16()?;
+        let bound = input.u16()?;
         let pack_sha256 = input.take()?;
         let actual = SnapshotIdentity {
             pack_sha256,
@@ -151,26 +183,43 @@ impl WorldState {
         if hash != checksum(bytes) {
             return Err(SnapshotError::ChecksumMismatch);
         }
-        if usize::from(zones) > ZONE_CAPACITY || usize::from(count) > ENTITY_CAPACITY {
+        if usize::from(zones) > ZONE_CAPACITY || usize::from(bound) > ENTITY_CAPACITY {
             return Err(SnapshotError::Capacity);
         }
 
         let mut world = Self::new(seats)?;
-        for entity in world.storage.entities.iter_mut().take(usize::from(count)) {
-            let definition = CardDefId(input.u32()?);
-            let incarnation = Incarnation(input.u32()?);
-            let [owner, controller, orientation] = input.take()?;
-            let owner = seat(owner, seats)?;
-            let controller = seat(controller, seats)?;
-            let keywords = KeywordBitset::from_words([input.u64()?, input.u64()?]);
-            *entity = EntityState {
-                definition,
-                incarnation,
-                owner,
-                controller,
-                orientation,
-                keywords,
+        let mut live = [false; ENTITY_CAPACITY];
+        let mut count = 0;
+        for (index, ((entity, start), live)) in world
+            .storage
+            .entities
+            .iter_mut()
+            .zip(&mut world.storage.allocation_starts)
+            .zip(&mut live)
+            .take(usize::from(bound))
+            .enumerate()
+        {
+            *live = if version == SLOT_VERSION {
+                let [tag] = input.take()?;
+                if tag > 1 {
+                    return Err(SnapshotError::InvalidSlotTag(tag));
+                }
+                *start = Incarnation(input.u32()?);
+                tag == 1
+            } else {
+                true
             };
+            if *live {
+                *entity = input.entity(seats)?;
+                count += 1;
+            } else {
+                entity.incarnation = Incarnation(input.u32()?);
+            }
+            if *start > entity.incarnation {
+                return Err(SnapshotError::InvalidAllocationStart(EntityId(
+                    index as u16,
+                )));
+            }
         }
         let mut seen = [false; ENTITY_CAPACITY];
         for _ in 0..zones {
@@ -187,7 +236,7 @@ impl WorldState {
             }
             for slot in 0..len {
                 let index = input.u16()?;
-                if index >= count {
+                if index >= bound || !live[usize::from(index)] {
                     return Err(SnapshotError::InvalidEntityIndex(index));
                 }
                 let id = EntityId(index);
@@ -200,10 +249,11 @@ impl WorldState {
         if !input.0.is_empty() {
             return Err(SnapshotError::TrailingBytes);
         }
-        if seen[..usize::from(count)].contains(&false) {
+        if seen != live {
             return Err(SnapshotError::MissingEntity);
         }
         world.storage.entity_count = count;
+        world.storage.entity_bound = bound;
         Ok(world)
     }
 }
@@ -249,6 +299,20 @@ impl Input<'_> {
     fn u64(&mut self) -> Result<u64, SnapshotError> {
         Ok(u64::from_le_bytes(self.take()?))
     }
+
+    fn entity(&mut self, seats: u8) -> Result<EntityState, SnapshotError> {
+        let definition = CardDefId(self.u32()?);
+        let incarnation = Incarnation(self.u32()?);
+        let [owner, controller, orientation] = self.take()?;
+        Ok(EntityState {
+            definition,
+            incarnation,
+            owner: seat(owner, seats)?,
+            controller: seat(controller, seats)?,
+            orientation,
+            keywords: KeywordBitset::from_words([self.u64()?, self.u64()?]),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +325,26 @@ mod tests {
         ir_abi_version: 1,
         dialect_abi_version: 2,
     };
+
+    #[test]
+    fn old_dense_bytes_restore_and_reserialize_without_changes() {
+        let legacy = b"TCGWLD\0\0\x01\x00\x01\x00\x02\x00\x02\x00\
+            \x01\x00\x01\x00\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\
+            \x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\x07\
+            \x07\x07\x07\x07\x79\x73\x31\x6c\x41\x2c\x58\xaa\xa3\x39\x09\x15\
+            \xe1\x59\x22\x3f\x15\xc2\x90\x60\xb9\x4a\x94\xfc\xd1\x03\x88\xd0\
+            \x43\x28\xbb\xae\x2a\x00\x00\x00\x06\x00\x00\x00\x00\x01\x02\x08\
+            \x00\x00\x00\x00\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x09\
+            \xff\x03\x01\x00\x00\x00";
+        let world = WorldState::restore_snapshot(legacy, PACK).unwrap();
+        let (id, entity) = world.entities().next().unwrap();
+        assert_eq!(id, EntityId(0));
+        assert_eq!(entity.definition, CardDefId(42));
+        assert_eq!(entity.incarnation, Incarnation(6));
+        assert_eq!(entity.controller, SeatId::new(1).unwrap());
+        assert_eq!(world.members(ZoneId(0)), Some([EntityId(0)].as_slice()));
+        assert_eq!(world.snapshot(PACK).unwrap(), legacy);
+    }
 
     #[test]
     fn restores_order_locations_and_changed_entities_byte_for_byte() {
@@ -294,6 +378,7 @@ mod tests {
             .unwrap();
         world.set_orientation(second, 2).unwrap();
         let bytes = world.snapshot(PACK).unwrap();
+        assert_eq!(&bytes[8..10], &DENSE_VERSION.to_le_bytes());
         let mut restored = WorldState::restore_snapshot(&bytes, PACK).unwrap();
         assert_eq!(restored.snapshot(PACK).unwrap(), bytes);
         assert_eq!(restored.members(to), Some([first, second].as_slice()));
@@ -346,5 +431,99 @@ mod tests {
         let mark = world.begin().unwrap();
         assert_eq!(world.snapshot(PACK), Err(SnapshotError::OpenSavepoint));
         world.rollback(mark).unwrap();
+    }
+
+    #[test]
+    fn sparse_snapshot_preserves_retired_ids_including_trailing_slots() {
+        let mut world = WorldState::new(2).unwrap();
+        let zone = world.add_zone(ZoneSpec::default()).unwrap();
+        let mut add = |slot, generation| {
+            let id = world
+                .add_entity(
+                    EntityState {
+                        incarnation: Incarnation(generation),
+                        ..EntityState::default()
+                    },
+                    Location { zone, slot },
+                )
+                .unwrap();
+            world.bind_entity(id).unwrap()
+        };
+        let kept = add(0, 2);
+        let retired = add(1, 7);
+        let trailing = add(2, 20);
+        world.retire_entity(retired).unwrap();
+        world.retire_entity(trailing).unwrap();
+
+        let bytes = world.snapshot(PACK).unwrap();
+        assert_eq!(&bytes[8..10], &SLOT_VERSION.to_le_bytes());
+        let mut restored = WorldState::restore_snapshot(&bytes, PACK).unwrap();
+        assert_eq!(restored.entity_count(), 1);
+        assert_eq!(restored.members(zone), Some([kept.entity].as_slice()));
+        assert_eq!(restored.snapshot(PACK).unwrap(), bytes);
+        for (index, old) in [retired, trailing].into_iter().enumerate() {
+            let new_id = restored
+                .add_entity(
+                    EntityState::default(),
+                    Location {
+                        zone,
+                        slot: (index + 1) as u16,
+                    },
+                )
+                .unwrap();
+            assert_eq!(new_id, old.entity);
+            assert_eq!(
+                restored.bind_entity(new_id).unwrap().incarnation,
+                Incarnation(old.incarnation.0 + 1)
+            );
+            assert_eq!(restored.resolve_entity(old), None);
+        }
+        let allocation = restored.bind_entity(retired.entity).unwrap();
+        let other_zone = restored.add_zone(ZoneSpec::default()).unwrap();
+        restored
+            .move_entity(
+                retired.entity,
+                Location {
+                    zone: other_zone,
+                    slot: 0,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        let history = restored.snapshot(PACK).unwrap();
+        assert_eq!(&history[8..10], &SLOT_VERSION.to_le_bytes());
+        let with_history = WorldState::restore_snapshot(&history, PACK).unwrap();
+        let moved = with_history.bind_entity(retired.entity).unwrap();
+        assert!(with_history.same_object(moved, allocation));
+        assert!(!with_history.same_object(moved, retired));
+        assert_eq!(with_history.snapshot(PACK).unwrap(), history);
+
+        let mut invalid = bytes.clone();
+        let member = invalid.len() - 2;
+        invalid[member..].copy_from_slice(&retired.entity.0.to_le_bytes());
+        let digest = checksum(&invalid);
+        invalid[HASH_OFFSET..HEAD_LEN].copy_from_slice(&digest);
+        assert!(matches!(
+            WorldState::restore_snapshot(&invalid, PACK),
+            Err(SnapshotError::InvalidEntityIndex(1))
+        ));
+
+        let mut invalid = bytes.clone();
+        invalid[HEAD_LEN] = 2;
+        let digest = checksum(&invalid);
+        invalid[HASH_OFFSET..HEAD_LEN].copy_from_slice(&digest);
+        assert!(matches!(
+            WorldState::restore_snapshot(&invalid, PACK),
+            Err(SnapshotError::InvalidSlotTag(2))
+        ));
+
+        let mut invalid = bytes;
+        invalid[HEAD_LEN + 1..HEAD_LEN + 5].copy_from_slice(&3u32.to_le_bytes());
+        let digest = checksum(&invalid);
+        invalid[HASH_OFFSET..HEAD_LEN].copy_from_slice(&digest);
+        assert!(matches!(
+            WorldState::restore_snapshot(&invalid, PACK),
+            Err(SnapshotError::InvalidAllocationStart(EntityId(0)))
+        ));
     }
 }

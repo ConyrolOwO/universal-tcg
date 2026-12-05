@@ -238,6 +238,7 @@ const MAX_DEPTH: usize = 64;
 struct Evaluator<'ctx, 'a, 'p, H: ?Sized> {
     context: &'ctx EvalContext<'a, 'p, H>,
     candidate: Option<EntityRef>,
+    root_candidate: Option<EntityRef>,
     active: [u32; MAX_DEPTH],
     depth: usize,
 }
@@ -247,6 +248,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
         Self {
             context,
             candidate: None,
+            root_candidate: None,
             active: [0; MAX_DEPTH],
             depth: 0,
         }
@@ -254,6 +256,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
 
     fn with_candidate(mut self, candidate: Option<EntityRef>) -> Self {
         self.candidate = candidate;
+        self.root_candidate = candidate;
         self
     }
 
@@ -287,6 +290,9 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             tag::CURRENT_TARGET => this
                 .candidate
                 .ok_or(EvalError::Unavailable("current candidate")),
+            tag::ROOT_CANDIDATE => this
+                .root_candidate
+                .ok_or(EvalError::Unavailable("root candidate")),
             tag::REGISTER | tag::INPUT => match this.bound(node)? {
                 (_, VmValue::Entity(value)) => Ok(*value),
                 (name, _) => Err(wrong_binding(name, "an entity")),
@@ -519,8 +525,11 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             return Ok(false);
         }
         let previous = self.candidate.replace(entity);
+        let previous_root = self.root_candidate;
+        self.root_candidate.get_or_insert(entity);
         let result = self.filter(index);
         self.candidate = previous;
+        self.root_candidate = previous_root;
         result
     }
 
@@ -829,7 +838,8 @@ mod tag {
     }
 
     tags! {
-        SELF = "self", CURRENT_TARGET = "current_target", REGISTER = "register", INPUT = "input",
+        SELF = "self", CURRENT_TARGET = "current_target", ROOT_CANDIDATE = "root_candidate",
+        REGISTER = "register", INPUT = "input",
         TARGET = "target", ENTITIES = "entities", MATCHING = "matching", ZONE_MEMBERS = "zone_members", ACTOR = "actor",
         OPPONENT = "opponent", CONTROLLER = "controller", OWNER = "owner", ZONE_KIND = "zone_kind",
         OWNED = "owned", ENTITY_ZONE = "entity_zone", ASSOCIATED = "associated",
@@ -1128,6 +1138,42 @@ mod tests {
                 context.entity(candidate),
                 Err(EvalError::Unavailable("current candidate"))
             );
+        });
+    }
+
+    #[test]
+    fn nested_matching_preserves_the_root_candidate_for_each_modifier() {
+        let mut pack = GamePack {
+            strings: vec!["fixture".into()],
+            ..GamePack::default()
+        };
+        let root = node(&mut pack, "root_candidate", &[]);
+        let compare_object = node(&mut pack, "entity", &[("entity", CellValue::Node(root))]);
+        let matching = node(
+            &mut pack,
+            "matching",
+            &[("filter", CellValue::Node(compare_object))],
+        );
+        let count = node(
+            &mut pack,
+            "count",
+            &[("entities", CellValue::Node(matching))],
+        );
+        let equality = node(&mut pack, "equal", &[]);
+        let one = node(&mut pack, "constant", &[("value", CellValue::Int(1))]);
+        let filter = node(
+            &mut pack,
+            "compare",
+            &[
+                ("comparison", CellValue::Node(equality)),
+                ("left", CellValue::Node(count)),
+                ("right", CellValue::Node(one)),
+            ],
+        );
+        evaluate(&mut pack, |context| {
+            assert_eq!(context.filter(filter, FIRST), Ok(true));
+            assert_eq!(context.filter(filter, SECOND), Ok(true));
+            assert_eq!(context.int_at(count, Some(SECOND)), Ok(1));
         });
     }
 

@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{KeywordBitset, Location};
+use super::{EntityState, KeywordBitset, Location};
 use crate::{EntityId, Incarnation, SeatId};
 
 static NEXT_SAVEPOINT_ID: AtomicU64 = AtomicU64::new(0);
@@ -14,6 +14,13 @@ pub(super) enum UndoEntry {
     AddZone,
     AddEntity {
         entity: EntityId,
+        vacant_incarnation: Option<Incarnation>,
+        prior_start: Incarnation,
+    },
+    RetireEntity {
+        entity: EntityId,
+        location: Location,
+        prior: EntityState,
     },
     Move {
         entity: EntityId,
@@ -109,6 +116,8 @@ mod tests {
         let inner = trail.begin().unwrap();
         trail.record(UndoEntry::AddEntity {
             entity: EntityId(1),
+            vacant_incarnation: None,
+            prior_start: Incarnation(0),
         });
         assert!(!trail.commit(outer));
         assert!(trail.rollback_entries(outer).is_none());
@@ -118,7 +127,9 @@ mod tests {
         assert!(matches!(
             rolled_back.next(),
             Some(UndoEntry::AddEntity {
-                entity: EntityId(1)
+                entity: EntityId(1),
+                vacant_incarnation: None,
+                prior_start: Incarnation(0),
             })
         ));
         assert!(matches!(rolled_back.next(), Some(UndoEntry::AddZone)));
@@ -133,6 +144,8 @@ mod tests {
         let inner = trail.begin().unwrap();
         trail.record(UndoEntry::AddEntity {
             entity: EntityId(2),
+            vacant_incarnation: None,
+            prior_start: Incarnation(0),
         });
 
         assert_eq!(trail.rollback_entries(inner).unwrap().count(), 1);

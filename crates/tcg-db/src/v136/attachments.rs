@@ -1,4 +1,6 @@
-//! Convert frozen two-slot attachments whose complete V136 semantics are known.
+//! Convert signed V136 equipment activations and their full attached effects.
+
+mod basic;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +20,26 @@ use super::{Unsupported, source::LegacySlot};
 
 const RELATION: &str = "attached";
 const BIND: &str = "host";
+
+pub(super) struct LoweredAttachment {
+    pub(super) activation: Effect,
+    pub(super) static_abilities: Vec<StaticAbility>,
+    pub(super) static_source_slot: &'static str,
+}
+
+pub(super) fn lower(
+    slots: &[&LegacySlot],
+    gameplay: &Value,
+) -> Result<Option<LoweredAttachment>, Unsupported> {
+    if let Some((activation, static_abilities)) = lower_pair(slots, gameplay)? {
+        return Ok(Some(LoweredAttachment {
+            activation,
+            static_abilities,
+            static_source_slot: "effect",
+        }));
+    }
+    basic::lower(slots, gameplay)
+}
 
 enum EquipCost {
     Energy,
@@ -138,7 +160,7 @@ const PINS: &[AttachmentPin] = &[
     },
 ];
 
-pub(super) fn lower_pair(
+fn lower_pair(
     slots: &[&LegacySlot],
     gameplay: &Value,
 ) -> Result<Option<(Effect, Vec<StaticAbility>)>, Unsupported> {
@@ -245,7 +267,27 @@ pub(super) fn lower_pair(
         ));
     }
 
-    let board = || FilterExpr::AnyOf {
+    let activation = equip_activation(resource);
+    let mut attached = Vec::new();
+    if pin.might > 0 {
+        attached.push(attached_might("effect-might", pin.might));
+    }
+    attached.push(attached_effect(
+        format!("effect-{}", pin.keyword.to_ascii_lowercase()),
+        "keywords",
+        Modifier::AddKeyword {
+            keyword: pin.keyword.into(),
+            argument: pin
+                .keyword_argument
+                .amount()
+                .map(|value| IntExpr::Constant { value }),
+        },
+    ));
+    Ok(Some((activation, attached)))
+}
+
+fn board() -> FilterExpr {
+    FilterExpr::AnyOf {
         filters: vec![
             FilterExpr::ZoneKind {
                 zone: "base".into(),
@@ -254,17 +296,33 @@ pub(super) fn lower_pair(
                 zone: "battlefield".into(),
             },
         ],
-    };
-    let kind = |card_type: &str| FilterExpr::CardType {
+    }
+}
+
+fn kind(card_type: &str) -> FilterExpr {
+    FilterExpr::CardType {
         card_type: card_type.into(),
-    };
-    let actor_control = || FilterExpr::ControlledBy {
+    }
+}
+
+fn actor_control() -> FilterExpr {
+    FilterExpr::ControlledBy {
         player: PlayerExpr::Actor {},
-    };
-    let linked_host = || FilterExpr::RelatedFrom {
+    }
+}
+
+fn linked_host() -> FilterExpr {
+    FilterExpr::RelatedFrom {
         relation: RELATION.into(),
         entity: EntityExpr::SelfEntity {},
-    };
+    }
+}
+
+fn zones() -> Vec<String> {
+    vec!["base".into(), "battlefield".into()]
+}
+
+fn equip_activation(resource: String) -> Effect {
     let host_filter = FilterExpr::All {
         filters: vec![board(), kind("unit"), actor_control()],
     };
@@ -277,8 +335,7 @@ pub(super) fn lower_pair(
             },
         ],
     };
-    let zones = || vec!["base".into(), "battlefield".into()];
-    let activation = Effect::Activated {
+    Effect::Activated {
         allow_consumed_source: false,
         id: "rules-equip".into(),
         active_zones: zones(),
@@ -330,8 +387,11 @@ pub(super) fn lower_pair(
             }),
             bind: None,
         }],
-    };
-    let attached_effect = |id, layer: &str, modifier| StaticAbility {
+    }
+}
+
+fn attached_effect(id: String, layer: &str, modifier: Modifier) -> StaticAbility {
+    StaticAbility {
         id,
         active_zones: zones(),
         filter: FilterExpr::All {
@@ -348,31 +408,19 @@ pub(super) fn lower_pair(
         condition: None,
         layer: layer.into(),
         modifiers: vec![modifier],
-    };
-    let mut attached = Vec::new();
-    if pin.might > 0 {
-        attached.push(attached_effect(
-            "effect-might".into(),
-            "add_might",
-            Modifier::Stat {
-                stat: "might".into(),
-                operation: StatOperation::Add {},
-                amount: IntExpr::Constant { value: pin.might },
-            },
-        ));
     }
-    attached.push(attached_effect(
-        format!("effect-{}", pin.keyword.to_ascii_lowercase()),
-        "keywords",
-        Modifier::AddKeyword {
-            keyword: pin.keyword.into(),
-            argument: pin
-                .keyword_argument
-                .amount()
-                .map(|value| IntExpr::Constant { value }),
+}
+
+fn attached_might(id: &str, amount: i32) -> StaticAbility {
+    attached_effect(
+        id.into(),
+        "add_might",
+        Modifier::Stat {
+            stat: "might".into(),
+            operation: StatOperation::Add {},
+            amount: IntExpr::Constant { value: amount },
         },
-    ));
-    Ok(Some((activation, attached)))
+    )
 }
 
 fn matches_gameplay(pin: &AttachmentPin, symbol: &str, payload: &Value) -> bool {

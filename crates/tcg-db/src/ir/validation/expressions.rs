@@ -10,8 +10,9 @@ use super::{Check, Context, Scope, invalid};
 pub(super) fn check_entity(_ctx: &Context<'_>, scope: &Scope, expr: &EntityExpr) -> Check {
     match expr {
         EntityExpr::SelfEntity {} => Ok(()),
-        EntityExpr::CurrentTarget {} if scope.candidate => Ok(()),
+        EntityExpr::CurrentTarget {} | EntityExpr::RootCandidate {} if scope.candidate => Ok(()),
         EntityExpr::CurrentTarget {} => Err(invalid("current_target 只在候选实体的作用域内可用")),
+        EntityExpr::RootCandidate {} => Err(invalid("root_candidate 只在候选实体的作用域内可用")),
         EntityExpr::Register { name } => scope.register(name, RegisterType::Entity),
         EntityExpr::Target { bind } => scope.target(bind, true),
         EntityExpr::Input { name } => scope.input(name, RegisterType::Entity),

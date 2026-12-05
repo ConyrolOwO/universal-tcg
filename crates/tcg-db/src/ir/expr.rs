@@ -11,6 +11,8 @@ pub enum EntityExpr {
     #[serde(rename = "self")]
     SelfEntity {},
     CurrentTarget {},
+    /// The outermost candidate, retained while a nested predicate scans other entities.
+    RootCandidate {},
     Register {
         name: String,
     },

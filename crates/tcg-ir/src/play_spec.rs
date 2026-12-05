@@ -1964,7 +1964,7 @@ mod tests {
     #[test]
     fn completed_play_checks_frozen_and_spent_values_and_physical_identity() {
         use std::num::NonZeroU16;
-        use tcg_core::{EntityId, EntityRef, Incarnation, play::ResourceId};
+        use tcg_core::{IncarnationChange, play::ResourceId};
         use tcg_pack::game_pack::{BaseStat, BaseStatValue};
 
         use super::completed_play::{
@@ -1988,16 +1988,43 @@ mod tests {
                 amount: 3,
             }]],
         };
-        let old_self = EntityRef {
-            entity: EntityId(0),
-            incarnation: Incarnation(0),
-        };
+        let mut world = WorldState::new(2).unwrap();
+        let home = world.add_zone(ZoneSpec::default()).unwrap();
+        let away = world.add_zone(ZoneSpec::default()).unwrap();
+        let source = world
+            .add_entity(
+                EntityState::default(),
+                Location {
+                    zone: home,
+                    slot: 0,
+                },
+            )
+            .unwrap();
+        let other = world
+            .add_entity(
+                EntityState::default(),
+                Location {
+                    zone: home,
+                    slot: 1,
+                },
+            )
+            .unwrap();
+        let old_self = world.bind_entity(source).unwrap();
+        let other = world.bind_entity(other).unwrap();
+        world
+            .move_entity(
+                source,
+                Location {
+                    zone: away,
+                    slot: 0,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        let current_self = world.bind_entity(source).unwrap();
         let mut played = CompletedPlay {
             actor,
-            object: EntityRef {
-                entity: EntityId(1),
-                incarnation: Incarnation(1),
-            },
+            object: other,
             definition: CardDefId(0),
             kind: CompletedPlayKind::Card {
                 ordinal: NonZeroU16::new(2).unwrap(),
@@ -2030,19 +2057,44 @@ mod tests {
             }],
             ordinal: NonZeroU16::new(2),
         };
-        assert_eq!(filter.matches(pack, old_self, &played), Ok(true));
+        assert_eq!(
+            filter.matches(pack, &world, current_self, &played),
+            Ok(true)
+        );
         filter.minimum_paid[0].minimum = 4;
-        assert_eq!(filter.matches(pack, old_self, &played), Ok(false));
+        assert_eq!(
+            filter.matches(pack, &world, current_self, &played),
+            Ok(false)
+        );
         filter.minimum_paid[0].minimum = 3;
-        played.object.entity = old_self.entity;
-        assert_eq!(filter.matches(pack, old_self, &played), Ok(false));
-        played.object.entity = EntityId(1);
+        played.object = old_self;
+        assert_eq!(
+            filter.matches(pack, &world, current_self, &played),
+            Ok(false)
+        );
+        world.retire_entity(current_self).unwrap();
+        let replacement = world
+            .add_entity(
+                EntityState::default(),
+                Location {
+                    zone: away,
+                    slot: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(source, replacement);
+        let replacement = world.bind_entity(replacement).unwrap();
+        assert_eq!(filter.matches(pack, &world, replacement, &played), Ok(true));
+        played.object = other;
         played.kind = CompletedPlayKind::Token;
-        assert_eq!(filter.matches(pack, old_self, &played), Ok(false));
+        assert_eq!(
+            filter.matches(pack, &world, replacement, &played),
+            Ok(false)
+        );
         filter.minimum_paid.clear();
         filter.minimum_printed.clear();
         filter.ordinal = None;
-        assert_eq!(filter.matches(pack, old_self, &played), Ok(true));
+        assert_eq!(filter.matches(pack, &world, replacement, &played), Ok(true));
     }
 
     #[test]

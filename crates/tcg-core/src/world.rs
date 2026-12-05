@@ -124,6 +124,7 @@ pub enum WorldError {
     EntityCapacity,
     NoZone(ZoneId),
     NoEntity(EntityId),
+    StaleEntity(EntityRef),
     PositionOutOfRange(Location),
     IncarnationOverflow(EntityId),
     InvalidSavepoint,
@@ -142,6 +143,11 @@ impl fmt::Display for WorldError {
             Self::EntityCapacity => f.write_str("entity capacity exhausted"),
             Self::NoZone(zone) => write!(f, "unknown zone {}", zone.0),
             Self::NoEntity(entity) => write!(f, "unknown entity {}", entity.0),
+            Self::StaleEntity(reference) => write!(
+                f,
+                "entity {} no longer has incarnation {}",
+                reference.entity.0, reference.incarnation.0
+            ),
             Self::PositionOutOfRange(location) => {
                 write!(f, "slot {} outside zone {}", location.slot, location.zone.0)
             }
@@ -209,15 +215,13 @@ impl WorldState {
     }
 
     pub fn entity(&self, id: EntityId) -> Option<&EntityState> {
-        (id.0 < self.storage.entity_count).then(|| &self.storage.entities[usize::from(id.0)])
+        self.storage.location(id)?;
+        Some(&self.storage.entities[usize::from(id.0)])
     }
 
-    /// 以稠密实体下标顺序借用全部在用记录。
+    /// Iterates over live entities in ascending ID order.
     pub fn entities(&self) -> impl ExactSizeIterator<Item = (EntityId, &EntityState)> {
-        self.storage.entities[..usize::from(self.storage.entity_count)]
-            .iter()
-            .enumerate()
-            .map(|(index, entity)| (EntityId(index as u16), entity))
+        self.storage.entities()
     }
 
     pub(crate) const fn cache_key(&self) -> (u64, u64) {
@@ -237,8 +241,7 @@ impl WorldState {
     }
 
     pub fn locate(&self, entity: EntityId) -> Option<Location> {
-        (entity.0 < self.storage.entity_count)
-            .then(|| self.storage.locations[usize::from(entity.0)])
+        self.storage.location(entity)
     }
 
     pub fn bind_entity(&self, entity: EntityId) -> Option<EntityRef> {
@@ -252,6 +255,15 @@ impl WorldState {
     pub fn resolve_entity(&self, reference: EntityRef) -> Option<&EntityState> {
         self.entity(reference.entity)
             .filter(|entity| entity.incarnation == reference.incarnation)
+    }
+
+    /// Compare a current object with a reference captured before it moved.
+    /// The captured incarnation must belong to this allocation of the ID.
+    pub fn same_object(&self, active: EntityRef, prior: EntityRef) -> bool {
+        active.entity == prior.entity
+            && prior.incarnation <= active.incarnation
+            && self.resolve_entity(active).is_some()
+            && prior.incarnation >= self.storage.allocation_starts[usize::from(active.entity.0)]
     }
 
     pub fn add_zone(&mut self, zone: ZoneSpec) -> Result<ZoneId, WorldError> {
@@ -273,7 +285,7 @@ impl WorldState {
 
     pub fn add_entity(
         &mut self,
-        entity: EntityState,
+        mut entity: EntityState,
         to: Location,
     ) -> Result<EntityId, WorldError> {
         self.check_seat(entity.owner)?;
@@ -282,16 +294,52 @@ impl WorldState {
         if usize::from(to.slot) > zone_len {
             return Err(WorldError::PositionOutOfRange(to));
         }
-        let id = EntityId(self.storage.entity_count);
-        if usize::from(id.0) == ENTITY_CAPACITY {
-            return Err(WorldError::EntityCapacity);
+        let (id, vacant_incarnation) = self
+            .storage
+            .available_entity()
+            .ok_or(WorldError::EntityCapacity)?;
+        let index = usize::from(id.0);
+        let prior_start = self.storage.allocation_starts[index];
+        if let Some(vacant) = vacant_incarnation {
+            entity.incarnation = entity.incarnation.max(Incarnation(vacant.0 + 1));
+            self.storage.allocation_starts[index] = entity.incarnation;
+        } else {
+            self.storage.entity_bound += 1;
         }
-        self.storage.entities[usize::from(id.0)] = entity;
+        self.storage.entities[index] = entity;
         self.storage.insert(id, to);
         self.storage.entity_count += 1;
-        self.trail.record(UndoEntry::AddEntity { entity: id });
+        self.trail.record(UndoEntry::AddEntity {
+            entity: id,
+            vacant_incarnation,
+            prior_start,
+        });
         self.changed();
         Ok(id)
+    }
+
+    /// Remove the current incarnation from its zone and release its ID for
+    /// reuse. Existing references cannot resolve to the replacement.
+    pub fn retire_entity(&mut self, reference: EntityRef) -> Result<(), WorldError> {
+        let prior = self
+            .resolve_entity(reference)
+            .copied()
+            .ok_or(WorldError::StaleEntity(reference))?;
+        let entity = reference.entity;
+        let location = self.storage.locations[usize::from(entity.0)];
+        self.storage.remove(entity);
+        self.storage.entity_count -= 1;
+        self.storage.entities[usize::from(entity.0)] = EntityState {
+            incarnation: prior.incarnation,
+            ..EntityState::default()
+        };
+        self.trail.record(UndoEntry::RetireEntity {
+            entity,
+            location,
+            prior,
+        });
+        self.changed();
+        Ok(())
     }
 
     /// 移动实体，`to.slot` 为移除原位置后的最终区内下标。
@@ -404,9 +452,31 @@ impl WorldState {
             changed = true;
             match entry {
                 UndoEntry::AddZone => self.storage.remove_last_zone(),
-                UndoEntry::AddEntity { entity } => {
+                UndoEntry::AddEntity {
+                    entity,
+                    vacant_incarnation,
+                    prior_start,
+                } => {
                     self.storage.remove(entity);
                     self.storage.entity_count -= 1;
+                    if vacant_incarnation.is_none() {
+                        self.storage.entity_bound -= 1;
+                    }
+                    let index = usize::from(entity.0);
+                    self.storage.allocation_starts[index] = prior_start;
+                    self.storage.entities[index] = EntityState {
+                        incarnation: vacant_incarnation.unwrap_or_default(),
+                        ..EntityState::default()
+                    };
+                }
+                UndoEntry::RetireEntity {
+                    entity,
+                    location,
+                    prior,
+                } => {
+                    self.storage.entities[usize::from(entity.0)] = prior;
+                    self.storage.insert(entity, location);
+                    self.storage.entity_count += 1;
                 }
                 UndoEntry::Move {
                     entity,

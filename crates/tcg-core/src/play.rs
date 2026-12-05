@@ -658,6 +658,12 @@ impl<'a> PaymentContext<'a> {
         Ok(())
     }
 
+    /// Retire an exact incarnation as part of the payment transaction.
+    pub fn retire_entity(&mut self, source: EntityRef) -> Result<(), PlayError> {
+        self.world.retire_entity(source)?;
+        Ok(())
+    }
+
     fn check_seat(&self, seat: SeatId) -> Result<(), PlayError> {
         if seat.index() >= self.world.seat_count() {
             return Err(WorldError::SeatUnavailable(seat).into());

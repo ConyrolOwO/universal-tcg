@@ -18,6 +18,7 @@ mod hidden_units;
 mod instructions;
 mod intrinsics;
 mod keywords;
+mod linked_exits;
 mod permanents;
 mod predict;
 mod prefix;
@@ -261,9 +262,10 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
     let mut used_dialect_ops = BTreeSet::new();
     for (id, slots) in by_card {
         let payload = serde_json::from_str(&gameplay[id].gameplay_payload_json)?;
-        let attachment = attachments::lower_pair(&slots, &payload);
+        let attachment = attachments::lower(&slots, &payload);
         let attachment_keywords = match &attachment {
-            Ok(Some((_, abilities))) => abilities
+            Ok(Some(attachment)) => attachment
+                .static_abilities
                 .iter()
                 .flat_map(|ability| &ability.modifiers)
                 .filter_map(|modifier| match modifier {
@@ -298,17 +300,21 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             tally(&mut report.source_opcode_slots, opcodes);
             tally(&mut report.source_rule_slots, rules);
             let translated = match &attachment {
-                Ok(Some((equip, _))) if slot.slot == "rules" => {
-                    card.effects.push(equip.clone());
-                    Ok(SlotState::GenericIr)
-                }
-                Ok(Some((_, abilities))) if slot.slot == "effect" => {
-                    card.static_abilities.extend(abilities.iter().cloned());
+                Ok(Some(attachment))
+                    if slot.slot == "rules" || slot.slot == attachment.static_source_slot =>
+                {
+                    if slot.slot == "rules" {
+                        card.effects.push(attachment.activation.clone());
+                    }
+                    if slot.slot == attachment.static_source_slot {
+                        card.static_abilities
+                            .extend(attachment.static_abilities.iter().cloned());
+                    }
                     Ok(SlotState::GenericIr)
                 }
                 Ok(Some(_)) => Err(Unsupported::new(
                     "attachment_slot",
-                    "unknown slot within verified attachment pair",
+                    "unknown slot within verified attachment",
                 )),
                 Ok(None) => lower_slot(slot, &payload, &token_templates, &mut card),
                 Err(reason) => Err(reason.clone()),
@@ -515,6 +521,9 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if hidden_spells::lower(slot, gameplay, card)? || hidden_units::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if linked_exits::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if let Some(abilities) = continuous::lower_continuous(slot, gameplay)? {

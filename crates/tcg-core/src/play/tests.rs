@@ -143,14 +143,19 @@ impl PlayPolicy for Rules {
         action: u16,
         choices: &[EntityRef],
     ) -> Result<(), PlayError> {
-        if !matches!(action, 7 | 8) {
+        if !matches!(action, 7..=9) {
             return Err(PlayError::UnsupportedPayment(action));
         }
         for &choice in choices {
-            if action == 7 {
-                context.move_to_end(choice, self.spent)?;
-            } else {
-                context.set_orientation(choice, 1)?;
+            match action {
+                7 => {
+                    context.move_to_end(choice, self.spent)?;
+                }
+                8 => context.set_orientation(choice, 1)?,
+                _ => {
+                    let removed = context.move_to_end(choice, self.spent)?;
+                    context.retire_entity(removed)?;
+                }
             }
         }
         Ok(())
@@ -406,7 +411,7 @@ fn consumed_source_and_resource_credit_commit_together_or_rollback_together() {
                 selection: objects.clone(),
             },
             Payment::Objects {
-                action: 7,
+                action: 9,
                 selection: objects,
             },
             Payment::Credit {
@@ -457,10 +462,8 @@ fn consumed_source_and_resource_credit_commit_together_or_rollback_together() {
     assert_eq!(paid.receipt, quote);
     assert_eq!(paid.source, fixture.source);
     assert!(fixture.world.resolve_entity(paid.source).is_none());
-    assert_eq!(
-        fixture.world.members(fixture.spent).unwrap(),
-        [fixture.source.entity]
-    );
+    assert!(fixture.world.entity(fixture.source.entity).is_none());
+    assert!(fixture.world.members(fixture.spent).unwrap().is_empty());
     assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(1));
 }
 

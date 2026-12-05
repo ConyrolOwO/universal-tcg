@@ -168,4 +168,180 @@ fn layout_is_within_budget_and_rejects_invalid_input_without_partial_changes() {
     );
     assert_eq!(world.members(a).unwrap().len(), ENTITY_CAPACITY);
     assert!(world.members(b).unwrap().is_empty());
+
+    let retired = world.bind_entity(EntityId(17)).unwrap();
+    world.retire_entity(retired).unwrap();
+    assert_eq!(
+        world.add_entity(EntityState::default(), at(b, 0)),
+        Ok(retired.entity)
+    );
+    assert_eq!(world.entity_count(), ENTITY_CAPACITY as u16);
+    assert_eq!(world.resolve_entity(retired), None);
+}
+
+#[test]
+fn retired_entity_is_removed_from_membership_and_its_id_is_reused_with_a_new_incarnation() {
+    let mut world = WorldState::new(2).unwrap();
+    let first_zone = world.add_zone(ZoneSpec::default()).unwrap();
+    let next_zone = world.add_zone(ZoneSpec::default()).unwrap();
+    let first = world
+        .add_entity(EntityState::default(), at(first_zone, 0))
+        .unwrap();
+    let second = world
+        .add_entity(EntityState::default(), at(first_zone, 1))
+        .unwrap();
+    let third = world
+        .add_entity(EntityState::default(), at(next_zone, 0))
+        .unwrap();
+    let original = world.bind_entity(first).unwrap();
+
+    world.retire_entity(original).unwrap();
+    assert_eq!(world.entity_count(), 2);
+    assert_eq!(world.locate(first), None);
+    assert_eq!(world.entity(first), None);
+    assert_eq!(world.resolve_entity(original), None);
+    assert_eq!(world.members(first_zone), Some([second].as_slice()));
+    assert_eq!(world.locate(second), Some(at(first_zone, 0)));
+    assert_eq!(world.locate(third), Some(at(next_zone, 0)));
+    {
+        let mut live = world.entities();
+        assert_eq!(live.len(), 2);
+        assert_eq!(live.next().unwrap().0, second);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live.next().unwrap().0, third);
+        assert_eq!(live.len(), 0);
+        assert!(live.next().is_none());
+    }
+
+    let replacement = world
+        .add_entity(EntityState::default(), at(next_zone, 1))
+        .unwrap();
+    assert_eq!(replacement, first);
+    let current = world.bind_entity(replacement).unwrap();
+    assert_eq!(current.incarnation, Incarnation(1));
+    assert_eq!(
+        world.retire_entity(original),
+        Err(WorldError::StaleEntity(original))
+    );
+    assert_eq!(
+        world.members(next_zone),
+        Some([third, replacement].as_slice())
+    );
+    assert_eq!(world.entity_count(), 3);
+    assert!(world.resolve_entity(current).is_some());
+}
+
+#[test]
+fn nested_retirement_and_reuse_restore_the_old_object_and_vacant_generation() {
+    let mut world = WorldState::new(2).unwrap();
+    let a = world.add_zone(ZoneSpec::default()).unwrap();
+    let b = world.add_zone(ZoneSpec::default()).unwrap();
+    let initial = EntityState {
+        definition: CardDefId(14),
+        incarnation: Incarnation(6),
+        orientation: 2,
+        keywords: KeywordBitset::default().with(17, true).unwrap(),
+        ..EntityState::default()
+    };
+    let id = world.add_entity(initial, at(a, 0)).unwrap();
+    let old = world.bind_entity(id).unwrap();
+    let other = world.add_entity(EntityState::default(), at(a, 1)).unwrap();
+    let outer = world.begin().unwrap();
+    world.retire_entity(old).unwrap();
+    let inner = world.begin().unwrap();
+    assert_eq!(
+        world.add_entity(EntityState::default(), at(b, 0)).unwrap(),
+        id
+    );
+    assert_eq!(world.bind_entity(id).unwrap().incarnation, Incarnation(7));
+    world.rollback(inner).unwrap();
+    assert_eq!(world.entity(id), None);
+
+    let inner = world.begin().unwrap();
+    assert_eq!(
+        world.add_entity(EntityState::default(), at(b, 0)).unwrap(),
+        id
+    );
+    let new = world.bind_entity(id).unwrap();
+    assert_eq!(new.incarnation, Incarnation(7));
+    world.set_orientation(id, 9).unwrap();
+    world.commit(inner).unwrap();
+    world.retire_entity(new).unwrap();
+    world.rollback(outer).unwrap();
+    assert_eq!(world.resolve_entity(new), None);
+    assert_eq!(world.resolve_entity(old), Some(&initial));
+    assert_eq!(world.members(a), Some([id, other].as_slice()));
+    assert_eq!(world.locate(other), Some(at(a, 1)));
+    assert_eq!(world.members(b), Some([].as_slice()));
+    assert_eq!(world.entity_count(), 2);
+}
+
+#[test]
+fn slot_at_maximum_incarnation_can_retire_without_wrapping() {
+    let mut world = WorldState::new(2).unwrap();
+    let zone = world.add_zone(ZoneSpec::default()).unwrap();
+    let id = world
+        .add_entity(
+            EntityState {
+                incarnation: Incarnation(u32::MAX),
+                ..EntityState::default()
+            },
+            at(zone, 0),
+        )
+        .unwrap();
+    let exhausted = world.bind_entity(id).unwrap();
+    world.retire_entity(exhausted).unwrap();
+    let other = world
+        .add_entity(EntityState::default(), at(zone, 0))
+        .unwrap();
+    assert_ne!(other, id);
+    assert_eq!(world.resolve_entity(exhausted), None);
+    assert_eq!(world.members(zone), Some([other].as_slice()));
+}
+
+#[test]
+fn object_identity_crosses_moves_and_stops_at_each_reallocation() {
+    let mut world = WorldState::new(2).unwrap();
+    let a = world.add_zone(ZoneSpec::default()).unwrap();
+    let b = world.add_zone(ZoneSpec::default()).unwrap();
+    let id = world.add_entity(EntityState::default(), at(a, 0)).unwrap();
+    let original = world.bind_entity(id).unwrap();
+    world
+        .move_entity(id, at(b, 0), IncarnationChange::Advance)
+        .unwrap();
+    let moved = world.bind_entity(id).unwrap();
+    assert!(world.same_object(moved, original));
+    assert!(!world.same_object(original, original));
+    assert!(!world.same_object(
+        moved,
+        EntityRef {
+            incarnation: Incarnation(2),
+            ..moved
+        }
+    ));
+    world.retire_entity(moved).unwrap();
+    assert!(!world.same_object(moved, original));
+
+    let replacement = world.add_entity(EntityState::default(), at(a, 0)).unwrap();
+    assert_eq!(replacement, id);
+    let replacement = world.bind_entity(replacement).unwrap();
+    world
+        .move_entity(id, at(b, 0), IncarnationChange::Advance)
+        .unwrap();
+    let latest = world.bind_entity(id).unwrap();
+    assert!(world.same_object(latest, replacement));
+    assert!(!world.same_object(latest, moved));
+
+    let mark = world.begin().unwrap();
+    world.retire_entity(latest).unwrap();
+    assert_eq!(
+        world.add_entity(EntityState::default(), at(a, 0)).unwrap(),
+        id
+    );
+    let trial = world.bind_entity(id).unwrap();
+    assert!(!world.same_object(trial, latest));
+    world.rollback(mark).unwrap();
+    assert!(world.same_object(latest, replacement));
+    assert!(!world.same_object(latest, moved));
+    assert!(!world.same_object(trial, trial));
 }

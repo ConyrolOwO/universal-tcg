@@ -2,9 +2,14 @@
 
 use std::ops::Range;
 
-use crate::{EntityId, ZoneId};
+use crate::{EntityId, Incarnation, ZoneId};
 
 use super::{ENTITY_CAPACITY, EntityState, Location, ZONE_CAPACITY, ZoneSpec};
+
+const VACANT_LOCATION: Location = Location {
+    zone: ZoneId(u8::MAX),
+    slot: 0,
+};
 
 #[derive(Clone, Copy, Default)]
 struct ZoneStorage {
@@ -27,7 +32,9 @@ impl ZoneStorage {
 pub(super) struct Storage {
     pub(super) entities: [EntityState; ENTITY_CAPACITY],
     pub(super) locations: [Location; ENTITY_CAPACITY],
+    pub(super) allocation_starts: [Incarnation; ENTITY_CAPACITY],
     pub(super) entity_count: u16,
+    pub(super) entity_bound: u16,
     pub(super) zone_count: u8,
     order: [EntityId; ENTITY_CAPACITY],
     zones: [ZoneStorage; ZONE_CAPACITY],
@@ -37,8 +44,10 @@ impl Default for Storage {
     fn default() -> Self {
         Self {
             entities: [EntityState::default(); ENTITY_CAPACITY],
-            locations: [Location::default(); ENTITY_CAPACITY],
+            locations: [VACANT_LOCATION; ENTITY_CAPACITY],
+            allocation_starts: [Incarnation::default(); ENTITY_CAPACITY],
             entity_count: 0,
+            entity_bound: 0,
             zone_count: 0,
             order: [EntityId::default(); ENTITY_CAPACITY],
             zones: [ZoneStorage::default(); ZONE_CAPACITY],
@@ -47,6 +56,34 @@ impl Default for Storage {
 }
 
 impl Storage {
+    pub(super) fn location(&self, entity: EntityId) -> Option<Location> {
+        let location = *self.locations.get(usize::from(entity.0))?;
+        (location != VACANT_LOCATION).then_some(location)
+    }
+
+    /// Prefer the lowest reusable ID. A slot whose generation is already at
+    /// its maximum stays vacant for the rest of this world.
+    pub(super) fn available_entity(&self) -> Option<(EntityId, Option<Incarnation>)> {
+        if self.entity_count < self.entity_bound {
+            for index in 0..usize::from(self.entity_bound) {
+                let incarnation = self.entities[index].incarnation;
+                if self.locations[index] == VACANT_LOCATION && incarnation.0 != u32::MAX {
+                    return Some((EntityId(index as u16), Some(incarnation)));
+                }
+            }
+        }
+        (usize::from(self.entity_bound) < ENTITY_CAPACITY)
+            .then_some((EntityId(self.entity_bound), None))
+    }
+
+    pub(super) fn entities(&self) -> impl ExactSizeIterator<Item = (EntityId, &EntityState)> {
+        LiveEntities {
+            storage: self,
+            next_index: 0,
+            remaining: usize::from(self.entity_count),
+        }
+    }
+
     pub(super) fn zone(&self, zone: ZoneId) -> Option<ZoneSpec> {
         self.live_zones()
             .get(usize::from(zone.0))
@@ -101,7 +138,7 @@ impl Storage {
         let end = usize::from(self.used_order_end());
         self.order.copy_within(at + 1..end, at);
         self.order[end - 1] = EntityId::default();
-        self.locations[entity] = Location::default();
+        self.locations[entity] = VACANT_LOCATION;
         self.zones[zone].len -= 1;
         for following in &mut self.zones[zone + 1..usize::from(self.zone_count)] {
             following.start -= 1;
@@ -165,6 +202,34 @@ impl Storage {
         }
     }
 }
+
+struct LiveEntities<'a> {
+    storage: &'a Storage,
+    next_index: u16,
+    remaining: usize,
+}
+
+impl<'a> Iterator for LiveEntities<'a> {
+    type Item = (EntityId, &'a EntityState);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.next_index < self.storage.entity_bound {
+            let entity = EntityId(self.next_index);
+            self.next_index += 1;
+            if self.storage.location(entity).is_some() {
+                self.remaining -= 1;
+                return Some((entity, &self.storage.entities[usize::from(entity.0)]));
+            }
+        }
+        None
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for LiveEntities<'_> {}
 
 #[cfg(test)]
 mod tests {

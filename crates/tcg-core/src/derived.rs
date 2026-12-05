@@ -354,10 +354,9 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
                 DerivedEntity::from_base(*state, (self.base)(state.definition));
         }
 
-        let entries = &mut self.entries[..usize::from(world.entity_count())];
         for rule in &self.rules {
             if rule.active(world, self.time) {
-                apply_rule(entries, rule, world)?;
+                apply_rule(&mut self.entries[..], rule, world)?;
             }
         }
         self.key = Some(key);
@@ -366,7 +365,7 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
 
     /// Read a refreshed entry for the given world and revision.
     pub fn entity(&self, world: &WorldState, id: EntityId) -> Option<&DerivedEntity> {
-        (self.key == Some(world.cache_key()) && id.0 < world.entity_count())
+        (self.key == Some(world.cache_key()) && world.entity(id).is_some())
             .then(|| &self.entries[usize::from(id.0)])
     }
 
@@ -394,8 +393,8 @@ fn apply_rule(
         }
         _ => None,
     };
-    for (index, entry) in entries.iter_mut().enumerate() {
-        let id = EntityId(index as u16);
+    for (id, _) in world.entities() {
+        let entry = &mut entries[usize::from(id.0)];
         if rule.predicate.matches(world, id, entry) {
             rule.operation
                 .apply(entry, id, copied, world.seat_count())?;
@@ -468,6 +467,60 @@ mod tests {
             predicate,
             operation,
         }
+    }
+
+    #[test]
+    fn retired_entries_are_skipped_and_a_reused_id_gets_fresh_base_properties() {
+        let (mut world, source, target, home) = fixture();
+        let mut cache = DerivedCache::new(LayerOrder::new(&[1]).unwrap(), base);
+        cache
+            .replace_rules(vec![rule(
+                1,
+                1,
+                LayerPredicate::Any,
+                LayerOp::AddStat {
+                    index: 0,
+                    amount: 4,
+                },
+            )])
+            .unwrap();
+        assert_eq!(
+            cache.get(&world, source.entity).unwrap().unwrap().stats[0],
+            7
+        );
+
+        let savepoint = world.begin().unwrap();
+        world.retire_entity(source).unwrap();
+        assert!(cache.get(&world, source.entity).unwrap().is_none());
+        assert_eq!(
+            cache.get(&world, target.entity).unwrap().unwrap().stats[0],
+            10
+        );
+        world.rollback(savepoint).unwrap();
+        assert_eq!(
+            cache.get(&world, source.entity).unwrap().unwrap().stats[0],
+            7
+        );
+
+        world.retire_entity(source).unwrap();
+        let replacement = world
+            .add_entity(
+                EntityState {
+                    definition: CardDefId(3),
+                    ..EntityState::default()
+                },
+                Location {
+                    zone: home,
+                    slot: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(replacement, source.entity);
+        assert!(world.resolve_entity(source).is_none());
+        assert_eq!(
+            cache.get(&world, replacement).unwrap().unwrap().stats[0],
+            13
+        );
     }
 
     #[test]

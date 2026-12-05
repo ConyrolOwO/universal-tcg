@@ -8,6 +8,7 @@ use crate::ir::{
         CostOverride, Effect, GrantDuration, PlayGrant, PlaySpec, TargetSpec, TimingOverride,
     },
     expr::{Comparison, EntityExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr, ZoneExpr},
+    instructions::Instruction,
 };
 
 use super::{
@@ -32,12 +33,6 @@ pub(super) fn lower_resolution(
     }
     let repeat = lower_repeat_cost(metadata, body)?;
     check_metadata_fields(metadata, true, true, repeat.is_some())?;
-    if card.play.is_some() {
-        return Err(Unsupported::new(
-            "multiple_spell_entries",
-            "more than one slot declares the normal spell path",
-        ));
-    }
     let timing = match metadata.get("timing").and_then(Value::as_str) {
         Some("normal") => TimingOverride::Inherit {},
         Some(timing @ ("action" | "reaction")) => TimingOverride::Named {
@@ -48,22 +43,45 @@ pub(super) fn lower_resolution(
     let alt_routes = lower_flow_route(metadata)?.into_iter().collect();
     let targets = lower_targets(metadata, repeat.is_some())?;
     let body = lower_body_with_targets(body, &targets)?;
-    card.play = Some(PlaySpec {
-        default: Some(PlayGrant {
-            id: None,
-            origin_zones: vec!["hand".into()],
-            target_filter: None,
-            timing,
-            cost_override: CostOverride::Base {},
-            condition: None,
-            exit_replacement: None,
-            duration: GrantDuration::Static {},
-        }),
-        alt_routes,
-        repeat_costs: repeat.into_iter().collect(),
-        targets,
-        ..PlaySpec::default()
+    install_hand_resolution(
+        card,
+        slot,
+        timing,
+        PlaySpec {
+            alt_routes,
+            repeat_costs: repeat.into_iter().collect(),
+            targets,
+            ..PlaySpec::default()
+        },
+        body,
+    )
+}
+
+/// Install an already verified spell resolution and preserve its ordinary hand grant.
+pub(super) fn install_hand_resolution(
+    card: &mut CardBehaviorIR,
+    slot: &str,
+    timing: TimingOverride,
+    mut play: PlaySpec,
+    body: Vec<Instruction>,
+) -> Result<(), Unsupported> {
+    if card.play.is_some() {
+        return Err(Unsupported::new(
+            "multiple_spell_entries",
+            "more than one slot declares the normal spell path",
+        ));
+    }
+    play.default = Some(PlayGrant {
+        id: None,
+        origin_zones: vec!["hand".into()],
+        target_filter: None,
+        timing,
+        cost_override: CostOverride::Base {},
+        condition: None,
+        exit_replacement: None,
+        duration: GrantDuration::Static {},
     });
+    card.play = Some(play);
     card.effects.push(Effect::Resolve {
         id: slot.into(),
         active_zones: Vec::new(),

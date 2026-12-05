@@ -49,7 +49,7 @@ stats:
   power: {payload_pointer: /cost/power}
   might: {payload_pointer: /stats/might}
   might_bonus: {payload_pointer: /stats/might_bonus}
-layers: [add_might, keywords]
+layers: [add_might, keywords, traits]
 counters: [buff]
 relations: [attached, site]
 pack_projection:

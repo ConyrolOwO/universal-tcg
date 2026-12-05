@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 183,
-  "exported_slots": 183,
-  "exported_executable_slots": 153,
+  "lowered_slots": 191,
+  "exported_slots": 191,
+  "exported_executable_slots": 161,
   "exported_intrinsic_slots": 14,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 247,
-  "exported_cards": 178,
+  "archived_candidate_slots": 261,
+  "exported_cards": 184,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 162,
+  "exported_executable_cards": 168,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -333,7 +333,7 @@
     "metadata.activation_entry": 57,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
-    "metadata.attachment_definition": 35,
+    "metadata.attachment_definition": 31,
     "metadata.banish_permission_activation": 1,
     "metadata.banish_permission_version": 1,
     "metadata.banish_play_trigger_version": 1,
@@ -413,7 +413,7 @@
     "metadata.gear_keyword_grant_version": 2,
     "metadata.gear_result_followup_profile": 2,
     "metadata.gear_runtime_version": 7,
-    "metadata.gear_target_declaration": 4,
+    "metadata.gear_target_declaration": 3,
     "metadata.gear_token_templates": 8,
     "metadata.granted_board_activation_version": 3,
     "metadata.hand_discard_cost": 2,
@@ -523,9 +523,9 @@
     "metadata.unit_token_profile": 2,
     "metadata.unit_token_templates": 13,
     "metadata.weaponmaster_damage_profile": 2,
-    "mixed_registration_and_resolution": 41,
+    "mixed_registration_and_resolution": 39,
     "play_permission.ambush": 2,
-    "play_permission.hidden": 36,
+    "play_permission.hidden": 35,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 19,
     "riftbound.banish_and_play_unit": 2,
@@ -1256,12 +1256,12 @@
       "slot": "rules",
       "revision": "ef34020e80e9548e1b58a5c86843075004eae22ba77310ccc67487ff4d8c4579",
       "source_program_sha256": "f24042e9dfe693ad2aa921ad29a7ce6332e76863c4a27b798e206a6a7a48e151",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip",
+        "static:rules-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:baccai-reaper",
@@ -3409,12 +3409,12 @@
       "slot": "rules",
       "revision": "254f6b9d8eeda3e0c6dc612d58eb5ce7ce5bb2c8e2b6cb32f1802fdac143e095",
       "source_program_sha256": "283222dfa7d93e2cb548927e606e3a5ae98e3b17c278f956e4bbb1a1f2b4b053",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_target_declaration",
-        "detail": "gear_target_declaration"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:detonation-amplifier",
@@ -3589,12 +3589,12 @@
       "slot": "rules",
       "revision": "1bb959759cea0e45b0c7c012e718e2a1ceab54a06cb89f8e48364fb982740909",
       "source_program_sha256": "58f7b2f4b6b438b792fc93b6c382d149f634dd0f294dd047d4bbf5c3841f76e0",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip",
+        "static:rules-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:doran-s-ring",
@@ -4305,24 +4305,23 @@
       "slot": "effect",
       "revision": "0d7d138c39d5cdda136988089c8356864b6e3920a6a8b05a6d58e292c29f90d3",
       "source_program_sha256": "9f55e7cd4b17316c06824fcfb2fad06e38bbfbd8ece158f2c4e3d5c9018db3f2",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_profile_version, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-mech",
+        "static:effect-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:experimental-hexplate",
       "slot": "rules",
       "revision": "0d7d138c39d5cdda136988089c8356864b6e3920a6a8b05a6d58e292c29f90d3",
       "source_program_sha256": "d07fbebbe573e07a34bcc2a3b955e404d555f7c727f1c2075be84813749f0c2b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:explosimian",
@@ -5544,24 +5543,23 @@
       "slot": "effect",
       "revision": "091ac897117cf45161303129bf12f4d7b89f7b3b89fb5b24c7c2b4b599dc1510",
       "source_program_sha256": "5d32dcda9b3061a2b2322c9707ff6af31beaa3bcbd1d5fee96c6b227805d77b8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_profile_version, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-local-might",
+        "static:effect-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hand-hammer",
       "slot": "rules",
       "revision": "091ac897117cf45161303129bf12f4d7b89f7b3b89fb5b24c7c2b4b599dc1510",
       "source_program_sha256": "578f3486975ceaad47a47334bab30b4c1ea89e36b61a2801142d4a2d3e73b9b6",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hand-of-noxus",
@@ -5899,12 +5897,12 @@
       "slot": "rules",
       "revision": "9b326f4f3f3a9445d2a35a254e815d99525771ee8ec4c7d5ec30ac58790d0f50",
       "source_program_sha256": "6b56d493105455151215572b86e4ed2aca388a47270222f6fbfd49ae86876b4a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:high-note",

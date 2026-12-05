@@ -1076,6 +1076,20 @@
           ]
         },
         {
+          "description": "The outermost candidate, retained while a nested predicate scans other entities.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "root_candidate"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "kind": {

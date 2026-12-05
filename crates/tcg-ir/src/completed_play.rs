@@ -3,7 +3,7 @@
 use std::num::NonZeroU16;
 
 use tcg_core::{
-    EntityRef, SeatId,
+    EntityRef, SeatId, WorldState,
     play::{PaymentReceipt, ResourceId},
 };
 use tcg_pack::{ArchivedGamePack, CardDefId, game_pack::ArchivedBaseStatValue};
@@ -58,6 +58,7 @@ impl CompletedPlayFilterRef<'_> {
     pub fn matches(
         &self,
         pack: &ArchivedGamePack,
+        world: &WorldState,
         source: EntityRef,
         played: &CompletedPlay<'_>,
     ) -> Result<bool, PlaySpecError> {
@@ -65,7 +66,7 @@ impl CompletedPlayFilterRef<'_> {
             .cards
             .get(played.definition.0 as usize)
             .ok_or(PlaySpecError::UnknownCard(played.definition))?;
-        if self.exclude_source && played.object.entity == source.entity {
+        if self.exclude_source && world.same_object(source, played.object) {
             return Ok(false);
         }
         if let Some(kind) = self.card_type
