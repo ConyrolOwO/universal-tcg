@@ -1,0 +1,412 @@
+use crate::{EntityState, KeywordBitset, ZoneSpec};
+
+use super::*;
+
+const RESOURCE: ResourceId = ResourceId(1);
+
+struct Fixture {
+    world: WorldState,
+    pools: ResourcePools,
+    active: ZoneId,
+    spent: ZoneId,
+    queue: ZoneId,
+    actor: SeatId,
+    source: EntityRef,
+    first: EntityRef,
+    second: EntityRef,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let mut world = WorldState::new(2).unwrap();
+        let active = world
+            .add_zone(ZoneSpec {
+                kind: 1,
+                ..ZoneSpec::default()
+            })
+            .unwrap();
+        let spent = world
+            .add_zone(ZoneSpec {
+                kind: 2,
+                ..ZoneSpec::default()
+            })
+            .unwrap();
+        let queue = world
+            .add_zone(ZoneSpec {
+                kind: 3,
+                ..ZoneSpec::default()
+            })
+            .unwrap();
+        let [source, first, second] = [0, 1, 2].map(|slot| {
+            let state = EntityState {
+                keywords: KeywordBitset::from_words([1, 0]),
+                ..EntityState::default()
+            };
+            let id = world
+                .add_entity(state, Location { zone: active, slot })
+                .unwrap();
+            world.bind_entity(id).unwrap()
+        });
+        let actor = SeatId::new(0).unwrap();
+        let mut pools = ResourcePools::default();
+        pools.set(actor, RESOURCE, 2).unwrap();
+        Self {
+            world,
+            pools,
+            active,
+            spent,
+            queue,
+            actor,
+            source,
+            first,
+            second,
+        }
+    }
+
+    fn request(&self, costs: CostBundle) -> PlayRequest {
+        PlayRequest {
+            actor: self.actor,
+            source: self.source,
+            grant: PlayGrant {
+                origin_kinds: vec![1],
+                timing: 9,
+                delivery: Delivery::Queued { zone: self.queue },
+            },
+            modes: vec![5],
+            targets: Vec::new(),
+            costs,
+        }
+    }
+
+    fn spend(&self, amount: u32) -> Payment {
+        Payment::Spend {
+            payer: self.actor,
+            resource: RESOURCE,
+            amount,
+        }
+    }
+}
+
+struct Rules {
+    spent: ZoneId,
+}
+
+impl PlayPolicy for Rules {
+    fn timing_allows(&self, _: &WorldState, _: SeatId, _: EntityRef, timing: u16) -> bool {
+        timing == 9
+    }
+
+    fn modes_allow(&self, _: &WorldState, _: SeatId, _: EntityRef, modes: &[u16]) -> bool {
+        modes == [5]
+    }
+
+    fn matches_target(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        filter: u32,
+        target: EntityRef,
+    ) -> bool {
+        filter == 1
+            && source.entity != target.entity
+            && world
+                .resolve_entity(target)
+                .is_some_and(|entity| entity.controller == actor && entity.keywords.contains(0))
+    }
+
+    fn matches_group(
+        &self,
+        world: &WorldState,
+        _: SeatId,
+        _: EntityRef,
+        constraint: u32,
+        targets: &[EntityRef],
+    ) -> bool {
+        let first = targets
+            .first()
+            .and_then(|target| world.locate(target.entity));
+        constraint == 2
+            && targets.iter().all(|target| {
+                world.locate(target.entity).map(|location| location.zone)
+                    == first.map(|location| location.zone)
+            })
+    }
+
+    fn pay_objects(
+        &self,
+        context: &mut PaymentContext<'_>,
+        _: SeatId,
+        action: u16,
+        choices: &[EntityRef],
+    ) -> Result<(), PlayError> {
+        if action != 7 {
+            return Err(PlayError::UnsupportedPayment(action));
+        }
+        for &choice in choices {
+            context.move_to_end(choice, self.spent)?;
+        }
+        Ok(())
+    }
+
+    fn produce(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        ability: u16,
+        source: EntityRef,
+    ) -> Result<(), PlayError> {
+        if ability == 9
+            && context
+                .world()
+                .resolve_entity(source)
+                .is_some_and(|entity| entity.orientation == 0)
+        {
+            context.set_orientation(source, 1)?;
+            return context.credit(actor, RESOURCE, 3);
+        }
+        if ability != 8 {
+            return Err(PlayError::UnsupportedPayment(ability));
+        }
+        context.move_to_end(source, self.spent)?;
+        context.credit(actor, RESOURCE, 3)
+    }
+}
+
+#[test]
+fn using_a_resource_ability_during_payment_restores_orientation_on_quote() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let request = fixture.request(CostBundle {
+        stages: vec![vec![
+            Payment::Produce {
+                ability: 9,
+                source: fixture.first,
+            },
+            fixture.spend(5),
+        ]],
+    });
+    quote_play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(
+        fixture
+            .world
+            .resolve_entity(fixture.first)
+            .unwrap()
+            .orientation,
+        0
+    );
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+    play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(
+        fixture
+            .world
+            .resolve_entity(fixture.first)
+            .unwrap()
+            .orientation,
+        1
+    );
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(0));
+}
+
+#[test]
+fn quote_and_commit_share_ordered_payments_and_receipts() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let request = fixture.request(CostBundle {
+        stages: vec![
+            vec![fixture.spend(2)],
+            vec![
+                Payment::Produce {
+                    ability: 8,
+                    source: fixture.first,
+                },
+                fixture.spend(3),
+            ],
+            vec![Payment::Objects {
+                action: 7,
+                selection: TargetSelection {
+                    spec: TargetSpec {
+                        count: [1, 1],
+                        filter: 1,
+                        group_constraint: None,
+                    },
+                    objects: vec![fixture.second],
+                },
+            }],
+        ],
+    });
+    let outer = fixture.world.begin().unwrap();
+    let quote = quote_play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+    assert_eq!(fixture.world.members(fixture.active).unwrap().len(), 3);
+    assert!(fixture.world.members(fixture.spent).unwrap().is_empty());
+    assert_eq!(
+        play(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::OpenSavepoint)
+    );
+    fixture.world.commit(outer).unwrap();
+
+    let paid = play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(quote, paid.receipt);
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(0));
+    assert_eq!(
+        fixture.world.members(fixture.spent).unwrap(),
+        &[fixture.first.entity, fixture.second.entity]
+    );
+    assert_eq!(
+        fixture.world.members(fixture.queue).unwrap(),
+        &[fixture.source.entity]
+    );
+    assert_eq!(paid.receipt.stages.len(), 3);
+    assert!(matches!(
+        paid.receipt.stages[1].as_slice(),
+        [
+            PaymentFact::Produced { amount: 3, .. },
+            PaymentFact::Activated { .. },
+            PaymentFact::Spent { amount: 3, .. }
+        ]
+    ));
+    assert!(fixture.world.resolve_entity(fixture.source).is_none());
+    assert!(fixture.world.resolve_entity(paid.source).is_some());
+}
+
+#[test]
+fn a_failed_late_stage_restores_resources_and_all_earlier_object_moves() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let request = fixture.request(CostBundle {
+        stages: vec![
+            vec![fixture.spend(2)],
+            vec![Payment::Produce {
+                ability: 8,
+                source: fixture.first,
+            }],
+            vec![fixture.spend(4)],
+        ],
+    });
+    let failure = |result: &PlayError| {
+        matches!(
+            result,
+            PlayError::InsufficientResource {
+                required: 4,
+                available: 3,
+                ..
+            }
+        )
+    };
+    assert!(failure(
+        &play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap_err()
+    ));
+    assert!(failure(
+        &quote_play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap_err()
+    ));
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+    assert_eq!(
+        fixture.world.members(fixture.active).unwrap(),
+        &[
+            fixture.source.entity,
+            fixture.first.entity,
+            fixture.second.entity
+        ]
+    );
+    assert!(fixture.world.resolve_entity(fixture.first).is_some());
+    assert!(fixture.world.members(fixture.queue).unwrap().is_empty());
+}
+
+#[test]
+fn announcement_and_resolution_reuse_the_filter_group_and_object_version() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let mut request = fixture.request(CostBundle::default());
+    let spec = TargetSpec {
+        count: [1, 2],
+        filter: 1,
+        group_constraint: Some(2),
+    };
+    request.targets.push(TargetSelection {
+        spec,
+        objects: vec![fixture.first, fixture.second],
+    });
+    let paid = play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(
+        revalidate_targets(
+            &fixture.world,
+            &policy,
+            &paid,
+            FizzlePolicy::LoseItemIfAllTargetsFail,
+            GroupInvalidPolicy::LoseGroup
+        ),
+        CheckedTargets::Resolve(vec![CheckedGroup::Targets(vec![
+            fixture.first,
+            fixture.second
+        ])])
+    );
+    fixture
+        .world
+        .move_entity(
+            fixture.first.entity,
+            Location {
+                zone: fixture.spent,
+                slot: 0,
+            },
+            IncarnationChange::Preserve,
+        )
+        .unwrap();
+    assert_eq!(
+        revalidate_targets(
+            &fixture.world,
+            &policy,
+            &paid,
+            FizzlePolicy::LoseItemIfAllTargetsFail,
+            GroupInvalidPolicy::Reselect
+        ),
+        CheckedTargets::Resolve(vec![CheckedGroup::NeedsReselection {
+            spec,
+            available: vec![fixture.first, fixture.second]
+        }])
+    );
+
+    fixture
+        .world
+        .move_entity(
+            fixture.first.entity,
+            Location {
+                zone: fixture.active,
+                slot: 0,
+            },
+            IncarnationChange::Advance,
+        )
+        .unwrap();
+    fixture
+        .world
+        .set_keywords(fixture.second.entity, KeywordBitset::default())
+        .unwrap();
+    assert_eq!(
+        revalidate_targets(
+            &fixture.world,
+            &policy,
+            &paid,
+            FizzlePolicy::LoseItemIfAllTargetsFail,
+            GroupInvalidPolicy::LoseGroup
+        ),
+        CheckedTargets::CancelItem
+    );
+    assert_eq!(
+        revalidate_targets(
+            &fixture.world,
+            &policy,
+            &paid,
+            FizzlePolicy::KeepIndependentEffects,
+            GroupInvalidPolicy::LoseGroup
+        ),
+        CheckedTargets::Resolve(vec![CheckedGroup::Targets(Vec::new())])
+    );
+}

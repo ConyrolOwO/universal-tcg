@@ -1,0 +1,1110 @@
+//! Evaluate slot-local typed expressions against a read-only game view.
+
+use std::fmt;
+
+use tcg_core::{EntityRef, SeatId, ZoneId};
+use tcg_pack::game_pack::symbol_tag;
+
+use crate::vm::{Bindings, OutcomeLki, OutcomeStatus, TargetBindings, VmOutcome, VmValue};
+use crate::{ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell, ProgramError, RuleProgram};
+
+/// Queries use namespace-local symbol IDs. A missing answer is distinct from a
+/// known false predicate or a zero-valued stat.
+pub trait ExprHost {
+    /// Return each live entity once, in stable game order.
+    fn entities(&self) -> Vec<EntityRef>;
+
+    fn is_live(&self, entity: EntityRef) -> bool {
+        self.entity_zone(entity).is_some()
+    }
+
+    fn entity_zone(&self, _entity: EntityRef) -> Option<ZoneId> {
+        None
+    }
+
+    fn zone(&self, _kind: u32, _owner: Option<SeatId>) -> Option<ZoneId> {
+        None
+    }
+
+    fn zone_kind(&self, _zone: ZoneId) -> Option<u32> {
+        None
+    }
+
+    fn owner(&self, _entity: EntityRef) -> Option<SeatId> {
+        None
+    }
+
+    fn controller(&self, _entity: EntityRef) -> Option<SeatId> {
+        None
+    }
+
+    fn opponent(&self, _player: SeatId) -> Option<SeatId> {
+        None
+    }
+
+    fn derived_stat(&self, _entity: EntityRef, _stat: u32) -> Option<i32> {
+        None
+    }
+
+    fn has_card_type(&self, _entity: EntityRef, _card_type: u32) -> Option<bool> {
+        None
+    }
+
+    fn has_trait(&self, _entity: EntityRef, _trait_id: u32) -> Option<bool> {
+        None
+    }
+
+    fn has_keyword(&self, _entity: EntityRef, _keyword: u32) -> Option<bool> {
+        None
+    }
+
+    fn related(&self, _relation: u32, _from: EntityRef, _to: EntityRef) -> Option<bool> {
+        None
+    }
+}
+
+pub struct EvalContext<'a, 'p, H: ?Sized> {
+    pub program: RuleProgram<'p>,
+    pub pack: &'p ArchivedGamePack,
+    pub host: &'a H,
+    pub registers: &'a Bindings,
+    pub inputs: &'a Bindings,
+    pub targets: &'a TargetBindings,
+    pub actor: SeatId,
+    pub source: EntityRef,
+}
+
+type Result<T> = std::result::Result<T, EvalError>;
+
+impl<H: ExprHost + ?Sized> EvalContext<'_, '_, H> {
+    pub fn entity(&self, node: u32) -> Result<EntityRef> {
+        Evaluator::new(self).entity(node)
+    }
+
+    pub fn set(&self, node: u32) -> Result<Vec<EntityRef>> {
+        Evaluator::new(self).set(node)
+    }
+
+    pub fn player(&self, node: u32) -> Result<SeatId> {
+        Evaluator::new(self).player(node)
+    }
+
+    pub fn zone(&self, node: u32) -> Result<ZoneId> {
+        Evaluator::new(self).zone(node)
+    }
+
+    pub fn int(&self, node: u32) -> Result<i32> {
+        Evaluator::new(self).int(node)
+    }
+
+    pub fn bool(&self, node: u32) -> Result<bool> {
+        Evaluator::new(self).bool(node)
+    }
+
+    pub fn filter(&self, node: u32, candidate: EntityRef) -> Result<bool> {
+        Evaluator::new(self).filter_for(node, candidate)
+    }
+
+    pub fn group(&self, node: u32, members: &[EntityRef]) -> Result<bool> {
+        Evaluator::new(self).group(node, members)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvalError {
+    Program(ProgramError),
+    UnknownNode {
+        node: u32,
+        tag: u32,
+        expected: &'static str,
+    },
+    MissingField {
+        node: u32,
+        field: &'static str,
+    },
+    WrongFieldType {
+        node: u32,
+        field: &'static str,
+    },
+    InvalidString(u32),
+    InvalidSymbol {
+        index: u32,
+        expected: &'static str,
+    },
+    MissingBinding {
+        scope: &'static str,
+        name: u32,
+    },
+    WrongBindingType {
+        name: u32,
+        expected: &'static str,
+    },
+    TargetCount {
+        name: u32,
+        actual: usize,
+    },
+    Unavailable(&'static str),
+    CyclicNode(u32),
+    NestingLimit,
+    Overflow,
+    DivisionByZero,
+}
+
+impl From<ProgramError> for EvalError {
+    fn from(value: ProgramError) -> Self {
+        Self::Program(value)
+    }
+}
+
+impl fmt::Display for EvalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Program(error) => write!(f, "{error}"),
+            Self::UnknownNode {
+                node,
+                tag,
+                expected,
+            } => {
+                write!(f, "node {node} has tag {tag:#x}, expected {expected}")
+            }
+            Self::MissingField { node, field } => write!(f, "node {node} is missing {field}"),
+            Self::WrongFieldType { node, field } => write!(f, "node {node} has an invalid {field}"),
+            Self::InvalidString(index) => write!(f, "invalid binding name index {index}"),
+            Self::InvalidSymbol { index, expected } => {
+                write!(f, "symbol {index} is absent from the {expected} namespace")
+            }
+            Self::MissingBinding { scope, name } => write!(f, "missing {scope} binding {name}"),
+            Self::WrongBindingType { name, expected } => {
+                write!(f, "binding {name} does not hold {expected}")
+            }
+            Self::TargetCount { name, actual } => {
+                write!(f, "target {name} requires one entity, received {actual}")
+            }
+            Self::Unavailable(value) => write!(f, "{value} is unavailable"),
+            Self::CyclicNode(node) => write!(f, "expression revisits active node {node}"),
+            Self::NestingLimit => write!(f, "expression nesting limit exceeded"),
+            Self::Overflow => write!(f, "integer expression overflow"),
+            Self::DivisionByZero => write!(f, "integer division or remainder by zero"),
+        }
+    }
+}
+
+impl std::error::Error for EvalError {}
+
+const MAX_DEPTH: usize = 64;
+
+struct Evaluator<'ctx, 'a, 'p, H: ?Sized> {
+    context: &'ctx EvalContext<'a, 'p, H>,
+    candidate: Option<EntityRef>,
+    active: [u32; MAX_DEPTH],
+    depth: usize,
+}
+
+impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
+    fn new(context: &'ctx EvalContext<'a, 'p, H>) -> Self {
+        Self {
+            context,
+            candidate: None,
+            active: [0; MAX_DEPTH],
+            depth: 0,
+        }
+    }
+
+    fn node<T>(
+        &mut self,
+        index: u32,
+        evaluate: impl FnOnce(&mut Self, Node<'p>) -> Result<T>,
+    ) -> Result<T> {
+        if self.active[..self.depth].contains(&index) {
+            return Err(EvalError::CyclicNode(index));
+        }
+        if self.depth == MAX_DEPTH {
+            return Err(EvalError::NestingLimit);
+        }
+        let program = self.context.program;
+        let node = Node {
+            index,
+            tag: program.node(index)?.tag.to_native(),
+            fields: program.node_fields(index)?,
+        };
+        self.active[self.depth] = index;
+        self.depth += 1;
+        let result = evaluate(self, node);
+        self.depth -= 1;
+        result
+    }
+
+    fn entity(&mut self, index: u32) -> Result<EntityRef> {
+        self.node(index, |this, node| match node.tag {
+            tag::SELF => Ok(this.context.source),
+            tag::CURRENT_TARGET => this
+                .candidate
+                .ok_or(EvalError::Unavailable("current candidate")),
+            tag::REGISTER | tag::INPUT => match this.bound(node)? {
+                (_, VmValue::Entity(value)) => Ok(*value),
+                (name, _) => Err(wrong_binding(name, "an entity")),
+            },
+            tag::TARGET => match this.target(node)? {
+                (_, [entity]) => Ok(*entity),
+                (name, items) => Err(EvalError::TargetCount {
+                    name,
+                    actual: items.len(),
+                }),
+            },
+            _ => Err(node.unknown("an entity")),
+        })
+    }
+
+    fn set(&mut self, index: u32) -> Result<Vec<EntityRef>> {
+        self.node(index, |this, node| match node.tag {
+            tag::REGISTER | tag::INPUT => match this.bound(node)? {
+                (_, VmValue::EntitySet(values)) => Ok(values.clone()),
+                (name, _) => Err(wrong_binding(name, "an entity set")),
+            },
+            tag::TARGET => Ok(this.target(node)?.1.to_vec()),
+            tag::ENTITIES => {
+                let mut members = Vec::new();
+                for item in this.list(node, "entities")? {
+                    let entity = this.entity(node.child_cell(&item.value, "entities")?)?;
+                    if !members.contains(&entity) {
+                        members.push(entity);
+                    }
+                }
+                Ok(members)
+            }
+            tag::MATCHING => {
+                let filter = node.child("filter")?;
+                let mut matches = Vec::new();
+                for entity in this.context.host.entities() {
+                    if this.filter_for(filter, entity)? {
+                        matches.push(entity);
+                    }
+                }
+                Ok(matches)
+            }
+            _ => Err(node.unknown("an entity set")),
+        })
+    }
+
+    fn player(&mut self, index: u32) -> Result<SeatId> {
+        self.node(index, |this, node| {
+            let host = this.context.host;
+            match node.tag {
+                tag::ACTOR => Ok(this.context.actor),
+                tag::OPPONENT => host
+                    .opponent(this.player(node.child("player")?)?)
+                    .ok_or(EvalError::Unavailable("opponent")),
+                tag::CONTROLLER => host
+                    .controller(this.entity(node.child("entity")?)?)
+                    .ok_or(EvalError::Unavailable("entity controller")),
+                tag::OWNER => host
+                    .owner(this.entity(node.child("entity")?)?)
+                    .ok_or(EvalError::Unavailable("entity owner")),
+                tag::REGISTER | tag::INPUT => match this.bound(node)? {
+                    (_, VmValue::Player(value)) => Ok(*value),
+                    (name, _) => Err(wrong_binding(name, "a player")),
+                },
+                tag::OUTCOME_LKI_CONTROLLER => Ok(this.lki(node)?.controller),
+                tag::OUTCOME_LKI_OWNER => Ok(this.lki(node)?.owner),
+                _ => Err(node.unknown("a player")),
+            }
+        })
+    }
+
+    fn zone(&mut self, index: u32) -> Result<ZoneId> {
+        self.node(index, |this, node| match node.tag {
+            tag::ZONE_KIND | tag::OWNED => {
+                let kind = this.symbol(node, "zone", "zone")?;
+                let owner = if node.tag == tag::OWNED {
+                    Some(this.player(node.child("owner")?)?)
+                } else {
+                    None
+                };
+                this.context
+                    .host
+                    .zone(kind, owner)
+                    .ok_or(EvalError::Unavailable("zone"))
+            }
+            tag::ENTITY_ZONE => {
+                let entity = this.entity(node.child("entity")?)?;
+                this.entity_zone(entity)
+            }
+            tag::REGISTER | tag::INPUT => match this.bound(node)? {
+                (_, VmValue::Zone(value)) => Ok(*value),
+                (name, _) => Err(wrong_binding(name, "a zone")),
+            },
+            tag::OUTCOME_DESTINATION => this
+                .outcome(node)?
+                .destination
+                .ok_or(EvalError::Unavailable("outcome destination")),
+            tag::OUTCOME_LKI_ZONE => Ok(this.lki(node)?.zone),
+            _ => Err(node.unknown("a zone")),
+        })
+    }
+
+    fn int(&mut self, index: u32) -> Result<i32> {
+        self.node(index, |this, node| match node.tag {
+            tag::CONSTANT => match node.field("value")? {
+                ArchivedCellValue::Int(value) => {
+                    i32::try_from(value.to_native()).map_err(|_| EvalError::Overflow)
+                }
+                _ => Err(node.wrong_field("value")),
+            },
+            tag::REGISTER | tag::INPUT => match this.bound(node)? {
+                (_, VmValue::Int(value)) => Ok(*value),
+                (name, _) => Err(wrong_binding(name, "an integer")),
+            },
+            tag::COUNT => i32::try_from(this.set(node.child("entities")?)?.len())
+                .map_err(|_| EvalError::Overflow),
+            tag::DERIVED_STAT => {
+                let stat = this.symbol(node, "stat", "stat")?;
+                let entity = this.entity(node.child("entity")?)?;
+                this.derived_stat(entity, stat)
+            }
+            tag::OUTCOME_ACTUAL_COUNT => Ok(this.outcome(node)?.actual_count),
+            tag::OUTCOME_EXCESS => Ok(this.outcome(node)?.excess),
+            tag::OUTCOME_LKI_STAT => {
+                let stat = this.symbol(node, "stat", "stat")?;
+                this.lki(node)?
+                    .stats
+                    .get(stat as usize)
+                    .copied()
+                    .ok_or(EvalError::Unavailable("outcome LKI stat"))
+            }
+            tag::ADD
+            | tag::SUBTRACT
+            | tag::MULTIPLY
+            | tag::DIVIDE
+            | tag::REMAINDER
+            | tag::MIN
+            | tag::MAX => {
+                let left = this.int(node.child("left")?)?;
+                let right = this.int(node.child("right")?)?;
+                let value = match node.tag {
+                    tag::ADD => left.checked_add(right),
+                    tag::SUBTRACT => left.checked_sub(right),
+                    tag::MULTIPLY => left.checked_mul(right),
+                    tag::DIVIDE | tag::REMAINDER if right == 0 => {
+                        return Err(EvalError::DivisionByZero);
+                    }
+                    tag::DIVIDE => left.checked_div(right),
+                    tag::REMAINDER => left.checked_rem(right),
+                    tag::MIN => Some(left.min(right)),
+                    tag::MAX => Some(left.max(right)),
+                    _ => return Err(node.unknown("integer arithmetic")),
+                };
+                value.ok_or(EvalError::Overflow)
+            }
+            tag::NEGATE => this
+                .int(node.child("value")?)?
+                .checked_neg()
+                .ok_or(EvalError::Overflow),
+            _ => Err(node.unknown("an integer")),
+        })
+    }
+
+    fn bool(&mut self, index: u32) -> Result<bool> {
+        self.node(index, |this, node| match node.tag {
+            tag::CONSTANT => match node.field("value")? {
+                ArchivedCellValue::Bool(value) => Ok(*value),
+                _ => Err(node.wrong_field("value")),
+            },
+            tag::REGISTER | tag::INPUT => match this.bound(node)? {
+                (_, VmValue::Bool(value)) => Ok(*value),
+                (name, _) => Err(wrong_binding(name, "a boolean")),
+            },
+            tag::NOT => Ok(!this.bool(node.child("value")?)?),
+            tag::ALL | tag::ANY => {
+                this.predicates(node, "conditions", node.tag == tag::ALL, Self::bool)
+            }
+            tag::COMPARE => this.compare(node),
+            tag::ZONE_EQUALS => {
+                Ok(this.zone(node.child("left")?)? == this.zone(node.child("right")?)?)
+            }
+            tag::MATCHES => {
+                let entity = this.entity(node.child("entity")?)?;
+                this.filter_for(node.child("filter")?, entity)
+            }
+            tag::OUTCOME_STATUS => {
+                let status = this.outcome(node)?.status;
+                this.node(node.child("status")?, |_, status_node| {
+                    let expected = match status_node.tag {
+                        tag::APPLIED => OutcomeStatus::Applied,
+                        tag::REPLACED => OutcomeStatus::Replaced,
+                        tag::FIZZLED => OutcomeStatus::Fizzled,
+                        _ => return Err(status_node.unknown("an outcome status")),
+                    };
+                    Ok(status == expected)
+                })
+            }
+            tag::HAS_OUTCOME_DESTINATION => Ok(this.outcome(node)?.destination.is_some()),
+            tag::HAS_OUTCOME_LKI => Ok(this.outcome(node)?.lki.is_some()),
+            _ => Err(node.unknown("a boolean")),
+        })
+    }
+
+    fn filter_for(&mut self, index: u32, entity: EntityRef) -> Result<bool> {
+        if !self.context.host.is_live(entity) {
+            return Ok(false);
+        }
+        let previous = self.candidate.replace(entity);
+        let result = self.filter(index);
+        self.candidate = previous;
+        result
+    }
+
+    fn filter(&mut self, index: u32) -> Result<bool> {
+        let entity = self
+            .candidate
+            .ok_or(EvalError::Unavailable("current candidate"))?;
+        self.node(index, |this, node| {
+            let host = this.context.host;
+            match node.tag {
+                tag::ANY => Ok(true),
+                tag::ENTITY => Ok(entity == this.entity(node.child("entity")?)?),
+                tag::IN_SET => Ok(this.set(node.child("entities")?)?.contains(&entity)),
+                tag::IN_ZONE => Ok(this.entity_zone(entity)? == this.zone(node.child("zone")?)?),
+                tag::ZONE_KIND => {
+                    let zone = this.entity_zone(entity)?;
+                    let expected = this.symbol(node, "zone", "zone")?;
+                    let actual = host
+                        .zone_kind(zone)
+                        .ok_or(EvalError::Unavailable("zone kind"))?;
+                    Ok(actual == expected)
+                }
+                tag::CARD_TYPE => host
+                    .has_card_type(entity, this.symbol(node, "card_type", "card_type")?)
+                    .ok_or(EvalError::Unavailable("card type membership")),
+                tag::TRAIT => host
+                    .has_trait(entity, this.symbol(node, "trait_name", "trait")?)
+                    .ok_or(EvalError::Unavailable("trait membership")),
+                tag::KEYWORD => host
+                    .has_keyword(entity, this.symbol(node, "keyword", "keyword")?)
+                    .ok_or(EvalError::Unavailable("keyword membership")),
+                tag::CONTROLLED_BY | tag::OWNED_BY => {
+                    let expected = this.player(node.child("player")?)?;
+                    let actual = if node.tag == tag::CONTROLLED_BY {
+                        host.controller(entity)
+                    } else {
+                        host.owner(entity)
+                    };
+                    Ok(
+                        actual.ok_or(EvalError::Unavailable("entity owner or controller"))?
+                            == expected,
+                    )
+                }
+                tag::RELATED_TO | tag::RELATED_FROM => {
+                    let relation = this.symbol(node, "relation", "relation")?;
+                    let other = this.entity(node.child("entity")?)?;
+                    let (from, to) = if node.tag == tag::RELATED_TO {
+                        (entity, other)
+                    } else {
+                        (other, entity)
+                    };
+                    host.related(relation, from, to)
+                        .ok_or(EvalError::Unavailable("entity relation"))
+                }
+                tag::COMPARE => this.compare(node),
+                tag::ALL | tag::ANY_OF => {
+                    this.predicates(node, "filters", node.tag == tag::ALL, Self::filter)
+                }
+                tag::NOT => Ok(!this.filter(node.child("filter")?)?),
+                _ => Err(node.unknown("an entity filter")),
+            }
+        })
+    }
+
+    fn group(&mut self, index: u32, members: &[EntityRef]) -> Result<bool> {
+        self.node(index, |this, node| match node.tag {
+            tag::SAME_ZONE => {
+                let Some((first, rest)) = members.split_first() else {
+                    return Ok(true);
+                };
+                let zone = this.entity_zone(*first)?;
+                for entity in rest {
+                    if this.entity_zone(*entity)? != zone {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            tag::SUM_STAT => {
+                let stat = this.symbol(node, "stat", "stat")?;
+                let mut total = 0i64;
+                for &entity in members {
+                    total = total
+                        .checked_add(i64::from(this.derived_stat(entity, stat)?))
+                        .ok_or(EvalError::Overflow)?;
+                }
+                let total = i32::try_from(total).map_err(|_| EvalError::Overflow)?;
+                let right = this.int(node.child("right")?)?;
+                this.comparison(node.child("comparison")?, total, right)
+            }
+            tag::ALL | tag::ANY => {
+                this.predicates(node, "constraints", node.tag == tag::ALL, |this, child| {
+                    this.group(child, members)
+                })
+            }
+            tag::NOT => Ok(!this.group(node.child("constraint")?, members)?),
+            _ => Err(node.unknown("a group constraint")),
+        })
+    }
+
+    fn compare(&mut self, node: Node<'p>) -> Result<bool> {
+        let left = self.int(node.child("left")?)?;
+        let right = self.int(node.child("right")?)?;
+        self.comparison(node.child("comparison")?, left, right)
+    }
+
+    fn comparison(&mut self, index: u32, left: i32, right: i32) -> Result<bool> {
+        self.node(index, |_, node| {
+            Ok(match node.tag {
+                tag::EQUAL => left == right,
+                tag::NOT_EQUAL => left != right,
+                tag::LESS => left < right,
+                tag::LESS_OR_EQUAL => left <= right,
+                tag::GREATER => left > right,
+                tag::GREATER_OR_EQUAL => left >= right,
+                _ => return Err(node.unknown("an integer comparison")),
+            })
+        })
+    }
+
+    fn predicates(
+        &mut self,
+        node: Node<'p>,
+        field: &'static str,
+        all: bool,
+        mut evaluate: impl FnMut(&mut Self, u32) -> Result<bool>,
+    ) -> Result<bool> {
+        for item in self.list(node, field)? {
+            if evaluate(self, node.child_cell(&item.value, field)?)? != all {
+                return Ok(!all);
+            }
+        }
+        Ok(all)
+    }
+
+    fn list(&self, node: Node<'p>, field: &'static str) -> Result<&'p [ArchivedOperandCell]> {
+        match node.field(field)? {
+            ArchivedCellValue::List(span) => Ok(self.context.program.operands_in(span)?),
+            _ => Err(node.wrong_field(field)),
+        }
+    }
+
+    fn symbol(&self, node: Node<'p>, field: &'static str, kind: &'static str) -> Result<u32> {
+        let ArchivedCellValue::Symbol(index) = node.field(field)? else {
+            return Err(node.wrong_field(field));
+        };
+        let index = index.to_native();
+        let pack = self.context.pack;
+        pack.schema
+            .symbols
+            .get(index as usize)
+            .filter(|symbol| {
+                pack.strings
+                    .get(symbol.kind.to_native() as usize)
+                    .is_some_and(|name| name.as_str() == kind)
+            })
+            .map(|symbol| symbol.id.to_native())
+            .ok_or(EvalError::InvalidSymbol {
+                index,
+                expected: kind,
+            })
+    }
+
+    fn name(&self, node: Node<'p>, field: &'static str) -> Result<u32> {
+        let ArchivedCellValue::String(index) = node.field(field)? else {
+            return Err(node.wrong_field(field));
+        };
+        let index = index.to_native();
+        self.context
+            .pack
+            .strings
+            .get(index as usize)
+            .ok_or(EvalError::InvalidString(index))?;
+        Ok(index)
+    }
+
+    fn bound(&self, node: Node<'p>) -> Result<(u32, &'a VmValue)> {
+        let name = self.name(node, "name")?;
+        let (scope, values) = if node.tag == tag::INPUT {
+            ("input", self.context.inputs)
+        } else {
+            ("register", self.context.registers)
+        };
+        values
+            .get(&name)
+            .map(|value| (name, value))
+            .ok_or(EvalError::MissingBinding { scope, name })
+    }
+
+    fn target(&self, node: Node<'p>) -> Result<(u32, &'a [EntityRef])> {
+        let name = self.name(node, "bind")?;
+        self.context
+            .targets
+            .get(&name)
+            .map(|members| (name, members.as_slice()))
+            .ok_or(EvalError::MissingBinding {
+                scope: "target",
+                name,
+            })
+    }
+
+    fn outcome(&self, node: Node<'p>) -> Result<&'a VmOutcome> {
+        let name = self.name(node, "outcome")?;
+        match self.context.registers.get(&name) {
+            Some(VmValue::IntentOutcome(outcome)) => Ok(outcome),
+            Some(_) => Err(wrong_binding(name, "an intent outcome")),
+            None => Err(EvalError::MissingBinding {
+                scope: "register",
+                name,
+            }),
+        }
+    }
+
+    fn lki(&self, node: Node<'p>) -> Result<&'a OutcomeLki> {
+        self.outcome(node)?
+            .lki
+            .as_ref()
+            .ok_or(EvalError::Unavailable("outcome LKI"))
+    }
+
+    fn entity_zone(&self, entity: EntityRef) -> Result<ZoneId> {
+        self.context
+            .host
+            .entity_zone(entity)
+            .ok_or(EvalError::Unavailable("entity zone"))
+    }
+
+    fn derived_stat(&self, entity: EntityRef, stat: u32) -> Result<i32> {
+        self.context
+            .host
+            .derived_stat(entity, stat)
+            .ok_or(EvalError::Unavailable("derived stat"))
+    }
+}
+
+fn wrong_binding(name: u32, expected: &'static str) -> EvalError {
+    EvalError::WrongBindingType { name, expected }
+}
+
+#[derive(Clone, Copy)]
+struct Node<'a> {
+    index: u32,
+    tag: u32,
+    fields: &'a [ArchivedOperandCell],
+}
+
+impl<'a> Node<'a> {
+    fn field(self, name: &'static str) -> Result<&'a ArchivedCellValue> {
+        let key = symbol_tag(name);
+        self.fields
+            .iter()
+            .find(|field| field.key.to_native() == key)
+            .map(|field| &field.value)
+            .ok_or(EvalError::MissingField {
+                node: self.index,
+                field: name,
+            })
+    }
+
+    fn child(self, name: &'static str) -> Result<u32> {
+        self.child_cell(self.field(name)?, name)
+    }
+
+    fn child_cell(self, cell: &ArchivedCellValue, name: &'static str) -> Result<u32> {
+        match cell {
+            ArchivedCellValue::Node(index) => Ok(index.to_native()),
+            _ => Err(self.wrong_field(name)),
+        }
+    }
+
+    fn unknown(self, expected: &'static str) -> EvalError {
+        EvalError::UnknownNode {
+            node: self.index,
+            tag: self.tag,
+            expected,
+        }
+    }
+
+    fn wrong_field(self, field: &'static str) -> EvalError {
+        EvalError::WrongFieldType {
+            node: self.index,
+            field,
+        }
+    }
+}
+
+mod tag {
+    use super::symbol_tag;
+
+    macro_rules! tags {
+        ($($name:ident = $value:literal),* $(,)?) => { $(pub const $name: u32 = symbol_tag($value);)* };
+    }
+
+    tags! {
+        SELF = "self", CURRENT_TARGET = "current_target", REGISTER = "register", INPUT = "input",
+        TARGET = "target", ENTITIES = "entities", MATCHING = "matching", ACTOR = "actor",
+        OPPONENT = "opponent", CONTROLLER = "controller", OWNER = "owner", ZONE_KIND = "zone_kind",
+        OWNED = "owned", ENTITY_ZONE = "entity_zone", OUTCOME_DESTINATION = "outcome_destination",
+        OUTCOME_LKI_OWNER = "outcome_lki_owner", OUTCOME_LKI_CONTROLLER = "outcome_lki_controller",
+        OUTCOME_LKI_ZONE = "outcome_lki_zone", OUTCOME_LKI_STAT = "outcome_lki_stat",
+        OUTCOME_ACTUAL_COUNT = "outcome_actual_count", OUTCOME_EXCESS = "outcome_excess",
+        CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat", ADD = "add",
+        SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
+        MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
+        COMPARE = "compare", ZONE_EQUALS = "zone_equals", MATCHES = "matches",
+        OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
+        FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
+        HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", IN_SET = "in_set", IN_ZONE = "in_zone",
+        CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", CONTROLLED_BY = "controlled_by",
+        OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",
+        SAME_ZONE = "same_zone", SUM_STAT = "sum_stat", EQUAL = "equal", NOT_EQUAL = "not_equal",
+        LESS = "less", LESS_OR_EQUAL = "less_or_equal", GREATER = "greater", GREATER_OR_EQUAL = "greater_or_equal",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tcg_core::{EntityId, Incarnation};
+    use tcg_pack::game_pack::{
+        CellValue, ExprNode, GamePack, OperandCell, PackIdentity, SchemaSymbol, SlotDef, SlotKind,
+        SlotStatus, Span, encode_pack, read_pack,
+    };
+
+    use super::*;
+
+    const FIRST: EntityRef = EntityRef {
+        entity: EntityId(1),
+        incarnation: Incarnation(2),
+    };
+    const SECOND: EntityRef = EntityRef {
+        entity: EntityId(2),
+        incarnation: Incarnation(3),
+    };
+
+    struct Host;
+
+    impl ExprHost for Host {
+        fn entities(&self) -> Vec<EntityRef> {
+            vec![FIRST, SECOND]
+        }
+
+        fn entity_zone(&self, entity: EntityRef) -> Option<ZoneId> {
+            matches!(entity, FIRST | SECOND).then_some(ZoneId(4))
+        }
+
+        fn zone_kind(&self, zone: ZoneId) -> Option<u32> {
+            (zone == ZoneId(4)).then_some(9)
+        }
+
+        fn derived_stat(&self, entity: EntityRef, stat: u32) -> Option<i32> {
+            if stat != 5 {
+                return None;
+            }
+            match entity {
+                FIRST => Some(2),
+                SECOND => Some(5),
+                _ => None,
+            }
+        }
+    }
+
+    fn node(pack: &mut GamePack, name: &str, fields: &[(&str, CellValue)]) -> u32 {
+        let start = pack.expressions.operands.len() as u32;
+        pack.expressions
+            .operands
+            .extend(fields.iter().map(|(k, v)| OperandCell {
+                key: symbol_tag(k),
+                value: *v,
+            }));
+        let index = pack.expressions.nodes.len() as u32;
+        pack.expressions.nodes.push(ExprNode {
+            tag: symbol_tag(name),
+            fields: Span {
+                start,
+                len: fields.len() as u32,
+            },
+        });
+        index
+    }
+
+    fn list(pack: &mut GamePack, nodes: &[u32]) -> CellValue {
+        let start = pack.expressions.operands.len() as u32;
+        pack.expressions
+            .operands
+            .extend(nodes.iter().map(|&index| OperandCell {
+                key: 0,
+                value: CellValue::Node(index),
+            }));
+        CellValue::List(Span {
+            start,
+            len: nodes.len() as u32,
+        })
+    }
+
+    fn evaluate(pack: &mut GamePack, check: impl FnOnce(EvalContext<'_, '_, Host>)) {
+        pack.bytecode.slots.push(SlotDef {
+            name: 0,
+            kind: SlotKind::Effect,
+            binding: None,
+            status: SlotStatus::Executable,
+            root: None,
+            instructions: Span::default(),
+            nodes: Span {
+                start: 0,
+                len: pack.expressions.nodes.len() as u32,
+            },
+            operands: Span {
+                start: 0,
+                len: pack.expressions.operands.len() as u32,
+            },
+        });
+        let bytes = encode_pack(
+            &PackIdentity {
+                game_id: "fixture".into(),
+                snapshot_id: "fixture-snapshot".into(),
+                ir_abi_version: 1,
+                dialect_abi_version: 1,
+            },
+            pack,
+        )
+        .unwrap();
+        let pack = read_pack(&bytes).unwrap().body;
+        let registers = Bindings::new();
+        let inputs = Bindings::new();
+        let targets = TargetBindings::from([(0, vec![FIRST, SECOND])]);
+        check(EvalContext {
+            program: RuleProgram::new(pack, 0).unwrap(),
+            pack,
+            host: &Host,
+            registers: &registers,
+            inputs: &inputs,
+            targets: &targets,
+            actor: SeatId::default(),
+            source: FIRST,
+        });
+    }
+
+    #[test]
+    fn checked_arithmetic_binding_and_recursion_failures_are_distinct() {
+        let mut pack = GamePack {
+            strings: vec!["entry".into()],
+            ..GamePack::default()
+        };
+        let zero = node(&mut pack, "constant", &[("value", CellValue::Int(0))]);
+        let one = node(&mut pack, "constant", &[("value", CellValue::Int(1))]);
+        let max = node(
+            &mut pack,
+            "constant",
+            &[("value", CellValue::Int(i64::from(i32::MAX)))],
+        );
+        let divide = node(
+            &mut pack,
+            "divide",
+            &[
+                ("left", CellValue::Node(one)),
+                ("right", CellValue::Node(zero)),
+            ],
+        );
+        let add = node(
+            &mut pack,
+            "add",
+            &[
+                ("left", CellValue::Node(one)),
+                ("right", CellValue::Node(max)),
+            ],
+        );
+        let missing = node(&mut pack, "input", &[("name", CellValue::String(0))]);
+        let cycle = pack.expressions.nodes.len() as u32;
+        node(&mut pack, "negate", &[("value", CellValue::Node(cycle))]);
+        let bad = node(&mut pack, "negate", &[("value", CellValue::Node(u32::MAX))]);
+        let mut deep = one;
+        for _ in 0..MAX_DEPTH {
+            deep = node(&mut pack, "negate", &[("value", CellValue::Node(deep))]);
+        }
+
+        evaluate(&mut pack, |context| {
+            assert_eq!(context.int(divide), Err(EvalError::DivisionByZero));
+            assert_eq!(context.int(add), Err(EvalError::Overflow));
+            assert_eq!(
+                context.int(missing),
+                Err(EvalError::MissingBinding {
+                    scope: "input",
+                    name: 0
+                })
+            );
+            assert_eq!(context.int(cycle), Err(EvalError::CyclicNode(cycle)));
+            assert_eq!(context.int(deep), Err(EvalError::NestingLimit));
+            assert!(matches!(
+                context.int(bad),
+                Err(EvalError::Program(ProgramError::IndexOutOfBounds { .. }))
+            ));
+        });
+    }
+
+    #[test]
+    fn filters_use_scoped_candidates_and_namespace_local_ids() {
+        let mut pack = GamePack {
+            strings: ["target-binding", "zone", "zone-name", "stat", "stat-name"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ..GamePack::default()
+        };
+        pack.schema.symbols.extend([
+            SchemaSymbol {
+                kind: 1,
+                name: 2,
+                id: 9,
+                arg_kinds: Vec::new(),
+            },
+            SchemaSymbol {
+                kind: 3,
+                name: 4,
+                id: 5,
+                arg_kinds: Vec::new(),
+            },
+        ]);
+        let candidate = node(&mut pack, "current_target", &[]);
+        let zone = node(&mut pack, "zone_kind", &[("zone", CellValue::Symbol(0))]);
+        let stat = node(
+            &mut pack,
+            "derived_stat",
+            &[
+                ("entity", CellValue::Node(candidate)),
+                ("stat", CellValue::Symbol(1)),
+            ],
+        );
+        let threshold = node(&mut pack, "constant", &[("value", CellValue::Int(3))]);
+        let greater = node(&mut pack, "greater", &[]);
+        let compare = node(
+            &mut pack,
+            "compare",
+            &[
+                ("comparison", CellValue::Node(greater)),
+                ("left", CellValue::Node(stat)),
+                ("right", CellValue::Node(threshold)),
+            ],
+        );
+        let filters = list(&mut pack, &[zone, compare]);
+        let filter = node(&mut pack, "all", &[("filters", filters)]);
+        let matching = node(
+            &mut pack,
+            "matching",
+            &[("filter", CellValue::Node(filter))],
+        );
+        let target = node(&mut pack, "target", &[("bind", CellValue::String(0))]);
+        let both = node(
+            &mut pack,
+            "sum_stat",
+            &[
+                ("stat", CellValue::Symbol(1)),
+                ("right", CellValue::Node(threshold)),
+                ("comparison", CellValue::Node(greater)),
+            ],
+        );
+        let wrong_symbol = node(&mut pack, "zone_kind", &[("zone", CellValue::Symbol(1))]);
+        let truth = node(&mut pack, "constant", &[("value", CellValue::Bool(true))]);
+        let conditions = list(&mut pack, &[truth, u32::MAX]);
+        let lazy = node(&mut pack, "any", &[("conditions", conditions)]);
+
+        evaluate(&mut pack, |context| {
+            assert_eq!(context.set(matching), Ok(vec![SECOND]));
+            assert_eq!(context.set(target), Ok(vec![FIRST, SECOND]));
+            assert_eq!(
+                context.entity(target),
+                Err(EvalError::TargetCount { name: 0, actual: 2 })
+            );
+            assert_eq!(context.group(both, &[FIRST, SECOND]), Ok(true));
+            assert_eq!(context.group(both, &[FIRST]), Ok(false));
+            assert_eq!(
+                context.filter(
+                    filter,
+                    EntityRef {
+                        incarnation: Incarnation(0),
+                        ..SECOND
+                    }
+                ),
+                Ok(false)
+            );
+            assert_eq!(
+                context.filter(wrong_symbol, FIRST),
+                Err(EvalError::InvalidSymbol {
+                    index: 1,
+                    expected: "zone"
+                })
+            );
+            assert_eq!(context.bool(lazy), Ok(true));
+            assert_eq!(
+                context.entity(candidate),
+                Err(EvalError::Unavailable("current candidate"))
+            );
+        });
+    }
+
+    #[test]
+    fn archived_expressions_read_captured_outcomes_without_live_state() {
+        let mut pack = GamePack {
+            strings: ["receipt", "stat", "strength"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ..GamePack::default()
+        };
+        pack.schema.symbols.push(SchemaSymbol {
+            kind: 1,
+            name: 2,
+            id: 5,
+            arg_kinds: Vec::new(),
+        });
+        let receipt = ("outcome", CellValue::String(0));
+        let stat = node(
+            &mut pack,
+            "outcome_lki_stat",
+            &[receipt, ("stat", CellValue::Symbol(0))],
+        );
+        let owner = node(&mut pack, "outcome_lki_owner", &[receipt]);
+        let destination = node(&mut pack, "outcome_destination", &[receipt]);
+        let replaced = node(&mut pack, "replaced", &[]);
+        let status = node(
+            &mut pack,
+            "outcome_status",
+            &[receipt, ("status", CellValue::Node(replaced))],
+        );
+        let has_lki = node(&mut pack, "has_outcome_lki", &[receipt]);
+
+        evaluate(&mut pack, |context| {
+            let mut lki = OutcomeLki {
+                owner: SeatId::new(1).unwrap(),
+                controller: SeatId::default(),
+                zone: ZoneId(10),
+                stats: [0; tcg_core::derived::STAT_CAPACITY],
+            };
+            lki.stats[5] = 8;
+            let registers = Bindings::from([(
+                0,
+                VmValue::IntentOutcome(VmOutcome {
+                    status: OutcomeStatus::Replaced,
+                    actual_count: 2,
+                    excess: 3,
+                    destination: None,
+                    lki: Some(lki),
+                }),
+            )]);
+            let context = EvalContext {
+                registers: &registers,
+                ..context
+            };
+            assert_eq!(context.int(stat), Ok(8));
+            assert_eq!(context.player(owner), Ok(lki.owner));
+            assert_eq!(context.bool(status), Ok(true));
+            assert_eq!(context.bool(has_lki), Ok(true));
+            assert_eq!(
+                context.zone(destination),
+                Err(EvalError::Unavailable("outcome destination"))
+            );
+        });
+    }
+}

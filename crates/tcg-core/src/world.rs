@@ -84,6 +84,8 @@ pub struct EntityState {
     pub incarnation: Incarnation,
     pub owner: SeatId,
     pub controller: SeatId,
+    /// 游戏字典定义的对象朝向。
+    pub orientation: u8,
     pub keywords: KeywordBitset,
 }
 
@@ -94,6 +96,7 @@ impl Default for EntityState {
             incarnation: Incarnation(0),
             owner: SeatId::default(),
             controller: SeatId::default(),
+            orientation: 0,
             keywords: KeywordBitset::default(),
         }
     }
@@ -359,6 +362,19 @@ impl WorldState {
         Ok(())
     }
 
+    pub fn set_orientation(&mut self, entity: EntityId, orientation: u8) -> Result<(), WorldError> {
+        let prior = self
+            .entity(entity)
+            .ok_or(WorldError::NoEntity(entity))?
+            .orientation;
+        if orientation != prior {
+            self.storage.entities[usize::from(entity.0)].orientation = orientation;
+            self.trail.record(UndoEntry::Orientation { entity, prior });
+            self.changed();
+        }
+        Ok(())
+    }
+
     pub fn begin(&mut self) -> Result<Savepoint, WorldError> {
         self.trail.begin().ok_or(WorldError::SavepointExhausted)
     }
@@ -399,6 +415,9 @@ impl WorldState {
                 }
                 UndoEntry::Keywords { entity, prior } => {
                     self.storage.entities[usize::from(entity.0)].keywords = prior;
+                }
+                UndoEntry::Orientation { entity, prior } => {
+                    self.storage.entities[usize::from(entity.0)].orientation = prior;
                 }
             }
         }

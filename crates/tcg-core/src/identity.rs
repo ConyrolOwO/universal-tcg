@@ -14,7 +14,7 @@ pub struct ZoneId(pub u8);
 pub struct Incarnation(pub u32);
 
 /// 同时绑定实体下标和对象版本的引用。
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EntityRef {
     pub entity: EntityId,
     pub incarnation: Incarnation,

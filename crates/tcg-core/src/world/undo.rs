@@ -28,6 +28,10 @@ pub(super) enum UndoEntry {
         entity: EntityId,
         prior: KeywordBitset,
     },
+    Orientation {
+        entity: EntityId,
+        prior: u8,
+    },
 }
 
 #[derive(Debug)]

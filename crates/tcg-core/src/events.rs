@@ -602,6 +602,10 @@ impl CommitContext<'_> {
         self.world.set_keywords(entity, keywords)
     }
 
+    pub fn set_orientation(&mut self, entity: EntityId, orientation: u8) -> Result<(), WorldError> {
+        self.world.set_orientation(entity, orientation)
+    }
+
     fn finish(mut self) -> Result<(), WorldError> {
         self.world
             .commit(self.mark.expect("open intent savepoint"))?;

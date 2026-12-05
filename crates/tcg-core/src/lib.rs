@@ -2,9 +2,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod deck_validator;
 pub mod derived;
 pub mod events;
 mod identity;
+pub mod play;
+pub mod usage;
 mod world;
 
 pub use identity::{EntityId, EntityRef, Incarnation, SeatId, SeatMask, ZoneId};

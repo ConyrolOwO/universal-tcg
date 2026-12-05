@@ -76,11 +76,13 @@ fn compile_card(
     };
     let card_id = payload.strings.intern(&card.card_id)?;
     let name = payload.strings.intern(&card.name)?;
+    let name_key = payload.strings.intern(&card.name_key)?;
     let layout = payload.strings.intern(&card.layout)?;
     let payload_schema = payload.strings.intern(&card.gameplay_schema_ver)?;
     let definition = CardDef {
         card_id,
         name,
+        name_key,
         layout,
         gameplay_sha256: sha256_bytes(&card.gameplay_sha256)?,
         payload_schema,

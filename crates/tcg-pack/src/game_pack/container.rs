@@ -7,7 +7,7 @@ use super::{ArchivedGamePack, GamePack};
 
 pub const PACK_ALIGNMENT: usize = 16;
 pub const PACK_HEADER_LEN: usize = 256;
-pub const PACK_FORMAT_VERSION: u16 = 1;
+pub const PACK_FORMAT_VERSION: u16 = 2;
 
 const MAGIC: &[u8; 8] = b"TCGPAK\0\0";
 const SHA_START: usize = 32;

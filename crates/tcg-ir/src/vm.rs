@@ -1,0 +1,1535 @@
+//! Typed execution of archived effect and subroutine bodies.
+
+mod choice;
+mod fields;
+mod intent;
+
+use std::{collections::BTreeMap, fmt};
+
+use tcg_core::{CardDefId, EntityRef, SeatId, ZoneId, derived::STAT_CAPACITY};
+use tcg_pack::game_pack::{ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
+
+use crate::{
+    ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell, Opcode, ProgramError, RuleProgram,
+    eval::{EvalContext, EvalError, ExprHost},
+};
+
+pub use choice::{Ballot, ChoiceAnswer, ChoiceKind, ChoiceRequest, SelectionVisibility};
+use fields::{Fields, cell_node, integer, string_id, symbol_id, unsigned};
+pub use intent::{
+    Audience, DamageTarget, MoveReason, Orientation, Placement, VmIntent, VmModifier,
+};
+
+pub type Bindings = BTreeMap<u32, VmValue>;
+pub type TargetBindings = BTreeMap<u32, Vec<EntityRef>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VmValue {
+    Int(i32),
+    Bool(bool),
+    Entity(EntityRef),
+    EntitySet(Vec<EntityRef>),
+    Player(SeatId),
+    Zone(ZoneId),
+    IntentOutcome(VmOutcome),
+    Mode(u32),
+    Allocation(Vec<(EntityRef, i32)>),
+    ChainItem(u32),
+}
+
+impl VmValue {
+    fn kind(&self) -> u32 {
+        let name = match self {
+            Self::Int(_) => "int",
+            Self::Bool(_) => "bool",
+            Self::Entity(_) => "entity",
+            Self::EntitySet(_) => "entity_set",
+            Self::Player(_) => "player",
+            Self::Zone(_) => "zone",
+            Self::IntentOutcome(_) => "intent_outcome",
+            Self::Mode(_) => "mode",
+            Self::Allocation(_) => "allocation",
+            Self::ChainItem(_) => "chain_item",
+        };
+        symbol_tag(name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutcomeStatus {
+    Applied,
+    Replaced,
+    Fizzled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutcomeLki {
+    pub owner: SeatId,
+    pub controller: SeatId,
+    pub zone: ZoneId,
+    pub stats: [i32; STAT_CAPACITY],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VmOutcome {
+    pub status: OutcomeStatus,
+    pub actual_count: i32,
+    pub excess: i32,
+    pub destination: Option<ZoneId>,
+    pub lki: Option<OutcomeLki>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub actor: SeatId,
+    pub source: EntityRef,
+    pub chain_item: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeclarationRef {
+    pub slot: u32,
+    pub node: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Duration {
+    Static,
+    UntilEndOfTurn,
+    UntilEvent(DeclarationRef),
+    OneShotImmediate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerDuration {
+    NextOccurrence,
+    UntilEndOfTurn,
+    UntilEvent(DeclarationRef),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerSchedule {
+    Reflexive,
+    Delayed {
+        event: DeclarationRef,
+        duration: TriggerDuration,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriggerRequest {
+    pub origin: Origin,
+    pub body_slot: u32,
+    pub captures: Vec<VmValue>,
+    pub schedule: TriggerSchedule,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OfferPlayRequest {
+    pub origin: Origin,
+    pub player: SeatId,
+    pub grant: DeclarationRef,
+    pub optional: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeRequest {
+    pub origin: Origin,
+    pub player: SeatId,
+    pub mode: u32,
+    pub additional_cost: Option<DeclarationRef>,
+    pub targets: Vec<DeclarationRef>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Immediate {
+    Int(i64),
+    Bool(bool),
+    Text(u32),
+    Card(u32),
+    Zone(u32),
+    Stat(u32),
+    Trait(u32),
+    Keyword(u32),
+    Resource(u32),
+    Event(u32),
+}
+
+/// A dialect continuation stores its schema-specific bytes in this fixed buffer.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResumePayload(pub [u8; 64]);
+
+impl ResumePayload {
+    pub fn from_prefix(bytes: &[u8]) -> Option<Self> {
+        let mut payload = [0; 64];
+        payload.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(Self(payload))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostStep<T> {
+    Complete(T),
+    NeedChoice {
+        request: ChoiceRequest,
+        payload: ResumePayload,
+    },
+}
+
+/// State-changing host methods take evaluated typed operations. The host
+/// applies world rules and must leave its state unchanged on an error.
+pub trait VmHost: ExprHost {
+    fn emit(&mut self, origin: Origin, intent: VmIntent) -> Result<HostStep<VmOutcome>, VmError>;
+
+    fn resume_intent(
+        &mut self,
+        _origin: Origin,
+        _payload: ResumePayload,
+        _answer: &ChoiceAnswer,
+    ) -> Result<HostStep<VmOutcome>, VmError> {
+        Err(VmError::HostUnsupported(Opcode::EmitIntent))
+    }
+
+    fn replace_original(&mut self, _origin: Origin) -> Result<(), VmError> {
+        Err(VmError::HostUnsupported(Opcode::ReplaceOriginal))
+    }
+
+    fn retarget(
+        &mut self,
+        _origin: Origin,
+        _item: u32,
+        _target_slot: u32,
+        _replacement: &[EntityRef],
+    ) -> Result<(), VmError> {
+        Err(VmError::HostUnsupported(Opcode::RetargetChainItem))
+    }
+
+    fn register_trigger(&mut self, request: TriggerRequest) -> Result<(), VmError> {
+        Err(VmError::HostUnsupported(match request.schedule {
+            TriggerSchedule::Reflexive => Opcode::EmitReflexiveTrigger,
+            TriggerSchedule::Delayed { .. } => Opcode::RegisterDelayedTrigger,
+        }))
+    }
+
+    fn offer_play(&mut self, _request: OfferPlayRequest) -> Result<HostStep<VmOutcome>, VmError> {
+        Err(VmError::HostUnsupported(Opcode::OfferPlay))
+    }
+
+    fn resume_play(
+        &mut self,
+        _request: OfferPlayRequest,
+        _payload: ResumePayload,
+        _answer: &ChoiceAnswer,
+    ) -> Result<HostStep<VmOutcome>, VmError> {
+        Err(VmError::HostUnsupported(Opcode::OfferPlay))
+    }
+
+    fn prepare_mode(
+        &mut self,
+        _request: &ModeRequest,
+    ) -> Result<HostStep<TargetBindings>, VmError> {
+        Err(VmError::HostUnsupported(Opcode::ChooseMode))
+    }
+
+    fn resume_mode(
+        &mut self,
+        _request: &ModeRequest,
+        _payload: ResumePayload,
+        _answer: &ChoiceAnswer,
+    ) -> Result<HostStep<TargetBindings>, VmError> {
+        Err(VmError::HostUnsupported(Opcode::ChooseMode))
+    }
+
+    fn start_dialect(
+        &mut self,
+        _origin: Origin,
+        _op: u16,
+        _arguments: &[Immediate],
+    ) -> Result<HostStep<()>, VmError> {
+        Err(VmError::HostUnsupported(Opcode::DialectOp))
+    }
+
+    fn resume_dialect(
+        &mut self,
+        _origin: Origin,
+        _op: u16,
+        _payload: ResumePayload,
+        _answer: &ChoiceAnswer,
+    ) -> Result<HostStep<()>, VmError> {
+        Err(VmError::HostUnsupported(Opcode::DialectOp))
+    }
+}
+
+#[derive(Debug)]
+pub enum VmError {
+    Program(ProgramError),
+    Expression(EvalError),
+    Malformed(&'static str),
+    MissingField(&'static str),
+    InvalidSlot(u32),
+    UnknownSubroutine(u32),
+    InvalidArguments(u32),
+    InvalidReturn,
+    MissingRegister(u32),
+    WrongRegisterType(u32),
+    HostUnsupported(Opcode),
+    HostFailure(String),
+    InvalidHostResponse(&'static str),
+    ResolutionFaulted,
+    NoPendingChoice,
+    InvalidChoice,
+    TicketExhausted,
+    FrameLimit,
+}
+
+impl From<ProgramError> for VmError {
+    fn from(error: ProgramError) -> Self {
+        Self::Program(error)
+    }
+}
+
+impl From<EvalError> for VmError {
+    fn from(error: EvalError) -> Self {
+        Self::Expression(error)
+    }
+}
+
+impl fmt::Display for VmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Program(error) => error.fmt(f),
+            Self::Expression(error) => error.fmt(f),
+            Self::Malformed(detail) => write!(f, "invalid archived rule: {detail}"),
+            Self::MissingField(field) => write!(f, "missing archived field {field}"),
+            Self::InvalidSlot(slot) => {
+                write!(f, "slot {slot} has no executable body for this card")
+            }
+            Self::UnknownSubroutine(name) => write!(f, "unresolved subroutine binding {name}"),
+            Self::InvalidArguments(slot) => {
+                write!(f, "arguments do not match subroutine slot {slot}")
+            }
+            Self::InvalidReturn => f.write_str("return does not match the active subroutine"),
+            Self::MissingRegister(name) => write!(f, "unbound register or input {name}"),
+            Self::WrongRegisterType(name) => write!(f, "register {name} would change type"),
+            Self::HostUnsupported(op) => write!(f, "the host has no implementation for {op:?}"),
+            Self::HostFailure(detail) => write!(f, "host operation failed: {detail}"),
+            Self::InvalidHostResponse(detail) => write!(f, "invalid host response: {detail}"),
+            Self::ResolutionFaulted => {
+                f.write_str("resolution stopped after an invalid host response")
+            }
+            Self::NoPendingChoice => f.write_str("this resolution has no pending choice"),
+            Self::InvalidChoice => f.write_str("the answer does not match the pending choice"),
+            Self::TicketExhausted => f.write_str("choice ticket counter exhausted"),
+            Self::FrameLimit => f.write_str("resolution frame capacity exceeded"),
+        }
+    }
+}
+
+impl std::error::Error for VmError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Running,
+    NeedChoice(Ballot),
+    Complete(Option<VmValue>),
+}
+
+#[derive(Clone, Default)]
+struct Scope {
+    registers: Bindings,
+    targets: TargetBindings,
+}
+
+#[derive(Clone)]
+struct Block<'p> {
+    body: &'p [ArchivedOperandCell],
+    pc: usize,
+    scope: Scope,
+    iteration: Option<Iteration>,
+}
+
+impl<'p> Block<'p> {
+    fn new(body: &'p [ArchivedOperandCell], scope: Scope) -> Self {
+        Self {
+            body,
+            pc: 0,
+            scope,
+            iteration: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Iteration {
+    remaining: std::vec::IntoIter<EntityRef>,
+    bind: u32,
+    baseline: Scope,
+}
+
+#[derive(Clone)]
+struct Frame<'p> {
+    slot: u32,
+    program: RuleProgram<'p>,
+    inputs: Bindings,
+    blocks: Vec<Block<'p>>,
+    subroutine: bool,
+    return_kind: Option<u32>,
+    return_bind: Option<u32>,
+}
+
+impl<'p> Frame<'p> {
+    fn open(
+        pack: &'p ArchivedGamePack,
+        slot: u32,
+        targets: TargetBindings,
+        arguments: Vec<VmValue>,
+        return_bind: Option<u32>,
+    ) -> Result<Self, VmError> {
+        let program = RuleProgram::new(pack, slot)?;
+        let subroutine = match program.slot().kind {
+            ArchivedSlotKind::Subroutine => true,
+            ArchivedSlotKind::Effect | ArchivedSlotKind::Replacement => false,
+            _ => return Err(VmError::InvalidSlot(slot)),
+        };
+        if !matches!(program.slot().status, ArchivedSlotStatus::Executable) {
+            return Err(VmError::InvalidSlot(slot));
+        }
+        let root = program.root().ok_or(VmError::InvalidSlot(slot))?;
+        let fields = Fields::new(program, program.operands_in(&root.fields)?);
+        let (inputs, return_kind) = if subroutine {
+            if !targets.is_empty() {
+                return Err(VmError::InvalidArguments(slot));
+            }
+            let params = fields.list("parameters")?;
+            if params.len() != arguments.len() {
+                return Err(VmError::InvalidArguments(slot));
+            }
+            let mut inputs = Bindings::new();
+            for (param, value) in params.iter().zip(arguments) {
+                let fields = Fields::node(program, cell_node(&param.value)?)?;
+                let name = string_id(pack, fields.string("name")?)?;
+                if u64::from(value.kind()) != unsigned(fields.value("register_type")?)?
+                    || inputs.insert(name, value).is_some()
+                {
+                    return Err(VmError::InvalidArguments(slot));
+                }
+            }
+            let return_kind = fields
+                .optional("return_type")
+                .filter(|cell| !matches!(cell, ArchivedCellValue::Null))
+                .map(|value| {
+                    u32::try_from(unsigned(value)?)
+                        .map_err(|_| VmError::Malformed("invalid register type tag"))
+                })
+                .transpose()?;
+            if return_kind.is_none() && return_bind.is_some() {
+                return Err(VmError::InvalidReturn);
+            }
+            (inputs, return_kind)
+        } else {
+            if !arguments.is_empty() {
+                return Err(VmError::InvalidArguments(slot));
+            }
+            (Bindings::new(), None)
+        };
+        let initial = Block::new(
+            fields.list("body")?,
+            Scope {
+                targets,
+                ..Scope::default()
+            },
+        );
+        Ok(Self {
+            slot,
+            program,
+            inputs,
+            blocks: vec![initial],
+            subroutine,
+            return_kind,
+            return_bind,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct ModePlan<'p> {
+    request: ModeRequest,
+    body: &'p [ArchivedOperandCell],
+    bind: Option<u32>,
+    condition: Option<u32>,
+}
+
+#[derive(Clone)]
+enum Resume<'p> {
+    Intent {
+        bind: Option<u32>,
+        payload: ResumePayload,
+    },
+    Select {
+        bind: u32,
+        filter: u32,
+        group: Option<u32>,
+    },
+    Allocation {
+        bind: u32,
+    },
+    Mode {
+        choices: Vec<ModePlan<'p>>,
+    },
+    HostMode {
+        plan: ModePlan<'p>,
+        payload: ResumePayload,
+    },
+    Play {
+        request: OfferPlayRequest,
+        bind: Option<u32>,
+        payload: ResumePayload,
+    },
+    Dialect {
+        op: u16,
+        payload: ResumePayload,
+    },
+}
+
+#[derive(Clone)]
+struct Pending<'p> {
+    ballot: Ballot,
+    action: Resume<'p>,
+}
+
+enum Action<'p> {
+    Bind(u32, VmValue),
+    Emit {
+        intent: VmIntent,
+        bind: Option<u32>,
+    },
+    Replace,
+    Block(&'p [ArchivedOperandCell]),
+    Loop {
+        body: &'p [ArchivedOperandCell],
+        entities: Vec<EntityRef>,
+        bind: u32,
+    },
+    Choice(ChoiceRequest, Resume<'p>),
+    Call(Frame<'p>),
+    Return(Option<VmValue>),
+    Retarget {
+        item: u32,
+        target_slot: u32,
+        replacement: Vec<EntityRef>,
+    },
+    Trigger(TriggerRequest),
+    Play {
+        request: OfferPlayRequest,
+        bind: Option<u32>,
+    },
+    Dialect {
+        op: u16,
+        arguments: Vec<Immediate>,
+    },
+}
+
+const FRAME_LIMIT: usize = 64;
+const BLOCK_LIMIT: usize = 128;
+
+/// A resumable resolution. A step consumes one instruction or returns a ballot.
+#[derive(Clone)]
+pub struct Vm<'p> {
+    pack: &'p ArchivedGamePack,
+    card_slots: std::ops::Range<u32>,
+    origin: Origin,
+    frames: Vec<Frame<'p>>,
+    pending: Option<Pending<'p>>,
+    result: Option<VmValue>,
+    ticket: u64,
+    faulted: bool,
+}
+
+impl<'p> Vm<'p> {
+    pub fn new(
+        pack: &'p ArchivedGamePack,
+        card: CardDefId,
+        slot: u32,
+        origin: Origin,
+        targets: TargetBindings,
+        arguments: Vec<VmValue>,
+    ) -> Result<Self, VmError> {
+        let card = pack
+            .cards
+            .get(card.0 as usize)
+            .ok_or(VmError::InvalidSlot(slot))?;
+        let start = card.slots.start.to_native();
+        let end = start
+            .checked_add(card.slots.len.to_native())
+            .filter(|end| *end as usize <= pack.bytecode.slots.len())
+            .ok_or(VmError::InvalidSlot(slot))?;
+        let card_slots = start..end;
+        if !card_slots.contains(&slot) {
+            return Err(VmError::InvalidSlot(slot));
+        }
+        let frame = Frame::open(pack, slot, targets, arguments, None)?;
+        Ok(Self {
+            pack,
+            card_slots,
+            origin,
+            frames: vec![frame],
+            pending: None,
+            result: None,
+            ticket: 0,
+            faulted: false,
+        })
+    }
+
+    pub fn step(&mut self, host: &mut impl VmHost) -> Result<Progress, VmError> {
+        self.ensure_active()?;
+        if let Some(pending) = self.pending.as_ref() {
+            return Ok(Progress::NeedChoice(pending.ballot.clone()));
+        }
+        self.finish_blocks()?;
+        if self.frames.is_empty() {
+            return Ok(Progress::Complete(self.result.clone()));
+        }
+
+        let (frame, block) = self.current();
+        let instruction = match &block.body[block.pc].value {
+            ArchivedCellValue::Instruction(index) => index.to_native(),
+            _ => return Err(VmError::Malformed("body entry is not an instruction")),
+        };
+        let action = self.decode(host, frame, block, instruction)?;
+        self.apply(host, action)?;
+        Ok(self.progress())
+    }
+
+    /// Execute up to the requested number of steps, preserving explicit state.
+    pub fn advance(&mut self, host: &mut impl VmHost, steps: usize) -> Result<Progress, VmError> {
+        self.ensure_active()?;
+        for _ in 0..steps {
+            let progress = self.step(host)?;
+            if progress != Progress::Running {
+                return Ok(progress);
+            }
+        }
+        Ok(self.progress())
+    }
+
+    pub fn resume(
+        &mut self,
+        host: &mut impl VmHost,
+        ticket: u64,
+        player: SeatId,
+        answer: &ChoiceAnswer,
+    ) -> Result<Progress, VmError> {
+        self.ensure_active()?;
+        let pending = self.pending.take().ok_or(VmError::NoPendingChoice)?;
+        if pending.ballot.ticket != ticket
+            || pending.ballot.request.player != player
+            || !pending.ballot.request.kind.accepts(answer)
+        {
+            self.pending = Some(pending);
+            return Err(VmError::InvalidChoice);
+        }
+        if let Err(error) = self.resume_action(host, &pending.action, answer) {
+            if matches!(error, VmError::InvalidHostResponse(_)) {
+                self.faulted = true;
+            } else {
+                self.pending = Some(pending);
+            }
+            return Err(error);
+        }
+        Ok(self.progress())
+    }
+
+    fn ensure_active(&self) -> Result<(), VmError> {
+        if self.faulted {
+            return Err(VmError::ResolutionFaulted);
+        }
+        Ok(())
+    }
+
+    fn progress(&self) -> Progress {
+        if let Some(pending) = self.pending.as_ref() {
+            Progress::NeedChoice(pending.ballot.clone())
+        } else if self.frames.is_empty() {
+            Progress::Complete(self.result.clone())
+        } else {
+            Progress::Running
+        }
+    }
+
+    fn current(&self) -> (&Frame<'p>, &Block<'p>) {
+        let frame = self.frames.last().expect("an active frame");
+        (frame, frame.blocks.last().expect("an active block"))
+    }
+
+    fn block_mut(&mut self) -> &mut Block<'p> {
+        self.frames
+            .last_mut()
+            .expect("an active frame")
+            .blocks
+            .last_mut()
+            .expect("an active block")
+    }
+
+    fn advance_pc(&mut self) {
+        self.block_mut().pc += 1;
+    }
+
+    fn successor_ticket(&self) -> Result<u64, VmError> {
+        self.ticket.checked_add(1).ok_or(VmError::TicketExhausted)
+    }
+
+    fn issue(&mut self, ticket: u64, request: ChoiceRequest, action: Resume<'p>) {
+        self.ticket = ticket;
+        self.pending = Some(Pending {
+            ballot: Ballot { ticket, request },
+            action,
+        });
+    }
+
+    fn finish_blocks(&mut self) -> Result<(), VmError> {
+        while let Some(frame) = self.frames.last_mut() {
+            if let Some(block) = frame.blocks.last_mut() {
+                if block.pc < block.body.len() {
+                    break;
+                }
+                if let Some(iteration) = &mut block.iteration
+                    && let Some(entity) = iteration.remaining.next()
+                {
+                    block.scope = iteration.baseline.clone();
+                    block
+                        .scope
+                        .registers
+                        .insert(iteration.bind, VmValue::Entity(entity));
+                    block.pc = 0;
+                    continue;
+                }
+                frame.blocks.pop();
+            } else {
+                self.return_from_frame(None)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn return_from_frame(&mut self, value: Option<VmValue>) -> Result<(), VmError> {
+        let frame = self.frames.last().expect("an active frame");
+        if frame.return_kind != value.as_ref().map(VmValue::kind) {
+            return Err(VmError::InvalidReturn);
+        }
+        let destination = frame.return_bind;
+        self.frames.pop();
+        if self.frames.is_empty() {
+            self.result = value;
+        } else if let (Some(bind), Some(value)) = (destination, value) {
+            self.block_mut().scope.registers.insert(bind, value);
+        }
+        Ok(())
+    }
+
+    fn check_block_capacity(&self) -> Result<(), VmError> {
+        if self.current().0.blocks.len() >= BLOCK_LIMIT {
+            return Err(VmError::FrameLimit);
+        }
+        Ok(())
+    }
+
+    fn subroutine(
+        &self,
+        name: u32,
+        arguments: Vec<VmValue>,
+        bind: Option<u32>,
+    ) -> Result<Frame<'p>, VmError> {
+        let slot = self
+            .card_slots
+            .clone()
+            .find(|index| {
+                let definition = &self.pack.bytecode.slots[*index as usize];
+                matches!(definition.kind, ArchivedSlotKind::Subroutine)
+                    && definition
+                        .binding
+                        .as_ref()
+                        .is_some_and(|id| id.to_native() == name)
+            })
+            .ok_or(VmError::UnknownSubroutine(name))?;
+        Frame::open(self.pack, slot, TargetBindings::new(), arguments, bind)
+    }
+
+    fn context<'a, H: ExprHost>(
+        &'a self,
+        host: &'a H,
+        frame: &'a Frame<'p>,
+        block: &'a Block<'p>,
+    ) -> EvalContext<'a, 'p, H> {
+        EvalContext {
+            program: frame.program,
+            pack: self.pack,
+            host,
+            registers: &block.scope.registers,
+            inputs: &frame.inputs,
+            targets: &block.scope.targets,
+            actor: self.origin.actor,
+            source: self.origin.source,
+        }
+    }
+
+    fn decode(
+        &self,
+        host: &impl VmHost,
+        frame: &Frame<'p>,
+        block: &Block<'p>,
+        instruction: u32,
+    ) -> Result<Action<'p>, VmError> {
+        let program = frame.program;
+        let opcode = program.opcode(instruction)?;
+        let context = self.context(host, frame, block);
+        let fields = Fields::new(program, program.instruction_fields(instruction)?);
+        let declaration = |node| {
+            program.node(node)?;
+            Ok::<_, VmError>(DeclarationRef {
+                slot: frame.slot,
+                node,
+            })
+        };
+        let bind = || {
+            fields
+                .optional_string("bind")?
+                .map(|index| string_id(self.pack, index))
+                .transpose()
+        };
+        let mandatory_bind = || string_id(self.pack, fields.string("bind")?);
+        Ok(match opcode {
+            Opcode::Bind => Action::Bind(
+                mandatory_bind()?,
+                operand(
+                    &context,
+                    program,
+                    fields.node_id("value")?,
+                    self.origin.chain_item,
+                )?,
+            ),
+            Opcode::EmitIntent => Action::Emit {
+                intent: intent::IntentReader {
+                    pack: self.pack,
+                    program,
+                    slot: frame.slot,
+                    context: &context,
+                }
+                .intent(fields.node_id("intent")?)?,
+                bind: bind()?,
+            },
+            Opcode::ReplaceOriginal => {
+                if !matches!(program.slot().kind, ArchivedSlotKind::Replacement) {
+                    return Err(VmError::Malformed("replace_original outside a replacement"));
+                }
+                Action::Replace
+            }
+            Opcode::SelectCards => {
+                let (min, max) = choice_range(fields)?;
+                let filter = fields.node_id("filter")?;
+                let group = fields.optional_node("group_constraint")?;
+                let player = context.player(fields.node_id("player")?)?;
+                let mut candidates = Vec::new();
+                for entity in host.entities() {
+                    if context.filter(filter, entity)? && !candidates.contains(&entity) {
+                        candidates.push(entity);
+                    }
+                }
+                if candidates.len() < usize::from(min) {
+                    return Err(VmError::InvalidChoice);
+                }
+                let visibility = match unsigned(fields.value("visibility")?)? {
+                    tag if tag == u64::from(symbol_tag("public")) => SelectionVisibility::Public,
+                    tag if tag == u64::from(symbol_tag("private_search")) => {
+                        SelectionVisibility::PrivateSearch
+                    }
+                    _ => return Err(VmError::Malformed("unknown selection visibility")),
+                };
+                Action::Choice(
+                    ChoiceRequest {
+                        player,
+                        kind: ChoiceKind::Entities {
+                            candidates,
+                            min,
+                            max,
+                            visibility,
+                        },
+                    },
+                    Resume::Select {
+                        bind: mandatory_bind()?,
+                        filter,
+                        group,
+                    },
+                )
+            }
+            Opcode::ChooseMode => {
+                let player = context.player(fields.node_id("player")?)?;
+                let bind = bind()?;
+                let mut choices = Vec::new();
+                for field in fields.list("modes")? {
+                    let mode = Fields::node(program, cell_node(&field.value)?)?;
+                    let condition = mode.optional_node("condition")?;
+                    if let Some(condition) = condition
+                        && !context.bool(condition)?
+                    {
+                        continue;
+                    }
+                    let id = string_id(self.pack, mode.string("id")?)?;
+                    if choices
+                        .iter()
+                        .any(|choice: &ModePlan| choice.request.mode == id)
+                    {
+                        return Err(VmError::Malformed("duplicate mode identifier"));
+                    }
+                    let targets = mode
+                        .list("targets")?
+                        .iter()
+                        .map(|field| declaration(cell_node(&field.value)?))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    for target in &targets {
+                        let binding = Fields::node(program, target.node)?.string("bind")?;
+                        if block.scope.targets.contains_key(&binding) {
+                            return Err(VmError::Malformed("mode shadows a declared target"));
+                        }
+                    }
+                    choices.push(ModePlan {
+                        request: ModeRequest {
+                            origin: self.origin,
+                            player,
+                            mode: id,
+                            additional_cost: mode
+                                .optional_node("additional_cost")?
+                                .map(declaration)
+                                .transpose()?,
+                            targets,
+                        },
+                        body: mode.list("body")?,
+                        bind,
+                        condition,
+                    });
+                }
+                if choices.is_empty() {
+                    return Err(VmError::InvalidChoice);
+                }
+                let candidates = choices.iter().map(|choice| choice.request.mode).collect();
+                Action::Choice(
+                    ChoiceRequest {
+                        player,
+                        kind: ChoiceKind::Modes { candidates },
+                    },
+                    Resume::Mode { choices },
+                )
+            }
+            Opcode::AllocateBudget => {
+                let player = context.player(fields.node_id("player")?)?;
+                let mut candidates = Vec::new();
+                for candidate in context.set(fields.node_id("candidates")?)? {
+                    if !candidates.contains(&candidate) {
+                        candidates.push(candidate);
+                    }
+                }
+                let budget = context.int(fields.node_id("budget")?)?;
+                let limit = |key| -> Result<_, VmError> {
+                    Ok(fields
+                        .optional_node(key)?
+                        .map(|node| context.int(node))
+                        .transpose()?)
+                };
+                let min_each = limit("min_each")?.unwrap_or(0);
+                let max_each = limit("max_each")?.unwrap_or(budget);
+                if budget < 0 || min_each < 0 || max_each < min_each {
+                    return Err(VmError::Malformed("invalid allocation bounds"));
+                }
+                let allow_unused = fields.bool("allow_unused")?;
+                let count = candidates.len() as i64;
+                if i64::from(min_each) * count > i64::from(budget)
+                    || (!allow_unused && i64::from(max_each) * count < i64::from(budget))
+                {
+                    return Err(VmError::InvalidChoice);
+                }
+                Action::Choice(
+                    ChoiceRequest {
+                        player,
+                        kind: ChoiceKind::Allocation {
+                            candidates,
+                            budget,
+                            min_each,
+                            max_each,
+                            allow_unused,
+                        },
+                    },
+                    Resume::Allocation {
+                        bind: mandatory_bind()?,
+                    },
+                )
+            }
+            Opcode::OfferPlay => Action::Play {
+                request: OfferPlayRequest {
+                    origin: self.origin,
+                    player: context.player(fields.node_id("player")?)?,
+                    grant: declaration(fields.node_id("grant")?)?,
+                    optional: fields.bool("optional")?,
+                },
+                bind: bind()?,
+            },
+            Opcode::Branch => {
+                let condition = context.bool(fields.node_id("condition")?)?;
+                Action::Block(fields.list(if condition { "then" } else { "else" })?)
+            }
+            Opcode::ForEach => Action::Loop {
+                body: fields.list("body")?,
+                entities: context.set(fields.node_id("entities")?)?,
+                bind: mandatory_bind()?,
+            },
+            Opcode::RetargetChainItem => Action::Retarget {
+                item: chain_item(
+                    program,
+                    context.registers,
+                    context.inputs,
+                    fields.node_id("item")?,
+                    self.origin.chain_item,
+                )?,
+                target_slot: string_id(self.pack, fields.string("target_slot")?)?,
+                replacement: context.set(fields.node_id("replacement")?)?,
+            },
+            Opcode::RegisterDelayedTrigger | Opcode::EmitReflexiveTrigger => {
+                let name = string_id(self.pack, fields.string("body_ref")?)?;
+                let captures = operands(
+                    &context,
+                    program,
+                    fields.list("capture_regs")?,
+                    self.origin.chain_item,
+                )?;
+                let body_slot = self.subroutine(name, captures.clone(), None)?.slot;
+                let schedule = if opcode == Opcode::EmitReflexiveTrigger {
+                    TriggerSchedule::Reflexive
+                } else {
+                    let node = fields.node_id("duration")?;
+                    let duration = match program.node(node)?.tag.to_native() {
+                        tag if tag == symbol_tag("next_occurrence") => {
+                            TriggerDuration::NextOccurrence
+                        }
+                        tag if tag == symbol_tag("until_end_of_turn") => {
+                            TriggerDuration::UntilEndOfTurn
+                        }
+                        tag if tag == symbol_tag("until_event") => TriggerDuration::UntilEvent(
+                            declaration(Fields::node(program, node)?.node_id("event")?)?,
+                        ),
+                        _ => return Err(VmError::Malformed("unknown trigger duration")),
+                    };
+                    TriggerSchedule::Delayed {
+                        event: declaration(fields.node_id("event")?)?,
+                        duration,
+                    }
+                };
+                Action::Trigger(TriggerRequest {
+                    origin: self.origin,
+                    body_slot,
+                    captures,
+                    schedule,
+                })
+            }
+            Opcode::CallSubroutine => {
+                let name = string_id(self.pack, fields.string("name")?)?;
+                let arguments = operands(
+                    &context,
+                    program,
+                    fields.list("args")?,
+                    self.origin.chain_item,
+                )?;
+                let frame = self.subroutine(name, arguments, bind()?)?;
+                if self.frames.len() >= FRAME_LIMIT
+                    || self.frames.iter().any(|caller| caller.slot == frame.slot)
+                {
+                    return Err(VmError::FrameLimit);
+                }
+                Action::Call(frame)
+            }
+            Opcode::Return => {
+                if !frame.subroutine {
+                    return Err(VmError::InvalidReturn);
+                }
+                Action::Return(
+                    fields
+                        .optional_node("value")?
+                        .map(|node| operand(&context, program, node, self.origin.chain_item))
+                        .transpose()?,
+                )
+            }
+            Opcode::DialectOp => {
+                let op = u16::try_from(unsigned(fields.value("op_id")?)?)
+                    .map_err(|_| VmError::Malformed("invalid dialect operation ID"))?;
+                let arguments = fields
+                    .list("imm_args")?
+                    .iter()
+                    .map(|arg| immediate(self.pack, program, cell_node(&arg.value)?))
+                    .collect::<Result<Vec<_>, _>>()?;
+                validate_dialect_signature(self.pack, op, &arguments)?;
+                Action::Dialect { op, arguments }
+            }
+        })
+    }
+
+    fn apply(&mut self, host: &mut impl VmHost, action: Action<'p>) -> Result<(), VmError> {
+        match action {
+            Action::Bind(name, value) => {
+                self.ensure_bind(Some(name), value.kind())?;
+                self.advance_pc();
+                self.store(Some(name), value);
+            }
+            Action::Emit { intent, bind } => {
+                self.ensure_bind(bind, symbol_tag("intent_outcome"))?;
+                let ticket = self.successor_ticket()?;
+                let result = host.emit(self.origin, intent)?;
+                self.advance_pc();
+                self.finish_intent(ticket, bind, result);
+            }
+            Action::Replace => {
+                host.replace_original(self.origin)?;
+                self.advance_pc();
+            }
+            Action::Block(body) => {
+                self.check_block_capacity()?;
+                let scope = self.current().1.scope.clone();
+                self.advance_pc();
+                self.frames
+                    .last_mut()
+                    .unwrap()
+                    .blocks
+                    .push(Block::new(body, scope));
+            }
+            Action::Loop {
+                body,
+                entities,
+                bind,
+            } => {
+                self.check_block_capacity()?;
+                self.ensure_bind(Some(bind), symbol_tag("entity"))?;
+                self.advance_pc();
+                let mut remaining = entities.into_iter();
+                if let Some(entity) = remaining.next() {
+                    let baseline = self.current().1.scope.clone();
+                    let mut block = Block::new(body, baseline.clone());
+                    block.scope.registers.insert(bind, VmValue::Entity(entity));
+                    block.iteration = Some(Iteration {
+                        remaining,
+                        bind,
+                        baseline,
+                    });
+                    self.frames.last_mut().unwrap().blocks.push(block);
+                }
+            }
+            Action::Choice(request, action) => {
+                let ticket = self.successor_ticket()?;
+                match &action {
+                    Resume::Select { bind, .. } => {
+                        self.ensure_bind(Some(*bind), symbol_tag("entity_set"))?
+                    }
+                    Resume::Allocation { bind } => {
+                        self.ensure_bind(Some(*bind), symbol_tag("allocation"))?
+                    }
+                    Resume::Mode { choices } => {
+                        self.ensure_bind(choices[0].bind, symbol_tag("mode"))?
+                    }
+                    _ => return Err(VmError::Malformed("unexpected start choice continuation")),
+                }
+                self.advance_pc();
+                self.issue(ticket, request, action);
+            }
+            Action::Call(frame) => {
+                if let Some(return_kind) = frame.return_kind {
+                    self.ensure_bind(frame.return_bind, return_kind)?;
+                }
+                self.advance_pc();
+                self.frames.push(frame);
+            }
+            Action::Return(value) => self.return_from_frame(value)?,
+            Action::Retarget {
+                item,
+                target_slot,
+                replacement,
+            } => {
+                host.retarget(self.origin, item, target_slot, &replacement)?;
+                self.advance_pc();
+            }
+            Action::Trigger(request) => {
+                host.register_trigger(request)?;
+                self.advance_pc();
+            }
+            Action::Play { request, bind } => {
+                self.ensure_bind(bind, symbol_tag("intent_outcome"))?;
+                let ticket = self.successor_ticket()?;
+                let outcome = host.offer_play(request)?;
+                self.advance_pc();
+                self.finish_play(ticket, request, bind, outcome);
+            }
+            Action::Dialect { op, arguments } => {
+                let ticket = self.successor_ticket()?;
+                let progress = host.start_dialect(self.origin, op, &arguments)?;
+                self.advance_pc();
+                self.finish_dialect(ticket, op, progress);
+            }
+        }
+        Ok(())
+    }
+
+    fn resume_action(
+        &mut self,
+        host: &mut impl VmHost,
+        action: &Resume<'p>,
+        answer: &ChoiceAnswer,
+    ) -> Result<(), VmError> {
+        match (action, answer) {
+            (Resume::Intent { bind, payload }, _) => {
+                let ticket = self.successor_ticket()?;
+                let outcome = host.resume_intent(self.origin, *payload, answer)?;
+                self.finish_intent(ticket, *bind, outcome);
+            }
+            (
+                Resume::Select {
+                    bind,
+                    filter,
+                    group,
+                },
+                ChoiceAnswer::Entities(items),
+            ) => {
+                let (frame, block) = self.current();
+                let context = self.context(host, frame, block);
+                for entity in items {
+                    if !context.filter(*filter, *entity)? {
+                        return Err(VmError::InvalidChoice);
+                    }
+                }
+                if let Some(group) = group
+                    && !context.group(*group, items)?
+                {
+                    return Err(VmError::InvalidChoice);
+                }
+                self.store(Some(*bind), VmValue::EntitySet(items.clone()));
+            }
+            (Resume::Allocation { bind }, ChoiceAnswer::Allocation(allocations)) => {
+                if allocations.iter().any(|(entity, _)| !host.is_live(*entity)) {
+                    return Err(VmError::InvalidChoice);
+                }
+                self.store(Some(*bind), VmValue::Allocation(allocations.clone()));
+            }
+            (Resume::Mode { choices }, ChoiceAnswer::Mode(id)) => {
+                self.check_block_capacity()?;
+                let plan = choices
+                    .iter()
+                    .find(|choice| choice.request.mode == *id)
+                    .ok_or(VmError::InvalidChoice)?;
+                let (frame, block) = self.current();
+                if let Some(condition) = plan.condition
+                    && !self.context(host, frame, block).bool(condition)?
+                {
+                    return Err(VmError::InvalidChoice);
+                }
+                if plan.request.additional_cost.is_none() && plan.request.targets.is_empty() {
+                    self.complete_mode(plan, TargetBindings::new())?;
+                } else {
+                    let ticket = self.successor_ticket()?;
+                    let outcome = host.prepare_mode(&plan.request)?;
+                    self.finish_mode(ticket, plan, outcome)?;
+                }
+            }
+            (Resume::HostMode { plan, payload }, _) => {
+                self.check_block_capacity()?;
+                let ticket = self.successor_ticket()?;
+                let outcome = host.resume_mode(&plan.request, *payload, answer)?;
+                self.finish_mode(ticket, plan, outcome)?;
+            }
+            (
+                Resume::Play {
+                    request,
+                    bind,
+                    payload,
+                },
+                _,
+            ) => {
+                let ticket = self.successor_ticket()?;
+                let outcome = host.resume_play(*request, *payload, answer)?;
+                self.finish_play(ticket, *request, *bind, outcome);
+            }
+            (Resume::Dialect { op, payload }, _) => {
+                let ticket = self.successor_ticket()?;
+                let outcome = host.resume_dialect(self.origin, *op, *payload, answer)?;
+                self.finish_dialect(ticket, *op, outcome);
+            }
+            _ => return Err(VmError::InvalidChoice),
+        }
+        Ok(())
+    }
+
+    fn ensure_bind(&self, name: Option<u32>, kind: u32) -> Result<(), VmError> {
+        if let Some(name) = name
+            && let Some(prior) = self.current().1.scope.registers.get(&name)
+            && prior.kind() != kind
+        {
+            return Err(VmError::WrongRegisterType(name));
+        }
+        Ok(())
+    }
+
+    fn store(&mut self, name: Option<u32>, value: VmValue) {
+        if let Some(name) = name {
+            self.block_mut().scope.registers.insert(name, value);
+        }
+    }
+
+    fn complete_mode(
+        &mut self,
+        plan: &ModePlan<'p>,
+        targets: TargetBindings,
+    ) -> Result<(), VmError> {
+        let (frame, block) = self.current();
+        if plan.request.targets.len() != targets.len() {
+            return Err(VmError::InvalidHostResponse(
+                "mode host returned the wrong number of target bindings",
+            ));
+        }
+        for target in &plan.request.targets {
+            let binding = Fields::node(frame.program, target.node)?.string("bind")?;
+            if !targets.contains_key(&binding) || block.scope.targets.contains_key(&binding) {
+                return Err(VmError::InvalidHostResponse(
+                    "mode host returned an invalid target binding",
+                ));
+            }
+        }
+        let mut scope = block.scope.clone();
+        scope.targets.extend(targets);
+        self.store(plan.bind, VmValue::Mode(plan.request.mode));
+        self.frames
+            .last_mut()
+            .unwrap()
+            .blocks
+            .push(Block::new(plan.body, scope));
+        Ok(())
+    }
+
+    fn finish_mode(
+        &mut self,
+        ticket: u64,
+        plan: &ModePlan<'p>,
+        outcome: HostStep<TargetBindings>,
+    ) -> Result<(), VmError> {
+        match outcome {
+            HostStep::Complete(targets) => self.complete_mode(plan, targets)?,
+            HostStep::NeedChoice { request, payload } => self.issue(
+                ticket,
+                request,
+                Resume::HostMode {
+                    plan: plan.clone(),
+                    payload,
+                },
+            ),
+        }
+        Ok(())
+    }
+
+    fn finish_play(
+        &mut self,
+        ticket: u64,
+        play: OfferPlayRequest,
+        bind: Option<u32>,
+        outcome: HostStep<VmOutcome>,
+    ) {
+        match outcome {
+            HostStep::Complete(outcome) => self.store(bind, VmValue::IntentOutcome(outcome)),
+            HostStep::NeedChoice { request, payload } => {
+                self.issue(
+                    ticket,
+                    request,
+                    Resume::Play {
+                        request: play,
+                        bind,
+                        payload,
+                    },
+                );
+            }
+        }
+    }
+
+    fn finish_intent(&mut self, ticket: u64, bind: Option<u32>, outcome: HostStep<VmOutcome>) {
+        match outcome {
+            HostStep::Complete(outcome) => self.store(bind, VmValue::IntentOutcome(outcome)),
+            HostStep::NeedChoice { request, payload } => {
+                self.issue(ticket, request, Resume::Intent { bind, payload });
+            }
+        }
+    }
+
+    fn finish_dialect(&mut self, ticket: u64, op: u16, outcome: HostStep<()>) {
+        if let HostStep::NeedChoice { request, payload } = outcome {
+            self.issue(ticket, request, Resume::Dialect { op, payload });
+        }
+    }
+}
+
+fn choice_range(fields: Fields<'_>) -> Result<(u16, u16), VmError> {
+    let [min, max] = fields.list("count")? else {
+        return Err(VmError::Malformed("choice count must contain two bounds"));
+    };
+    let min = u16::try_from(unsigned(&min.value)?)
+        .map_err(|_| VmError::Malformed("invalid minimum choice count"))?;
+    let max = u16::try_from(unsigned(&max.value)?)
+        .map_err(|_| VmError::Malformed("invalid maximum choice count"))?;
+    if min > max {
+        return Err(VmError::Malformed("choice count bounds are reversed"));
+    }
+    Ok((min, max))
+}
+
+fn read_binding(
+    program: RuleProgram<'_>,
+    registers: &Bindings,
+    inputs: &Bindings,
+    node: u32,
+) -> Result<VmValue, VmError> {
+    let fields = Fields::node(program, node)?;
+    let name = fields.string("name")?;
+    let pool = match program.node(node)?.tag.to_native() {
+        tag if tag == symbol_tag("register") => registers,
+        tag if tag == symbol_tag("input") => inputs,
+        _ => return Err(VmError::Malformed("unknown binding reference")),
+    };
+    pool.get(&name)
+        .cloned()
+        .ok_or(VmError::MissingRegister(name))
+}
+
+fn chain_item(
+    program: RuleProgram<'_>,
+    registers: &Bindings,
+    inputs: &Bindings,
+    node: u32,
+    current: Option<u32>,
+) -> Result<u32, VmError> {
+    if program.node(node)?.tag.to_native() == symbol_tag("current") {
+        return current.ok_or(VmError::Malformed("there is no current chain item"));
+    }
+    match read_binding(program, registers, inputs, node)? {
+        VmValue::ChainItem(item) => Ok(item),
+        _ => Err(VmError::Malformed("expected a chain item register")),
+    }
+}
+
+fn operand(
+    context: &EvalContext<'_, '_, impl ExprHost>,
+    program: RuleProgram<'_>,
+    node: u32,
+    current: Option<u32>,
+) -> Result<VmValue, VmError> {
+    let fields = Fields::node(program, node)?;
+    let value = fields.node_id("value")?;
+    let kind = program.node(node)?.tag.to_native();
+    Ok(match kind {
+        t if t == symbol_tag("int") => VmValue::Int(context.int(value)?),
+        t if t == symbol_tag("bool") => VmValue::Bool(context.bool(value)?),
+        t if t == symbol_tag("entity") => VmValue::Entity(context.entity(value)?),
+        t if t == symbol_tag("entity_set") => VmValue::EntitySet(context.set(value)?),
+        t if t == symbol_tag("player") => VmValue::Player(context.player(value)?),
+        t if t == symbol_tag("zone") => VmValue::Zone(context.zone(value)?),
+        t if t == symbol_tag("chain_item") => VmValue::ChainItem(chain_item(
+            program,
+            context.registers,
+            context.inputs,
+            value,
+            current,
+        )?),
+        t if t == symbol_tag("intent_outcome")
+            || t == symbol_tag("mode")
+            || t == symbol_tag("allocation") =>
+        {
+            let value = read_binding(program, context.registers, context.inputs, value)?;
+            if value.kind() != t {
+                return Err(VmError::Malformed("operand and register types differ"));
+            }
+            value
+        }
+        _ => return Err(VmError::Malformed("unknown typed operand")),
+    })
+}
+
+fn operands(
+    context: &EvalContext<'_, '_, impl ExprHost>,
+    program: RuleProgram<'_>,
+    items: &[ArchivedOperandCell],
+    current: Option<u32>,
+) -> Result<Vec<VmValue>, VmError> {
+    items
+        .iter()
+        .map(|item| operand(context, program, cell_node(&item.value)?, current))
+        .collect()
+}
+
+fn immediate(
+    pack: &ArchivedGamePack,
+    program: RuleProgram<'_>,
+    node: u32,
+) -> Result<Immediate, VmError> {
+    let fields = Fields::node(program, node)?;
+    let symbol = |kind| symbol_id(pack, fields.value("id")?, kind);
+    Ok(match program.node(node)?.tag.to_native() {
+        t if t == symbol_tag("int") => Immediate::Int(integer(fields.value("value")?)?),
+        t if t == symbol_tag("bool") => Immediate::Bool(fields.bool("value")?),
+        t if t == symbol_tag("text") => Immediate::Text(string_id(pack, fields.string("value")?)?),
+        t if t == symbol_tag("card") => Immediate::Card(symbol("card")?),
+        t if t == symbol_tag("zone") => Immediate::Zone(symbol("zone")?),
+        t if t == symbol_tag("stat") => Immediate::Stat(symbol("stat")?),
+        t if t == symbol_tag("trait") => Immediate::Trait(symbol("trait")?),
+        t if t == symbol_tag("keyword") => Immediate::Keyword(symbol("keyword")?),
+        t if t == symbol_tag("resource") => Immediate::Resource(symbol("resource")?),
+        t if t == symbol_tag("event") => Immediate::Event(symbol("event")?),
+        _ => return Err(VmError::Malformed("unknown dialect argument type")),
+    })
+}
+
+fn validate_dialect_signature(
+    pack: &ArchivedGamePack,
+    op: u16,
+    arguments: &[Immediate],
+) -> Result<(), VmError> {
+    use tcg_pack::game_pack::SchemaArgKind;
+
+    let definition = pack
+        .schema
+        .symbols
+        .iter()
+        .rev()
+        .find(|symbol| {
+            symbol.id.to_native() == u32::from(op)
+                && pack
+                    .strings
+                    .get(symbol.kind.to_native() as usize)
+                    .is_some_and(|kind| kind.as_str() == "dialect_op")
+        })
+        .ok_or(VmError::Malformed("unknown dialect operation"))?;
+
+    let arg_kind = |argument| match argument {
+        Immediate::Int(_) => SchemaArgKind::Int,
+        Immediate::Bool(_) => SchemaArgKind::Bool,
+        Immediate::Text(_) => SchemaArgKind::Text,
+        Immediate::Card(_) => SchemaArgKind::Card,
+        Immediate::Zone(_) => SchemaArgKind::Zone,
+        Immediate::Stat(_) => SchemaArgKind::Stat,
+        Immediate::Trait(_) => SchemaArgKind::Trait,
+        Immediate::Keyword(_) => SchemaArgKind::Keyword,
+        Immediate::Resource(_) => SchemaArgKind::Resource,
+        Immediate::Event(_) => SchemaArgKind::Event,
+    };
+    if !arguments
+        .iter()
+        .copied()
+        .map(|argument| arg_kind(argument) as u8)
+        .eq(definition.arg_kinds.iter().copied())
+    {
+        return Err(VmError::Malformed(
+            "dialect arguments do not match the registered signature",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

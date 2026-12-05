@@ -35,6 +35,7 @@ pub struct PackCard {
     pub card_id: String,
     pub gameplay_sha256: String,
     pub name: String,
+    pub name_key: String,
     pub layout: String,
     pub rules_text: String,
     pub effect_text: String,
@@ -137,7 +138,8 @@ fn read_cards(
 ) -> rusqlite::Result<Vec<PackCard>> {
     let mut statement = db.prepare(
         "SELECT s.card_id, s.gameplay_sha256, r.name, r.layout, r.rules_text, r.effect_text,
-                r.gameplay_schema_ver, r.gameplay_payload_json, s.legality_status, s.copy_limit
+                r.gameplay_schema_ver, r.gameplay_payload_json, s.legality_status, s.copy_limit,
+                r.name_key
          FROM snapshot_cards AS s
          LEFT JOIN card_gameplay_revisions AS r USING (gameplay_sha256, card_id)
          WHERE s.snapshot_id = ?1 AND s.game_id = ?2
@@ -149,6 +151,7 @@ fn read_cards(
                 card_id: row.get(0)?,
                 gameplay_sha256: row.get(1)?,
                 name: row.get(2)?,
+                name_key: row.get(10)?,
                 layout: row.get(3)?,
                 rules_text: row.get(4)?,
                 effect_text: row.get(5)?,

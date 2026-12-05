@@ -2,6 +2,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod eval;
+pub mod play_spec;
+pub mod schedule;
+pub mod usage_spec;
+pub mod vm;
+
 use std::fmt;
 
 pub use tcg_pack::game_pack::{

@@ -811,6 +811,7 @@ dependencies = [
 name = "tcg-ir"
 version = "0.1.0"
 dependencies = [
+ "tcg-core",
  "tcg-pack",
 ]
 

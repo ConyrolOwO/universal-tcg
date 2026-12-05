@@ -1,0 +1,391 @@
+use tcg_core::{EntityRef, SeatId, ZoneId};
+use tcg_pack::game_pack::symbol_tag;
+
+use crate::{
+    ArchivedCellValue, ArchivedGamePack, RuleProgram,
+    eval::{EvalContext, ExprHost},
+};
+
+use super::{
+    DeclarationRef, Duration, VmError, VmValue,
+    fields::{Fields, symbol_id, unsigned},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DamageTarget {
+    Entity(EntityRef),
+    Player(SeatId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Placement {
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MoveReason {
+    Effect,
+    Discard,
+    Return,
+    Recall,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Orientation {
+    Ready,
+    Exhausted,
+    FaceUp,
+    FaceDown,
+    Attack,
+    Defense,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Audience {
+    All,
+    Players(Vec<SeatId>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VmModifier {
+    SetStat { stat: u32, amount: i32 },
+    AddStat { stat: u32, amount: i32 },
+    MultiplyStat { stat: u32, amount: i32 },
+    SwapStats { left: u32, right: u32 },
+    AddKeyword { keyword: u32, argument: Option<i32> },
+    RemoveKeyword(u32),
+    RemoveAllAbilities,
+    AddTrait(u32),
+    RemoveTrait(u32),
+    AddType(u32),
+    RemoveType(u32),
+    SetTypes(Vec<u32>),
+    SetController(SeatId),
+    Restriction(DeclarationRef),
+    GrantPlay(DeclarationRef),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VmIntent {
+    DealDamage {
+        target: DamageTarget,
+        amount: i32,
+        source: Option<EntityRef>,
+    },
+    DealAllocatedDamage {
+        allocation: Vec<(EntityRef, i32)>,
+        source: Option<EntityRef>,
+    },
+    Draw {
+        player: SeatId,
+        count: i32,
+    },
+    Move {
+        cards: Vec<EntityRef>,
+        to: ZoneId,
+        position: Option<Placement>,
+        reason: Option<MoveReason>,
+        preserve_orientation: bool,
+    },
+    Destroy {
+        cards: Vec<EntityRef>,
+    },
+    AddResource {
+        player: SeatId,
+        resource: u32,
+        count: i32,
+    },
+    ChangeKeyword {
+        target: EntityRef,
+        keyword: u32,
+        present: bool,
+        duration: Duration,
+    },
+    AddModifier {
+        target: EntityRef,
+        layer: u32,
+        modifier: VmModifier,
+        duration: Duration,
+    },
+    SetCounter {
+        target: EntityRef,
+        counter: u32,
+        amount: i32,
+    },
+    SetOrientation {
+        target: EntityRef,
+        orientation: Orientation,
+    },
+    Reveal {
+        cards: Vec<EntityRef>,
+        audience: Audience,
+    },
+    Shuffle {
+        zone: ZoneId,
+    },
+    GainLife {
+        player: SeatId,
+        amount: i32,
+    },
+}
+
+pub(super) struct IntentReader<'a, 'p, H> {
+    pub pack: &'p ArchivedGamePack,
+    pub program: RuleProgram<'p>,
+    pub slot: u32,
+    pub context: &'a EvalContext<'a, 'p, H>,
+}
+
+impl<H: ExprHost> IntentReader<'_, '_, H> {
+    pub fn intent(&self, node: u32) -> Result<VmIntent, VmError> {
+        let args = Fields::node(self.program, node)?;
+        let tag = self.tag(node)?;
+        Ok(match tag {
+            t if t == symbol_tag("deal_damage") => {
+                let target = args.node_id("target")?;
+                let params = Fields::node(self.program, target)?;
+                let target = match self.tag(target)? {
+                    t if t == symbol_tag("entity") => {
+                        DamageTarget::Entity(self.context.entity(params.node_id("entity")?)?)
+                    }
+                    t if t == symbol_tag("player") => {
+                        DamageTarget::Player(self.context.player(params.node_id("player")?)?)
+                    }
+                    _ => return Err(VmError::Malformed("unknown damage target")),
+                };
+                VmIntent::DealDamage {
+                    target,
+                    amount: self.context.int(args.node_id("amount")?)?,
+                    source: self.optional_entity(args, "source")?,
+                }
+            }
+            t if t == symbol_tag("deal_allocated_damage") => {
+                let VmValue::Allocation(allocation) = super::read_binding(
+                    self.program,
+                    self.context.registers,
+                    self.context.inputs,
+                    args.node_id("allocation")?,
+                )?
+                else {
+                    return Err(VmError::Malformed("expected an allocation"));
+                };
+                VmIntent::DealAllocatedDamage {
+                    allocation,
+                    source: self.optional_entity(args, "source")?,
+                }
+            }
+            t if t == symbol_tag("draw") => VmIntent::Draw {
+                player: self.context.player(args.node_id("player")?)?,
+                count: self.context.int(args.node_id("count")?)?,
+            },
+            t if t == symbol_tag("move") => VmIntent::Move {
+                cards: self.context.set(args.node_id("cards")?)?,
+                to: self.context.zone(args.node_id("to")?)?,
+                position: optional_enum(args, "position", placement)?,
+                reason: optional_enum(args, "reason", reason)?,
+                preserve_orientation: args.bool("preserve_orientation")?,
+            },
+            t if t == symbol_tag("destroy") => VmIntent::Destroy {
+                cards: self.context.set(args.node_id("cards")?)?,
+            },
+            t if t == symbol_tag("add_resource") => VmIntent::AddResource {
+                player: self.context.player(args.node_id("player")?)?,
+                resource: self.symbol(args, "resource", "resource")?,
+                count: self.context.int(args.node_id("count")?)?,
+            },
+            t if t == symbol_tag("change_keyword") => VmIntent::ChangeKeyword {
+                target: self.context.entity(args.node_id("target")?)?,
+                keyword: self.symbol(args, "keyword", "keyword")?,
+                present: args.bool("present")?,
+                duration: self.duration(args.node_id("duration")?)?,
+            },
+            t if t == symbol_tag("add_modifier") => VmIntent::AddModifier {
+                target: self.context.entity(args.node_id("target")?)?,
+                layer: self.symbol(args, "layer", "layer")?,
+                modifier: self.modifier(args.node_id("modifier")?)?,
+                duration: self.duration(args.node_id("duration")?)?,
+            },
+            t if t == symbol_tag("set_counter") => VmIntent::SetCounter {
+                target: self.context.entity(args.node_id("target")?)?,
+                counter: self.symbol(args, "counter", "counter")?,
+                amount: self.context.int(args.node_id("amount")?)?,
+            },
+            t if t == symbol_tag("set_orientation") => VmIntent::SetOrientation {
+                target: self.context.entity(args.node_id("target")?)?,
+                orientation: orientation(unsigned(args.value("orientation")?)?)?,
+            },
+            t if t == symbol_tag("reveal") => VmIntent::Reveal {
+                cards: self.context.set(args.node_id("cards")?)?,
+                audience: self.audience(args.node_id("audience")?)?,
+            },
+            t if t == symbol_tag("shuffle") => VmIntent::Shuffle {
+                zone: self.context.zone(args.node_id("zone")?)?,
+            },
+            t if t == symbol_tag("gain_life") => VmIntent::GainLife {
+                player: self.context.player(args.node_id("player")?)?,
+                amount: self.context.int(args.node_id("amount")?)?,
+            },
+            _ => return Err(VmError::Malformed("unknown intent kind")),
+        })
+    }
+
+    fn optional_entity(
+        &self,
+        args: Fields<'_>,
+        field: &'static str,
+    ) -> Result<Option<EntityRef>, VmError> {
+        args.optional_node(field)?
+            .map(|node| self.context.entity(node).map_err(Into::into))
+            .transpose()
+    }
+
+    fn tag(&self, node: u32) -> Result<u32, VmError> {
+        Ok(self.program.node(node)?.tag.to_native())
+    }
+
+    fn symbol(
+        &self,
+        args: Fields<'_>,
+        key: &'static str,
+        kind: &'static str,
+    ) -> Result<u32, VmError> {
+        symbol_id(self.pack, args.value(key)?, kind)
+    }
+
+    fn declaration(&self, node: u32) -> Result<DeclarationRef, VmError> {
+        self.program.node(node)?;
+        Ok(DeclarationRef {
+            slot: self.slot,
+            node,
+        })
+    }
+
+    fn duration(&self, node: u32) -> Result<Duration, VmError> {
+        let args = Fields::node(self.program, node)?;
+        Ok(match self.tag(node)? {
+            t if t == symbol_tag("static") => Duration::Static,
+            t if t == symbol_tag("until_end_of_turn") => Duration::UntilEndOfTurn,
+            t if t == symbol_tag("until_event") => {
+                Duration::UntilEvent(self.declaration(args.node_id("event")?)?)
+            }
+            t if t == symbol_tag("one_shot_immediate") => Duration::OneShotImmediate,
+            _ => return Err(VmError::Malformed("unknown grant duration")),
+        })
+    }
+
+    fn audience(&self, node: u32) -> Result<Audience, VmError> {
+        let args = Fields::node(self.program, node)?;
+        Ok(match self.tag(node)? {
+            t if t == symbol_tag("all") => Audience::All,
+            t if t == symbol_tag("players") => Audience::Players(
+                args.list("players")?
+                    .iter()
+                    .map(|cell| Ok(self.context.player(super::cell_node(&cell.value)?)?))
+                    .collect::<Result<_, VmError>>()?,
+            ),
+            _ => return Err(VmError::Malformed("unknown reveal audience")),
+        })
+    }
+
+    fn modifier(&self, node: u32) -> Result<VmModifier, VmError> {
+        let args = Fields::node(self.program, node)?;
+        Ok(match self.tag(node)? {
+            t if t == symbol_tag("stat") => {
+                let stat = self.symbol(args, "stat", "stat")?;
+                let amount = self.context.int(args.node_id("amount")?)?;
+                match self.tag(args.node_id("operation")?)? {
+                    t if t == symbol_tag("set") => VmModifier::SetStat { stat, amount },
+                    t if t == symbol_tag("add") => VmModifier::AddStat { stat, amount },
+                    t if t == symbol_tag("multiply") => VmModifier::MultiplyStat { stat, amount },
+                    _ => return Err(VmError::Malformed("unknown stat modifier")),
+                }
+            }
+            t if t == symbol_tag("swap_stats") => VmModifier::SwapStats {
+                left: self.symbol(args, "left", "stat")?,
+                right: self.symbol(args, "right", "stat")?,
+            },
+            t if t == symbol_tag("add_keyword") => VmModifier::AddKeyword {
+                keyword: self.symbol(args, "keyword", "keyword")?,
+                argument: args
+                    .optional_node("argument")?
+                    .map(|node| self.context.int(node))
+                    .transpose()?,
+            },
+            t if t == symbol_tag("remove_keyword") => {
+                VmModifier::RemoveKeyword(self.symbol(args, "keyword", "keyword")?)
+            }
+            t if t == symbol_tag("remove_all_abilities") => VmModifier::RemoveAllAbilities,
+            t if t == symbol_tag("add_trait") => {
+                VmModifier::AddTrait(self.symbol(args, "trait_id", "trait")?)
+            }
+            t if t == symbol_tag("remove_trait") => {
+                VmModifier::RemoveTrait(self.symbol(args, "trait_id", "trait")?)
+            }
+            t if t == symbol_tag("add_type") => {
+                VmModifier::AddType(self.symbol(args, "card_type", "card_type")?)
+            }
+            t if t == symbol_tag("remove_type") => {
+                VmModifier::RemoveType(self.symbol(args, "card_type", "card_type")?)
+            }
+            t if t == symbol_tag("set_types") => VmModifier::SetTypes(
+                args.list("card_types")?
+                    .iter()
+                    .map(|cell| symbol_id(self.pack, &cell.value, "card_type"))
+                    .collect::<Result<_, _>>()?,
+            ),
+            t if t == symbol_tag("set_controller") => {
+                VmModifier::SetController(self.context.player(args.node_id("player")?)?)
+            }
+            t if t == symbol_tag("restrict") => {
+                VmModifier::Restriction(self.declaration(args.node_id("restriction")?)?)
+            }
+            t if t == symbol_tag("grant_play") => {
+                VmModifier::GrantPlay(self.declaration(args.node_id("grant")?)?)
+            }
+            _ => return Err(VmError::Malformed("unknown modifier kind")),
+        })
+    }
+}
+
+fn optional_enum<T>(
+    fields: Fields<'_>,
+    key: &'static str,
+    parse: impl FnOnce(u64) -> Result<T, VmError>,
+) -> Result<Option<T>, VmError> {
+    fields
+        .optional(key)
+        .filter(|cell| !matches!(cell, ArchivedCellValue::Null))
+        .map(|cell| parse(unsigned(cell)?))
+        .transpose()
+}
+
+fn placement(tag: u64) -> Result<Placement, VmError> {
+    match tag {
+        t if t == u64::from(symbol_tag("top")) => Ok(Placement::Top),
+        t if t == u64::from(symbol_tag("bottom")) => Ok(Placement::Bottom),
+        _ => Err(VmError::Malformed("unknown placement")),
+    }
+}
+
+fn reason(tag: u64) -> Result<MoveReason, VmError> {
+    match tag {
+        t if t == u64::from(symbol_tag("effect")) => Ok(MoveReason::Effect),
+        t if t == u64::from(symbol_tag("discard")) => Ok(MoveReason::Discard),
+        t if t == u64::from(symbol_tag("return")) => Ok(MoveReason::Return),
+        t if t == u64::from(symbol_tag("recall")) => Ok(MoveReason::Recall),
+        _ => Err(VmError::Malformed("unknown move reason")),
+    }
+}
+
+fn orientation(tag: u64) -> Result<Orientation, VmError> {
+    match tag {
+        t if t == u64::from(symbol_tag("ready")) => Ok(Orientation::Ready),
+        t if t == u64::from(symbol_tag("exhausted")) => Ok(Orientation::Exhausted),
+        t if t == u64::from(symbol_tag("face_up")) => Ok(Orientation::FaceUp),
+        t if t == u64::from(symbol_tag("face_down")) => Ok(Orientation::FaceDown),
+        t if t == u64::from(symbol_tag("attack")) => Ok(Orientation::Attack),
+        t if t == u64::from(symbol_tag("defense")) => Ok(Orientation::Defense),
+        _ => Err(VmError::Malformed("unknown orientation")),
+    }
+}

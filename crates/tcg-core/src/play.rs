@@ -1,0 +1,678 @@
+//! 按宣告、分段付费、入链或即时启动顺序推进；试算和实付共享路径。
+
+use std::fmt;
+
+use crate::{
+    EntityRef, IncarnationChange, Location, Savepoint, SeatId, WorldError, WorldState, ZoneId,
+};
+
+const RESOURCE_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(transparent)]
+pub struct ResourceId(pub u8);
+
+/// 费用系统的整数资源余额。单次打出只记录实际修改的余额。
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ResourcePools {
+    amounts: [[u32; RESOURCE_CAPACITY]; SeatId::MAX_SEATS as usize],
+}
+
+impl Default for ResourcePools {
+    fn default() -> Self {
+        Self {
+            amounts: [[0; RESOURCE_CAPACITY]; SeatId::MAX_SEATS as usize],
+        }
+    }
+}
+
+impl ResourcePools {
+    pub fn amount(&self, seat: SeatId, resource: ResourceId) -> Option<u32> {
+        self.amounts[usize::from(seat.index())]
+            .get(usize::from(resource.0))
+            .copied()
+    }
+
+    /// 初始化余额或在费用事务之外由上层规则更新资源。
+    pub fn set(
+        &mut self,
+        seat: SeatId,
+        resource: ResourceId,
+        amount: u32,
+    ) -> Result<(), PlayError> {
+        let value = self.amounts[usize::from(seat.index())]
+            .get_mut(usize::from(resource.0))
+            .ok_or(PlayError::UnknownResource(resource))?;
+        *value = amount;
+        Ok(())
+    }
+}
+
+/// 同一目标定义供宣告过滤、费用选择和结算重验使用。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TargetSpec {
+    pub count: [u16; 2],
+    pub filter: u32,
+    pub group_constraint: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TargetSelection {
+    pub spec: TargetSpec,
+    pub objects: Vec<EntityRef>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Payment {
+    Spend {
+        payer: SeatId,
+        resource: ResourceId,
+        amount: u32,
+    },
+    Objects {
+        action: u16,
+        selection: TargetSelection,
+    },
+    Produce {
+        ability: u16,
+        source: EntityRef,
+    },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CostBundle {
+    pub stages: Vec<Vec<Payment>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Delivery {
+    Immediate { zone: Option<ZoneId> },
+    Queued { zone: ZoneId },
+}
+
+impl Delivery {
+    fn zone(self) -> Option<ZoneId> {
+        match self {
+            Self::Immediate { zone } => zone,
+            Self::Queued { zone } => Some(zone),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlayGrant {
+    /// 游戏字典中的可用来源区域类型。
+    pub origin_kinds: Vec<u8>,
+    pub timing: u16,
+    pub delivery: Delivery,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlayRequest {
+    pub actor: SeatId,
+    pub source: EntityRef,
+    pub grant: PlayGrant,
+    pub modes: Vec<u16>,
+    pub targets: Vec<TargetSelection>,
+    pub costs: CostBundle,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaidPlay {
+    pub actor: SeatId,
+    pub source: EntityRef,
+    pub modes: Vec<u16>,
+    pub targets: Vec<TargetSelection>,
+    pub delivery: Delivery,
+    pub receipt: PaymentReceipt,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PaymentFact {
+    Spent {
+        payer: SeatId,
+        resource: ResourceId,
+        amount: u32,
+    },
+    Produced {
+        seat: SeatId,
+        resource: ResourceId,
+        amount: u32,
+    },
+    Objects {
+        action: u16,
+        selected: Vec<EntityRef>,
+    },
+    Activated {
+        ability: u16,
+        source: EntityRef,
+    },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PaymentReceipt {
+    pub stages: Vec<Vec<PaymentFact>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlayError {
+    State(WorldError),
+    OpenSavepoint,
+    Timing,
+    InvalidMode,
+    Origin,
+    StaleEntity(EntityRef),
+    TargetCount {
+        selected: usize,
+        expected: [u16; 2],
+    },
+    DuplicateTarget(EntityRef),
+    IllegalTarget(EntityRef),
+    GroupConstraint(u32),
+    UnknownResource(ResourceId),
+    InsufficientResource {
+        payer: SeatId,
+        resource: ResourceId,
+        required: u32,
+        available: u32,
+    },
+    ResourceOverflow {
+        seat: SeatId,
+        resource: ResourceId,
+    },
+    UnsupportedPayment(u16),
+}
+
+impl From<WorldError> for PlayError {
+    fn from(error: WorldError) -> Self {
+        Self::State(error)
+    }
+}
+
+impl fmt::Display for PlayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::State(error) => error.fmt(f),
+            Self::OpenSavepoint => {
+                f.write_str("cannot commit resource balances inside a world-only savepoint")
+            }
+            Self::Timing => f.write_str("play timing is unavailable"),
+            Self::InvalidMode => f.write_str("invalid selection of play modes"),
+            Self::Origin => f.write_str("source is outside this play grant's allowed zones"),
+            Self::StaleEntity(reference) => write!(f, "stale play or payment source {reference:?}"),
+            Self::TargetCount { selected, expected } => {
+                write!(f, "{selected} targets outside range {expected:?}")
+            }
+            Self::DuplicateTarget(target) => write!(f, "duplicate selected target {target:?}"),
+            Self::IllegalTarget(target) => write!(f, "selected target does not match {target:?}"),
+            Self::GroupConstraint(group) => write!(f, "selection fails constraint {group}"),
+            Self::UnknownResource(resource) => write!(f, "unknown resource {}", resource.0),
+            Self::InsufficientResource {
+                payer,
+                resource,
+                required,
+                available,
+            } => write!(
+                f,
+                "seat {} cannot spend {required} of resource {} with {available} available",
+                payer.index(),
+                resource.0
+            ),
+            Self::ResourceOverflow { seat, resource } => write!(
+                f,
+                "resource {} overflow for seat {}",
+                resource.0,
+                seat.index()
+            ),
+            Self::UnsupportedPayment(action) => write!(f, "unsupported payment action {action}"),
+        }
+    }
+}
+
+impl std::error::Error for PlayError {}
+
+/// 游戏通过同一接口提供时机、过滤器和特定费用动作。
+/// 回调仅通过 `PaymentContext` 写入试算可撤销的状态。
+pub trait PlayPolicy {
+    fn timing_allows(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        timing: u16,
+    ) -> bool;
+    fn modes_allow(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        modes: &[u16],
+    ) -> bool;
+    fn matches_target(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        filter: u32,
+        target: EntityRef,
+    ) -> bool;
+    fn matches_group(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        constraint: u32,
+        targets: &[EntityRef],
+    ) -> bool;
+
+    fn pay_objects(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        action: u16,
+        choices: &[EntityRef],
+    ) -> Result<(), PlayError> {
+        let _ = (context, actor, choices);
+        Err(PlayError::UnsupportedPayment(action))
+    }
+
+    fn produce(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        ability: u16,
+        source: EntityRef,
+    ) -> Result<(), PlayError> {
+        let _ = (context, actor, source);
+        Err(PlayError::UnsupportedPayment(ability))
+    }
+}
+
+/// 原地执行费用和入链探测，从返回值中仅保留已支付费用的报价凭据。
+pub fn quote_play(
+    world: &mut WorldState,
+    pools: &mut ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &PlayRequest,
+) -> Result<PaymentReceipt, PlayError> {
+    let mut trial = PaymentContext::new(world, pools)?;
+    let result = attempt(&mut trial, policy, request).map(|paid| paid.receipt);
+    trial.rollback()?;
+    result
+}
+
+/// 仅在费用有序支付且入链成功后提交当前打出。
+pub fn play(
+    world: &mut WorldState,
+    pools: &mut ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &PlayRequest,
+) -> Result<PaidPlay, PlayError> {
+    if world.has_savepoint() {
+        return Err(PlayError::OpenSavepoint);
+    }
+    let mut transaction = PaymentContext::new(world, pools)?;
+    let paid = attempt(&mut transaction, policy, request)?;
+    transaction.commit()?;
+    Ok(paid)
+}
+
+fn attempt(
+    context: &mut PaymentContext<'_>,
+    policy: &impl PlayPolicy,
+    request: &PlayRequest,
+) -> Result<PaidPlay, PlayError> {
+    context.check_seat(request.actor)?;
+    require_live(context.world, request.source)?;
+    let origin = context
+        .world
+        .locate(request.source.entity)
+        .ok_or(PlayError::Origin)?;
+    let kind = context
+        .world
+        .zone(origin.zone)
+        .ok_or(PlayError::Origin)?
+        .kind;
+    if !request.grant.origin_kinds.contains(&kind) {
+        return Err(PlayError::Origin);
+    }
+    if !policy.timing_allows(
+        context.world,
+        request.actor,
+        request.source,
+        request.grant.timing,
+    ) {
+        return Err(PlayError::Timing);
+    }
+    if !policy.modes_allow(context.world, request.actor, request.source, &request.modes) {
+        return Err(PlayError::InvalidMode);
+    }
+    for selection in &request.targets {
+        validate_selection(
+            context.world,
+            policy,
+            request.actor,
+            request.source,
+            selection,
+        )?;
+    }
+    let mut receipt = PaymentReceipt::default();
+    for stage in &request.costs.stages {
+        for payment in stage {
+            match payment {
+                Payment::Spend {
+                    payer,
+                    resource,
+                    amount,
+                } => context.spend(*payer, *resource, *amount)?,
+                Payment::Objects { action, selection } => {
+                    validate_selection(
+                        context.world,
+                        policy,
+                        request.actor,
+                        request.source,
+                        selection,
+                    )?;
+                    policy.pay_objects(context, request.actor, *action, &selection.objects)?;
+                    context.facts.push(PaymentFact::Objects {
+                        action: *action,
+                        selected: selection.objects.clone(),
+                    });
+                }
+                Payment::Produce { ability, source } => {
+                    require_live(context.world, *source)?;
+                    policy.produce(context, request.actor, *ability, *source)?;
+                    context.facts.push(PaymentFact::Activated {
+                        ability: *ability,
+                        source: *source,
+                    });
+                }
+            }
+        }
+        receipt.stages.push(std::mem::take(&mut context.facts));
+    }
+    require_live(context.world, request.source)?;
+    let source = match request.grant.delivery.zone() {
+        Some(zone) => context.move_to_end(request.source, zone)?,
+        None => request.source,
+    };
+    Ok(PaidPlay {
+        actor: request.actor,
+        source,
+        modes: request.modes.clone(),
+        targets: request.targets.clone(),
+        delivery: request.grant.delivery,
+        receipt,
+    })
+}
+
+fn require_live(world: &WorldState, entity: EntityRef) -> Result<(), PlayError> {
+    world
+        .resolve_entity(entity)
+        .map(|_| ())
+        .ok_or(PlayError::StaleEntity(entity))
+}
+
+fn validate_selection(
+    world: &WorldState,
+    policy: &impl PlayPolicy,
+    actor: SeatId,
+    source: EntityRef,
+    selection: &TargetSelection,
+) -> Result<(), PlayError> {
+    let [min, max] = selection.spec.count.map(usize::from);
+    if !(min..=max).contains(&selection.objects.len()) {
+        return Err(PlayError::TargetCount {
+            selected: selection.objects.len(),
+            expected: selection.spec.count,
+        });
+    }
+    for (index, &target) in selection.objects.iter().enumerate() {
+        if selection.objects[..index].contains(&target) {
+            return Err(PlayError::DuplicateTarget(target));
+        }
+        require_live(world, target)?;
+        if !policy.matches_target(world, actor, source, selection.spec.filter, target) {
+            return Err(PlayError::IllegalTarget(target));
+        }
+    }
+    if let Some(constraint) = selection.spec.group_constraint
+        && !policy.matches_group(world, actor, source, constraint, &selection.objects)
+    {
+        return Err(PlayError::GroupConstraint(constraint));
+    }
+    Ok(())
+}
+
+struct PoolUndo {
+    seat: SeatId,
+    resource: ResourceId,
+    amount: u32,
+}
+
+/// 给费用宿主的受限原地变更权限。错误或撤销试算时恢复余额与对象。
+pub struct PaymentContext<'a> {
+    world: &'a mut WorldState,
+    pools: &'a mut ResourcePools,
+    mark: Option<Savepoint>,
+    undo: Vec<PoolUndo>,
+    facts: Vec<PaymentFact>,
+}
+
+impl<'a> PaymentContext<'a> {
+    fn new(world: &'a mut WorldState, pools: &'a mut ResourcePools) -> Result<Self, PlayError> {
+        let mark = world.begin()?;
+        Ok(Self {
+            world,
+            pools,
+            mark: Some(mark),
+            undo: Vec::new(),
+            facts: Vec::new(),
+        })
+    }
+
+    pub fn world(&self) -> &WorldState {
+        self.world
+    }
+
+    pub fn amount(&self, seat: SeatId, resource: ResourceId) -> Result<u32, PlayError> {
+        self.check_seat(seat)?;
+        self.pools
+            .amount(seat, resource)
+            .ok_or(PlayError::UnknownResource(resource))
+    }
+
+    pub fn spend(
+        &mut self,
+        payer: SeatId,
+        resource: ResourceId,
+        amount: u32,
+    ) -> Result<(), PlayError> {
+        let available = self.amount(payer, resource)?;
+        let left = available
+            .checked_sub(amount)
+            .ok_or(PlayError::InsufficientResource {
+                payer,
+                resource,
+                required: amount,
+                available,
+            })?;
+        self.change(payer, resource, available, left)?;
+        self.facts.push(PaymentFact::Spent {
+            payer,
+            resource,
+            amount,
+        });
+        Ok(())
+    }
+
+    pub fn credit(
+        &mut self,
+        seat: SeatId,
+        resource: ResourceId,
+        amount: u32,
+    ) -> Result<(), PlayError> {
+        let current = self.amount(seat, resource)?;
+        let next = current
+            .checked_add(amount)
+            .ok_or(PlayError::ResourceOverflow { seat, resource })?;
+        self.change(seat, resource, current, next)?;
+        self.facts.push(PaymentFact::Produced {
+            seat,
+            resource,
+            amount,
+        });
+        Ok(())
+    }
+
+    pub fn move_to_end(&mut self, source: EntityRef, zone: ZoneId) -> Result<EntityRef, PlayError> {
+        require_live(self.world, source)?;
+        let members = self.world.members(zone).ok_or(WorldError::NoZone(zone))?;
+        let in_zone = self
+            .world
+            .locate(source.entity)
+            .is_some_and(|location| location.zone == zone);
+        let slot = (members.len() - usize::from(in_zone)) as u16;
+        self.world.move_entity(
+            source.entity,
+            Location { zone, slot },
+            IncarnationChange::Advance,
+        )?;
+        self.world
+            .bind_entity(source.entity)
+            .ok_or(PlayError::StaleEntity(source))
+    }
+
+    pub fn set_orientation(&mut self, source: EntityRef, orientation: u8) -> Result<(), PlayError> {
+        require_live(self.world, source)?;
+        self.world.set_orientation(source.entity, orientation)?;
+        Ok(())
+    }
+
+    fn check_seat(&self, seat: SeatId) -> Result<(), PlayError> {
+        if seat.index() >= self.world.seat_count() {
+            return Err(WorldError::SeatUnavailable(seat).into());
+        }
+        Ok(())
+    }
+
+    fn change(
+        &mut self,
+        seat: SeatId,
+        resource: ResourceId,
+        prior: u32,
+        after: u32,
+    ) -> Result<(), PlayError> {
+        self.pools.set(seat, resource, after)?;
+        self.undo.push(PoolUndo {
+            seat,
+            resource,
+            amount: prior,
+        });
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<(), PlayError> {
+        self.world.commit(self.mark.expect("open payment"))?;
+        self.mark = None;
+        Ok(())
+    }
+
+    fn rollback(&mut self) -> Result<(), PlayError> {
+        if let Some(mark) = self.mark.take() {
+            self.world.rollback(mark)?;
+            for entry in self.undo.drain(..).rev() {
+                self.pools.set(entry.seat, entry.resource, entry.amount)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PaymentContext<'_> {
+    fn drop(&mut self) {
+        let _ = self.rollback();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FizzlePolicy {
+    LoseItemIfAllTargetsFail,
+    KeepIndependentEffects,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GroupInvalidPolicy {
+    LoseGroup,
+    Reselect,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckedGroup {
+    Targets(Vec<EntityRef>),
+    NeedsReselection {
+        spec: TargetSpec,
+        available: Vec<EntityRef>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckedTargets {
+    CancelItem,
+    Resolve(Vec<CheckedGroup>),
+}
+
+/// 结算前复用宣告谓词及化生版本。需要组重选时保留实际可用对象。
+pub fn revalidate_targets(
+    world: &WorldState,
+    policy: &impl PlayPolicy,
+    paid: &PaidPlay,
+    fizzle: FizzlePolicy,
+    invalid_group: GroupInvalidPolicy,
+) -> CheckedTargets {
+    let mut selections = Vec::with_capacity(paid.targets.len());
+    let mut had_targets = false;
+    let mut has_targets = false;
+    for selection in &paid.targets {
+        had_targets |= !selection.objects.is_empty();
+        let mut surviving: Vec<_> = selection
+            .objects
+            .iter()
+            .copied()
+            .filter(|&target| {
+                world.resolve_entity(target).is_some()
+                    && policy.matches_target(
+                        world,
+                        paid.actor,
+                        paid.source,
+                        selection.spec.filter,
+                        target,
+                    )
+            })
+            .collect();
+        if let Some(constraint) = selection.spec.group_constraint
+            && !surviving.is_empty()
+            && !policy.matches_group(world, paid.actor, paid.source, constraint, &surviving)
+        {
+            if invalid_group == GroupInvalidPolicy::Reselect {
+                has_targets = true;
+                selections.push(CheckedGroup::NeedsReselection {
+                    spec: selection.spec,
+                    available: surviving,
+                });
+                continue;
+            }
+            surviving.clear();
+        }
+        has_targets |= !surviving.is_empty();
+        selections.push(CheckedGroup::Targets(surviving));
+    }
+    if had_targets && !has_targets && fizzle == FizzlePolicy::LoseItemIfAllTargetsFail {
+        CheckedTargets::CancelItem
+    } else {
+        CheckedTargets::Resolve(selections)
+    }
+}
+
+#[cfg(test)]
+mod tests;

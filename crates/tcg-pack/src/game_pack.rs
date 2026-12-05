@@ -75,6 +75,8 @@ pub enum SchemaArgKind {
 pub struct CardDef {
     pub card_id: u32,
     pub name: u32,
+    /// 同名构筑组标识，使用快照所选玩法修订中的规范名称。
+    pub name_key: u32,
     pub layout: u32,
     pub gameplay_sha256: [u8; 32],
     pub payload_schema: u32,

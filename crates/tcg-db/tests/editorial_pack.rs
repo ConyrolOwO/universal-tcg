@@ -194,7 +194,16 @@ fn editorial_and_vector_revisions_preserve_release_and_tcgpak_bytes() {
     );
     seed_release(&db, &release, &gameplay, &blob);
 
+    db.execute(
+        "UPDATE cards SET name_key = 'unselected-catalog-name' WHERE card_id = ?1",
+        [CARD],
+    )
+    .unwrap();
+
     let before = build_compiler_pack(&db);
+    let pack = read_pack(&before.bytes).unwrap();
+    let key = pack.body.cards[0].name_key.to_native() as usize;
+    assert_eq!(pack.body.strings[key].as_str(), "reference");
     db.execute(
         "UPDATE effect_releases SET pack_sha256=?1 WHERE release_id=?2",
         (&before.sha256, &release),

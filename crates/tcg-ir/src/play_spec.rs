@@ -1,0 +1,1495 @@
+//! Checked views of the declarations in a card's archived play slot.
+
+use std::{collections::BTreeSet, fmt};
+
+use tcg_core::play::{Delivery, PlayGrant, TargetSpec};
+use tcg_pack::{ArchivedCardDef, ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
+
+use crate::{
+    ArchivedCellValue, ArchivedExprNode, ArchivedGamePack, ArchivedOperandCell, ProgramError,
+    RuleProgram,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlaySpecError {
+    Program(ProgramError),
+    UnknownCard(CardDefId),
+    InvalidSlot(u32),
+    InvalidTag { field: &'static str, tag: u32 },
+    UnknownField { tag: u32, key: u32 },
+    DuplicateField { tag: u32, key: u32 },
+    MissingField(&'static str),
+    InvalidField(&'static str),
+    UnsupportedSimplePlay(&'static str),
+}
+
+impl From<ProgramError> for PlaySpecError {
+    fn from(error: ProgramError) -> Self {
+        Self::Program(error)
+    }
+}
+
+impl fmt::Display for PlaySpecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Program(error) => error.fmt(f),
+            Self::UnknownCard(card) => write!(f, "unknown card definition {}", card.0),
+            Self::InvalidSlot(slot) => write!(f, "invalid play slot {slot}"),
+            Self::InvalidTag { field, tag } => write!(f, "unexpected node tag {tag:#x} in {field}"),
+            Self::UnknownField { tag, key } => write!(f, "unknown field {key:#x} in node {tag:#x}"),
+            Self::DuplicateField { tag, key } => {
+                write!(f, "duplicate field {key:#x} in node {tag:#x}")
+            }
+            Self::MissingField(field) => write!(f, "missing archived play field {field}"),
+            Self::InvalidField(field) => write!(f, "invalid archived play field {field}"),
+            Self::UnsupportedSimplePlay(field) => write!(f, "play requires handling {field}"),
+        }
+    }
+}
+
+impl std::error::Error for PlaySpecError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Program(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextRef<'a> {
+    pub index: u32,
+    pub value: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SymbolRef<'a> {
+    pub index: u32,
+    pub id: u32,
+    pub name: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExprKind {
+    Filter,
+    Group,
+    Boolean,
+    Integer,
+    Player,
+    Zone,
+}
+
+/// The index belongs to the play slot's local pool. The matching VM evaluator
+/// interprets the referenced expression and its children when it is used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExprRef {
+    pub index: u32,
+    pub kind: ExprKind,
+}
+
+pub struct PlaySpecRef<'a> {
+    pub card: CardDefId,
+    pub slot_index: u32,
+    pub default: Option<PlayGrantRef<'a>>,
+    pub alt_routes: Vec<PlayGrantRef<'a>>,
+    pub additional_cost: Option<CostBundleRef<'a>>,
+    pub repeat_costs: Vec<RepeatCostRef<'a>>,
+    pub targets: Vec<TargetSpecRef<'a>>,
+    pub modes: Option<ModeSelectionRef<'a>>,
+    definition: &'a ArchivedCardDef,
+    program: RuleProgram<'a>,
+}
+
+impl fmt::Debug for PlaySpecRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlaySpecRef")
+            .field("card", &self.card)
+            .field("slot_index", &self.slot_index)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> PlaySpecRef<'a> {
+    pub fn program(&self) -> RuleProgram<'a> {
+        self.program
+    }
+
+    /// The snapshot's effective card definition remains the source of the base cost.
+    pub fn card_definition(&self) -> &'a ArchivedCardDef {
+        self.definition
+    }
+
+    /// Bridge a static default route with no additional decisions into the core
+    /// play pipeline. The caller supplies its delivery, inherited timing and base
+    /// payment from the selected card definition.
+    pub fn simple_default_grant(
+        &self,
+        inherited_timing: u16,
+        delivery: Delivery,
+    ) -> Result<PlayGrant, PlaySpecError> {
+        let grant = self
+            .default
+            .as_ref()
+            .ok_or(PlaySpecError::MissingField("default"))?;
+        for (present, field) in [
+            (!self.alt_routes.is_empty(), "alt_routes"),
+            (self.additional_cost.is_some(), "additional_cost"),
+            (!self.repeat_costs.is_empty(), "repeat_costs"),
+            (!self.targets.is_empty(), "targets"),
+            (self.modes.is_some(), "modes"),
+            (grant.target_filter.is_some(), "target_filter"),
+            (grant.condition.is_some(), "condition"),
+            (grant.exit_replacement.is_some(), "exit_replacement"),
+            (
+                !matches!(grant.duration, GrantDurationRef::Static),
+                "duration",
+            ),
+            (
+                !matches!(grant.cost_override, CostOverrideRef::Base),
+                "cost_override",
+            ),
+        ] {
+            if present {
+                return Err(PlaySpecError::UnsupportedSimplePlay(field));
+            }
+        }
+        let timing = match grant.timing {
+            TimingRef::Inherit => inherited_timing,
+            TimingRef::Named(symbol) => u16::try_from(symbol.id).map_err(|_| invalid("timing"))?,
+            TimingRef::Immediate => return Err(PlaySpecError::UnsupportedSimplePlay("timing")),
+        };
+        let origin_kinds = grant
+            .origin_zones
+            .iter()
+            .map(|zone| u8::try_from(zone.id).map_err(|_| invalid("origin_zones")))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(PlayGrant {
+            origin_kinds,
+            timing,
+            delivery,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct PlayGrantRef<'a> {
+    pub id: Option<TextRef<'a>>,
+    pub origin_zones: Vec<SymbolRef<'a>>,
+    pub target_filter: Option<ExprRef>,
+    pub timing: TimingRef<'a>,
+    pub cost_override: CostOverrideRef<'a>,
+    pub condition: Option<ExprRef>,
+    pub exit_replacement: Option<ExprRef>,
+    pub duration: GrantDurationRef<'a>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimingRef<'a> {
+    Inherit,
+    Named(SymbolRef<'a>),
+    Immediate,
+}
+
+#[derive(Debug)]
+pub enum CostOverrideRef<'a> {
+    Base,
+    Alternative(CostBundleRef<'a>),
+    Free,
+    Discount(Vec<ResourceDiscountRef<'a>>),
+}
+
+#[derive(Debug)]
+pub struct ResourceDiscountRef<'a> {
+    pub resource: SymbolRef<'a>,
+    pub amount: ExprRef,
+}
+
+#[derive(Debug)]
+pub enum GrantDurationRef<'a> {
+    Static,
+    UntilEndOfTurn,
+    UntilEvent(EventFilterRef<'a>),
+    OneShotImmediate,
+}
+
+#[derive(Debug)]
+pub struct EventFilterRef<'a> {
+    pub event: SymbolRef<'a>,
+    pub player: Option<ExprRef>,
+    pub subject: Option<ExprRef>,
+    pub from: Option<ExprRef>,
+    pub to: Option<ExprRef>,
+    pub condition: Option<ExprRef>,
+    pub require_last_timing: bool,
+}
+
+#[derive(Debug)]
+pub struct CostBundleRef<'a> {
+    pub stages: Vec<CostStageRef<'a>>,
+}
+
+#[derive(Debug)]
+pub struct CostStageRef<'a> {
+    pub payments: Vec<PaymentRef<'a>>,
+}
+
+#[derive(Debug)]
+pub enum PaymentRef<'a> {
+    Resource {
+        payer: Option<ExprRef>,
+        resource: SymbolRef<'a>,
+        amount: ExprRef,
+    },
+    Object {
+        action: ObjectCostActionRef<'a>,
+        candidates: ExprRef,
+        count: [u16; 2],
+        bind: Option<TextRef<'a>>,
+    },
+}
+
+#[derive(Debug)]
+pub enum ObjectCostActionRef<'a> {
+    Discard,
+    Sacrifice,
+    Destroy,
+    Exhaust,
+    Reveal,
+    Move {
+        destination: ExprRef,
+    },
+    RemoveCounter {
+        counter: SymbolRef<'a>,
+        amount: ExprRef,
+    },
+}
+
+#[derive(Debug)]
+pub struct RepeatCostRef<'a> {
+    pub id: TextRef<'a>,
+    pub cost: CostBundleRef<'a>,
+    pub max_repetitions: u16,
+    pub condition: Option<ExprRef>,
+    pub extra_mode_selections: u16,
+}
+
+#[derive(Debug)]
+pub struct ModeSelectionRef<'a> {
+    pub count: [u16; 2],
+    pub distinct: bool,
+    pub options: Vec<PlayModeRef<'a>>,
+}
+
+#[derive(Debug)]
+pub struct PlayModeRef<'a> {
+    pub id: TextRef<'a>,
+    pub condition: Option<ExprRef>,
+    pub additional_cost: Option<CostBundleRef<'a>>,
+    pub targets: Vec<TargetSpecRef<'a>>,
+    /// Slot-local instruction references in the declared execution order.
+    pub body: Vec<u32>,
+}
+
+#[derive(Debug)]
+pub struct TargetSpecRef<'a> {
+    pub bind: TextRef<'a>,
+    pub count: [u16; 2],
+    pub item_filter: ExprRef,
+    pub group_constraint: Option<ExprRef>,
+}
+
+impl From<&TargetSpecRef<'_>> for TargetSpec {
+    fn from(target: &TargetSpecRef<'_>) -> Self {
+        Self {
+            count: target.count,
+            filter: target.item_filter.index,
+            group_constraint: target.group_constraint.map(|group| group.index),
+        }
+    }
+}
+
+/// Read a card's explicit play declaration. The optional result is absent only
+/// when the card has no play-slot link. All references are checked within that slot.
+pub fn read_play_spec(
+    pack: &ArchivedGamePack,
+    card: CardDefId,
+) -> Result<Option<PlaySpecRef<'_>>, PlaySpecError> {
+    let definition = pack
+        .cards
+        .get(card.0 as usize)
+        .ok_or(PlaySpecError::UnknownCard(card))?;
+    let Some(slot_index) = definition.play_slot.as_ref().map(|index| index.to_native()) else {
+        return Ok(None);
+    };
+    let start = definition.slots.start.to_native();
+    let end = start
+        .checked_add(definition.slots.len.to_native())
+        .ok_or(PlaySpecError::InvalidSlot(slot_index))?;
+    if !(start..end).contains(&slot_index) || end as usize > pack.bytecode.slots.len() {
+        return Err(PlaySpecError::InvalidSlot(slot_index));
+    }
+    let program = RuleProgram::new(pack, slot_index)?;
+    let slot = program.slot();
+    if !matches!(slot.kind, ArchivedSlotKind::Play)
+        || !matches!(slot.status, ArchivedSlotStatus::Executable)
+        || slot.binding.is_some()
+    {
+        return Err(PlaySpecError::InvalidSlot(slot_index));
+    }
+    let root = program
+        .root()
+        .ok_or(PlaySpecError::InvalidSlot(slot_index))?;
+    let reader = Reader { pack, program };
+    let fields = reader.fields(root)?.expect_tag("play_spec")?.shape(&[
+        "default",
+        "alt_routes",
+        "additional_cost",
+        "repeat_costs",
+        "targets",
+        "modes",
+    ])?;
+    let default = fields.optional("default", |value| reader.grant(value, "default"))?;
+    if default
+        .as_ref()
+        .is_some_and(|grant| !matches!(grant.cost_override, CostOverrideRef::Base))
+    {
+        return Err(invalid("default.cost_override"));
+    }
+    let alt_routes = fields.list("alt_routes", |value| reader.grant(value, "alt_routes"))?;
+    unique(
+        default
+            .iter()
+            .chain(&alt_routes)
+            .filter_map(|grant| grant.id),
+        "route.id",
+    )?;
+    let repeat_costs = fields.list("repeat_costs", |value| reader.repeat_cost(value))?;
+    unique(
+        repeat_costs.iter().map(|repeat| repeat.id),
+        "repeat_costs.id",
+    )?;
+    let modes = fields.optional("modes", |value| reader.modes(value))?;
+    if modes.is_none()
+        && repeat_costs
+            .iter()
+            .any(|repeat| repeat.extra_mode_selections != 0)
+    {
+        return Err(invalid("repeat_costs.extra_mode_selections"));
+    }
+    Ok(Some(PlaySpecRef {
+        card,
+        slot_index,
+        default,
+        alt_routes,
+        additional_cost: fields.optional("additional_cost", |value| {
+            reader.cost(value, "additional_cost")
+        })?,
+        repeat_costs,
+        targets: fields.targets()?,
+        modes,
+        definition,
+        program,
+    }))
+}
+
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    pack: &'a ArchivedGamePack,
+    program: RuleProgram<'a>,
+}
+
+impl<'a> Reader<'a> {
+    fn fields(self, node: &'a ArchivedExprNode) -> Result<Fields<'a>, PlaySpecError> {
+        Ok(Fields {
+            reader: self,
+            tag: node.tag.to_native(),
+            cells: self.program.operands_in(&node.fields)?,
+        })
+    }
+
+    fn node(
+        self,
+        value: &ArchivedCellValue,
+        field: &'static str,
+    ) -> Result<Fields<'a>, PlaySpecError> {
+        let ArchivedCellValue::Node(index) = value else {
+            return Err(invalid(field));
+        };
+        self.fields(self.program.node(index.to_native())?)
+    }
+
+    fn text(
+        self,
+        value: &ArchivedCellValue,
+        field: &'static str,
+    ) -> Result<TextRef<'a>, PlaySpecError> {
+        let ArchivedCellValue::String(index) = value else {
+            return Err(invalid(field));
+        };
+        let index = index.to_native();
+        Ok(TextRef {
+            index,
+            value: self.string(index, field)?,
+        })
+    }
+
+    fn string(self, index: u32, field: &'static str) -> Result<&'a str, PlaySpecError> {
+        self.pack
+            .strings
+            .get(index as usize)
+            .map(|text| text.as_str())
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| invalid(field))
+    }
+
+    fn symbol(
+        self,
+        value: &ArchivedCellValue,
+        namespace: &'static str,
+    ) -> Result<SymbolRef<'a>, PlaySpecError> {
+        let ArchivedCellValue::Symbol(index) = value else {
+            return Err(invalid(namespace));
+        };
+        let index = index.to_native();
+        let symbol = self
+            .pack
+            .schema
+            .symbols
+            .get(index as usize)
+            .ok_or_else(|| invalid(namespace))?;
+        if self.string(symbol.kind.to_native(), namespace)? != namespace {
+            return Err(invalid(namespace));
+        }
+        Ok(SymbolRef {
+            index,
+            id: symbol.id.to_native(),
+            name: self.string(symbol.name.to_native(), namespace)?,
+        })
+    }
+
+    fn expr(
+        self,
+        value: &ArchivedCellValue,
+        field: &'static str,
+        kind: ExprKind,
+    ) -> Result<ExprRef, PlaySpecError> {
+        let ArchivedCellValue::Node(index) = value else {
+            return Err(invalid(field));
+        };
+        let fields = self.fields(self.program.node(index.to_native())?)?;
+        if !kind
+            .tags()
+            .iter()
+            .any(|name| fields.tag == symbol_tag(name))
+        {
+            return Err(PlaySpecError::InvalidTag {
+                field,
+                tag: fields.tag,
+            });
+        }
+        if fields.tag == symbol_tag("constant") {
+            let value = fields.shape(&["value"])?.value("value")?;
+            if !matches!(
+                (kind, value),
+                (ExprKind::Boolean, ArchivedCellValue::Bool(_))
+                    | (ExprKind::Integer, ArchivedCellValue::Int(_))
+            ) {
+                return Err(invalid(field));
+            }
+        }
+        Ok(ExprRef {
+            index: index.to_native(),
+            kind,
+        })
+    }
+
+    fn grant(
+        self,
+        value: &ArchivedCellValue,
+        field: &'static str,
+    ) -> Result<PlayGrantRef<'a>, PlaySpecError> {
+        let fields = self.node(value, field)?.expect_tag(field)?.shape(&[
+            "id",
+            "origin_zones",
+            "target_filter",
+            "timing",
+            "cost_override",
+            "condition",
+            "exit_replacement",
+            "duration",
+        ])?;
+        let origin_zones = fields.list("origin_zones", |value| self.symbol(value, "zone"))?;
+        if origin_zones.is_empty() {
+            return Err(invalid("origin_zones"));
+        }
+        Ok(PlayGrantRef {
+            id: fields.optional_text("id")?,
+            origin_zones,
+            target_filter: fields.optional_expr("target_filter", ExprKind::Filter)?,
+            timing: self.timing(fields.value("timing")?)?,
+            cost_override: self.cost_override(fields.value("cost_override")?)?,
+            condition: fields.optional_expr("condition", ExprKind::Boolean)?,
+            exit_replacement: fields.optional_expr("exit_replacement", ExprKind::Zone)?,
+            duration: self.duration(fields.value("duration")?)?,
+        })
+    }
+
+    fn timing(self, value: &ArchivedCellValue) -> Result<TimingRef<'a>, PlaySpecError> {
+        let fields = self.node(value, "timing")?;
+        match fields.variant("timing", &["inherit", "named", "immediate"])? {
+            "inherit" => fields.empty(TimingRef::Inherit),
+            "named" => Ok(TimingRef::Named(
+                fields.shape(&["timing"])?.symbol("timing", "timing")?,
+            )),
+            _ => fields.empty(TimingRef::Immediate),
+        }
+    }
+
+    fn cost_override(
+        self,
+        value: &ArchivedCellValue,
+    ) -> Result<CostOverrideRef<'a>, PlaySpecError> {
+        let fields = self.node(value, "cost_override")?;
+        match fields.variant(
+            "cost_override",
+            &["base", "alternative", "free", "discount"],
+        )? {
+            "base" => fields.empty(CostOverrideRef::Base),
+            "free" => fields.empty(CostOverrideRef::Free),
+            "alternative" => Ok(CostOverrideRef::Alternative(
+                self.cost(fields.shape(&["cost"])?.value("cost")?, "cost")?,
+            )),
+            _ => Ok(CostOverrideRef::Discount(
+                fields
+                    .shape(&["adjustments"])?
+                    .list("adjustments", |value| {
+                        let fields = self
+                            .node(value, "adjustments")?
+                            .expect_tag("adjustments")?
+                            .shape(&["resource", "amount"])?;
+                        Ok(ResourceDiscountRef {
+                            resource: fields.symbol("resource", "resource")?,
+                            amount: fields.expr("amount", ExprKind::Integer)?,
+                        })
+                    })?,
+            )),
+        }
+    }
+
+    fn duration(self, value: &ArchivedCellValue) -> Result<GrantDurationRef<'a>, PlaySpecError> {
+        let fields = self.node(value, "duration")?;
+        match fields.variant(
+            "duration",
+            &[
+                "static",
+                "until_end_of_turn",
+                "until_event",
+                "one_shot_immediate",
+            ],
+        )? {
+            "static" => fields.empty(GrantDurationRef::Static),
+            "until_end_of_turn" => fields.empty(GrantDurationRef::UntilEndOfTurn),
+            "until_event" => Ok(GrantDurationRef::UntilEvent(
+                self.event(fields.shape(&["event"])?.value("event")?)?,
+            )),
+            _ => fields.empty(GrantDurationRef::OneShotImmediate),
+        }
+    }
+
+    fn event(self, value: &ArchivedCellValue) -> Result<EventFilterRef<'a>, PlaySpecError> {
+        let fields = self.node(value, "event")?.expect_tag("event")?.shape(&[
+            "event",
+            "player",
+            "subject",
+            "from",
+            "to",
+            "condition",
+            "require_last_timing",
+        ])?;
+        Ok(EventFilterRef {
+            event: fields.symbol("event", "event")?,
+            player: fields.optional_expr("player", ExprKind::Player)?,
+            subject: fields.optional_expr("subject", ExprKind::Filter)?,
+            from: fields.optional_expr("from", ExprKind::Zone)?,
+            to: fields.optional_expr("to", ExprKind::Zone)?,
+            condition: fields.optional_expr("condition", ExprKind::Boolean)?,
+            require_last_timing: fields.boolean("require_last_timing")?,
+        })
+    }
+
+    fn cost(
+        self,
+        value: &ArchivedCellValue,
+        field: &'static str,
+    ) -> Result<CostBundleRef<'a>, PlaySpecError> {
+        let fields = self
+            .node(value, field)?
+            .expect_tag(field)?
+            .shape(&["stages"])?;
+        let stages = fields.list("stages", |value| {
+            let fields = self
+                .node(value, "stages")?
+                .expect_tag("stages")?
+                .shape(&["payments"])?;
+            Ok(CostStageRef {
+                payments: fields.list("payments", |value| self.payment(value))?,
+            })
+        })?;
+        Ok(CostBundleRef { stages })
+    }
+
+    fn payment(self, value: &ArchivedCellValue) -> Result<PaymentRef<'a>, PlaySpecError> {
+        let fields = self.node(value, "payments")?;
+        if fields.variant("payments", &["resource", "object"])? == "resource" {
+            let fields = fields.shape(&["payer", "resource", "amount"])?;
+            Ok(PaymentRef::Resource {
+                payer: fields.optional_expr("payer", ExprKind::Player)?,
+                resource: fields.symbol("resource", "resource")?,
+                amount: fields.expr("amount", ExprKind::Integer)?,
+            })
+        } else {
+            let fields = fields.shape(&["action", "candidates", "count", "bind"])?;
+            Ok(PaymentRef::Object {
+                action: self.action(fields.value("action")?)?,
+                candidates: fields.expr("candidates", ExprKind::Filter)?,
+                count: fields.count()?,
+                bind: fields.optional_text("bind")?,
+            })
+        }
+    }
+
+    fn action(self, value: &ArchivedCellValue) -> Result<ObjectCostActionRef<'a>, PlaySpecError> {
+        let fields = self.node(value, "action")?;
+        match fields.variant(
+            "action",
+            &[
+                "discard",
+                "sacrifice",
+                "destroy",
+                "exhaust",
+                "reveal",
+                "move",
+                "remove_counter",
+            ],
+        )? {
+            "discard" => fields.empty(ObjectCostActionRef::Discard),
+            "sacrifice" => fields.empty(ObjectCostActionRef::Sacrifice),
+            "destroy" => fields.empty(ObjectCostActionRef::Destroy),
+            "exhaust" => fields.empty(ObjectCostActionRef::Exhaust),
+            "reveal" => fields.empty(ObjectCostActionRef::Reveal),
+            "move" => Ok(ObjectCostActionRef::Move {
+                destination: fields
+                    .shape(&["destination"])?
+                    .expr("destination", ExprKind::Zone)?,
+            }),
+            _ => {
+                let fields = fields.shape(&["counter", "amount"])?;
+                Ok(ObjectCostActionRef::RemoveCounter {
+                    counter: fields.symbol("counter", "counter")?,
+                    amount: fields.expr("amount", ExprKind::Integer)?,
+                })
+            }
+        }
+    }
+
+    fn repeat_cost(self, value: &ArchivedCellValue) -> Result<RepeatCostRef<'a>, PlaySpecError> {
+        let fields = self
+            .node(value, "repeat_costs")?
+            .expect_tag("repeat_costs")?
+            .shape(&[
+                "id",
+                "cost",
+                "max_repetitions",
+                "condition",
+                "extra_mode_selections",
+            ])?;
+        let max_repetitions = fields.number("max_repetitions")?;
+        if max_repetitions == 0 {
+            return Err(invalid("max_repetitions"));
+        }
+        Ok(RepeatCostRef {
+            id: fields.text("id")?,
+            cost: self.cost(fields.value("cost")?, "cost")?,
+            max_repetitions,
+            condition: fields.optional_expr("condition", ExprKind::Boolean)?,
+            extra_mode_selections: fields.number("extra_mode_selections")?,
+        })
+    }
+
+    fn modes(self, value: &ArchivedCellValue) -> Result<ModeSelectionRef<'a>, PlaySpecError> {
+        let fields = self
+            .node(value, "modes")?
+            .expect_tag("modes")?
+            .shape(&["count", "distinct", "options"])?;
+        let count = fields.count()?;
+        let distinct = fields.boolean("distinct")?;
+        let options = fields.list("options", |value| self.mode(value))?;
+        if count[0] > 0
+            && (options.is_empty() || (distinct && usize::from(count[0]) > options.len()))
+        {
+            return Err(invalid("modes.count"));
+        }
+        unique(options.iter().map(|mode| mode.id), "modes.options.id")?;
+        Ok(ModeSelectionRef {
+            count,
+            distinct,
+            options,
+        })
+    }
+
+    fn mode(self, value: &ArchivedCellValue) -> Result<PlayModeRef<'a>, PlaySpecError> {
+        let fields = self
+            .node(value, "options")?
+            .expect_tag("options")?
+            .shape(&["id", "condition", "additional_cost", "targets", "body"])?;
+        Ok(PlayModeRef {
+            id: fields.text("id")?,
+            condition: fields.optional_expr("condition", ExprKind::Boolean)?,
+            additional_cost: fields.optional("additional_cost", |value| {
+                self.cost(value, "additional_cost")
+            })?,
+            targets: fields.targets()?,
+            body: fields.list("body", |value| {
+                let ArchivedCellValue::Instruction(index) = value else {
+                    return Err(invalid("body"));
+                };
+                let index = index.to_native();
+                self.program.opcode(index)?;
+                self.program.instruction_fields(index)?;
+                Ok(index)
+            })?,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Fields<'a> {
+    reader: Reader<'a>,
+    tag: u32,
+    cells: &'a [ArchivedOperandCell],
+}
+
+impl<'a> Fields<'a> {
+    fn expect_tag(self, expected: &'static str) -> Result<Self, PlaySpecError> {
+        self.variant(expected, &[expected])?;
+        Ok(self)
+    }
+
+    fn variant(
+        self,
+        field: &'static str,
+        names: &[&'static str],
+    ) -> Result<&'static str, PlaySpecError> {
+        names
+            .iter()
+            .copied()
+            .find(|name| self.tag == symbol_tag(name))
+            .ok_or(PlaySpecError::InvalidTag {
+                field,
+                tag: self.tag,
+            })
+    }
+
+    fn shape(self, fields: &[&str]) -> Result<Self, PlaySpecError> {
+        for (index, cell) in self.cells.iter().enumerate() {
+            let key = cell.key.to_native();
+            if !fields.iter().any(|field| key == symbol_tag(field)) {
+                return Err(PlaySpecError::UnknownField { tag: self.tag, key });
+            }
+            if self.cells[..index]
+                .iter()
+                .any(|prior| prior.key.to_native() == key)
+            {
+                return Err(PlaySpecError::DuplicateField { tag: self.tag, key });
+            }
+        }
+        Ok(self)
+    }
+
+    fn empty<T>(self, result: T) -> Result<T, PlaySpecError> {
+        self.shape(&[])?;
+        Ok(result)
+    }
+
+    fn value(self, field: &'static str) -> Result<&'a ArchivedCellValue, PlaySpecError> {
+        self.cells
+            .iter()
+            .find(|cell| cell.key.to_native() == symbol_tag(field))
+            .map(|cell| &cell.value)
+            .ok_or(PlaySpecError::MissingField(field))
+    }
+
+    fn optional<T>(
+        self,
+        field: &'static str,
+        map: impl FnOnce(&'a ArchivedCellValue) -> Result<T, PlaySpecError>,
+    ) -> Result<Option<T>, PlaySpecError> {
+        match self.value(field)? {
+            ArchivedCellValue::Null => Ok(None),
+            value => map(value).map(Some),
+        }
+    }
+
+    fn list<T>(
+        self,
+        field: &'static str,
+        mut map: impl FnMut(&'a ArchivedCellValue) -> Result<T, PlaySpecError>,
+    ) -> Result<Vec<T>, PlaySpecError> {
+        let ArchivedCellValue::List(span) = self.value(field)? else {
+            return Err(invalid(field));
+        };
+        self.reader
+            .program
+            .operands_in(span)?
+            .iter()
+            .map(|cell| {
+                if cell.key.to_native() != 0 {
+                    return Err(invalid(field));
+                }
+                map(&cell.value)
+            })
+            .collect()
+    }
+
+    fn count(self) -> Result<[u16; 2], PlaySpecError> {
+        let ArchivedCellValue::List(span) = self.value("count")? else {
+            return Err(invalid("count"));
+        };
+        let [min, max] = self.reader.program.operands_in(span)? else {
+            return Err(invalid("count"));
+        };
+        if min.key.to_native() != 0 || max.key.to_native() != 0 {
+            return Err(invalid("count"));
+        }
+        let min = unsigned(&min.value, "count")?;
+        let max = unsigned(&max.value, "count")?;
+        if min > max {
+            return Err(invalid("count"));
+        }
+        Ok([min, max])
+    }
+
+    fn number(self, field: &'static str) -> Result<u16, PlaySpecError> {
+        unsigned(self.value(field)?, field)
+    }
+
+    fn boolean(self, field: &'static str) -> Result<bool, PlaySpecError> {
+        let ArchivedCellValue::Bool(value) = self.value(field)? else {
+            return Err(invalid(field));
+        };
+        Ok(*value)
+    }
+
+    fn text(self, field: &'static str) -> Result<TextRef<'a>, PlaySpecError> {
+        self.reader.text(self.value(field)?, field)
+    }
+
+    fn symbol(
+        self,
+        field: &'static str,
+        namespace: &'static str,
+    ) -> Result<SymbolRef<'a>, PlaySpecError> {
+        self.reader.symbol(self.value(field)?, namespace)
+    }
+
+    fn optional_text(self, field: &'static str) -> Result<Option<TextRef<'a>>, PlaySpecError> {
+        self.optional(field, |value| self.reader.text(value, field))
+    }
+
+    fn expr(self, field: &'static str, kind: ExprKind) -> Result<ExprRef, PlaySpecError> {
+        self.reader.expr(self.value(field)?, field, kind)
+    }
+
+    fn optional_expr(
+        self,
+        field: &'static str,
+        kind: ExprKind,
+    ) -> Result<Option<ExprRef>, PlaySpecError> {
+        self.optional(field, |value| self.reader.expr(value, field, kind))
+    }
+
+    fn targets(self) -> Result<Vec<TargetSpecRef<'a>>, PlaySpecError> {
+        let targets = self.list("targets", |value| {
+            let fields = self
+                .reader
+                .node(value, "targets")?
+                .expect_tag("targets")?
+                .shape(&["bind", "count", "item_filter", "group_constraint"])?;
+            Ok(TargetSpecRef {
+                bind: fields.text("bind")?,
+                count: fields.count()?,
+                item_filter: fields.expr("item_filter", ExprKind::Filter)?,
+                group_constraint: fields.optional_expr("group_constraint", ExprKind::Group)?,
+            })
+        })?;
+        unique(targets.iter().map(|target| target.bind), "targets.bind")?;
+        Ok(targets)
+    }
+}
+
+impl ExprKind {
+    fn tags(self) -> &'static [&'static str] {
+        match self {
+            Self::Filter => &[
+                "any",
+                "entity",
+                "in_set",
+                "in_zone",
+                "zone_kind",
+                "card_type",
+                "trait",
+                "keyword",
+                "controlled_by",
+                "owned_by",
+                "related_to",
+                "related_from",
+                "compare",
+                "all",
+                "any_of",
+                "not",
+            ],
+            Self::Group => &["same_zone", "sum_stat", "all", "any", "not"],
+            Self::Boolean => &[
+                "constant",
+                "register",
+                "input",
+                "not",
+                "all",
+                "any",
+                "compare",
+                "zone_equals",
+                "matches",
+                "outcome_status",
+                "has_outcome_destination",
+                "has_outcome_lki",
+            ],
+            Self::Integer => &[
+                "constant",
+                "register",
+                "input",
+                "count",
+                "derived_stat",
+                "outcome_actual_count",
+                "outcome_excess",
+                "outcome_lki_stat",
+                "add",
+                "subtract",
+                "multiply",
+                "divide",
+                "remainder",
+                "min",
+                "max",
+                "negate",
+            ],
+            Self::Player => &[
+                "actor",
+                "opponent",
+                "controller",
+                "owner",
+                "register",
+                "input",
+                "outcome_lki_controller",
+                "outcome_lki_owner",
+            ],
+            Self::Zone => &[
+                "zone_kind",
+                "owned",
+                "entity_zone",
+                "register",
+                "input",
+                "outcome_destination",
+                "outcome_lki_zone",
+            ],
+        }
+    }
+}
+
+fn unique<'a>(
+    ids: impl Iterator<Item = TextRef<'a>>,
+    field: &'static str,
+) -> Result<(), PlaySpecError> {
+    let mut seen = BTreeSet::new();
+    for id in ids {
+        if !seen.insert(id.value) {
+            return Err(invalid(field));
+        }
+    }
+    Ok(())
+}
+
+fn unsigned(value: &ArchivedCellValue, field: &'static str) -> Result<u16, PlaySpecError> {
+    let ArchivedCellValue::Unsigned(value) = value else {
+        return Err(invalid(field));
+    };
+    u16::try_from(value.to_native()).map_err(|_| invalid(field))
+}
+
+fn invalid(field: &'static str) -> PlaySpecError {
+    PlaySpecError::InvalidField(field)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tcg_pack::{
+        BytecodePool, CardDef, CellValue, ExprNode, ExprNodePool, GamePack, InstructionWord,
+        Opcode, OperandCell, PackBytes, PackIdentity, PackSchemaDict, SchemaSymbol, SlotDef,
+        SlotKind, SlotStatus, Span, encode_pack, read_pack,
+    };
+
+    #[derive(Default)]
+    struct Fixture {
+        pool: ExprNodePool,
+    }
+
+    impl Fixture {
+        fn node(&mut self, tag: &str, fields: &[(&str, CellValue)]) -> CellValue {
+            let index = self.pool.nodes.len() as u32;
+            let start = self.pool.operands.len() as u32;
+            self.pool
+                .operands
+                .extend(fields.iter().map(|&(key, value)| OperandCell {
+                    key: symbol_tag(key),
+                    value,
+                }));
+            self.pool.nodes.push(ExprNode {
+                tag: symbol_tag(tag),
+                fields: Span {
+                    start,
+                    len: fields.len() as u32,
+                },
+            });
+            CellValue::Node(index)
+        }
+
+        fn list(&mut self, values: &[CellValue]) -> CellValue {
+            let start = self.pool.operands.len() as u32;
+            self.pool
+                .operands
+                .extend(values.iter().map(|&value| OperandCell { key: 0, value }));
+            CellValue::List(Span {
+                start,
+                len: values.len() as u32,
+            })
+        }
+
+        fn cost(&mut self, tag: &str, payments: &[CellValue]) -> CellValue {
+            let payments = self.list(payments);
+            let stage = self.node("stages", &[("payments", payments)]);
+            let stages = self.list(&[stage]);
+            self.node(tag, &[("stages", stages)])
+        }
+
+        fn pack(mut self, root: CellValue) -> GamePack {
+            let CellValue::Node(root) = root else {
+                panic!("missing fixture declaration");
+            };
+            let string = [
+                "play",
+                "fixture:card",
+                "fixture card",
+                "zone",
+                "hand",
+                "timing",
+                "window",
+                "resource",
+                "charge",
+                "mode",
+                "repeat",
+                "target",
+                "route",
+                "event",
+                "finish",
+                "counter",
+                "mark",
+            ];
+            let symbol = |kind, name, id| SchemaSymbol {
+                kind,
+                name,
+                id,
+                arg_kinds: Vec::new(),
+            };
+            let span = Span { start: 1, len: 1 };
+            let default = Span::default();
+            let play = SlotDef {
+                name: 0,
+                kind: SlotKind::Play,
+                binding: None,
+                status: SlotStatus::Executable,
+                root: Some(root),
+                instructions: span,
+                nodes: Span {
+                    start: 1,
+                    len: self.pool.nodes.len() as u32,
+                },
+                operands: Span {
+                    start: 1,
+                    len: self.pool.operands.len() as u32,
+                },
+            };
+            self.pool.nodes.insert(
+                0,
+                ExprNode {
+                    tag: symbol_tag("other"),
+                    fields: default,
+                },
+            );
+            self.pool.operands.insert(
+                0,
+                OperandCell {
+                    key: 0,
+                    value: CellValue::Null,
+                },
+            );
+            GamePack {
+                schema: PackSchemaDict {
+                    symbols: vec![
+                        symbol(3, 4, 7),
+                        symbol(5, 6, 11),
+                        symbol(7, 8, 13),
+                        symbol(13, 14, 17),
+                        symbol(15, 16, 19),
+                    ],
+                },
+                cards: vec![CardDef {
+                    card_id: 1,
+                    name: 2,
+                    name_key: 2,
+                    layout: 0,
+                    gameplay_sha256: [0; 32],
+                    payload_schema: 0,
+                    payload_root: 0,
+                    payload: ExprNodePool::default(),
+                    base_stats: Vec::new(),
+                    keyword_mask: Vec::new(),
+                    card_type_mask: Vec::new(),
+                    play_slot: Some(1),
+                    slots: span,
+                }],
+                bytecode: BytecodePool {
+                    slots: vec![
+                        SlotDef {
+                            name: 0,
+                            kind: SlotKind::Base,
+                            binding: None,
+                            status: SlotStatus::BaseRules,
+                            root: None,
+                            instructions: default,
+                            nodes: default,
+                            operands: default,
+                        },
+                        play,
+                    ],
+                    instructions: vec![
+                        InstructionWord {
+                            opcode: u16::MAX,
+                            fields: default,
+                        },
+                        InstructionWord {
+                            opcode: Opcode::Return as u16,
+                            fields: default,
+                        },
+                    ],
+                },
+                expressions: self.pool,
+                strings: string.into_iter().map(str::to_owned).collect(),
+                ..GamePack::default()
+            }
+        }
+    }
+
+    fn fixture(rich: bool) -> GamePack {
+        use CellValue::{Bool, Int, Null, String, Symbol, Unsigned};
+
+        let mut fixture = Fixture::default();
+        let origins = fixture.list(&[Symbol(0)]);
+        let inherited = fixture.node("inherit", &[]);
+        let base = fixture.node("base", &[]);
+        let duration = fixture.node("static", &[]);
+        let default = fixture.node(
+            "default",
+            &[
+                ("id", Null),
+                ("origin_zones", origins),
+                ("target_filter", Null),
+                ("timing", inherited),
+                ("cost_override", base),
+                ("condition", Null),
+                ("exit_replacement", Null),
+                ("duration", duration),
+            ],
+        );
+        let empty = fixture.list(&[]);
+        let mut fields = [
+            ("default", default),
+            ("alt_routes", empty),
+            ("additional_cost", Null),
+            ("repeat_costs", empty),
+            ("targets", empty),
+            ("modes", Null),
+        ];
+        if rich {
+            let condition = fixture.node("constant", &[("value", Bool(true))]);
+            let amount = fixture.node("constant", &[("value", Int(2))]);
+            let payer = fixture.node("actor", &[]);
+            let item_filter = fixture.node("any", &[]);
+            let group = fixture.node("same_zone", &[]);
+            let zone = fixture.node("zone_kind", &[("zone", Symbol(0))]);
+            let event = fixture.node(
+                "event",
+                &[
+                    ("event", Symbol(3)),
+                    ("player", payer),
+                    ("subject", item_filter),
+                    ("from", Null),
+                    ("to", zone),
+                    ("condition", condition),
+                    ("require_last_timing", Bool(true)),
+                ],
+            );
+            let duration = fixture.node("until_event", &[("event", event)]);
+            let timing = fixture.node("named", &[("timing", Symbol(1))]);
+            let payment = fixture.node(
+                "resource",
+                &[
+                    ("payer", payer),
+                    ("resource", Symbol(2)),
+                    ("amount", amount),
+                ],
+            );
+            let cost = fixture.cost("cost", &[payment]);
+            let alternative = fixture.node("alternative", &[("cost", cost)]);
+            let route = fixture.node(
+                "alt_routes",
+                &[
+                    ("id", String(12)),
+                    ("origin_zones", origins),
+                    ("target_filter", item_filter),
+                    ("timing", timing),
+                    ("cost_override", alternative),
+                    ("condition", condition),
+                    ("exit_replacement", zone),
+                    ("duration", duration),
+                ],
+            );
+            fields[1].1 = fixture.list(&[route]);
+
+            let action = fixture.node(
+                "remove_counter",
+                &[("counter", Symbol(4)), ("amount", amount)],
+            );
+            let count = fixture.list(&[Unsigned(1), Unsigned(1)]);
+            let object = fixture.node(
+                "object",
+                &[
+                    ("action", action),
+                    ("candidates", item_filter),
+                    ("count", count),
+                    ("bind", String(11)),
+                ],
+            );
+            let additional = fixture.cost("additional_cost", &[object, payment]);
+            fields[2].1 = additional;
+            let repeat = fixture.node(
+                "repeat_costs",
+                &[
+                    ("id", String(10)),
+                    ("cost", cost),
+                    ("max_repetitions", Unsigned(2)),
+                    ("condition", condition),
+                    ("extra_mode_selections", Unsigned(1)),
+                ],
+            );
+            fields[3].1 = fixture.list(&[repeat]);
+            let target = fixture.node(
+                "targets",
+                &[
+                    ("bind", String(11)),
+                    ("count", count),
+                    ("item_filter", item_filter),
+                    ("group_constraint", group),
+                ],
+            );
+            let targets = fixture.list(&[target]);
+            fields[4].1 = targets;
+            let body = fixture.list(&[CellValue::Instruction(0)]);
+            let mode = fixture.node(
+                "options",
+                &[
+                    ("id", String(9)),
+                    ("condition", condition),
+                    ("additional_cost", additional),
+                    ("targets", empty),
+                    ("body", body),
+                ],
+            );
+            let options = fixture.list(&[mode]);
+            fields[5].1 = fixture.node(
+                "modes",
+                &[
+                    ("count", count),
+                    ("distinct", Bool(true)),
+                    ("options", options),
+                ],
+            );
+        }
+        let root = fixture.node("play_spec", &fields);
+        fixture.pack(root)
+    }
+
+    fn archive(pack: &GamePack) -> PackBytes {
+        encode_pack(
+            &PackIdentity {
+                game_id: "fixture".into(),
+                snapshot_id: "fixture-snapshot".into(),
+                ir_abi_version: 1,
+                dialect_abi_version: 1,
+            },
+            pack,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn simple_default_uses_a_local_slot_and_inherits_timing_and_base_cost() {
+        let bytes = archive(&fixture(false));
+        let view = read_pack(&bytes).unwrap();
+        let spec = read_play_spec(view.body, CardDefId(0)).unwrap().unwrap();
+        assert_eq!(spec.slot_index, 1);
+        assert_eq!(
+            spec.card_definition()
+                .play_slot
+                .as_ref()
+                .unwrap()
+                .to_native(),
+            1
+        );
+        let route = spec.default.as_ref().unwrap();
+        assert_eq!(
+            route.origin_zones[0],
+            SymbolRef {
+                index: 0,
+                id: 7,
+                name: "hand"
+            }
+        );
+        assert!(matches!(route.cost_override, CostOverrideRef::Base));
+        assert!(matches!(route.duration, GrantDurationRef::Static));
+        let delivery = Delivery::Immediate { zone: None };
+        assert_eq!(
+            spec.simple_default_grant(21, delivery).unwrap(),
+            PlayGrant {
+                origin_kinds: vec![7],
+                timing: 21,
+                delivery
+            }
+        );
+    }
+
+    #[test]
+    fn reads_all_declaration_context_and_keeps_mode_body_local() {
+        let bytes = archive(&fixture(true));
+        let view = read_pack(&bytes).unwrap();
+        let spec = read_play_spec(view.body, CardDefId(0)).unwrap().unwrap();
+        let route = &spec.alt_routes[0];
+        assert_eq!(route.id.unwrap().value, "route");
+        assert!(matches!(
+            route.timing,
+            TimingRef::Named(SymbolRef { id: 11, .. })
+        ));
+        assert_eq!(route.target_filter.unwrap().kind, ExprKind::Filter);
+        assert_eq!(route.condition.unwrap().kind, ExprKind::Boolean);
+        assert_eq!(route.exit_replacement.unwrap().kind, ExprKind::Zone);
+        let GrantDurationRef::UntilEvent(event) = &route.duration else {
+            panic!("expected an event duration");
+        };
+        assert_eq!(event.event.id, 17);
+        assert!(event.require_last_timing && event.to.is_some() && event.subject.is_some());
+        let CostOverrideRef::Alternative(cost) = &route.cost_override else {
+            panic!("expected alternative cost");
+        };
+        assert!(matches!(
+            &cost.stages[0].payments[0],
+            PaymentRef::Resource {
+                payer: Some(_),
+                resource: SymbolRef { id: 13, .. },
+                amount: ExprRef {
+                    kind: ExprKind::Integer,
+                    ..
+                }
+            }
+        ));
+        let payments = &spec.additional_cost.as_ref().unwrap().stages[0].payments;
+        assert!(matches!(
+            &payments[0],
+            PaymentRef::Object {
+                action: ObjectCostActionRef::RemoveCounter {
+                    counter: SymbolRef { id: 19, .. },
+                    ..
+                },
+                count: [1, 1],
+                bind: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(&payments[1], PaymentRef::Resource { .. }));
+        let repeat = &spec.repeat_costs[0];
+        assert_eq!(
+            (repeat.max_repetitions, repeat.extra_mode_selections),
+            (2, 1)
+        );
+        assert!(repeat.condition.is_some());
+        let target = &spec.targets[0];
+        assert_eq!(target.bind.value, "target");
+        assert_eq!(
+            TargetSpec::from(target).group_constraint,
+            Some(target.group_constraint.unwrap().index)
+        );
+        let modes = spec.modes.as_ref().unwrap();
+        assert!(modes.distinct);
+        assert_eq!(modes.count, [1, 1]);
+        let mode = &modes.options[0];
+        assert!(mode.additional_cost.is_some() && mode.condition.is_some());
+        assert_eq!(mode.body, [0]);
+        assert_eq!(spec.program().opcode(mode.body[0]), Ok(Opcode::Return));
+        assert_eq!(
+            spec.simple_default_grant(0, Delivery::Immediate { zone: None }),
+            Err(PlaySpecError::UnsupportedSimplePlay("alt_routes"))
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_fields_wrong_symbol_namespaces_and_foreign_slots() {
+        let mut pack = fixture(false);
+        let root = pack.bytecode.slots[1].root.unwrap() as usize + 1;
+        let field = pack.expressions.nodes[root].fields.start as usize + 1;
+        pack.expressions.operands[field].key = symbol_tag("unrecognized_field");
+        let bytes = archive(&pack);
+        assert!(matches!(
+            read_play_spec(read_pack(&bytes).unwrap().body, CardDefId(0)),
+            Err(PlaySpecError::UnknownField { .. })
+        ));
+
+        let mut pack = fixture(false);
+        let origin = pack
+            .expressions
+            .operands
+            .iter_mut()
+            .find(|cell| cell.value == CellValue::Symbol(0))
+            .unwrap();
+        origin.value = CellValue::Symbol(1);
+        let bytes = archive(&pack);
+        assert!(matches!(
+            read_play_spec(read_pack(&bytes).unwrap().body, CardDefId(0)),
+            Err(PlaySpecError::InvalidField("zone"))
+        ));
+
+        let mut pack = fixture(false);
+        pack.cards[0].play_slot = Some(0);
+        let bytes = archive(&pack);
+        assert!(matches!(
+            read_play_spec(read_pack(&bytes).unwrap().body, CardDefId(0)),
+            Err(PlaySpecError::InvalidSlot(0))
+        ));
+    }
+}
