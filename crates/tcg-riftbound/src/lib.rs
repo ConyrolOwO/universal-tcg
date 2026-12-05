@@ -4,6 +4,7 @@
 
 pub mod board_view;
 pub mod combat;
+pub mod combat_apply;
 pub mod deck;
 pub mod deployment;
 pub mod empower;

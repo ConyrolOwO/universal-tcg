@@ -228,7 +228,8 @@ impl WorldState {
         (self.identity, self.revision)
     }
 
-    pub(crate) fn has_savepoint(&self) -> bool {
+    /// Whether additional game-owned state would need to join a world transaction.
+    pub fn has_savepoint(&self) -> bool {
         self.trail.is_open()
     }
 
