@@ -1,0 +1,156 @@
+{
+  "deck_id": "ygo-swordsoul-tenyi",
+  "deck": {
+    "game_id": "ygo",
+    "name": "Swordsoul Tenyi (Neuron published recipe)",
+    "target_format": "tcg-constructed-fixture",
+    "sections": {
+      "extra": [
+        {
+          "card_id": "ygo:22850702",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:32519092",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:38030232",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:47710198",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:5041348",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:69248256",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:73121813",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:78917791",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:83755611",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:92519087",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:93039339",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:9464441",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:96633955",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "ygo:10045474",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:14558127",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:14821890",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:20001443",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:23431858",
+          "count": 2
+        },
+        {
+          "card_id": "ygo:24557335",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:35261759",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:42141493",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:51684157",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:52854600",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:55273560",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:56465981",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:56495147",
+          "count": 2
+        },
+        {
+          "card_id": "ygo:65124425",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:77946022",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:87052196",
+          "count": 2
+        },
+        {
+          "card_id": "ygo:93490856",
+          "count": 3
+        },
+        {
+          "card_id": "ygo:93850690",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:98159737",
+          "count": 1
+        }
+      ],
+      "side": []
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/ygo.json#ygo-swordsoul-tenyi",
+      "source_url": "https://www.db.yugioh-card.com/yugiohdb/member_deck.action?cgid=e4f7fba871184b4fded6e5ed2e68e6e5&dno=9&request_locale=en",
+      "tags": [
+        "historical_reference",
+        "member_published_constructed_fixture"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "member_published_constructed_fixture",
+        "legacy_manifest_sha256": "ba1fab5f876596086855fb5be094781cbcbceff24c57706b81953105fcb69466"
+      }
+    }
+  }
+}

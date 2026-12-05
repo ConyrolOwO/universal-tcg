@@ -2,7 +2,8 @@ use std::{env, path::Path, process::ExitCode};
 
 use tcg_db::{
     catalog::create_catalog, embeddings::migrate_embeddings, migration::migrate_catalog,
-    rule_blobs::migrate_rule_blobs, snapshots::build_snapshots,
+    reference_decks::build_reference_decks, rule_blobs::migrate_rule_blobs,
+    snapshots::build_snapshots,
 };
 
 const USAGE: &str = "用法:
@@ -10,7 +11,8 @@ const USAGE: &str = "用法:
   tcg-db migrate-rule-blobs <legacy.sqlite3> <rule_blobs>
   tcg-db migrate-embeddings <legacy.sqlite3> <embeddings>
   tcg-db migrate-catalog <legacy.sqlite3> <new-catalog.sqlite3>
-  tcg-db build-snapshots <catalog.sqlite3> <new-catalog.sqlite3> <rule_blobs> <manifest.json>...";
+  tcg-db build-snapshots <catalog.sqlite3> <new-catalog.sqlite3> <rule_blobs> <manifest.json>...
+  tcg-db build-reference-decks <catalog.sqlite3> <new-catalog.sqlite3> <deck.json|directory>...";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -106,6 +108,22 @@ fn main() -> ExitCode {
                             report.counts
                         );
                     }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        [command, source, destination, inputs @ ..] if command == "build-reference-decks" => {
+            let inputs: Vec<_> = inputs.iter().map(Path::new).collect();
+            match build_reference_decks(Path::new(source), Path::new(destination), &inputs) {
+                Ok(report) => {
+                    println!(
+                        "{} 套参考卡组 · {} 条卡组条目 · {:?}",
+                        report.decks, report.entries, report.by_origin
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(error) => {

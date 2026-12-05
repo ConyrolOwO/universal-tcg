@@ -1,0 +1,181 @@
+{
+  "deck_id": "budapest-12",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "凯南 · 布达佩斯第 12 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:heart-of-the-tempest",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kennen-storm-of-shuriken",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:traveling-merchant",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:trifarian-captain",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:tornado-warrior",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tail-cloaked-matriarch",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:lightning-rush",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hard-bargain",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:salvage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:seal-of-discord",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:edge-of-night",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:last-rites",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:the-good-stuff",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 9
+        },
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 3
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:minefield",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ruined-monastery",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:existential-dread",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-unity",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rebuke",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:burn-away",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ravenbloom-prefect",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 2
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#budapest-12",
+      "source_url": "https://riftwatch.gg/decks/budapest-showdown-2026-11-28-12/",
+      "event": "Budapest Showdown - Main event",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "545",
+        "event_url": "https://topdeck.gg/event/budapest-showdown-main-event",
+        "placement": "12",
+        "player": "Nathan B",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

@@ -1,0 +1,212 @@
+{
+  "deck_id": "ygo-albaz-strike",
+  "deck": {
+    "game_id": "ygo",
+    "name": "Structure Deck: Albaz Strike (2022)",
+    "target_format": "tcg-constructed-fixture",
+    "sections": {
+      "extra": [
+        {
+          "card_id": "ygo:1906812",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:34848821",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:41373230",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:44146295",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:70534340",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:87746184",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "ygo:10813327",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:11429811",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:15381421",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:17751597",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:18973184",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:19096726",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:20292186",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:22829942",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:24207889",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:24224830",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:25451383",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:28674152",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:33550694",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:34995106",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:423585",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:44362883",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:45484331",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:48048590",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:48770333",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:49238328",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:54693926",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:55878038",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:59438930",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:59919307",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:61901281",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:62022479",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:67100549",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:68468459",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:69680031",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:74335036",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:75500286",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:81223446",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:81767888",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:82489470",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:83326048",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:88264978",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:8972398",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:93595154",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:97268402",
+          "count": 1
+        },
+        {
+          "card_id": "ygo:99234526",
+          "count": 1
+        }
+      ],
+      "side": []
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/ygo.json#ygo-albaz-strike",
+      "source_url": "https://www.db.yugioh-card.com/yugiohdb/card_search.action?ope=1&pid=2000001156000&rp=99999&request_locale=en",
+      "tags": [
+        "historical_reference",
+        "product_preconstructed"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "product_preconstructed",
+        "legacy_manifest_sha256": "ba1fab5f876596086855fb5be094781cbcbceff24c57706b81953105fcb69466"
+      }
+    }
+  }
+}

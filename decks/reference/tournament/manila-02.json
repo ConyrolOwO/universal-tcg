@@ -1,0 +1,177 @@
+{
+  "deck_id": "manila-02",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "伊芙琳 · 马尼拉亚军",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:agony-s-embrace",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:evelynn-entrancing",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ezreal-prodigy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gutter-guardian",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:pyke-returned",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:momentary-companion",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:k-sante-courageous",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rengar-trophy-hunter",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:punch-first",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hold-em",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:boots-of-swiftness",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:edge-of-night",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:the-good-stuff",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:body-rune",
+          "count": 5
+        },
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 7
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:bandle-scouts-academy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rakelstake",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:startipped-peak",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:graves-blasting-through",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ruin-runner",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#manila-02",
+      "source_url": "https://riftwatch.gg/decks/manila-showdown-2026-11-28-2/",
+      "event": "Riftbound Showdown Manila 2026",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "513",
+        "event_url": "https://topdeck.gg/event/riftbound-showdown-manila-2026",
+        "placement": "2",
+        "player": "Elijah San Juan",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

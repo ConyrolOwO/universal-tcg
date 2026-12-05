@@ -1,0 +1,93 @@
+{
+  "deck_id": "st09-yamato",
+  "deck": {
+    "game_id": "opcg",
+    "name": "Starter Deck ST-09: Yamato",
+    "target_format": "historical-preconstructed",
+    "sections": {
+      "don": [
+        {
+          "card_id": "opcg:DON",
+          "count": 10
+        }
+      ],
+      "leader": [
+        {
+          "card_id": "opcg:ST09-001",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "opcg:ST09-002",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-003",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-004",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-005",
+          "count": 2
+        },
+        {
+          "card_id": "opcg:ST09-006",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-007",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-008",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-009",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-010",
+          "count": 2
+        },
+        {
+          "card_id": "opcg:ST09-011",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-012",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-013",
+          "count": 4
+        },
+        {
+          "card_id": "opcg:ST09-014",
+          "count": 2
+        },
+        {
+          "card_id": "opcg:ST09-015",
+          "count": 4
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/opcg.json#st09-yamato",
+      "source_url": "https://en.onepiece-cardgame.com/products/decks/st09.php",
+      "tags": [
+        "historical_reference",
+        "product_preconstructed"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "product_preconstructed",
+        "legacy_manifest_sha256": "4a2c7d690c67203c4c23f056eea3eb92ee292bd7d5f8a8ee9679e842cec75316"
+      }
+    }
+  }
+}

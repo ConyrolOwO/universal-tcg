@@ -7,5 +7,6 @@ pub mod embeddings;
 mod legacy;
 pub mod migration;
 mod payload;
+pub mod reference_decks;
 pub mod rule_blobs;
 pub mod snapshots;

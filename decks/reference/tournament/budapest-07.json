@@ -1,0 +1,177 @@
+{
+  "deck_id": "budapest-07",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "艾瑞莉娅 · 布达佩斯第 7 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:blade-dancer",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:irelia-fervent",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:lonely-poro",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:pyke-returned",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:charm",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:defiant-dance",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:en-garde",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hunker-down",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:flash",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:find-your-center",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:guardian-angel",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:boots-of-swiftness",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:edge-of-night",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:the-good-stuff",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 6
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:abandoned-hall",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sunken-temple",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:targon-s-peak",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:adaptatron",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:irelia-fervent",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#budapest-07",
+      "source_url": "https://riftwatch.gg/decks/budapest-showdown-2026-11-28-7/",
+      "event": "Budapest Showdown - Main event",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "545",
+        "event_url": "https://topdeck.gg/event/budapest-showdown-main-event",
+        "placement": "7",
+        "player": "HXN TEMPETEDELANEIGE",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

@@ -1,0 +1,157 @@
+{
+  "deck_id": "budapest-ornn",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "奥恩 · 布达佩斯冠军",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:fire-below-the-mountain",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:ornn-blacksmith",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:aspiring-engineer",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:clockwork-keeper",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:patched-porobot",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:pit-crew",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:charm",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:brutalizer",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:cloth-armor",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:guardian-angel",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:mask-of-foresight",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:poro-snax",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:seal-of-focus",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:sprite-fountain",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:sterak-s-gage",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 9
+        },
+        {
+          "card_id": "riftbound:mind-rune",
+          "count": 3
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:ornn-s-forge",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:seat-of-power",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:veiled-temple",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:charm",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:decree-of-insight",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:disarming-rake",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#budapest-ornn",
+      "source_url": "https://riftbench.com/decks/TD-budapest-showdown-main-event-0001",
+      "event": "Budapest Showdown - Main event",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "545",
+        "event_url": "https://topdeck.gg/event/budapest-showdown-main-event",
+        "placement": "1",
+        "player": "PoW Kapi",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

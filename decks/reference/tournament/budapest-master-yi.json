@@ -1,0 +1,169 @@
+{
+  "deck_id": "budapest-master-yi",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "易 · 布达佩斯季军",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:wuju-bladesman-starter",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:master-yi-tempered",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:elnuk-herd",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:first-mate",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:lonely-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:pit-rookie",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rengar-trophy-hunter",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ruin-runner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:alpha-strike",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:charm",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:en-garde",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:onslaught",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:punch-first",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sterak-s-gage",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:body-rune",
+          "count": 7
+        },
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 5
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:grove-of-the-god-willow",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:power-nexus",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:seat-of-power",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:alpha-strike",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:nami-headstrong",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ruin-runner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#budapest-master-yi",
+      "source_url": "https://riftbench.com/decks/TD-budapest-showdown-main-event-0003",
+      "event": "Budapest Showdown - Main event",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "545",
+        "event_url": "https://topdeck.gg/event/budapest-showdown-main-event",
+        "placement": "3",
+        "player": "Viktor",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

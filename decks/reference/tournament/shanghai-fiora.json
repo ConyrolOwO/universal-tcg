@@ -1,0 +1,177 @@
+{
+  "deck_id": "shanghai-fiora",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "菲奥娜 · 上海亚军",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:grand-duelist",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:fiora-worthy",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:riposte",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:pit-rookie",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:meticulous-restorationist",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:kinkou-initiate",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rift-herald",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:elder-dragon",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:punch-first",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:sacrifice",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:grim-resolve",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:kayle-justified",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:poppy-paragon",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rengar-trophy-hunter",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:mordekaiser-dominating",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:portable-portal",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:shepherd-s-heirloom",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 4
+        },
+        {
+          "card_id": "riftbound:body-rune",
+          "count": 8
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:amateur-recital",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:risen-altar",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sunken-temple",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:riposte",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:repulse",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:decree-of-strength",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sabotage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:salvage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:fiora-victorious",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:akshan-mischievous",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ashe-focused",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#shanghai-fiora",
+      "source_url": "https://hexgate.cn/tournaments/331/decks/39970",
+      "event": "第五赛季上海城市挑战赛",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "128",
+        "event_url": "https://hexgate.cn/tournaments/331",
+        "placement": "2",
+        "player": "小猪派派",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

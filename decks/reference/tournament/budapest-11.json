@@ -1,0 +1,185 @@
+{
+  "deck_id": "budapest-11",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "阿卡丽 · 布达佩斯第 11 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:rogue-assassin",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:akali-deadly-weapon",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:inferna",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:lonely-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:mournful-witness",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:jhin-murderous-artist",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:kai-sa-survivor",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:noxus-hopeful",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:irelia-fervent",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:shuriken-flip",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:falling-star",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:back-off",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:long-sword",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:mask-of-foresight",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:pendulum-blade",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sterak-s-gage",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 5
+        },
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 7
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:back-alley-bar",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:void-gate",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:against-the-odds",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:brittle-steel",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:disarming-rake",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:akali-silent",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:blitzcrank-impassive",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#budapest-11",
+      "source_url": "https://riftwatch.gg/decks/budapest-showdown-2026-11-28-11/",
+      "event": "Budapest Showdown - Main event",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "545",
+        "event_url": "https://topdeck.gg/event/budapest-showdown-main-event",
+        "placement": "11",
+        "player": "YBE Chciwy",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

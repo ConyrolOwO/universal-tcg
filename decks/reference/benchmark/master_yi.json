@@ -1,0 +1,118 @@
+{
+  "deck_id": "master_yi",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "易 · 无极剑圣（平静／躯体场面）",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:wuju-bladesman-starter",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:master-yi-honed",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:combat-chef",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:laurent-bladekeeper",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:mountain-drake",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:mutated-mouser",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:navori-scout",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:playful-phantom",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:stalwart-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:staunch-survivor",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:sunlit-guardian",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:towering-combatant",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:veteran-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:wrath-of-the-freljord",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:zephyr-sage",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:body-rune",
+          "count": 6
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:black-flame-altar",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:void-gate",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:heisho-shell-of-the-world",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "benchmark",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/deck_pool.py#BENCHMARK_DECKS:master_yi",
+      "tags": [
+        "benchmark",
+        "historical",
+        "riftbound"
+      ],
+      "attributes": {
+        "legacy_preset_id": "master_yi",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40",
+        "source_archive_thread": "01a23c70-f0f9-7df1-9d09-f6de29bf9a82",
+        "source_archive_item": "exec-9175639d-c4b7-4e5c-ac00-2e2be3b085f1",
+        "source_capture_sha256": "64faff483a82793c7f164fac872a017c39a9e9938628acfe932cb564871b2ec5",
+        "recipe_helper": "universal-tcg-ai/tcg_rules/riftbound/cards.py#demo_deck"
+      }
+    }
+  }
+}

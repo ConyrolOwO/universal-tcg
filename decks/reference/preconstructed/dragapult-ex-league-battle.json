@@ -1,0 +1,125 @@
+{
+  "deck_id": "dragapult-ex-league-battle",
+  "deck": {
+    "game_id": "ptcg",
+    "name": "Dragapult ex League Battle Deck",
+    "target_format": "historical-preconstructed",
+    "sections": {
+      "main": [
+        {
+          "card_id": "ptcg:sv1-166",
+          "count": 3
+        },
+        {
+          "card_id": "ptcg:sv1-191",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv1-194",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv1-196",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv2-172",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv2-185",
+          "count": 3
+        },
+        {
+          "card_id": "ptcg:sv2-188",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv4-160",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv4-163",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv4-167",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv4-171",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv4-177",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv4-178",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv4-71",
+          "count": 3
+        },
+        {
+          "card_id": "ptcg:sv4-72",
+          "count": 3
+        },
+        {
+          "card_id": "ptcg:sv5-144",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv5-159",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv6-128",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv6-129",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv6-130",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv6-131",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv6-165",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv6pt5-38",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sve-10",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sve-13",
+          "count": 6
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/ptcg.json#dragapult-ex-league-battle",
+      "source_url": "https://bulbapedia.bulbagarden.net/wiki/Dragapult_ex_League_Battle_Deck_(TCG)#Deck_list",
+      "tags": [
+        "historical_reference",
+        "product_preconstructed"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "product_preconstructed",
+        "legacy_manifest_sha256": "32f42d099e21401357fae152dcc63344e4cf864dcdeb6c4de58cf59c7638bf76"
+      }
+    }
+  }
+}

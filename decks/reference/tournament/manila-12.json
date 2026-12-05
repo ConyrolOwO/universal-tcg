@@ -1,0 +1,173 @@
+{
+  "deck_id": "manila-12",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "莉莉娅 · 马尼拉第 12 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:bashful-bloom",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:lillia-fae-fawn",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:lonely-poro",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ravenbloom-student",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:janna-savior",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:charm",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:en-garde",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:stupefy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:battle-preparations",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:smoke-and-mirrors",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:smoke-screen",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sprite-burst",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:unchecked-power",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:brutalizer",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:mask-of-foresight",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:sprite-fountain",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 7
+        },
+        {
+          "card_id": "riftbound:mind-rune",
+          "count": 5
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:abandoned-hall",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:dusk-rose-lab",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:seat-of-power",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-insight",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:lilting-lullaby",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:crescent-strike",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:disarming-rake",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:akali-silent",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:unchecked-power",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#manila-12",
+      "source_url": "https://riftwatch.gg/decks/manila-showdown-2026-11-28-12/",
+      "event": "Riftbound Showdown Manila 2026",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "513",
+        "event_url": "https://topdeck.gg/event/riftbound-showdown-manila-2026",
+        "placement": "12",
+        "player": "TAC CaraCute",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

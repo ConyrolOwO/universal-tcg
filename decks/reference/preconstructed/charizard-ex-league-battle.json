@@ -1,0 +1,109 @@
+{
+  "deck_id": "charizard-ex-league-battle",
+  "deck": {
+    "game_id": "ptcg",
+    "name": "Charizard ex League Battle Deck",
+    "target_format": "historical-preconstructed",
+    "sections": {
+      "main": [
+        {
+          "card_id": "ptcg:sv1-166",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv1-169",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv1-189",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv1-191",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv1-194",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv1-196",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv2-171",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv2-172",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv2-185",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv2-188",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sv3-125",
+          "count": 3
+        },
+        {
+          "card_id": "ptcg:sv3-164",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv3pt5-146",
+          "count": 3
+        },
+        {
+          "card_id": "ptcg:sv3pt5-16",
+          "count": 3
+        },
+        {
+          "card_id": "ptcg:sv3pt5-17",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv4-178",
+          "count": 2
+        },
+        {
+          "card_id": "ptcg:sv4pt5-7",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv4pt5-8",
+          "count": 3
+        },
+        {
+          "card_id": "ptcg:sv5-144",
+          "count": 4
+        },
+        {
+          "card_id": "ptcg:sv5-157",
+          "count": 1
+        },
+        {
+          "card_id": "ptcg:sve-2",
+          "count": 10
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/ptcg.json#charizard-ex-league-battle",
+      "source_url": "https://bulbapedia.bulbagarden.net/wiki/Charizard_ex_League_Battle_Deck_(TCG)#Deck_list",
+      "tags": [
+        "historical_reference",
+        "product_preconstructed"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "product_preconstructed",
+        "legacy_manifest_sha256": "32f42d099e21401357fae152dcc63344e4cf864dcdeb6c4de58cf59c7638bf76"
+      }
+    }
+  }
+}

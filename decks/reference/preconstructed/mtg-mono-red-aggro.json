@@ -1,0 +1,117 @@
+{
+  "deck_id": "mtg-mono-red-aggro",
+  "deck": {
+    "game_id": "mtg",
+    "name": "Mono-Red Aggro (Riki Kamo, Pro Tour Thunder Junction)",
+    "target_format": "standard-2024-04-26-fixture",
+    "sections": {
+      "main": [
+        {
+          "card_id": "mtg:3b943c3e-1f18-4997-b6d0-28ef75aed88e",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:535916f8-b51a-4414-8ab0-fdccdefd9433",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:5502741a-e3b9-454e-8121-4360a6db6750",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:57fe941c-a830-4570-afe2-18f93c7a7b84",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:5ffc1e77-152b-4a82-8ea8-2c79cc31d5ef",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:76c97e3d-a9be-4ed7-a2ef-f97870d8f58a",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:7c4b2203-a937-4d91-8e39-2283fe686b45",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:9eec304d-ffcb-4287-b877-280ac1e4f496",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:a3fb7228-e76b-4e96-a40e-20b5fed75685",
+          "count": 17
+        },
+        {
+          "card_id": "mtg:b43e9772-6ad4-49c7-9557-b18ee1e4587d",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:c5ee72d5-3a9e-4fe5-8802-3286ee612055",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:dafd2713-d1bc-474b-b390-d2ff20b5375e",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:e13113ba-1923-493c-a48d-ca320b7adbde",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:f34b9bc4-7bfe-47fd-ba23-4eeeb46026eb",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:f46befcb-6a7f-4f5e-8634-393cbf4b3308",
+          "count": 2
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "mtg:09618da4-6e2d-4047-96d7-0576c0754e7d",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:2c75b870-263b-41ab-9ece-6e3845bc3d8d",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:35b2b172-5fbc-4e4d-a011-390ee1b6c848",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:4945f03b-ff99-4923-b62d-3cdb60275ef1",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:5e414dc2-d0ff-43e5-9aa2-cd9d96de6d89",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:c640654c-487e-4a2c-aced-126ed835b78f",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:fa450433-85b0-4f95-bd4e-f141ba036bee",
+          "count": 3
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/mtg.json#mtg-mono-red-aggro",
+      "source_url": "https://mtg-jp.com/?_action=getDeckList&id=37787&index=43",
+      "tags": [
+        "historical_reference",
+        "tournament_constructed_fixture"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "tournament_constructed_fixture",
+        "legacy_manifest_sha256": "667bb57b5533053927cb1f3a0796a491489ab7dffc793301bac7a71bf8a84887",
+        "legacy_section_mapping": "side=sideboard"
+      },
+      "event": "Pro Tour Thunder Junction"
+    }
+  }
+}

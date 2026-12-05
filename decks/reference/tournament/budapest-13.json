@@ -1,0 +1,161 @@
+{
+  "deck_id": "budapest-13",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "锐雯 · 布达佩斯第 13 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:the-exile",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:riven-deserter",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:traveling-merchant",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ziggs-explosive",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:astral-heron",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:battle-preparations",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rebuke",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:back-off",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:blade-of-the-exile",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:the-good-stuff",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 6
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:bandle-scouts-academy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hunters-circle",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rakelstake",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:defy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:disarming-rake",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:blitzcrank-impassive",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#budapest-13",
+      "source_url": "https://riftwatch.gg/decks/budapest-showdown-2026-11-28-13/",
+      "event": "Budapest Showdown - Main event",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "545",
+        "event_url": "https://topdeck.gg/event/budapest-showdown-main-event",
+        "placement": "13",
+        "player": "Kristijan Mašić",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

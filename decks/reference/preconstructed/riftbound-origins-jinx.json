@@ -1,0 +1,132 @@
+{
+  "deck_id": "riftbound-origins-jinx",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "Origins Champion Deck: Jinx",
+    "target_format": "origins_preconstructed",
+    "sections": {
+      "battlefields": [
+        {
+          "card_id": "riftbound:reaver-s-row",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:targon-s-peak",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:jinx-demolitionist",
+          "count": 1
+        }
+      ],
+      "legend": [
+        {
+          "card_id": "riftbound:loose-cannon",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:blazing-scorcher",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:brazen-buccaneer",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:cemetery-attendant",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:chemtech-enforcer",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:fading-memories",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fight-or-flight",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:flame-chompers",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:get-excited",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:magma-wurm",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:raging-soul",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rhasa-the-sunderer",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:scrapheap",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:traveling-merchant",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:undercover-agent",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:vi-destructive",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:void-seeker",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 6
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/riftbound.json#riftbound-origins-jinx",
+      "source_url": "https://api.dotgg.gg/cgfw/getdeck?game=riftbound&slug=jinx-premade-origins-champion-deck",
+      "tags": [
+        "historical_reference",
+        "product_preconstructed"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "product_preconstructed",
+        "legacy_manifest_sha256": "6115e7c13b699ff692df99abe5cb9161f9cc488658ff66c90f205cc65834d96e",
+        "legacy_section_mapping": "rune=runes, battlefield=battlefields",
+        "legacy_chosen_champion": "riftbound:jinx-demolitionist",
+        "legacy_champion_counting": "旧 main 的 40 张包含选定冠军。迁移后 main 39 张，chosen_champion 1 张。"
+      }
+    }
+  }
+}

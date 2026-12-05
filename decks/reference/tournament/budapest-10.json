@@ -1,0 +1,181 @@
+{
+  "deck_id": "budapest-10",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "卡莎 · 布达佩斯第 10 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:daughter-of-the-void",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kai-sa-survivor",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:plundering-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bilgewater-tracker",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:lecturing-yordle",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:noxus-hopeful",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:thousand-tailed-watcher",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:the-empyrean",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:bellows-breath",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hextech-ray",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:stupefy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:brittle-steel",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:falling-star",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:get-excited",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:smoke-screen",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:temporal-breach",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:singularity",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sky-splitter",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:time-warp",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 7
+        },
+        {
+          "card_id": "riftbound:mind-rune",
+          "count": 5
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:frozen-fortress",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rockfall-path",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:void-gate",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:decree-of-insight",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:brittle-steel",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:get-excited",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sprite-fountain",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:pickpocket",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:icathian-rain",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sky-splitter",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-empyrean",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament",
+      "source_ref": "universal-tcg-ai/tcg_ai/env/tournament_decks.json#budapest-10",
+      "source_url": "https://riftwatch.gg/decks/budapest-showdown-2026-11-28-10/",
+      "event": "Budapest Showdown - Main event",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament",
+        "riftbound",
+        "historical"
+      ],
+      "attributes": {
+        "v1_category": "11月23日禁牌生效后",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "545",
+        "event_url": "https://topdeck.gg/event/budapest-showdown-main-event",
+        "placement": "10",
+        "player": "gonkra",
+        "legacy_champion_in_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

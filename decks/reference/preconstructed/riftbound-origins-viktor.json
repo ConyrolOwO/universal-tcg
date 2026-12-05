@@ -1,0 +1,136 @@
+{
+  "deck_id": "riftbound-origins-viktor",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "Origins Champion Deck: Viktor",
+    "target_format": "origins_preconstructed",
+    "sections": {
+      "battlefields": [
+        {
+          "card_id": "riftbound:altar-to-unity",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-grand-plaza",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:trifarian-war-camp",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:viktor-innovator",
+          "count": 1
+        }
+      ],
+      "legend": [
+        {
+          "card_id": "riftbound:herald-of-the-arcane",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:back-to-back",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:consult-the-past",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:cruel-patron",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:cull-the-weak",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:eager-apprentice",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:grand-strategem",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:heimerdinger-inventor",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hidden-blade",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:jeweled-colossus",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:mushroom-pouch",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:noxian-drummer",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:orb-of-regret",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ravenbloom-student",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:smoke-screen",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:soaring-scout",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:sprite-call",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:stupefy",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:wraith-of-echoes",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:mind-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 6
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/riftbound.json#riftbound-origins-viktor",
+      "source_url": "https://api.dotgg.gg/cgfw/getdeck?game=riftbound&slug=viktor-premade-origins-champion-deck",
+      "tags": [
+        "historical_reference",
+        "product_preconstructed"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "product_preconstructed",
+        "legacy_manifest_sha256": "6115e7c13b699ff692df99abe5cb9161f9cc488658ff66c90f205cc65834d96e",
+        "legacy_section_mapping": "rune=runes, battlefield=battlefields",
+        "legacy_chosen_champion": "riftbound:viktor-innovator",
+        "legacy_champion_counting": "旧 main 的 40 张包含选定冠军。迁移后 main 39 张，chosen_champion 1 张。"
+      }
+    }
+  }
+}

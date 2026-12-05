@@ -1,0 +1,153 @@
+{
+  "deck_id": "mtg-azorius-control",
+  "deck": {
+    "game_id": "mtg",
+    "name": "Azorius Control (Yuta Takahashi, Pro Tour Thunder Junction)",
+    "target_format": "standard-2024-04-26-fixture",
+    "sections": {
+      "main": [
+        {
+          "card_id": "mtg:0c7f18d5-36cb-4bc6-a358-443b97666215",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:0db20037-35b3-4b1f-8dd6-3ee797c421ca",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:282dfeaa-6243-4f92-838a-5cb54fa85184",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:508189e1-9cef-4f9c-8ff1-078c99a0f603",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:522dd417-364b-44ab-8ca9-fb55db5f26a6",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:5502741a-e3b9-454e-8121-4360a6db6750",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:5f12f665-f083-48ae-b61a-541051c996ec",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:7edb3d15-4f70-4ebe-8c5e-caf6a225076d",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:91320daf-f69c-4350-b0fc-4bb37a6904b1",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:93953926-a644-49bb-9b5a-4c8f19114c7e",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:9e7a240d-dc33-47ac-9f17-77fab4c1c340",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:b21c99b3-b975-4428-9c9a-326ded2fa8dc",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:b2c6aa39-2d2a-459c-a555-fb48ba993373",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:bc71ebf6-2056-41f7-be35-b2e5c34afa99",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:d5ad26cc-2bdb-46b7-b8bf-dd099d5fa09b",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:e6fd55f2-7e26-469c-a44a-ea2eb90e19a9",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:e9b6a394-691c-425a-9307-76d8edc7375e",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:ead1ee6a-e0da-46d5-89e8-31e8c0270bc2",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:ed06e421-480c-40c8-8c3e-1e466e5327b2",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:eeae4161-9f35-45df-8b3c-c55e37f49cd1",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:f0ec8681-da50-466b-8cdd-1dc710deccd9",
+          "count": 4
+        },
+        {
+          "card_id": "mtg:f825c98f-a327-440b-8c0d-ebe02e23bfb7",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:fb3f5097-0da0-458c-8508-60823567e2da",
+          "count": 3
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "mtg:2993dc7d-723d-4a9b-94bd-4bb02a9f7243",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:3407fe41-fdd3-4119-8f70-4bc4590a379f",
+          "count": 3
+        },
+        {
+          "card_id": "mtg:38347ab3-ae43-4d10-b665-8520ace0eb76",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:8652d88f-edca-4235-b942-6e7467608de8",
+          "count": 1
+        },
+        {
+          "card_id": "mtg:b21c99b3-b975-4428-9c9a-326ded2fa8dc",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:b75e667a-1ceb-445a-acf4-ae1fd2dae9e7",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:c640654c-487e-4a2c-aced-126ed835b78f",
+          "count": 2
+        },
+        {
+          "card_id": "mtg:d4a84e78-d9b9-4c67-8a4b-4329e65f0f15",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "historical_preconstructed",
+      "source_ref": "universal-tcg-ai/data/starter_decks/mtg.json#mtg-azorius-control",
+      "source_url": "https://mtg-jp.com/?_action=getDeckList&id=37787&index=55",
+      "tags": [
+        "historical_reference",
+        "tournament_constructed_fixture"
+      ],
+      "attributes": {
+        "legacy_recipe_kind": "tournament_constructed_fixture",
+        "legacy_manifest_sha256": "667bb57b5533053927cb1f3a0796a491489ab7dffc793301bac7a71bf8a84887",
+        "legacy_section_mapping": "side=sideboard"
+      },
+      "event": "Pro Tour Thunder Junction"
+    }
+  }
+}
