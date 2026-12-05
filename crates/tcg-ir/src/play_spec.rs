@@ -527,8 +527,7 @@ impl CostOverrideRef<'_> {
         else {
             return Ok(Some(printed));
         };
-        let amount = context.int(discount.amount.index)?.max(0) as u32;
-        Ok(Some(printed.saturating_sub(amount)))
+        Ok(Some(discount.evaluate(context)?.apply(printed)))
     }
 }
 
@@ -536,6 +535,32 @@ impl CostOverrideRef<'_> {
 pub struct ResourceDiscountRef<'a> {
     pub resource: SymbolRef<'a>,
     pub amount: ExprRef,
+    pub floor: Option<u32>,
+}
+
+impl ResourceDiscountRef<'_> {
+    pub fn evaluate(
+        &self,
+        context: &EvalContext<'_, '_, impl ExprHost + ?Sized>,
+    ) -> Result<EvaluatedDiscount, EvalError> {
+        Ok(EvaluatedDiscount {
+            amount: context.int(self.amount.index)?.max(0) as u32,
+            floor: self.floor.unwrap_or(0),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvaluatedDiscount {
+    pub amount: u32,
+    pub floor: u32,
+}
+
+impl EvaluatedDiscount {
+    /// Limit this reduction to the amount that remains above its floor.
+    pub fn apply(self, price: u32) -> u32 {
+        price - self.amount.min(price.saturating_sub(self.floor))
+    }
 }
 
 #[derive(Debug)]
@@ -1109,10 +1134,16 @@ impl<'a> Reader<'a> {
                         let fields = self
                             .node(value, "adjustments")?
                             .expect_tag("adjustments")?
-                            .shape(&["resource", "amount"])?;
+                            .shape(&["resource", "amount", "floor"])?;
                         Ok(ResourceDiscountRef {
                             resource: fields.symbol("resource", "resource")?,
                             amount: fields.expr("amount", ExprKind::Integer)?,
+                            floor: fields.optional_extension("floor", |value| {
+                                let ArchivedCellValue::Unsigned(value) = value else {
+                                    return Err(invalid("floor"));
+                                };
+                                u32::try_from(value.to_native()).map_err(|_| invalid("floor"))
+                            })?,
                         })
                     })?,
             )),
@@ -1628,6 +1659,7 @@ impl ExprKind {
                 "derived_stat",
                 "counter",
                 "player_resource",
+                "player_metric",
                 "outcome_actual_count",
                 "outcome_excess",
                 "outcome_lki_stat",

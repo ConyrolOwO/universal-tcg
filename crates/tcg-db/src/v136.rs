@@ -29,6 +29,7 @@ mod hidden_followups;
 mod hidden_receipt;
 mod hidden_spells;
 mod hidden_units;
+mod history_discounts;
 mod hunt_batch;
 mod instructions;
 mod intrinsics;
@@ -48,6 +49,7 @@ mod recycle_activations;
 mod repeat;
 mod repeat_extra;
 mod resource_gear;
+mod resource_permanents;
 mod score_observers;
 mod source;
 mod spell_observers;
@@ -646,6 +648,11 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if ordered_pairs::lower(slot, gameplay, card)? || mutual_damage::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if history_discounts::lower(slot, gameplay, card)?
+        || resource_permanents::lower(slot, gameplay, card)?
+    {
         return Ok(SlotState::GenericIr);
     }
     if entry_discounts::lower(slot, gameplay, card)? {

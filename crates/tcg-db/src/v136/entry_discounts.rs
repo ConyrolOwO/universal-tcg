@@ -158,6 +158,7 @@ pub(super) fn lower(
     let cost_override = CostOverride::Discount {
         adjustments: vec![ResourceDiscount {
             resource: "energy".into(),
+            floor: None,
             amount: discount(profile),
         }],
     };

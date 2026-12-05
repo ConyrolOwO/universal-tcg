@@ -35,6 +35,8 @@ pub struct SchemaDict {
     pub relations: BTreeSet<String>,
     #[serde(default)]
     pub counters: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub metrics: BTreeSet<String>,
     #[serde(default)]
     pub actions: BTreeSet<String>,
     #[serde(default)]
@@ -224,6 +226,7 @@ pub fn validate_schema_dict(dict: &SchemaDict) -> Result<(), ValidationError> {
         &dict.resources,
         &dict.relations,
         &dict.counters,
+        &dict.metrics,
         &dict.actions,
         &dict.intents,
         &dict.cards,
@@ -443,6 +446,7 @@ impl Context<'_> {
             "resource" => self.dict.resources.contains(id),
             "relation" => self.dict.relations.contains(id),
             "counter" => self.dict.counters.contains(id),
+            "metric" => self.dict.metrics.contains(id),
             "action" => self.dict.actions.contains(id),
             "intent" => self.dict.intents.contains(id),
             "card" => self.dict.cards.contains(id),

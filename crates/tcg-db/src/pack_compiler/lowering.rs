@@ -200,6 +200,7 @@ impl SlotBuilder<'_, '_> {
                         | "extra_mode_selections"
                         | "extra_resolutions"
                         | "minimum"
+                        | "floor"
                         | "ordinal"
                 ) {
                     CellValue::Unsigned(value.as_u64().ok_or_else(|| {
@@ -334,6 +335,7 @@ fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> 
         "resource" | "resources" => Some("resource"),
         "relation" => Some("relation"),
         "counter" => Some("counter"),
+        "metric" => Some("metric"),
         "action" => Some("action"),
         "intent" => Some("intent"),
         "layer" => Some("layer"),
@@ -376,7 +378,7 @@ impl<'a> Names<'a> {
     }
 }
 
-fn symbol_groups(dict: &SchemaDict) -> [(&'static str, Names<'_>); 15] {
+fn symbol_groups(dict: &SchemaDict) -> [(&'static str, Names<'_>); 16] {
     [
         ("zone", Names::Set(&dict.zones)),
         ("stat", Names::Stat(&dict.stats)),
@@ -388,6 +390,7 @@ fn symbol_groups(dict: &SchemaDict) -> [(&'static str, Names<'_>); 15] {
         ("resource", Names::Set(&dict.resources)),
         ("relation", Names::Set(&dict.relations)),
         ("counter", Names::Set(&dict.counters)),
+        ("metric", Names::Set(&dict.metrics)),
         ("action", Names::Set(&dict.actions)),
         ("intent", Names::Set(&dict.intents)),
         ("card", Names::Set(&dict.cards)),
@@ -628,6 +631,36 @@ mod tests {
         let source = overflow.clone();
         fold_constants(&mut overflow);
         assert_eq!(overflow, source);
+    }
+
+    #[test]
+    fn discount_floor_is_unsigned_and_player_metric_uses_its_own_symbol() {
+        let dict = SchemaDict {
+            resources: BTreeSet::from(["shared".into()]),
+            metrics: BTreeSet::from(["shared".into()]),
+            ..Default::default()
+        };
+        let card: CardBehaviorIR = serde_json::from_value(json!({
+            "card": "example",
+            "play": {"default": {"origin_zones": [], "cost_override": {"kind": "discount", "adjustments": [{
+                "resource": "shared", "floor": 1,
+                "amount": {"kind": "player_metric", "player": {"kind": "actor"}, "metric": "shared"}
+            }]}}}
+        }))
+        .unwrap();
+        let dictionary = LoweringDictionary::new(&dict).unwrap();
+        let slot = lower_card(&dictionary, &card).unwrap().pop().unwrap();
+        assert!(slot.operands.contains(&OperandCell {
+            key: symbol_tag("floor"),
+            value: CellValue::Unsigned(1),
+        }));
+        let metric = dictionary.symbol("metric", "shared").unwrap();
+        let resource = dictionary.symbol("resource", "shared").unwrap();
+        assert_ne!(metric, resource);
+        assert!(slot.operands.contains(&OperandCell {
+            key: symbol_tag("metric"),
+            value: CellValue::Symbol(metric),
+        }));
     }
 
     #[test]

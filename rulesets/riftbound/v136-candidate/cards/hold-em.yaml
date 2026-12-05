@@ -1,0 +1,117 @@
+card: riftbound:hold-em
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: action
+    cost_override:
+      kind: discount
+      adjustments:
+      - resource: energy
+        amount:
+          kind: if
+          condition:
+            kind: compare
+            comparison:
+              kind: greater_or_equal
+            left:
+              kind: player_metric
+              player:
+                kind: actor
+              metric: turn_played_to_battlefield
+            right:
+              kind: constant
+              value: 1
+          then:
+            kind: constant
+            value: 2
+          else:
+            kind: constant
+            value: 0
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: all
+      conditions:
+      - kind: compare
+        comparison:
+          kind: equal
+        left:
+          kind: count
+          entities:
+            kind: target
+            bind: target
+        right:
+          kind: constant
+          value: 1
+      - kind: matches
+        entity:
+          kind: target
+          bind: target
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: target
+          bind: target
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 3
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []

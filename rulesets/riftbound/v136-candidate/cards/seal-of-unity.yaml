@@ -1,0 +1,93 @@
+card: riftbound:seal-of-unity
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: own_main_priority
+    cost_override:
+      kind: base
+    condition:
+      kind: zone_equals
+      left:
+        kind: entity_zone
+        entity:
+          kind: self
+      right:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  entry_orientation: ready
+  targets: []
+  modes: null
+effects:
+- kind: activated
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: immediate_named
+    timing: resource_ability
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+      - kind: credit
+        player:
+          kind: actor
+        resource: power_order
+        amount:
+          kind: constant
+          value: 1
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: gear
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: orientation
+        orientation: ready
+      - kind: any_of
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: base
+            owner:
+              kind: actor
+        - kind: zone_kind
+          zone: battlefield
+  usage_limit: null
+  body: []

@@ -2911,6 +2911,27 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "player_metric"
+            },
+            "metric": {
+              "type": "string"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "metric"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "outcome_actual_count"
             },
             "outcome": {
@@ -5371,6 +5392,14 @@
       "properties": {
         "amount": {
           "$ref": "#/$defs/IntExpr"
+        },
+        "floor": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         },
         "resource": {
           "type": "string"

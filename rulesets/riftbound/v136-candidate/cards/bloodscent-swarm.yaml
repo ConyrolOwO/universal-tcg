@@ -1,0 +1,55 @@
+card: riftbound:bloodscent-swarm
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: discount
+      adjustments:
+      - resource: energy
+        amount:
+          kind: multiply
+          left:
+            kind: player_metric
+            player:
+              kind: actor
+            metric: turn_conquered_battlefields
+          right:
+            kind: constant
+            value: 2
+    condition:
+      kind: any
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: champion
+          owner:
+            kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets: []
+  modes: null

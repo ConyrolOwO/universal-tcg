@@ -216,6 +216,10 @@ pub enum IntExpr {
         player: PlayerExpr,
         resource: String,
     },
+    PlayerMetric {
+        player: PlayerExpr,
+        metric: String,
+    },
     OutcomeActualCount {
         outcome: String,
     },

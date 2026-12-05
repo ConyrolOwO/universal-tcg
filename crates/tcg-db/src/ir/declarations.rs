@@ -148,6 +148,8 @@ impl Default for CostOverride {
 pub struct ResourceDiscount {
     pub resource: String,
     pub amount: IntExpr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

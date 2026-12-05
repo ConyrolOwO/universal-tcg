@@ -251,6 +251,7 @@ pub(super) fn lower(
             default.cost_override = CostOverride::Discount {
                 adjustments: vec![ResourceDiscount {
                     resource: "energy".into(),
+                    floor: None,
                     amount: IntExpr::Multiply {
                         left: Box::new(integer(2)),
                         right: Box::new(count(all(vec![

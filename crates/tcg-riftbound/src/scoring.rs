@@ -188,15 +188,7 @@ impl HuntRules {
 }
 
 fn symbol(pack: &ArchivedGamePack, namespace: &str, name: &'static str) -> Result<u32, HuntError> {
-    pack.schema
-        .symbols
-        .iter()
-        .find_map(|symbol| {
-            let kind = pack.strings.get(symbol.kind.to_native() as usize)?;
-            let text = pack.strings.get(symbol.name.to_native() as usize)?;
-            (kind.as_str() == namespace && text.as_str() == name).then(|| symbol.id.to_native())
-        })
-        .ok_or(HuntError::MissingSymbol(name))
+    super::pack_symbol(pack, namespace, name).ok_or(HuntError::MissingSymbol(name))
 }
 
 fn string<'a>(pack: &'a ArchivedGamePack, value: &ArchivedCellValue) -> Option<&'a str> {

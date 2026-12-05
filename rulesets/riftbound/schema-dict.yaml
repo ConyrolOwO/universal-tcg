@@ -53,6 +53,7 @@ stats:
   might_bonus: {payload_pointer: /stats/might_bonus}
 layers: [add_might, keywords, traits]
 counters: [buff, damage]
+metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash]
 relations: [attached, site]
 pack_projection:
   keyword_mask:

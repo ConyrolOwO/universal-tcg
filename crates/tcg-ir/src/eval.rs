@@ -84,6 +84,11 @@ pub trait ExprHost {
         None
     }
 
+    /// Read a game-defined measure. A known measure without events can return zero.
+    fn player_metric(&self, _player: SeatId, _metric: u32) -> Option<i32> {
+        None
+    }
+
     fn has_card_type(&self, _entity: EntityRef, _card_type: u32) -> Option<bool> {
         None
     }
@@ -510,6 +515,14 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                     .resource_amount(player, resource)
                     .ok_or(EvalError::Unavailable("player resource amount"))?;
                 i32::try_from(amount).map_err(|_| EvalError::Overflow)
+            }
+            tag::PLAYER_METRIC => {
+                let metric = this.symbol(node, "metric", "metric")?;
+                let player = this.player(node.child("player")?)?;
+                this.context
+                    .host
+                    .player_metric(player, metric)
+                    .ok_or(EvalError::Unavailable("player metric"))
             }
             tag::OUTCOME_ACTUAL_COUNT => Ok(this.outcome(node)?.actual_count),
             tag::OUTCOME_EXCESS => Ok(this.outcome(node)?.excess),
@@ -987,7 +1000,7 @@ mod tag {
         OUTCOME_ACTUAL_COUNT = "outcome_actual_count", OUTCOME_EXCESS = "outcome_excess",
         CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat", COUNTER = "counter",
         MAX_STAT = "max_stat", IF = "if",
-        PLAYER_RESOURCE = "player_resource", ADD = "add",
+        PLAYER_RESOURCE = "player_resource", PLAYER_METRIC = "player_metric", ADD = "add",
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
         COMPARE = "compare", ZONE_EQUALS = "zone_equals", ZONE_HAS_KIND = "zone_has_kind", MATCHES = "matches",

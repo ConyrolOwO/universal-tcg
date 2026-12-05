@@ -52,6 +52,7 @@ pub(super) fn check(
                 super::ready_entry::verifies_intrinsic(slot, payload, name)
                     || super::combat_keywords::verifies_intrinsic(slot, payload, name)
                     || super::resource_gear::verifies_intrinsic(slot, payload, name)
+                    || super::resource_permanents::verifies_intrinsic(slot, payload, name)
                     || super::repeat::verifies_intrinsic(slot, payload, name)
                     || super::repeat_extra::verifies_intrinsic(slot, payload, name)
                     || super::experience::level::verifies_intrinsic(slot, payload, name)
