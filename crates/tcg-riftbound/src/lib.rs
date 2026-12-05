@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod combat;
 pub mod deck;
 pub mod empower;
 pub mod history;
