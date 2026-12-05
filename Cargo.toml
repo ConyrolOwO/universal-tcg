@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/tcg-db", "crates/tcg-pack"]
+members = ["crates/tcg-core", "crates/tcg-db", "crates/tcg-ir", "crates/tcg-pack"]
 resolver = "3"
 
 [workspace.package]

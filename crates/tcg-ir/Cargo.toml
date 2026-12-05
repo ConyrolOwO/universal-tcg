@@ -1,0 +1,7 @@
+[package]
+name = "tcg-ir"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tcg-pack = { path = "../tcg-pack" }

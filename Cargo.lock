@@ -782,6 +782,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tcg-core"
+version = "0.1.0"
+dependencies = [
+ "tcg-pack",
+]
+
+[[package]]
 name = "tcg-db"
 version = "0.1.0"
 dependencies = [
@@ -798,6 +805,13 @@ dependencies = [
  "tcg-pack",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "tcg-ir"
+version = "0.1.0"
+dependencies = [
+ "tcg-pack",
 ]
 
 [[package]]
