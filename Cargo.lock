@@ -848,6 +848,7 @@ dependencies = [
 name = "tcg-riftbound"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tcg-core",
  "tcg-ir",
  "tcg-pack",

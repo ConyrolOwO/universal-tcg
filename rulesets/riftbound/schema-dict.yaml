@@ -1,7 +1,7 @@
 game_id: riftbound
 ir_abi_version: 1
 dialect_abi_version: 1
-zones: [banish, base, battlefield, battlefields, deck, hand, legend, rune_deck, runes, trash, champion, concealed]
+zones: [banish, base, battlefield, battlefields, deck, hand, legend, rune_deck, runes, trash, champion, concealed, battlefield_reserve, mulligan, chain]
 keywords:
   - Accelerate
   - Action
@@ -343,3 +343,14 @@ pack_projection:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}, {slot: rules, argument: "", parameters: null}]
   card_type_mask: {payload_pointer: /card_types}
+  # Standard constructed: the chosen champion occupies one of the 40 main slots.
+  deck_sections:
+    main: {min: 39, max: 39}
+    chosen_champion: {min: 1, max: 1}
+    legend: {min: 1, max: 1}
+    runes: {min: 12, max: 12}
+    battlefields: {min: 3, max: 3}
+    sideboard: {max: 10}
+    extra_legends: {max: 3}
+  format_flags: [constructed_duel_identity]
+  card_exception_pointer: /deckbuilding/extra_legends

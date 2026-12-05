@@ -74,6 +74,9 @@ pub struct PackProjection {
     /// 输出字段名到快照赛制记录中值的 JSON Pointer。
     #[serde(default)]
     pub format_constraints: BTreeMap<String, String>,
+    /// 启用快照对应规则集声明的附加校验。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub format_flags: BTreeSet<String>,
     #[serde(default)]
     pub card_exception_pointer: Option<String>,
 }
@@ -328,6 +331,12 @@ fn validate_pack_projection(projection: &PackProjection, dict: &SchemaDict) -> C
     for (name, pointer) in &projection.format_constraints {
         require_name(name, "format constraint")?;
         require_projection_pointer(pointer)?;
+    }
+    for name in &projection.format_flags {
+        require_name(name, "format constraint flag")?;
+        if projection.format_constraints.contains_key(name) {
+            return Err(invalid(format!("duplicate format constraint {name:?}")));
+        }
     }
     for pointer in [
         &projection.default_copy_limit_pointer,

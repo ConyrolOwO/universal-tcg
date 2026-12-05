@@ -7,3 +7,6 @@ edition.workspace = true
 tcg-core = { path = "../tcg-core" }
 tcg-ir = { path = "../tcg-ir" }
 tcg-pack = { path = "../tcg-pack" }
+
+[dev-dependencies]
+serde_json = "1"

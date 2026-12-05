@@ -258,7 +258,7 @@ fn compile_format(
         ));
     }
 
-    if !projection.format_constraints.is_empty() {
+    if !projection.format_constraints.is_empty() || !projection.format_flags.is_empty() {
         let mut fields = serde_json::Map::new();
         for (name, pointer) in &projection.format_constraints {
             let value = source.pointer(pointer).ok_or_else(|| {
@@ -267,6 +267,9 @@ fn compile_format(
                 ))
             })?;
             fields.insert(name.clone(), value.clone());
+        }
+        for name in &projection.format_flags {
+            fields.insert(name.clone(), Value::Bool(true));
         }
         let mut encoder = PayloadEncoder::new(strings);
         table.constraints_root = Some(encoder.encode_root(&Value::Object(fields))?);
