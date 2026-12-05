@@ -102,6 +102,34 @@ pack_projection:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:sprite-mother', 'riftbound:sprite-queen', 'riftbound:trevor-snoozebottom']
+        names: [Temporary]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:sprite-call', 'riftbound:sprite-burst']
+        names: [Temporary]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [legend]
+        card_ids: ['riftbound:bashful-bloom']
+        names: [Temporary]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}, {slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:oasis-raider']
+        names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
         equals: [spell]
         card_ids: ['riftbound:block']
         names: [Tank]
@@ -119,6 +147,13 @@ pack_projection:
         equals: [battlefield]
         card_ids: ['riftbound:windswept-hillock']
         names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [battlefield]
+        card_ids: ['riftbound:sunken-temple']
+        names: [Mighty]
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]

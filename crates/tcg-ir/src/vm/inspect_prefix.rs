@@ -2,9 +2,9 @@ use tcg_core::{
     CardDefId, EntityId, EntityRef, Incarnation, SeatId, WorldState, ZoneId,
     random::{RngError, RngSource, shuffle},
 };
-use tcg_pack::game_pack::{ArchivedBaseStatValue, ArchivedCardDef, PayloadTag};
+use tcg_pack::game_pack::ArchivedBaseStatValue;
 
-use crate::{ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell};
+use crate::{ArchivedGamePack, card_payload::printed_list_contains};
 
 use super::{ChoiceAnswer, ChoiceKind, ChoiceRequest, ResumePayload, SelectionVisibility, VmError};
 
@@ -55,7 +55,9 @@ impl PrintedCardFilter {
                     .get(kind as usize / 64)
                     .is_some_and(|word| word.to_native() & (1 << (kind % 64)) != 0)
             })
-            || (self.exclude_tokens && token_super_type(pack, card)?)
+            || (self.exclude_tokens
+                && printed_list_contains(pack, card, "super_types", "token")
+                    .map_err(VmError::Malformed)?)
         {
             return Ok(false);
         }
@@ -76,56 +78,6 @@ impl PrintedCardFilter {
             })
         }))
     }
-}
-
-fn token_super_type(pack: &ArchivedGamePack, card: &ArchivedCardDef) -> Result<bool, VmError> {
-    let root = card
-        .payload
-        .nodes
-        .get(card.payload_root.to_native() as usize)
-        .filter(|node| node.tag.to_native() == PayloadTag::Object as u32)
-        .ok_or(VmError::Malformed("invalid printed card payload root"))?;
-    let fields = payload_operands(
-        card,
-        root.fields.start.to_native(),
-        root.fields.len.to_native(),
-    )?;
-    let Some(field) = fields.iter().find(|cell| {
-        pack.strings
-            .get(cell.key.to_native() as usize)
-            .is_some_and(|name| name.as_str() == "super_types")
-    }) else {
-        return Ok(false);
-    };
-    let ArchivedCellValue::List(span) = &field.value else {
-        return Err(VmError::Malformed("invalid printed super type list"));
-    };
-    for item in payload_operands(card, span.start.to_native(), span.len.to_native())? {
-        let ArchivedCellValue::String(index) = &item.value else {
-            return Err(VmError::Malformed("invalid printed super type"));
-        };
-        let name = pack
-            .strings
-            .get(index.to_native() as usize)
-            .ok_or(VmError::Malformed("invalid printed super type string"))?;
-        if name.as_str() == "token" {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn payload_operands(
-    card: &ArchivedCardDef,
-    start: u32,
-    len: u32,
-) -> Result<&[ArchivedOperandCell], VmError> {
-    start
-        .checked_add(len)
-        .and_then(|end| card.payload.operands.get(start as usize..end as usize))
-        .ok_or(VmError::Malformed(
-            "printed card payload has an invalid range",
-        ))
 }
 
 const PREFIX_TAG: &[u8; 4] = b"PFX1";
@@ -361,7 +313,7 @@ mod tests {
     use tcg_core::{EntityState, IncarnationChange, Location, ZoneSpec, random::ScriptedRng};
     use tcg_pack::game_pack::{
         BaseStat, BaseStatValue, CardDef, CellValue, ExprNode, ExprNodePool, GamePack, OperandCell,
-        PackIdentity, Span, encode_pack, read_pack,
+        PackIdentity, PayloadTag, Span, encode_pack, read_pack,
     };
 
     use super::*;

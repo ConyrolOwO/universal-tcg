@@ -112,6 +112,11 @@ pub enum FilterExpr {
     SameDefinition {
         entity: EntityExpr,
     },
+    /// Check a printed string list of the live object's current definition.
+    PrintedListContains {
+        field: String,
+        value: String,
+    },
     InSet {
         entities: EntitySetExpr,
     },
@@ -283,6 +288,12 @@ pub enum BoolExpr {
 pub enum GroupExpr {
     SameZone {},
     SumStat {
+        stat: String,
+        comparison: Comparison,
+        right: IntExpr,
+    },
+    /// Clamp each member's contribution to zero before summing.
+    SumNonnegativeStat {
         stat: String,
         comparison: Comparison,
         right: IntExpr,

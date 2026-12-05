@@ -5,7 +5,7 @@ use crate::ir::{
     instructions::RegisterType,
 };
 
-use super::{Check, Context, Scope, invalid};
+use super::{Check, Context, Scope, invalid, require_name};
 
 pub(super) fn check_entity(_ctx: &Context<'_>, scope: &Scope, expr: &EntityExpr) -> Check {
     match expr {
@@ -85,6 +85,10 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
         FilterExpr::Entity { entity }
         | FilterExpr::SameAllocation { entity }
         | FilterExpr::SameDefinition { entity } => check_entity(ctx, scope, entity),
+        FilterExpr::PrintedListContains { field, value } => {
+            require_name(field, "printed list field")?;
+            require_name(value, "printed list value")
+        }
         FilterExpr::InSet { entities } => check_set(ctx, scope, entities),
         FilterExpr::InZone { zone } => check_zone(ctx, scope, zone),
         FilterExpr::ZoneKind { zone } => ctx.require("zone", zone),
@@ -177,7 +181,8 @@ pub(super) fn check_bool(ctx: &Context<'_>, scope: &Scope, expr: &BoolExpr) -> C
 pub(super) fn check_group(ctx: &Context<'_>, scope: &Scope, expr: &GroupExpr) -> Check {
     match expr {
         GroupExpr::SameZone {} => Ok(()),
-        GroupExpr::SumStat { stat, right, .. } => {
+        GroupExpr::SumStat { stat, right, .. }
+        | GroupExpr::SumNonnegativeStat { stat, right, .. } => {
             ctx.require("stat", stat)?;
             check_int(ctx, scope, right)
         }

@@ -945,3 +945,221 @@ fn same_zone_reselection_keeps_one_maximal_group_per_execution() {
         [vec![fixture.first], vec![fixture.second]]
     );
 }
+
+#[test]
+fn stat_budget_reselection_accepts_each_inclusion_maximal_set_in_original_order() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let [two, one, negative, too_heavy, unannounced] = [3, 4, 5, 6, 7].map(|slot| {
+        let entity = fixture
+            .world
+            .add_entity(
+                EntityState {
+                    keywords: KeywordBitset::from_words([1, 0]),
+                    ..EntityState::default()
+                },
+                Location {
+                    zone: fixture.active,
+                    slot,
+                },
+            )
+            .unwrap();
+        fixture.world.bind_entity(entity).unwrap()
+    });
+    let request = fixture.request(CostBundle::default());
+    let paid = play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    let spec = TargetSpec {
+        count: [0, u16::MAX],
+        filter: 1,
+        group_constraint: Some(2),
+    };
+    let group = CheckedGroup::NeedsReselection {
+        spec,
+        available: vec![fixture.first, fixture.second, two, one, negative, too_heavy],
+    };
+    let weight = |target| {
+        [
+            (fixture.first, 3),
+            (fixture.second, 2),
+            (two, 2),
+            (one, 1),
+            (negative, -4),
+            (too_heavy, 6),
+        ]
+        .into_iter()
+        .find_map(|(entity, weight)| (entity == target).then_some(weight))
+    };
+    let ballot =
+        StatBudgetReselection::new(&fixture.world, &policy, &paid, &group, 5, false, weight)
+            .unwrap();
+    assert_eq!(
+        ballot
+            .candidates()
+            .iter()
+            .map(|candidate| candidate.weight)
+            .collect::<Vec<_>>(),
+        [3, 2, 2, 1, 0],
+    );
+    assert_eq!(
+        ballot.resolve(
+            &fixture.world,
+            &policy,
+            &[negative, two, fixture.first],
+            weight
+        ),
+        Some(vec![fixture.first, two, negative]),
+    );
+    assert_eq!(
+        ballot.resolve(
+            &fixture.world,
+            &policy,
+            &[one, negative, fixture.first],
+            weight
+        ),
+        Some(vec![fixture.first, one, negative]),
+    );
+    for invalid in [
+        vec![],
+        vec![fixture.first, two],
+        vec![one, negative],
+        vec![fixture.first, fixture.second, two, negative],
+        vec![fixture.first, two, negative, unannounced],
+        vec![fixture.first, negative, negative],
+        vec![too_heavy],
+    ] {
+        assert_eq!(
+            ballot.resolve(&fixture.world, &policy, &invalid, weight),
+            None
+        );
+    }
+
+    let changed = |target| {
+        if target == too_heavy {
+            Some(1)
+        } else {
+            weight(target)
+        }
+    };
+    assert_eq!(
+        ballot.resolve(
+            &fixture.world,
+            &policy,
+            &[fixture.first, one, negative],
+            changed
+        ),
+        None
+    );
+    assert_eq!(
+        ballot.resolve(
+            &fixture.world,
+            &policy,
+            &[fixture.first, one, negative, too_heavy],
+            changed
+        ),
+        None
+    );
+    assert!(
+        StatBudgetReselection::new(&fixture.world, &policy, &paid, &group, 5, false, |_| None)
+            .is_none()
+    );
+}
+
+#[test]
+fn stat_budget_reselection_respects_zone_and_rejects_returned_incarnations() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let entity = fixture
+        .world
+        .add_entity(
+            EntityState {
+                keywords: KeywordBitset::from_words([1, 0]),
+                ..EntityState::default()
+            },
+            Location {
+                zone: fixture.spent,
+                slot: 0,
+            },
+        )
+        .unwrap();
+    let other_zone = fixture.world.bind_entity(entity).unwrap();
+    let request = fixture.request(CostBundle::default());
+    let paid = play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    let group = CheckedGroup::NeedsReselection {
+        spec: TargetSpec {
+            count: [0, u16::MAX],
+            filter: 1,
+            group_constraint: Some(2),
+        },
+        available: vec![fixture.first, fixture.second, other_zone],
+    };
+    let weight = |target| Some(if target == fixture.first { 4 } else { 0 });
+    let ballot =
+        StatBudgetReselection::new(&fixture.world, &policy, &paid, &group, 4, true, weight)
+            .unwrap();
+    assert_eq!(
+        ballot.resolve(&fixture.world, &policy, &[other_zone], weight),
+        Some(vec![other_zone]),
+    );
+    assert_eq!(
+        ballot.resolve(
+            &fixture.world,
+            &policy,
+            &[fixture.first, other_zone],
+            weight
+        ),
+        None
+    );
+    assert_eq!(
+        ballot.resolve(
+            &fixture.world,
+            &policy,
+            &[fixture.first, fixture.second],
+            weight
+        ),
+        Some(vec![fixture.first, fixture.second]),
+    );
+    for (zone, slot) in [(fixture.spent, 1), (fixture.active, 1)] {
+        fixture
+            .world
+            .move_entity(
+                fixture.second.entity,
+                Location { zone, slot },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        ballot.resolve(
+            &fixture.world,
+            &policy,
+            &[fixture.first, fixture.second],
+            weight
+        ),
+        None
+    );
+    let returned = fixture.world.bind_entity(fixture.second.entity).unwrap();
+    assert_eq!(
+        ballot.resolve(&fixture.world, &policy, &[fixture.first, returned], weight),
+        None
+    );
+    assert!(
+        StatBudgetReselection::new(&fixture.world, &policy, &paid, &group, 4, true, |_| Some(5))
+            .is_none()
+    );
+    assert!(
+        StatBudgetReselection::new(
+            &fixture.world,
+            &policy,
+            &paid,
+            &CheckedGroup::Targets(Vec::new()),
+            4,
+            true,
+            weight
+        )
+        .is_none()
+    );
+}

@@ -1444,6 +1444,28 @@
           ]
         },
         {
+          "description": "Check a printed string list of the live object's current definition.",
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "printed_list_contains"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "field",
+            "value"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "entities": {
@@ -1807,6 +1829,32 @@
             "kind": {
               "type": "string",
               "const": "sum_stat"
+            },
+            "right": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "stat",
+            "comparison",
+            "right"
+          ]
+        },
+        {
+          "description": "Clamp each member's contribution to zero before summing.",
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/Comparison"
+            },
+            "kind": {
+              "type": "string",
+              "const": "sum_nonnegative_stat"
             },
             "right": {
               "$ref": "#/$defs/IntExpr"
@@ -5410,6 +5458,20 @@
             "kind": {
               "type": "string",
               "const": "choose_legal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Use the original play's verified concealed site, when one was recorded.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "locked_zone_or_choose_legal"
             }
           },
           "additionalProperties": false,

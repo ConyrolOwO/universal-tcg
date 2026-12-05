@@ -199,6 +199,7 @@ pub enum EvalError {
         actual: usize,
     },
     Unavailable(&'static str),
+    PrintedPayload(&'static str),
     MissingAssociatedZone {
         relation: u32,
         entity: EntityRef,
@@ -240,6 +241,7 @@ impl fmt::Display for EvalError {
                 write!(f, "target {name} requires one entity, received {actual}")
             }
             Self::Unavailable(value) => write!(f, "{value} is unavailable"),
+            Self::PrintedPayload(error) => write!(f, "{error}"),
             Self::MissingAssociatedZone { relation, entity } => {
                 write!(
                     f,
@@ -590,6 +592,25 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                     };
                     Ok(definition(entity)? == definition(reference)?)
                 }
+                tag::PRINTED_LIST_CONTAINS => {
+                    let definition = host
+                        .card_definition(entity)
+                        .ok_or(EvalError::Unavailable("card definition"))?;
+                    let pack = this.context.pack;
+                    let card = pack
+                        .cards
+                        .get(definition.0 as usize)
+                        .ok_or(EvalError::Unavailable("printed definition"))?;
+                    let field = &pack.strings[this.name(node, "field")? as usize];
+                    let value = &pack.strings[this.name(node, "value")? as usize];
+                    crate::card_payload::printed_list_contains(
+                        pack,
+                        card,
+                        field.as_str(),
+                        value.as_str(),
+                    )
+                    .map_err(EvalError::PrintedPayload)
+                }
                 tag::IN_SET => Ok(this.set(node.child("entities")?)?.contains(&entity)),
                 tag::IN_ZONE => match this.zone(node.child("zone")?) {
                     Ok(zone) => Ok(this.entity_zone(entity)? == zone),
@@ -670,17 +691,25 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 }
                 Ok(true)
             }
-            tag::SUM_STAT => {
+            tag::SUM_STAT | tag::SUM_NONNEGATIVE_STAT => {
                 let stat = this.symbol(node, "stat", "stat")?;
                 let mut total = 0i64;
                 for &entity in members {
+                    let value = this.derived_stat(entity, stat)?;
+                    let weight = if node.tag == tag::SUM_NONNEGATIVE_STAT {
+                        value.max(0)
+                    } else {
+                        value
+                    };
                     total = total
-                        .checked_add(i64::from(this.derived_stat(entity, stat)?))
+                        .checked_add(i64::from(weight))
                         .ok_or(EvalError::Overflow)?;
                 }
-                let total = i32::try_from(total).map_err(|_| EvalError::Overflow)?;
+                if node.tag == tag::SUM_STAT {
+                    i32::try_from(total).map_err(|_| EvalError::Overflow)?;
+                }
                 let right = this.int(node.child("right")?)?;
-                this.comparison(node.child("comparison")?, total, right)
+                this.comparison(node.child("comparison")?, total, i64::from(right))
             }
             tag::ALL | tag::ANY => {
                 this.predicates(node, "constraints", node.tag == tag::ALL, |this, child| {
@@ -695,10 +724,10 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
     fn compare(&mut self, node: Node<'p>) -> Result<bool> {
         let left = self.int(node.child("left")?)?;
         let right = self.int(node.child("right")?)?;
-        self.comparison(node.child("comparison")?, left, right)
+        self.comparison(node.child("comparison")?, i64::from(left), i64::from(right))
     }
 
-    fn comparison(&mut self, index: u32, left: i32, right: i32) -> Result<bool> {
+    fn comparison(&mut self, index: u32, left: i64, right: i64) -> Result<bool> {
         self.node(index, |_, node| {
             Ok(match node.tag {
                 tag::EQUAL => left == right,
@@ -903,12 +932,13 @@ mod tag {
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",
-        SAME_DEFINITION = "same_definition",
+        SAME_DEFINITION = "same_definition", PRINTED_LIST_CONTAINS = "printed_list_contains",
         IN_SET = "in_set", IN_ZONE = "in_zone",
         CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
         CONTROLLED_BY = "controlled_by",
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",
-        SAME_ZONE = "same_zone", SUM_STAT = "sum_stat", EQUAL = "equal", NOT_EQUAL = "not_equal",
+        SAME_ZONE = "same_zone", SUM_STAT = "sum_stat", SUM_NONNEGATIVE_STAT = "sum_nonnegative_stat",
+        EQUAL = "equal", NOT_EQUAL = "not_equal",
         LESS = "less", LESS_OR_EQUAL = "less_or_equal", GREATER = "greater", GREATER_OR_EQUAL = "greater_or_equal",
     }
 }

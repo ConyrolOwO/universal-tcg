@@ -1,0 +1,92 @@
+card: riftbound:bashful-bloom
+effects:
+- kind: activated
+  id: rules-0
+  active_zones:
+  - legend
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: max
+          left:
+            kind: constant
+            value: 0
+          right:
+            kind: subtract
+            left:
+              kind: constant
+              value: 4
+            right:
+              kind: count
+              entities:
+                kind: matching
+                filter:
+                  kind: all
+                  filters:
+                  - kind: any_of
+                    filters:
+                    - kind: zone_kind
+                      zone: base
+                    - kind: zone_kind
+                      zone: battlefield
+                  - kind: card_type
+                    card_type: unit
+                  - kind: controlled_by
+                    player:
+                      kind: actor
+                  - kind: keyword
+                    keyword: Temporary
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: legend
+          owner:
+            kind: actor
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: orientation
+        orientation: ready
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: play_unit_tokens
+      player:
+        kind: actor
+      token_card: riftbound:sprite
+      count:
+        kind: constant
+        value: 1
+      ready: true
+    bind: null

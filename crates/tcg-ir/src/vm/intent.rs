@@ -81,7 +81,18 @@ pub struct VmKeywordGrant {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VmTokenDestination {
     ChooseLegal,
+    LockedZoneOrChooseLegal,
     Fixed(ZoneId),
+}
+
+impl VmTokenDestination {
+    /// Supply the verified concealed placement from this play's receipt.
+    pub fn with_locked_zone(self, locked: Option<ZoneId>) -> Self {
+        match self {
+            Self::LockedZoneOrChooseLegal => locked.map_or(Self::ChooseLegal, Self::Fixed),
+            destination => destination,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -661,6 +672,9 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
         let node = cell_node(cell)?;
         match self.tag(node)? {
             t if t == symbol_tag("choose_legal") => Ok(VmTokenDestination::ChooseLegal),
+            t if t == symbol_tag("locked_zone_or_choose_legal") => {
+                Ok(VmTokenDestination::LockedZoneOrChooseLegal)
+            }
             t if t == symbol_tag("fixed") => {
                 let target = Fields::node(self.program, node)?;
                 Ok(VmTokenDestination::Fixed(

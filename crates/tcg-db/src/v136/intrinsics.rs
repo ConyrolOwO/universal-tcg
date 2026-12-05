@@ -63,6 +63,8 @@ pub(super) fn check(
                 || super::board_activations::verified_mentions(slot, payload).contains(&name)
                 || super::trigger_fees::verified_mentions(slot, payload).contains(&name)
                 || super::token_composition::verified_mentions(slot, payload).contains(&name)
+                || super::temporary_tokens::verified_mentions(slot, payload).contains(&name)
+                || super::phase_predicates::verified_mentions(slot, payload).contains(&name)
         });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));

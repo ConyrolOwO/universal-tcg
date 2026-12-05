@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+mod card_payload;
+
 pub mod eval;
 pub mod play_spec;
 pub mod schedule;

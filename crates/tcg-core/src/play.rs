@@ -886,6 +886,140 @@ impl SameZoneReselection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StatBudgetCandidate {
+    pub target: EntityRef,
+    pub weight: u32,
+    pub zone: ZoneId,
+}
+
+/// A repair ballot constrained by a sum of nonnegative weights, optionally within one zone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatBudgetReselection {
+    actor: SeatId,
+    source: EntityRef,
+    spec: TargetSpec,
+    limit: u32,
+    require_same_zone: bool,
+    available: Vec<EntityRef>,
+    candidates: Vec<StatBudgetCandidate>,
+}
+
+impl StatBudgetReselection {
+    /// Use with an identified nonnegative sum cap, optionally combined with SameZone.
+    /// A live candidate whose weight is unavailable prevents issuing the ballot.
+    pub fn new(
+        world: &WorldState,
+        policy: &impl PlayPolicy,
+        paid: &PaidPlay,
+        group: &CheckedGroup,
+        limit: u32,
+        require_same_zone: bool,
+        weight: impl Fn(EntityRef) -> Option<i32>,
+    ) -> Option<Self> {
+        let CheckedGroup::NeedsReselection { spec, available } = group else {
+            return None;
+        };
+        spec.group_constraint?;
+        let mut ballot = Self {
+            actor: paid.actor,
+            source: paid.source,
+            spec: *spec,
+            limit,
+            require_same_zone,
+            available: available.clone(),
+            candidates: Vec::new(),
+        };
+        ballot.candidates =
+            ballot.read_candidates(world, policy, available.iter().copied(), &weight)?;
+        (!ballot.candidates.is_empty()).then_some(ballot)
+    }
+
+    /// Only the still-legal, individually affordable original targets are offered.
+    pub fn candidates(&self) -> &[StatBudgetCandidate] {
+        &self.candidates
+    }
+
+    /// Check the answer against both the offered choices and the current world.
+    /// The returned targets follow the original announcement order.
+    pub fn resolve(
+        &self,
+        world: &WorldState,
+        policy: &impl PlayPolicy,
+        answer: &[EntityRef],
+        weight: impl Fn(EntityRef) -> Option<i32>,
+    ) -> Option<Vec<EntityRef>> {
+        if answer.is_empty() || answer.len() > self.candidates.len() {
+            return None;
+        }
+        let selected: HashSet<_> = answer.iter().copied().collect();
+        if selected.len() != answer.len() {
+            return None;
+        }
+        self.maximal_selection(&self.candidates, &selected)?;
+        let current =
+            self.read_candidates(world, policy, self.available.iter().copied(), &weight)?;
+        self.maximal_selection(&current, &selected)
+    }
+
+    fn read_candidates(
+        &self,
+        world: &WorldState,
+        policy: &impl PlayPolicy,
+        targets: impl Iterator<Item = EntityRef>,
+        weight: &impl Fn(EntityRef) -> Option<i32>,
+    ) -> Option<Vec<StatBudgetCandidate>> {
+        let mut candidates = Vec::new();
+        for target in targets {
+            if !matches_live_target(world, policy, self.actor, self.source, self.spec, target) {
+                continue;
+            }
+            let zone = world.locate(target.entity)?.zone;
+            let weight = weight(target)?.max(0) as u32;
+            if weight <= self.limit {
+                candidates.push(StatBudgetCandidate {
+                    target,
+                    weight,
+                    zone,
+                });
+            }
+        }
+        Some(candidates)
+    }
+
+    fn maximal_selection(
+        &self,
+        candidates: &[StatBudgetCandidate],
+        selected: &HashSet<EntityRef>,
+    ) -> Option<Vec<EntityRef>> {
+        let mut targets = Vec::with_capacity(selected.len());
+        let mut remaining = self.limit;
+        let mut common_zone = None;
+        for candidate in candidates
+            .iter()
+            .filter(|entry| selected.contains(&entry.target))
+        {
+            if self.require_same_zone
+                && *common_zone.get_or_insert(candidate.zone) != candidate.zone
+            {
+                return None;
+            }
+            remaining = remaining.checked_sub(candidate.weight)?;
+            targets.push(candidate.target);
+        }
+        if targets.len() != selected.len()
+            || candidates.iter().any(|entry| {
+                !selected.contains(&entry.target)
+                    && common_zone.is_none_or(|zone| entry.zone == zone)
+                    && entry.weight <= remaining
+            })
+        {
+            return None;
+        }
+        Some(targets)
+    }
+}
+
 /// 结算前复用宣告谓词及化生版本。需要组重选时保留实际可用对象。
 pub fn revalidate_targets(
     world: &WorldState,

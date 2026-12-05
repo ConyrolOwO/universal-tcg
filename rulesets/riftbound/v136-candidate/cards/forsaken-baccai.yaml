@@ -1,0 +1,131 @@
+card: riftbound:forsaken-baccai
+effects:
+- kind: triggered
+  id: rules-beginning
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: beginning_phase_start
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition:
+      kind: all
+      conditions:
+      - kind: matches
+        entity:
+          kind: self
+        filter:
+          kind: all
+          filters:
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+          - kind: card_type
+            card_type: unit
+          - kind: controlled_by
+            player:
+              kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: zone_kind
+                zone: runes
+              - kind: card_type
+                card_type: rune
+              - kind: not
+                filter:
+                  kind: controlled_by
+                  player:
+                    kind: actor
+              - kind: compare
+                comparison:
+                  kind: greater
+                left:
+                  kind: count
+                  entities:
+                    kind: matching
+                    filter:
+                      kind: all
+                      filters:
+                      - kind: zone_kind
+                        zone: runes
+                      - kind: card_type
+                        card_type: rune
+                      - kind: controlled_by
+                        player:
+                          kind: controller
+                          entity:
+                            kind: root_candidate
+                right:
+                  kind: count
+                  entities:
+                    kind: matching
+                    filter:
+                      kind: all
+                      filters:
+                      - kind: zone_kind
+                        zone: runes
+                      - kind: card_type
+                        card_type: rune
+                      - kind: controlled_by
+                        player:
+                          kind: actor
+        right:
+          kind: constant
+          value: 0
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: unit
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: self
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 1
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []

@@ -6,6 +6,7 @@ mod area_damage;
 mod attachments;
 mod battlefield_static;
 mod board_activations;
+mod budget_spells;
 mod combat_keywords;
 mod combat_observers;
 mod completed_play;
@@ -27,6 +28,7 @@ mod keywords;
 mod linked_exits;
 mod modal_spells;
 mod permanents;
+mod phase_predicates;
 mod predict;
 mod prefix;
 mod ready_entry;
@@ -35,6 +37,7 @@ mod resource_gear;
 mod source;
 mod spell_observers;
 mod spells;
+mod temporary_tokens;
 mod token_composition;
 mod tokens;
 mod trash_replay;
@@ -255,6 +258,18 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         )),
     };
     token_templates.insert(bird, bird_template);
+    let sprite = temporary_tokens::SPRITE;
+    let sprite_template = match (gameplay.get(sprite), by_card.get(sprite).map(Vec::as_slice)) {
+        (Some(source), Some([slot])) => {
+            let payload = serde_json::from_str(&source.gameplay_payload_json)?;
+            temporary_tokens::verify_sprite_template(slot, &payload)
+        }
+        _ => Err(Unsupported::new(
+            "unit_token_templates",
+            "a Sprite producer requires the exact frozen token slot",
+        )),
+    };
+    token_templates.insert(sprite, sprite_template);
     let mut pin = catalog.prepare(
         "SELECT EXISTS (SELECT 1 FROM legacy_card_revision_map
          WHERE legacy_revision_id = ?1 AND card_id = ?2 AND gameplay_sha256 = ?3)",
@@ -552,6 +567,15 @@ fn lower_slot(
         return Ok(SlotState::IntrinsicRules);
     }
     if token_composition::lower(slot, gameplay, token_templates, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if temporary_tokens::lower(slot, gameplay, token_templates, card)?
+        || budget_spells::lower(slot, gameplay, card)?
+    {
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effects) = phase_predicates::lower(slot, gameplay)? {
+        card.effects.extend(effects);
         return Ok(SlotState::GenericIr);
     }
     if let Some(ability) = battlefield_static::lower(slot, gameplay)? {

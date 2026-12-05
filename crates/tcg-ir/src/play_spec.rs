@@ -16,13 +16,17 @@ use std::{collections::BTreeSet, fmt};
 use tcg_core::{
     EntityRef, WorldState, ZoneId,
     concealed::ConcealedRecord,
-    play::{Delivery, PaidPlay, PaymentReceipt, PlayGrant, TargetSelection, TargetSpec},
+    play::{
+        CheckedGroup, Delivery, PaidPlay, PaymentReceipt, PlayGrant, PlayPolicy,
+        StatBudgetReselection, TargetSelection, TargetSpec,
+    },
 };
 use tcg_pack::{ArchivedCardDef, ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
 
 use crate::{
     ArchivedCellValue, ArchivedExprNode, ArchivedGamePack, ArchivedOperandCell, ProgramError,
     RuleProgram,
+    eval::ExprHost,
     vm::{DeclarationRef, Orientation, decode_orientation},
 };
 use completed_play::CompletedPlayFilterRef;
@@ -598,6 +602,7 @@ pub struct TargetSpecRef<'a> {
     pub count: [u16; 2],
     pub item_filter: ExprRef,
     pub group_constraint: Option<ExprRef>,
+    pub stat_budget: Option<StatBudgetRef<'a>>,
 }
 
 impl From<&TargetSpecRef<'_>> for TargetSpec {
@@ -607,6 +612,40 @@ impl From<&TargetSpecRef<'_>> for TargetSpec {
             filter: target.item_filter.index,
             group_constraint: target.group_constraint.map(|group| group.index),
         }
+    }
+}
+
+/// An unbounded target group constrained only by a constant nonnegative stat sum
+/// and, when required, by membership in a common zone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StatBudgetRef<'a> {
+    pub stat: SymbolRef<'a>,
+    pub limit: u32,
+    pub require_same_zone: bool,
+}
+
+impl StatBudgetRef<'_> {
+    pub fn weight(self, host: &(impl ExprHost + ?Sized), target: EntityRef) -> Option<i32> {
+        host.derived_stat(target, self.stat.id)
+    }
+
+    pub fn reselection(
+        self,
+        world: &WorldState,
+        policy: &impl PlayPolicy,
+        paid: &PaidPlay,
+        group: &CheckedGroup,
+        host: &(impl ExprHost + ?Sized),
+    ) -> Option<StatBudgetReselection> {
+        StatBudgetReselection::new(
+            world,
+            policy,
+            paid,
+            group,
+            self.limit,
+            self.require_same_zone,
+            |target| self.weight(host, target),
+        )
     }
 }
 
@@ -874,6 +913,50 @@ impl<'a> Reader<'a> {
             index: index.to_native(),
             kind,
         })
+    }
+
+    fn stat_budget(self, group: ExprRef) -> Result<Option<StatBudgetRef<'a>>, PlaySpecError> {
+        let fields = self.fields(self.program.node(group.index)?)?;
+        let (cap, require_same_zone) = if fields.tag == symbol_tag("all") {
+            let members = fields.list("constraints", |value| self.node(value, "constraints"))?;
+            let [first, second] = members.as_slice() else {
+                return Ok(None);
+            };
+            let (zone, cap) = if first.tag == symbol_tag("same_zone") {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            if zone.tag != symbol_tag("same_zone") || cap.tag != symbol_tag("sum_nonnegative_stat")
+            {
+                return Ok(None);
+            }
+            fields.shape(&["constraints"])?;
+            zone.shape(&[])?;
+            (*cap, true)
+        } else if fields.tag == symbol_tag("sum_nonnegative_stat") {
+            (fields, false)
+        } else {
+            return Ok(None);
+        };
+        cap.shape(&["stat", "comparison", "right"])?;
+        let comparison = self.node(cap.value("comparison")?, "comparison")?;
+        let right = self.node(cap.value("right")?, "right")?;
+        if comparison.tag != symbol_tag("less_or_equal") || right.tag != symbol_tag("constant") {
+            return Ok(None);
+        }
+        comparison.shape(&[])?;
+        let ArchivedCellValue::Int(value) = right.shape(&["value"])?.value("value")? else {
+            return Err(invalid("group_constraint"));
+        };
+        let Ok(limit) = u32::try_from(value.to_native()) else {
+            return Ok(None);
+        };
+        Ok(Some(StatBudgetRef {
+            stat: cap.symbol("stat", "stat")?,
+            limit,
+            require_same_zone,
+        }))
     }
 
     fn grant(
@@ -1372,11 +1455,18 @@ impl<'a> Fields<'a> {
                 .node(value, "targets")?
                 .expect_tag("targets")?
                 .shape(&["bind", "count", "item_filter", "group_constraint"])?;
+            let count = fields.count()?;
+            let group_constraint = fields.optional_expr("group_constraint", ExprKind::Group)?;
+            let stat_budget = match group_constraint {
+                Some(group) if count == [0, u16::MAX] => self.reader.stat_budget(group)?,
+                _ => None,
+            };
             Ok(TargetSpecRef {
                 bind: fields.text("bind")?,
-                count: fields.count()?,
+                count,
                 item_filter: fields.expr("item_filter", ExprKind::Filter)?,
-                group_constraint: fields.optional_expr("group_constraint", ExprKind::Group)?,
+                group_constraint,
+                stat_budget,
             })
         })?;
         unique(targets.iter().map(|target| target.bind), "targets.bind")?;
@@ -1400,6 +1490,7 @@ impl ExprKind {
                 "entity",
                 "same_allocation",
                 "same_definition",
+                "printed_list_contains",
                 "in_set",
                 "in_zone",
                 "zone_kind",
@@ -1416,7 +1507,14 @@ impl ExprKind {
                 "any_of",
                 "not",
             ],
-            Self::Group => &["same_zone", "sum_stat", "all", "any", "not"],
+            Self::Group => &[
+                "same_zone",
+                "sum_stat",
+                "sum_nonnegative_stat",
+                "all",
+                "any",
+                "not",
+            ],
             Self::Boolean => &[
                 "constant",
                 "register",

@@ -1,0 +1,77 @@
+card: riftbound:sunken-temple
+effects:
+- kind: triggered
+  id: rules-conquer
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_conquer
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: zone_members
+          zone:
+            kind: associated
+            entity:
+              kind: self
+            relation: site
+          filter:
+            kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: controlled_by
+              player:
+                kind: actor
+            - kind: compare
+              comparison:
+                kind: greater_or_equal
+              left:
+                kind: derived_stat
+                entity:
+                  kind: current_target
+                stat: might
+              right:
+                kind: constant
+                value: 5
+      right:
+        kind: constant
+        value: 0
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 1
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

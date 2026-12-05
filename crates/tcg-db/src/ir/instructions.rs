@@ -158,7 +158,11 @@ pub enum RevealAudience {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TokenDestination {
     ChooseLegal {},
-    Fixed { zone: ZoneExpr },
+    /// Use the original play's verified concealed site, when one was recorded.
+    LockedZoneOrChooseLegal {},
+    Fixed {
+        zone: ZoneExpr,
+    },
 }
 
 impl Default for TokenDestination {
