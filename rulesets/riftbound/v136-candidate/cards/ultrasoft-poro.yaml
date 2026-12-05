@@ -1,0 +1,54 @@
+card: riftbound:ultrasoft-poro
+effects:
+- kind: activated
+  id: rules-0
+  active_zones:
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: zone_kind
+        zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: orientation
+        orientation: ready
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: play_unit_tokens
+      player:
+        kind: actor
+      token_card: riftbound:bird
+      count:
+        kind: constant
+        value: 2
+    bind: null

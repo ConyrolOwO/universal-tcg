@@ -43,5 +43,6 @@ pub(super) fn concealment(locked_targets: bool) -> ConcealedPlaySpec {
         } else {
             RevealTargetScope::Declared
         },
+        reveal_requires_target_candidate: false,
     }
 }

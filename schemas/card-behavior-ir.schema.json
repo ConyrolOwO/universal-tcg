@@ -527,6 +527,10 @@
         "reveal_base_cost": {
           "$ref": "#/$defs/CostOverride"
         },
+        "reveal_requires_target_candidate": {
+          "description": "Require an available reveal target even when the minimum selection is zero.",
+          "type": "boolean"
+        },
         "reveal_timing": {
           "$ref": "#/$defs/TimingOverride"
         },
@@ -1413,6 +1417,24 @@
             "kind": {
               "type": "string",
               "const": "same_allocation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity"
+          ]
+        },
+        {
+          "description": "Match another live object's current logical card definition.",
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "same_definition"
             }
           },
           "additionalProperties": false,
@@ -2398,6 +2420,17 @@
         {
           "type": "object",
           "properties": {
+            "after_source_exit": {
+              "description": "Deliver after the parent finishes. Rebind the source only from its\nactual exit into the configured zone.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReflexiveSourceExit"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "body_ref": {
               "type": "string"
             },
@@ -4839,6 +4872,22 @@
       "required": [
         "stat",
         "minimum"
+      ]
+    },
+    "ReflexiveSourceExit": {
+      "type": "object",
+      "properties": {
+        "optional": {
+          "type": "boolean",
+          "default": false
+        },
+        "zone": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "zone"
       ]
     },
     "RegisterType": {

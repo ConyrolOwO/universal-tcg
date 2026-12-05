@@ -108,6 +108,10 @@ pub enum FilterExpr {
     SameAllocation {
         entity: EntityExpr,
     },
+    /// Match another live object's current logical card definition.
+    SameDefinition {
+        entity: EntityExpr,
+    },
     InSet {
         entities: EntitySetExpr,
     },

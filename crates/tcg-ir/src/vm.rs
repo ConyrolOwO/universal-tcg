@@ -136,6 +136,10 @@ pub enum TriggerDuration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerSchedule {
     Reflexive,
+    ReflexiveAfterSourceExit {
+        zone_kind: u32,
+        optional: bool,
+    },
     Delayed {
         event: DeclarationRef,
         duration: TriggerDuration,
@@ -233,7 +237,9 @@ pub trait VmHost: ExprHost {
 
     fn register_trigger(&mut self, request: TriggerRequest) -> Result<(), VmError> {
         Err(VmError::HostUnsupported(match request.schedule {
-            TriggerSchedule::Reflexive => Opcode::EmitReflexiveTrigger,
+            TriggerSchedule::Reflexive | TriggerSchedule::ReflexiveAfterSourceExit { .. } => {
+                Opcode::EmitReflexiveTrigger
+            }
             TriggerSchedule::Delayed { .. } => Opcode::RegisterDelayedTrigger,
         }))
     }
@@ -1096,7 +1102,21 @@ impl<'p> Vm<'p> {
                 )?;
                 let body_slot = self.subroutine(name, captures.clone(), None)?.slot;
                 let schedule = if opcode == Opcode::EmitReflexiveTrigger {
-                    TriggerSchedule::Reflexive
+                    match fields.optional("after_source_exit") {
+                        None | Some(ArchivedCellValue::Null) => TriggerSchedule::Reflexive,
+                        Some(config) => {
+                            if self.origin.chain_item.is_none() {
+                                return Err(VmError::Malformed(
+                                    "an exit-bound trigger requires a parent item",
+                                ));
+                            }
+                            let config = Fields::node(program, cell_node(config)?)?;
+                            TriggerSchedule::ReflexiveAfterSourceExit {
+                                zone_kind: symbol_id(self.pack, config.value("zone")?, "zone")?,
+                                optional: config.bool("optional")?,
+                            }
+                        }
+                    }
                 } else {
                     let node = fields.node_id("duration")?;
                     let duration = match program.node(node)?.tag.to_native() {

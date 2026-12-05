@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use tcg_core::{EntityRef, SeatId, ZoneId};
+use tcg_core::{CardDefId, EntityRef, SeatId, ZoneId};
 use tcg_pack::game_pack::symbol_tag;
 
 use crate::vm::{
@@ -26,6 +26,11 @@ pub trait ExprHost {
     /// Hosts tracking incarnation changes can use `WorldState::same_object`.
     fn same_allocation(&self, candidate: EntityRef, earlier: EntityRef) -> bool {
         candidate == earlier && self.is_live(candidate)
+    }
+
+    /// Read the live object's current logical definition, including copy effects.
+    fn card_definition(&self, _entity: EntityRef) -> Option<CardDefId> {
+        None
     }
 
     fn entity_zone(&self, _entity: EntityRef) -> Option<ZoneId> {
@@ -574,6 +579,17 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 tag::SAME_ALLOCATION => {
                     Ok(host.same_allocation(entity, this.entity(node.child("entity")?)?))
                 }
+                tag::SAME_DEFINITION => {
+                    let reference = this.entity(node.child("entity")?)?;
+                    if !host.is_live(reference) {
+                        return Ok(false);
+                    }
+                    let definition = |object| {
+                        host.card_definition(object)
+                            .ok_or(EvalError::Unavailable("card definition"))
+                    };
+                    Ok(definition(entity)? == definition(reference)?)
+                }
                 tag::IN_SET => Ok(this.set(node.child("entities")?)?.contains(&entity)),
                 tag::IN_ZONE => match this.zone(node.child("zone")?) {
                     Ok(zone) => Ok(this.entity_zone(entity)? == zone),
@@ -887,6 +903,7 @@ mod tag {
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",
+        SAME_DEFINITION = "same_definition",
         IN_SET = "in_set", IN_ZONE = "in_zone",
         CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
         CONTROLLED_BY = "controlled_by",
@@ -924,6 +941,10 @@ mod tests {
 
         fn entity_zone(&self, entity: EntityRef) -> Option<ZoneId> {
             matches!(entity, FIRST | SECOND).then_some(ZoneId(4))
+        }
+
+        fn card_definition(&self, entity: EntityRef) -> Option<CardDefId> {
+            matches!(entity, FIRST | SECOND).then_some(CardDefId(9))
         }
 
         fn zone_kind(&self, zone: ZoneId) -> Option<u32> {
@@ -1117,6 +1138,32 @@ mod tests {
             let reused = host.0.add_entity(EntityState::default(), location).unwrap();
             assert_eq!(reused, original);
             assert!(!matches(&host, host.0.bind_entity(reused).unwrap()));
+        });
+    }
+
+    #[test]
+    fn same_definition_checks_the_live_card_definition_across_distinct_objects() {
+        let mut pack = GamePack {
+            strings: vec!["entry".into()],
+            ..GamePack::default()
+        };
+        let source = node(&mut pack, "self", &[]);
+        let filter = node(
+            &mut pack,
+            "same_definition",
+            &[("entity", CellValue::Node(source))],
+        );
+        evaluate(&mut pack, |context| {
+            assert_ne!(FIRST, SECOND);
+            assert!(context.filter(filter, SECOND).unwrap());
+            let stale = EvalContext {
+                source: EntityRef {
+                    incarnation: Incarnation(FIRST.incarnation.0 + 1),
+                    ..FIRST
+                },
+                ..context
+            };
+            assert!(!stale.filter(filter, SECOND).unwrap());
         });
     }
 

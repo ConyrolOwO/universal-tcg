@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 
+use tcg_core::{EntityRef, WorldState, ZoneId};
+
 use crate::vm::{
     DeclarationRef, Origin, TriggerDuration, TriggerRequest, TriggerSchedule, VmValue,
 };
@@ -12,6 +14,21 @@ pub struct ReadyTrigger {
     pub origin: Origin,
     pub body_slot: u32,
     pub captures: Vec<VmValue>,
+    pub optional: bool,
+}
+
+/// A move across the parent play's resolution boundary, after it commits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceExit {
+    pub previous: EntityRef,
+    pub current: EntityRef,
+    pub destination: ZoneId,
+}
+
+#[derive(Clone)]
+struct ExitTrigger {
+    zone_kind: u32,
+    invocation: ReadyTrigger,
 }
 
 #[derive(Clone)]
@@ -26,6 +43,7 @@ struct DelayedTrigger {
 pub struct TriggerQueue {
     ready: VecDeque<ReadyTrigger>,
     delayed: Vec<DelayedTrigger>,
+    waiting_for_exit: Vec<ExitTrigger>,
 }
 
 impl TriggerQueue {
@@ -34,9 +52,24 @@ impl TriggerQueue {
             origin: request.origin,
             body_slot: request.body_slot,
             captures: request.captures,
+            optional: false,
         };
         match request.schedule {
             TriggerSchedule::Reflexive => self.ready.push_back(invocation),
+            TriggerSchedule::ReflexiveAfterSourceExit {
+                zone_kind,
+                optional,
+            } => {
+                if invocation.origin.chain_item.is_some() {
+                    self.waiting_for_exit.push(ExitTrigger {
+                        zone_kind,
+                        invocation: ReadyTrigger {
+                            optional,
+                            ..invocation
+                        },
+                    });
+                }
+            }
             TriggerSchedule::Delayed { event, duration } => {
                 self.delayed.push(DelayedTrigger {
                     event,
@@ -57,6 +90,54 @@ impl TriggerQueue {
 
     pub fn pop_ready(&mut self) -> Option<ReadyTrigger> {
         self.ready.pop_front()
+    }
+
+    /// Finish the parent before capturing its additional post-resolution events.
+    /// Preserve an optional invocation even if the source took a different exit.
+    /// Its body still sees the original, now stale source in that case.
+    pub fn finish_source_play(
+        &mut self,
+        world: &WorldState,
+        origin: Origin,
+        exit: Option<SourceExit>,
+    ) -> usize {
+        let bound = exit.filter(|exit| {
+            exit.previous == origin.source
+                && exit.current != exit.previous
+                && world.same_object(exit.current, exit.previous)
+                && world
+                    .locate(exit.current.entity)
+                    .is_some_and(|location| location.zone == exit.destination)
+        });
+        let ready = &mut self.ready;
+        let before = ready.len();
+        self.waiting_for_exit.retain_mut(|trigger| {
+            if trigger.invocation.origin != origin {
+                return true;
+            }
+            let source = bound
+                .filter(|exit| {
+                    world
+                        .zone(exit.destination)
+                        .is_some_and(|zone| u32::from(zone.kind) == trigger.zone_kind)
+                })
+                .map_or(origin.source, |exit| exit.current);
+            ready.push_back(ReadyTrigger {
+                origin: Origin { source, ..origin },
+                body_slot: trigger.invocation.body_slot,
+                captures: std::mem::take(&mut trigger.invocation.captures),
+                optional: trigger.invocation.optional,
+            });
+            false
+        });
+        ready.len() - before
+    }
+
+    pub fn cancel_source_play(&mut self, origin: Origin) -> usize {
+        let before = self.waiting_for_exit.len();
+        self.waiting_for_exit
+            .retain(|trigger| trigger.invocation.origin != origin);
+        before - self.waiting_for_exit.len()
     }
 
     /// Scan a committed event and return how many invocations became ready.
@@ -99,6 +180,7 @@ impl TriggerQueue {
                         origin: trigger.invocation.origin,
                         body_slot: trigger.invocation.body_slot,
                         captures: std::mem::take(&mut trigger.invocation.captures),
+                        optional: trigger.invocation.optional,
                     });
                     false
                 }
@@ -162,6 +244,107 @@ mod tests {
         assert_eq!(origin.source.incarnation, Incarnation(2));
         assert_eq!(origin.chain_item, Some(7));
         Ok(event.contains(&filter.node))
+    }
+
+    #[test]
+    fn exit_bound_trigger_uses_only_the_exact_committed_incarnation_and_parent() {
+        use tcg_core::{EntityState, IncarnationChange, Location, ZoneSpec};
+
+        let mut world = WorldState::new(2).unwrap();
+        let chain = world.add_zone(ZoneSpec::default()).unwrap();
+        let expected = world
+            .add_zone(ZoneSpec {
+                kind: 2,
+                ..ZoneSpec::default()
+            })
+            .unwrap();
+        let other = world
+            .add_zone(ZoneSpec {
+                kind: 3,
+                ..ZoneSpec::default()
+            })
+            .unwrap();
+        let deferred = TriggerSchedule::ReflexiveAfterSourceExit {
+            zone_kind: 2,
+            optional: true,
+        };
+        let mut queue = TriggerQueue::default();
+        let mut invocation = request(20, deferred);
+        let entity = world
+            .add_entity(
+                EntityState::default(),
+                Location {
+                    zone: chain,
+                    slot: 0,
+                },
+            )
+            .unwrap();
+        invocation.origin.source = world.bind_entity(entity).unwrap();
+        let parent = invocation.origin;
+        queue.register(invocation.clone());
+        assert!(queue.pop_ready().is_none());
+        assert_eq!(
+            queue.finish_source_play(
+                &world,
+                Origin {
+                    chain_item: Some(40),
+                    ..parent
+                },
+                None
+            ),
+            0
+        );
+
+        world
+            .move_entity(
+                entity,
+                Location {
+                    zone: expected,
+                    slot: 0,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        let current = world.bind_entity(entity).unwrap();
+        let exit = SourceExit {
+            previous: parent.source,
+            current,
+            destination: expected,
+        };
+        assert_eq!(queue.finish_source_play(&world, parent, Some(exit)), 1);
+        let ready = queue.pop_ready().unwrap();
+        assert_eq!(ready.origin.source, current);
+        assert!(ready.optional);
+        assert_eq!(queue.finish_source_play(&world, parent, Some(exit)), 0);
+
+        queue.register(invocation.clone());
+        world
+            .move_entity(
+                entity,
+                Location {
+                    zone: other,
+                    slot: 0,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        world
+            .move_entity(
+                entity,
+                Location {
+                    zone: expected,
+                    slot: 0,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        assert_eq!(queue.finish_source_play(&world, parent, Some(exit)), 1);
+        assert_eq!(queue.pop_ready().unwrap().origin.source, parent.source);
+        assert!(world.resolve_entity(parent.source).is_none());
+
+        queue.register(invocation);
+        assert_eq!(queue.cancel_source_play(parent), 1);
+        assert_eq!(queue.finish_source_play(&world, parent, Some(exit)), 0);
     }
 
     #[test]

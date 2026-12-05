@@ -82,6 +82,13 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
                 "concealment requires origins and distinct private and locked zones",
             ));
         }
+        if concealed.reveal_requires_target_candidate
+            && !play.targets.iter().any(|target| target.count[1] > 0)
+        {
+            return Err(invalid(
+                "revealing needs a declared target slot for the candidate requirement",
+            ));
+        }
         check_zones(ctx, &concealed.origin_zones)?;
         ctx.require("zone", &concealed.locked_zone)?;
         ctx.require("zone", &concealed.private_zone)?;

@@ -1,0 +1,108 @@
+card: riftbound:corrupt-enforcer
+effects:
+- kind: triggered
+  id: rules-move
+  active_zones:
+  - battlefield
+  event:
+    event: move
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to:
+      kind: zone_kind
+      zone: battlefield
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: in_zone
+            zone:
+              kind: owned
+              zone: hand
+              owner:
+                kind: actor
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: select_cards
+      player:
+        kind: actor
+      filter:
+        kind: in_zone
+        zone:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      count:
+      - 1
+      - 1
+      group_constraint: null
+      visibility: private_search
+      bind: discarded_card
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: register
+          name: discarded_card
+        to:
+          kind: owned
+          zone: trash
+          owner:
+            kind: actor
+        position: bottom
+        reason: discard
+        preserve_orientation: true
+      bind: null
+    else: []
+- kind: triggered
+  id: rules-win
+  active_zones:
+  - battlefield
+  event:
+    event: combat_member_win
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

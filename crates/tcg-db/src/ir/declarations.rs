@@ -42,6 +42,9 @@ pub struct ConcealedPlaySpec {
     pub reveal_timing: TimingOverride,
     pub reveal_base_cost: CostOverride,
     pub target_scope: RevealTargetScope,
+    /// Require an available reveal target even when the minimum selection is zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reveal_requires_target_candidate: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]

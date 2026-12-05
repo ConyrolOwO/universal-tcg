@@ -1,0 +1,62 @@
+card: riftbound:shen-scourge-of-shadows
+effects:
+- kind: triggered
+  id: rules-hold
+  active_zones:
+  - battlefield
+  event:
+    event: hold
+    player:
+      kind: actor
+    subject:
+      kind: all
+      filters:
+      - kind: entity
+        entity:
+          kind: self
+      - kind: compare
+        comparison:
+          kind: equal
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: entity_zone
+              entity:
+                kind: self
+            filter:
+              kind: all
+              filters:
+              - kind: card_type
+                card_type: unit
+              - kind: controlled_by
+                player:
+                  kind: actor
+              - kind: not
+                filter:
+                  kind: entity
+                  entity:
+                    kind: self
+        right:
+          kind: constant
+          value: 1
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

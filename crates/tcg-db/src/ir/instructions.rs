@@ -371,6 +371,14 @@ pub enum TriggerDuration {
     UntilEvent { event: Box<EventFilter> },
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReflexiveSourceExit {
+    pub zone: String,
+    #[serde(default)]
+    pub optional: bool,
+}
+
 /// 牌效源码的结算指令。控制流使用嵌套的类型化作用域。
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -456,6 +464,10 @@ pub enum Instruction {
         body_ref: String,
         #[serde(default)]
         capture_regs: Vec<Operand>,
+        /// Deliver after the parent finishes. Rebind the source only from its
+        /// actual exit into the configured zone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_source_exit: Option<ReflexiveSourceExit>,
     },
     CallSubroutine {
         name: String,

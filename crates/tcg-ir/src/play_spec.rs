@@ -23,7 +23,7 @@ use tcg_pack::{ArchivedCardDef, ArchivedSlotKind, ArchivedSlotStatus, CardDefId,
 use crate::{
     ArchivedCellValue, ArchivedExprNode, ArchivedGamePack, ArchivedOperandCell, ProgramError,
     RuleProgram,
-    vm::{Orientation, decode_orientation},
+    vm::{DeclarationRef, Orientation, decode_orientation},
 };
 use completed_play::CompletedPlayFilterRef;
 
@@ -335,6 +335,7 @@ pub struct ConcealedPlaySpecRef<'a> {
     pub reveal_timing: TimingRef<'a>,
     pub reveal_base_cost: CostOverrideRef<'a>,
     pub target_scope: RevealTargetScope,
+    pub reveal_requires_target_candidate: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -399,6 +400,11 @@ impl ConcealedPlaySpecRef<'_> {
             .allows(record.placement.locked_zone, current)
     }
 
+    /// Check availability separately from the permitted size of the submitted group.
+    pub fn reveal_target_candidates_allow(&self, has_legal_candidate: bool) -> bool {
+        !self.reveal_requires_target_candidate || has_legal_candidate
+    }
+
     fn check_placement(
         &self,
         world: &WorldState,
@@ -451,6 +457,19 @@ pub struct PlayGrantRef<'a> {
     pub condition: Option<ExprRef>,
     pub exit_replacement: Option<ExprRef>,
     pub duration: GrantDurationRef<'a>,
+}
+
+/// Decode the same grant shape from an executable instruction's inline operand.
+pub fn read_inline_play_grant(
+    pack: &ArchivedGamePack,
+    reference: DeclarationRef,
+) -> Result<PlayGrantRef<'_>, PlaySpecError> {
+    let program = RuleProgram::new(pack, reference.slot)?;
+    if !matches!(program.slot().status, ArchivedSlotStatus::Executable) {
+        return Err(PlaySpecError::InvalidSlot(reference.slot));
+    }
+    let reader = Reader { pack, program };
+    reader.grant(&ArchivedCellValue::Node(reference.node.into()), "grant")
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -718,6 +737,7 @@ impl<'a> Reader<'a> {
                 "reveal_timing",
                 "reveal_base_cost",
                 "target_scope",
+                "reveal_requires_target_candidate",
             ])?;
         let origin_zones = fields.list("origin_zones", |value| self.symbol(value, "zone"))?;
         let locked_zone = fields.symbol("locked_zone", "zone")?;
@@ -733,6 +753,12 @@ impl<'a> Reader<'a> {
             tag if tag == u64::from(symbol_tag("locked_zone")) => RevealTargetScope::LockedZone,
             _ => return Err(invalid("target_scope")),
         };
+        let reveal_requires_target_candidate =
+            match fields.boolean("reveal_requires_target_candidate") {
+                Ok(value) => value,
+                Err(PlaySpecError::MissingField("reveal_requires_target_candidate")) => false,
+                Err(error) => return Err(error),
+            };
         Ok(ConcealedPlaySpecRef {
             origin_zones,
             locked_zone,
@@ -742,6 +768,7 @@ impl<'a> Reader<'a> {
             reveal_timing: self.timing(fields.value("reveal_timing")?)?,
             reveal_base_cost: self.cost_override(fields.value("reveal_base_cost")?)?,
             target_scope,
+            reveal_requires_target_candidate,
         })
     }
 
@@ -1372,6 +1399,7 @@ impl ExprKind {
                 "any",
                 "entity",
                 "same_allocation",
+                "same_definition",
                 "in_set",
                 "in_zone",
                 "zone_kind",

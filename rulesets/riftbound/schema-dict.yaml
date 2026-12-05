@@ -41,7 +41,7 @@ traits: [Mech, champion]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # These two completion passes share the same play receipt and ordering ballot.
-events: [attack, battlefield_conquer, battlefield_hold, beginning_phase_start, combat_win, conquer, defend, hold, move, play_card, unit_dies, completed_play, completed_play_before_observers]
+events: [attack, battlefield_conquer, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, hold, move, play_card, unit_dies, completed_play, completed_play_before_observers]
 intents: [destroy]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
@@ -178,4 +178,25 @@ pack_projection:
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "2", parameters: {kind: amount, value: 2}}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:disciple-of-shen']
+        names: [Shield]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "3", parameters: {kind: amount, value: 3}}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:frisky-hunter']
+        names: [Deflect]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:carrion-dredger', 'riftbound:hunting-dog', 'riftbound:ultrasoft-poro']
+        names: [Deflect]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}, {slot: rules, argument: "", parameters: null}]
   card_type_mask: {payload_pointer: /card_types}

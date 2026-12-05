@@ -7,6 +7,7 @@ mod attachments;
 mod battlefield_static;
 mod board_activations;
 mod combat_keywords;
+mod combat_observers;
 mod completed_play;
 mod continuous;
 mod counters;
@@ -17,6 +18,7 @@ mod flow;
 mod gear_tokens;
 mod hand;
 mod hidden;
+mod hidden_extra;
 mod hidden_spells;
 mod hidden_units;
 mod instructions;
@@ -33,7 +35,9 @@ mod resource_gear;
 mod source;
 mod spell_observers;
 mod spells;
+mod token_composition;
 mod tokens;
+mod trash_replay;
 mod trigger_fees;
 
 use std::{
@@ -239,6 +243,18 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         )),
     };
     token_templates.insert(sand_soldier, sand_template);
+    let bird = token_composition::BIRD;
+    let bird_template = match (gameplay.get(bird), by_card.get(bird).map(Vec::as_slice)) {
+        (Some(source), Some([slot])) => {
+            let payload = serde_json::from_str(&source.gameplay_payload_json)?;
+            token_composition::verify_bird_template(slot, &payload)
+        }
+        _ => Err(Unsupported::new(
+            "unit_token_templates",
+            "a Bird producer requires the exact frozen token slot",
+        )),
+    };
+    token_templates.insert(bird, bird_template);
     let mut pin = catalog.prepare(
         "SELECT EXISTS (SELECT 1 FROM legacy_card_revision_map
          WHERE legacy_revision_id = ?1 AND card_id = ?2 AND gameplay_sha256 = ?3)",
@@ -531,6 +547,13 @@ fn lower_slot(
     if slot.status != "executable" {
         return Err(Unsupported::new("source_status", &slot.status));
     }
+    if slot.card_id == token_composition::BIRD {
+        require_token_template(token_templates, token_composition::BIRD)?;
+        return Ok(SlotState::IntrinsicRules);
+    }
+    if token_composition::lower(slot, gameplay, token_templates, card)? {
+        return Ok(SlotState::GenericIr);
+    }
     if let Some(ability) = battlefield_static::lower(slot, gameplay)? {
         card.static_abilities.push(ability);
         return Ok(SlotState::GenericIr);
@@ -547,10 +570,19 @@ fn lower_slot(
     if hidden_spells::lower(slot, gameplay, card)? || hidden_units::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
+    if hidden_extra::lower(slot, gameplay, card)? {
+        if hidden_extra::requires_gold(slot) {
+            require_token_template(token_templates, resource_gear::GOLD)?;
+        }
+        return Ok(SlotState::GenericIr);
+    }
     if death_replacements::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if extra_turn::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if trash_replay::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if modal_spells::lower(slot, gameplay, card)? {
@@ -570,6 +602,10 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if spell_observers::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effects) = combat_observers::lower(slot, gameplay)? {
+        card.effects.extend(effects);
         return Ok(SlotState::GenericIr);
     }
     if let Some(effects) = trigger_fees::lower(slot, gameplay)? {

@@ -157,7 +157,11 @@ fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruc
         Instruction::EmitReflexiveTrigger {
             body_ref,
             capture_regs,
+            after_source_exit,
         } => {
+            if let Some(exit) = after_source_exit {
+                ctx.require("zone", &exit.zone)?;
+            }
             check_subroutine_args(ctx, scope, body_ref, capture_regs)?;
             Ok(())
         }
