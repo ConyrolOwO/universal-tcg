@@ -81,6 +81,44 @@ pub enum DamageTarget {
     Player { player: PlayerExpr },
 }
 
+/// 区分先公开展示再自动选择和先私看再可选公开展示。
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PrefixSelection {
+    RevealThenAutomatic {},
+    LookThenOptionalRevealOne {},
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PrefixRemainder {
+    RandomizedBottom {},
+}
+
+/// 只匹配恰有一种印刷类型，且该类型属于列举范围的牌定义。
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrintedCardFilter {
+    pub card_types: Vec<String>,
+    #[serde(default)]
+    pub exclude_tokens: bool,
+    #[serde(default)]
+    pub stat_bounds: Vec<PrintedStatBounds>,
+}
+
+/// 边界包含端点。没有印刷整数值时使用 missing，未提供时该条件不匹配。
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrintedStatBounds {
+    pub stat: String,
+    #[serde(default)]
+    pub min: Option<i32>,
+    #[serde(default)]
+    pub max: Option<i32>,
+    #[serde(default)]
+    pub missing: Option<i32>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MoveReason {
@@ -88,6 +126,7 @@ pub enum MoveReason {
     Discard,
     Return,
     Recall,
+    Relocate,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -146,6 +185,16 @@ pub enum Intent {
         player: PlayerExpr,
         zone: ZoneExpr,
     },
+    /// 从同一区域有序取得最多四张，按印刷条件选至多一张并移动，其余按指定规则放回。
+    InspectPrefix {
+        player: PlayerExpr,
+        zone: ZoneExpr,
+        max_count: u16,
+        selection: PrefixSelection,
+        filter: PrintedCardFilter,
+        selected_to: ZoneExpr,
+        remainder: PrefixRemainder,
+    },
     /// 按顺序登记待打出的单位衍生物。每个条目到达结算时，各自选择合法部署区并应用默认入场规则。
     PlayUnitTokens {
         player: PlayerExpr,
@@ -172,6 +221,11 @@ pub enum Intent {
     },
     /// 同批返回至各实体所有者的对应区域，应用返回事件及对象离区政策。
     ReturnToOwner {
+        cards: EntitySetExpr,
+        zone: String,
+    },
+    /// 将牌按起点和原所有者分组，作为一次指令移入相应区域。
+    MoveToOwner {
         cards: EntitySetExpr,
         zone: String,
     },
@@ -212,6 +266,12 @@ pub enum Intent {
     },
     SetCounter {
         target: EntityExpr,
+        counter: String,
+        amount: IntExpr,
+    },
+    /// 按规则定义的容量向合格对象添加计数器，再发布整个批次的事件。
+    AddCounters {
+        targets: EntitySetExpr,
         counter: String,
         amount: IntExpr,
     },

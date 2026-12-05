@@ -381,6 +381,7 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
         Effect::Triggered {
             active_zones,
             event,
+            keyword,
             optional,
             chooser,
             targets,
@@ -390,6 +391,9 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             ..
         } => {
             check_event(ctx, &scope, event)?;
+            if let Some(keyword) = keyword {
+                ctx.require("keyword", keyword)?;
+            }
             scope.candidate = event.subject.is_some();
             check_choice(ctx, &scope, *optional, chooser.as_ref())?;
             (active_zones, targets, condition, usage_limit, None, body)

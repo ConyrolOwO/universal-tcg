@@ -2,6 +2,7 @@
 
 mod choice;
 mod fields;
+mod inspect_prefix;
 mod inspect_top;
 mod intent;
 mod snapshot;
@@ -18,6 +19,10 @@ use crate::{
 
 pub use choice::{Ballot, ChoiceAnswer, ChoiceKind, ChoiceRequest, SelectionVisibility};
 use fields::{Fields, cell_node, integer, string_id, symbol_id, unsigned};
+pub use inspect_prefix::{
+    PrefixInspection, PrefixRemainder, PrefixResolution, PrefixSelection, PrintedCardFilter,
+    PrintedStatBounds,
+};
 pub use inspect_top::{TopInspection, TopInspectionDecision};
 pub use intent::{
     Audience, DamageTarget, MoveReason, Orientation, Placement, VmIntent, VmKeywordGrant,

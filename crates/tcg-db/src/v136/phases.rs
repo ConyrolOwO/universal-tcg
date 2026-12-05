@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ir::{
-    declarations::{Effect, EventFilter},
+    declarations::{Effect, EventFilter, TriggerCapture},
     expr::{BoolExpr, EntityExpr, FilterExpr, PlayerExpr, ZoneExpr},
 };
 
@@ -115,6 +115,8 @@ pub(in crate::v136) fn lower_verified_beginning(
             }),
             require_last_timing: false,
         }),
+        capture: TriggerCapture::Current,
+        keyword: None,
         optional: false,
         chooser: None,
         targets: Vec::new(),

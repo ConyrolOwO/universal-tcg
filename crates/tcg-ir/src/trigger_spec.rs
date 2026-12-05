@@ -1,0 +1,264 @@
+//! Checked trigger declarations and independent invocations captured from committed event LKI.
+
+use std::fmt;
+
+use tcg_core::{
+    EntityRef, ZoneId,
+    events::{Event, LkiSnapshot, TimingFlag},
+    usage::UsageLimit,
+};
+use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
+
+use super::{
+    EventFilterRef, ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TargetSpecRef, TextRef,
+};
+use crate::{
+    ArchivedGamePack, RuleProgram,
+    usage_spec::{UsageSpecError, read_usage_limit},
+    vm::Origin,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TriggerSpecError {
+    InvalidSlot(u32),
+    Declaration(PlaySpecError),
+    Usage(UsageSpecError),
+    InvalidSourceLki,
+    UnknownSourceZone(ZoneId),
+    InstanceOverflow,
+}
+
+impl From<PlaySpecError> for TriggerSpecError {
+    fn from(error: PlaySpecError) -> Self {
+        Self::Declaration(error)
+    }
+}
+
+impl From<UsageSpecError> for TriggerSpecError {
+    fn from(error: UsageSpecError) -> Self {
+        Self::Usage(error)
+    }
+}
+
+impl fmt::Display for TriggerSpecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSlot(slot) => {
+                write!(f, "slot {slot} is not an executable effect of this card")
+            }
+            Self::Declaration(error) => error.fmt(f),
+            Self::Usage(error) => error.fmt(f),
+            Self::InvalidSourceLki => {
+                f.write_str("ambiguous or inconsistent last-known trigger source")
+            }
+            Self::UnknownSourceZone(zone) => {
+                write!(f, "unknown last-known trigger source zone {zone:?}")
+            }
+            Self::InstanceOverflow => f.write_str("trigger instance count exceeds u16"),
+        }
+    }
+}
+
+impl std::error::Error for TriggerSpecError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Declaration(error) => Some(error),
+            Self::Usage(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TriggerCapture {
+    Current,
+    SourceLastKnown,
+}
+
+pub struct TriggerSpecRef<'a> {
+    pub card: CardDefId,
+    pub slot_index: u32,
+    pub id: TextRef<'a>,
+    pub active_zones: Vec<SymbolRef<'a>>,
+    pub event: EventFilterRef<'a>,
+    pub capture: TriggerCapture,
+    pub keyword: Option<SymbolRef<'a>>,
+    pub optional: bool,
+    pub chooser: Option<ExprRef>,
+    pub targets: Vec<TargetSpecRef<'a>>,
+    pub condition: Option<ExprRef>,
+    pub usage_limit: Option<UsageLimit>,
+    pub body: Vec<u32>,
+    program: RuleProgram<'a>,
+}
+
+impl fmt::Debug for TriggerSpecRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TriggerSpecRef")
+            .field("card", &self.card)
+            .field("slot_index", &self.slot_index)
+            .field("id", &self.id)
+            .field("capture", &self.capture)
+            .field("keyword", &self.keyword)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> TriggerSpecRef<'a> {
+    pub fn program(&self) -> RuleProgram<'a> {
+        self.program
+    }
+
+    /// Use the committed event's dictionary ID and the source snapshot.
+    /// The caller evaluates remaining event predicates against that snapshot and
+    /// supplies any keyword repetitions sampled before the entire batch changed the board.
+    pub fn capture_last_known<E>(
+        &self,
+        source: EntityRef,
+        event: &Event<E>,
+        zone_kind: impl FnOnce(ZoneId) -> Option<u32>,
+        additional_instances: impl FnOnce(SymbolRef<'a>, &LkiSnapshot) -> u16,
+    ) -> Result<Option<LastKnownTrigger>, TriggerSpecError> {
+        if self.capture != TriggerCapture::SourceLastKnown
+            || u32::from(event.kind.0) != self.event.event.id
+            || (self.event.require_last_timing && event.timing != TimingFlag::Last)
+        {
+            return Ok(None);
+        }
+        let mut matches = event.lki.iter().filter(|entry| entry.entity == source);
+        let Some(snapshot) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some()
+            || snapshot.state.definition != self.card
+            || snapshot.state.incarnation != source.incarnation
+        {
+            return Err(TriggerSpecError::InvalidSourceLki);
+        }
+        if !self.active_zones.is_empty() {
+            let zone = snapshot.location.zone;
+            let kind = zone_kind(zone).ok_or(TriggerSpecError::UnknownSourceZone(zone))?;
+            if !self.active_zones.iter().any(|zone| zone.id == kind) {
+                return Ok(None);
+            }
+        }
+        let extra = self
+            .keyword
+            .map_or(0, |keyword| additional_instances(keyword, snapshot));
+        let total = 1_u16
+            .checked_add(extra)
+            .ok_or(TriggerSpecError::InstanceOverflow)?;
+        Ok(Some(LastKnownTrigger {
+            source: *snapshot,
+            body_slot: self.slot_index,
+            total,
+        }))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LastKnownTrigger {
+    pub source: LkiSnapshot,
+    pub body_slot: u32,
+    total: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TriggerInstance {
+    pub origin: Origin,
+    pub body_slot: u32,
+    pub ordinal: u16,
+    pub total: u16,
+}
+
+impl LastKnownTrigger {
+    /// Each element is a separate chain placement and resolution frame.
+    pub fn instances(self) -> impl Iterator<Item = TriggerInstance> {
+        (1..=self.total).map(move |ordinal| TriggerInstance {
+            origin: Origin {
+                actor: self.source.state.controller,
+                source: self.source.entity,
+                chain_item: None,
+            },
+            body_slot: self.body_slot,
+            ordinal,
+            total: self.total,
+        })
+    }
+}
+
+/// Read a trigger owned by the card. Other executable effect kinds return `None`.
+pub fn read_trigger_spec(
+    pack: &ArchivedGamePack,
+    card: CardDefId,
+    slot_index: u32,
+) -> Result<Option<TriggerSpecRef<'_>>, TriggerSpecError> {
+    let definition = pack
+        .cards
+        .get(card.0 as usize)
+        .ok_or(PlaySpecError::UnknownCard(card))?;
+    let start = definition.slots.start.to_native();
+    let end = start
+        .checked_add(definition.slots.len.to_native())
+        .filter(|&end| end as usize <= pack.bytecode.slots.len())
+        .ok_or(TriggerSpecError::InvalidSlot(slot_index))?;
+    if !(start..end).contains(&slot_index) {
+        return Err(TriggerSpecError::InvalidSlot(slot_index));
+    }
+    let program = RuleProgram::new(pack, slot_index).map_err(PlaySpecError::from)?;
+    let slot = program.slot();
+    if !matches!(slot.kind, ArchivedSlotKind::Effect)
+        || !matches!(slot.status, ArchivedSlotStatus::Executable)
+    {
+        return Err(TriggerSpecError::InvalidSlot(slot_index));
+    }
+    let root = program
+        .root()
+        .ok_or(TriggerSpecError::InvalidSlot(slot_index))?;
+    let tag = root.tag.to_native();
+    if tag == symbol_tag("resolve") || tag == symbol_tag("activated") {
+        return Ok(None);
+    }
+    let reader = Reader { pack, program };
+    let fields = reader.fields(root)?.expect_tag("triggered")?.shape(&[
+        "id",
+        "active_zones",
+        "event",
+        "capture",
+        "keyword",
+        "optional",
+        "chooser",
+        "targets",
+        "condition",
+        "usage_limit",
+        "body",
+    ])?;
+    let capture = match fields.text("capture") {
+        Ok(value) if value.value == "source_last_known" => TriggerCapture::SourceLastKnown,
+        Ok(value) if value.value == "current" => TriggerCapture::Current,
+        Err(PlaySpecError::MissingField("capture")) => TriggerCapture::Current,
+        Ok(_) => return Err(PlaySpecError::InvalidField("capture").into()),
+        Err(error) => return Err(error.into()),
+    };
+    let keyword = match fields.optional("keyword", |value| reader.symbol(value, "keyword")) {
+        Ok(keyword) => keyword,
+        Err(PlaySpecError::MissingField("keyword")) => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Some(TriggerSpecRef {
+        card,
+        slot_index,
+        id: fields.text("id")?,
+        active_zones: fields.list("active_zones", |value| reader.symbol(value, "zone"))?,
+        event: reader.event(fields.value("event")?)?,
+        capture,
+        keyword,
+        optional: fields.boolean("optional")?,
+        chooser: fields.optional_expr("chooser", ExprKind::Player)?,
+        targets: fields.targets()?,
+        condition: fields.optional_expr("condition", ExprKind::Boolean)?,
+        usage_limit: read_usage_limit(pack, slot_index)?,
+        body: fields.body()?,
+        program,
+    }))
+}

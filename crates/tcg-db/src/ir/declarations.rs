@@ -328,6 +328,21 @@ pub struct EventFilter {
     pub require_last_timing: bool,
 }
 
+/// Selects the state used for the source's identity, active zone and controller.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerCapture {
+    #[default]
+    Current,
+    SourceLastKnown,
+}
+
+impl TriggerCapture {
+    fn is_current(&self) -> bool {
+        matches!(self, Self::Current)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
@@ -347,6 +362,10 @@ pub enum Effect {
         id: String,
         active_zones: Vec<String>,
         event: Box<EventFilter>,
+        #[serde(default, skip_serializing_if = "TriggerCapture::is_current")]
+        capture: TriggerCapture,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keyword: Option<String>,
         #[serde(default)]
         optional: bool,
         #[serde(default)]

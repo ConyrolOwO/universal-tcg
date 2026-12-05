@@ -1,0 +1,46 @@
+card: riftbound:soaring-scout
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: unit_dies
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  capture: source_last_known
+  keyword: Deathknell
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: move_prefix
+      player:
+        kind: actor
+      from:
+        kind: owned
+        zone: rune_deck
+        owner:
+          kind: actor
+      to:
+        kind: owned
+        zone: runes
+        owner:
+          kind: actor
+      count:
+        kind: constant
+        value: 1
+      orientation: exhausted
+    bind: null

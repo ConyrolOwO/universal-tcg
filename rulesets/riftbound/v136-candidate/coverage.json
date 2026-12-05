@@ -6,12 +6,12 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 82,
-  "exported_slots": 82,
-  "exported_executable_slots": 66,
-  "exported_cards": 82,
+  "lowered_slots": 98,
+  "exported_slots": 98,
+  "exported_executable_slots": 82,
+  "exported_cards": 98,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 66,
+  "exported_executable_cards": 82,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -311,10 +311,10 @@
     "ability/conquer": 4,
     "ability/hold": 10,
     "ability/move": 2,
-    "ability/play_card": 23,
+    "ability/play_card": 22,
     "ability/riftbound.activated": 9,
     "ability/unit_buffed": 1,
-    "ability/unit_dies": 12,
+    "ability/unit_dies": 9,
     "interceptor/riftbound.continuous_query": 15,
     "interceptor/riftbound.damage_query": 1,
     "interceptor/riftbound.deflect_query": 1,
@@ -485,7 +485,7 @@
     "metadata.resource_gear_profile": 1,
     "metadata.resource_spend_reader": 1,
     "metadata.restriction_effect_version": 3,
-    "metadata.reviewed_effect_requirements": 34,
+    "metadata.reviewed_effect_requirements": 30,
     "metadata.rulings_completion_version": 20,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -504,7 +504,7 @@
     "metadata.status_transition_orientation": 2,
     "metadata.stun_transition_observer": 3,
     "metadata.target_choice_observer": 3,
-    "metadata.target_filter": 6,
+    "metadata.target_filter": 2,
     "metadata.target_protection_version": 3,
     "metadata.temporary_might_action_profile": 1,
     "metadata.temporary_printed": 1,
@@ -533,7 +533,6 @@
     "riftbound.draw_for_each": 1,
     "riftbound.each_player_discard_hand_then_draw": 1,
     "riftbound.each_player_kill_controlled_units": 1,
-    "riftbound.kill_all_units": 1,
     "riftbound.linked_kill": 1,
     "riftbound.modify_might_from_count": 3,
     "riftbound.modify_might_with_floor": 2,
@@ -552,8 +551,8 @@
     "riftbound.spend_buffs_to_channel": 1,
     "riftbound.spend_buffs_to_ready_and_buff": 1,
     "snapshot_keyword.no_intrinsic_header": 3,
-    "spell_target.cardinality": 3,
-    "spell_target.filter": 5,
+    "spell_target.cardinality": 1,
+    "spell_target.filter": 4,
     "typed_ir_validation": 1
   },
   "slot_results": [
@@ -932,11 +931,7 @@
       "slot": "rules",
       "revision": "4ca79f61ffb54c45e37e4fc019a4cd55a14f0718626165bf27472c15318f0fb4",
       "source_program_sha256": "fec90e581c803d0433a2213ed99290c312d163e33ea199d760e450429743745d",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_filter",
-        "detail": "the trigger body does not consume the declared target"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:antagonistic-apparatus",
@@ -987,11 +982,7 @@
       "slot": "rules",
       "revision": "8479be4d4f7d0c4edcfa54a9ebc19fc61a463f8a1c860f6309429ea50679fb12",
       "source_program_sha256": "cdec8244c0a485f7e2c56c8e8220472423f57698c71763a99f9fdaa6554b6736",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:arachnoid-horror",
@@ -1097,11 +1088,7 @@
       "slot": "rules",
       "revision": "400a4fb7df062d4d765bfc0d27e61559c9421e21c5cc4dad4b143c6a72ddf08b",
       "source_program_sha256": "fec90e581c803d0433a2213ed99290c312d163e33ea199d760e450429743745d",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_filter",
-        "detail": "the trigger body does not consume the declared target"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:assembly-rig",
@@ -1518,11 +1505,7 @@
       "slot": "rules",
       "revision": "2eea322a8ec09a2a260f837f50688f53e37c5a9c48417e970e4429e9f16ecacf",
       "source_program_sha256": "3fac53335bc8d6cdf3062694133cc7a59afbd5784853987c43402f91dd6b4bb7",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/unit_dies",
-        "detail": "unsupported field \"keyword\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:black-rose-sanctum",
@@ -2216,11 +2199,7 @@
       "slot": "rules",
       "revision": "a58bd88355835adc7086961758ba097e8630bbff28445df842211489a140de8d",
       "source_program_sha256": "fec90e581c803d0433a2213ed99290c312d163e33ea199d760e450429743745d",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_filter",
-        "detail": "the trigger body does not consume the declared target"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:chakram-dancer",
@@ -4130,11 +4109,7 @@
       "slot": "rules",
       "revision": "32dbeb25e4f706ce86a246ae0b6859cd9bc2a665d8964227c6dcb54e72f94b4b",
       "source_program_sha256": "fba4d2fdc8a5bbe7ab8ac9545e0a98ada4e7cfd88b5dfb3c7257280bc42e5c76",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:feral-strength",
@@ -4305,11 +4280,7 @@
       "slot": "rules",
       "revision": "75c6386bbbafcc597683d4413ff82a021bd439eefb5ede1ee12bfae0a859ad5b",
       "source_program_sha256": "f3da4021786feedfbb969eb0fb73a5c5c619c84331efbfc3f0c5d7cf636af508",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.cardinality",
-        "detail": "[0,2]"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:flurry-of-blades",
@@ -4751,7 +4722,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/unit_dies",
-        "detail": "unsupported field \"keyword\""
+        "detail": "the death keyword is not an audited direct printed Deathknell"
       }
     },
     {
@@ -5815,7 +5786,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "riftbound.deck_prefix",
-        "detail": "no verified typed resolution for these legacy rules"
+        "detail": "unverified count, visibility or selection for the prefix"
       }
     },
     {
@@ -5958,7 +5929,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/play_card",
-        "detail": "unsupported field \"keyword\""
+        "detail": "the death keyword is not an audited direct printed Deathknell"
       }
     },
     {
@@ -7276,11 +7247,7 @@
       "slot": "rules",
       "revision": "40321b1994a6627a6d1425ee5a706b938370dcce3554dcf8c0dc9e876c4d9e12",
       "source_program_sha256": "804ab4cc45d1ae47916d101ab9f43467225d114d92985afb0e773c10ec24b4b6",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "zone: \"actor.trash\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:mordekaiser-dominating",
@@ -7392,7 +7359,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/play_card",
-        "detail": "unsupported field \"keyword\""
+        "detail": "the death keyword is not an audited direct printed Deathknell"
       }
     },
     {
@@ -7758,11 +7725,7 @@
       "slot": "rules",
       "revision": "0645d29eaca55948b6a69b4f47554c289218d5afc7bfb297756777f03d436942",
       "source_program_sha256": "c476eed740c39b1b652209c72bc49f368b36cddb6531cd7609dbe5a2f42f5f95",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ornn-forge-god",
@@ -7923,11 +7886,7 @@
       "slot": "rules",
       "revision": "cb25827e480e73fc9eee51d913d64877671fb9279bbd0b6644d7dd79de176ee0",
       "source_program_sha256": "f19c37283b57ed920d6e96ac764804326dbf99b68bff5f5e687dc3b3758d188e",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:pendulum-blade",
@@ -9238,11 +9197,7 @@
       "slot": "rules",
       "revision": "9c0624c7f890576dcdb53e015765e04b32fad801f89e1f7271d9e34a85dd1b19",
       "source_program_sha256": "363b561398fe83a8884d1bbabc1d2f70093587c8d706fb3f84fed330b0635b4c",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_filter",
-        "detail": "registration selector requires the source unit's own play trigger"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rumble-hotheaded",
@@ -9857,11 +9812,7 @@
       "slot": "rules",
       "revision": "e31fe661348af925c0584924e3bd8acea9c66288cf868b81f1eaabe7c00abb63",
       "source_program_sha256": "804ab4cc45d1ae47916d101ab9f43467225d114d92985afb0e773c10ec24b4b6",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.cardinality",
-        "detail": "[0,2]"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:shady-spectacles",
@@ -10274,11 +10225,7 @@
       "slot": "rules",
       "revision": "5a783b91c2cfb02052f64a32b22f49b220321a113e47f73af03175b7470ced4d",
       "source_program_sha256": "d9bd313e11c7502398885936a50b6e3de8aa3eebc929cc901df0f903b383c07e",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/unit_dies",
-        "detail": "unsupported field \"keyword\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:solari-chief",
@@ -11277,11 +11224,7 @@
       "slot": "rules",
       "revision": "cdbe0afea1e6b4274c6f1afb1c8224e5654e811b24bbdaa0369bce4498b4733b",
       "source_program_sha256": "b3d59e79cb8a01b6dd68dc437e3c92ffbc38f814c645ff7d160763151125dc54",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.kill_all_units",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:the-syren",
@@ -11577,11 +11520,7 @@
       "slot": "rules",
       "revision": "fec58d7440ddd9b24663b13cee4a13c97593de4fc7c9550f1de8fe99eebf3e0d",
       "source_program_sha256": "8e7686e10214281488c3673ec337383765cfddb51fa5eff1b125bdda4b25e0c3",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:trifarian-gloryseeker",
@@ -11763,7 +11702,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/unit_dies",
-        "detail": "unsupported field \"keyword\""
+        "detail": "the Deathknell body needs a supported capture, targeting or resolution policy"
       }
     },
     {
@@ -12327,11 +12266,7 @@
       "slot": "rules",
       "revision": "fc50fee5eb1b6f3880b2382c5d9cdbf438892569d8dde7cf584865ea2d96344c",
       "source_program_sha256": "18e32130b0a6b4fa20870da503a2f391445932520f369e04a2d403c35a852fc4",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/unit_dies",
-        "detail": "unsupported field \"keyword\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:whirling-twirligig",

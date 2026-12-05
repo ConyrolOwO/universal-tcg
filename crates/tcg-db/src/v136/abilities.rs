@@ -13,7 +13,9 @@ use super::{
 };
 use crate::ir::{
     CardBehaviorIR,
-    declarations::{Effect, EventFilter, Modifier, StatOperation, StaticAbility, TargetSpec},
+    declarations::{
+        Effect, EventFilter, Modifier, StatOperation, StaticAbility, TargetSpec, TriggerCapture,
+    },
     expr::{BoolExpr, Comparison, EntityExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
     instructions::Instruction,
 };
@@ -25,15 +27,15 @@ pub(super) fn lower_verified_registration(
     registrations: &[Value],
     id: String,
 ) -> Result<Option<Effect>, Unsupported> {
-    if metadata["compiler"] == "phase_observer" {
-        phases::lower_verified_beginning(metadata, registrations, id)
-    } else {
-        activations::lower_verified_activation(metadata, registrations, id)
+    match metadata["compiler"].as_str() {
+        Some("phase_observer") => phases::lower_verified_beginning(metadata, registrations, id),
+        Some("buff") => super::counters::lower_peak_registration(metadata, registrations, id),
+        _ => activations::lower_verified_activation(metadata, registrations, id),
     }
 }
 
 /// The old targeting host fell back to the card's selector when the ability
-/// supplied none. Admit only an unambiguous one-target entering-unit ability.
+/// supplied none. Admit only a verified, unambiguous one-target ability.
 pub(super) fn legacy_metadata_target(
     metadata: &Value,
     registrations: &[Value],
@@ -58,18 +60,69 @@ pub(super) fn legacy_metadata_target(
     };
     let ability = &registration["args"];
     let event = object(&ability["event"], mechanism)?;
-    if registration["op"] != "RegisterAbility"
-        || ability["kind"] != "triggered"
-        || metadata["kind"] != "unit"
-        || event.get("kind").and_then(Value::as_str) != Some("play_card")
-        || event.get("object").and_then(Value::as_str) != Some("source")
-    {
+    let is_unit_trigger = registration["op"] == "RegisterAbility"
+        && ability["kind"] == "triggered"
+        && metadata["kind"] == "unit";
+    let entering = event.get("kind").and_then(Value::as_str) == Some("play_card")
+        && event.get("object").and_then(Value::as_str) == Some("source");
+    let deathknell = is_direct_deathknell(metadata, event)
+        && metadata["compiler"] == "catalog"
+        && metadata["permanent_runtime_version"] == 1
+        && *target == serde_json::json!({"target_kind": "unit", "controller": "enemy"})
+        && count.is_none()
+        && ability["then"].as_array().is_some_and(|body| {
+            matches!(body.as_slice(), [step] if step["op"] == "CallRule"
+                && step["args"]["rule"] == "riftbound.deal_damage"
+                && step["args"]["target"] == "$target")
+        });
+    if !is_unit_trigger || !(entering || deathknell) {
         return Err(Unsupported::new(
             mechanism,
-            "registration selector requires the source unit's own play trigger",
+            "registration selector requires a verified source unit play or Deathknell trigger",
         ));
     }
-    fields(event, &["kind", "object"], &[], mechanism)?;
+    if entering {
+        fields(event, &["kind", "object"], &[], mechanism)?;
+    }
+    if entering
+        && count.is_none()
+        && metadata["permanent_runtime_version"] == 1
+        && metadata["timing"] == "normal"
+        && metadata["hidden"] == false
+        && metadata["keywords"] == serde_json::json!([])
+        && metadata.get("accelerate").is_none()
+        && let Some(card_type) = target["target_kind"].as_str()
+        && matches!(
+            (metadata["compiler"].as_str(), card_type),
+            (Some("phase1"), "unit") | (Some("catalog"), "spell" | "gear")
+        )
+        && *target == serde_json::json!({"target_kind": card_type, "zone": "actor.trash"})
+        && ability["then"]
+            == serde_json::json!([{
+                "op": "CallRule", "args": {"rule": "riftbound.recover_from_trash", "targets": "$target"}
+            }])
+    {
+        // The mandatory target is declared when the host announces the trigger.
+        // An empty candidate set unfinalizes the ability after the unit has played.
+        return Ok(Some(TargetSpec {
+            bind: "target".into(),
+            count: [1, 1],
+            item_filter: FilterExpr::All {
+                filters: vec![
+                    FilterExpr::CardType {
+                        card_type: card_type.into(),
+                    },
+                    FilterExpr::InZone {
+                        zone: ZoneExpr::Owned {
+                            zone: "trash".into(),
+                            owner: PlayerExpr::Actor {},
+                        },
+                    },
+                ],
+            },
+            group_constraint: None,
+        }));
+    }
     let used = ability["then"].as_array().is_some_and(|body| {
         body.iter().any(|instruction| {
             let args = &instruction["args"];
@@ -103,6 +156,30 @@ pub(super) fn legacy_metadata_target(
         ));
     }
     Ok(Some(target))
+}
+
+fn is_direct_deathknell(metadata: &Value, event: &Object) -> bool {
+    let compiler = metadata["compiler"].as_str();
+    let trusted = match compiler {
+        Some("catalog" | "phase1") => metadata["permanent_runtime_version"] == 1,
+        Some("shared_declaration") => {
+            metadata["shared_declaration_version"] == 1
+                && metadata["shared_declaration"].is_object()
+        }
+        _ => false,
+    };
+    trusted
+        && event.len() == 3
+        && event.get("kind").and_then(Value::as_str) == Some("unit_dies")
+        && event.get("unit").and_then(Value::as_str) == Some("source")
+        && event.get("keyword").and_then(Value::as_str) == Some("Deathknell")
+        && metadata["keywords"].as_array().is_some_and(|keywords| {
+            keywords
+                .iter()
+                .filter(|&keyword| keyword == "Deathknell")
+                .count()
+                == 1
+        })
 }
 
 pub(super) fn lower_registration(
@@ -183,6 +260,7 @@ fn lower_ability(
             "destination_kind",
             "track_source_since",
             "requires_live_source",
+            "keyword",
         ],
         &mechanism,
     )?;
@@ -192,15 +270,16 @@ fn lower_ability(
             "the trigger subject is not its source",
         ));
     }
-    if event_name == "unit_dies"
+    let deathknell = is_direct_deathknell(metadata, event);
+    let printed_deathknell = event_name == "unit_dies"
         && (listed_keyword(gameplay_payload, "Deathknell").is_some()
             || metadata["keywords"]
                 .as_array()
-                .is_some_and(|keywords| keywords.iter().any(|keyword| keyword == "Deathknell")))
-    {
+                .is_some_and(|keywords| keywords.iter().any(|keyword| keyword == "Deathknell")));
+    if !deathknell && (event.contains_key("keyword") || printed_deathknell) {
         return Err(Unsupported::new(
             &mechanism,
-            "printed Deathknell can change the number of triggered instances",
+            "the death keyword is not an audited direct printed Deathknell",
         ));
     }
     let optional = flag(event, "optional_on_finalize", &mechanism)?;
@@ -221,6 +300,12 @@ fn lower_ability(
     let body = args["then"]
         .as_array()
         .ok_or_else(|| Unsupported::new(&mechanism, "the registered body is not a list"))?;
+    if deathknell && !verified_deathknell_body(body, metadata_target.is_some()) {
+        return Err(Unsupported::new(
+            &mechanism,
+            "the Deathknell body needs a supported capture, targeting or resolution policy",
+        ));
+    }
     let self_unit_play = kind == "unit" && event_name == "play_card";
     let self_unit_move = kind == "unit" && event_name == "move";
     let selector = event.get("effect_target");
@@ -338,6 +423,12 @@ fn lower_ability(
             condition: None,
             require_last_timing: false,
         }),
+        capture: if deathknell {
+            TriggerCapture::SourceLastKnown
+        } else {
+            TriggerCapture::Current
+        },
+        keyword: deathknell.then(|| "Deathknell".into()),
         optional,
         chooser: None,
         targets,
@@ -346,6 +437,25 @@ fn lower_ability(
         body,
     });
     Ok(())
+}
+
+fn verified_deathknell_body(body: &[Value], targeted: bool) -> bool {
+    let channel = |step: &Value| {
+        step["op"] == "CallRule"
+            && step["args"]["rule"] == "riftbound.channel_runes"
+            && step["args"]["ready"] == false
+    };
+    let draw = |step: &Value| step["op"] == "Draw";
+    match (body, targeted) {
+        ([step], false) => channel(step) || draw(step),
+        ([first, second], false) => channel(first) && draw(second),
+        ([step], true) => {
+            step["op"] == "CallRule"
+                && step["args"]["rule"] == "riftbound.deal_damage"
+                && step["args"]["target"] == "$target"
+        }
+        _ => false,
+    }
 }
 
 fn lower_trigger_target(
@@ -931,6 +1041,58 @@ mod tests {
     }
 
     #[test]
+    fn entering_trash_recovery_declares_one_target_and_moves_it_to_its_owners_hand() {
+        let registration = triggered(
+            entering_unit(),
+            json!([{
+                "op":"CallRule", "args":{"rule":"riftbound.recover_from_trash", "targets":"$target"}
+            }]),
+        );
+        for (compiler, card_type) in [
+            ("phase1", "unit"),
+            ("catalog", "spell"),
+            ("catalog", "gear"),
+        ] {
+            let mut metadata = metadata();
+            metadata["compiler"] = json!(compiler);
+            metadata["permanent_runtime_version"] = json!(1);
+            metadata["keywords"] = json!([]);
+            metadata["target_filter"] = json!({"target_kind":card_type,"zone":"actor.trash"});
+            let card = lower(metadata.clone(), vec![registration.clone()]).unwrap();
+            assert!(card.play.is_none());
+            let effect = serde_json::to_value(&card.effects[0]).unwrap();
+            assert_eq!(effect["event"]["subject"]["entity"]["kind"], "self");
+            assert_eq!(effect["optional"], false);
+            let target = &effect["targets"][0];
+            assert_eq!(target["count"], json!([1, 1]));
+            assert_eq!(
+                target["item_filter"]["filters"],
+                json!([
+                    {"kind":"card_type","card_type":card_type},
+                    {"kind":"in_zone","zone":{"kind":"owned","zone":"trash","owner":{"kind":"actor"}}}
+                ])
+            );
+            let branch = &effect["body"][0];
+            assert_eq!(branch["condition"]["left"]["entities"]["bind"], "target");
+            assert_eq!(branch["else"], json!([]));
+            let movement = &branch["then"][0]["intent"];
+            assert_eq!(movement["kind"], "move_to_owner");
+            assert_eq!(movement["zone"], "hand");
+            assert_eq!(movement["cards"]["bind"], "target");
+
+            let mut wrong_zone = metadata.clone();
+            wrong_zone["target_filter"]["zone"] = json!("trashes");
+            assert!(lower(wrong_zone, vec![registration.clone()]).is_err());
+            let mut wrong_count = metadata.clone();
+            wrong_count["target_count"] = json!([0, 1]);
+            assert!(lower(wrong_count, vec![registration.clone()]).is_err());
+            let mut wrong_selector = registration.clone();
+            wrong_selector["args"]["then"][0]["args"]["targets"] = json!("source");
+            assert!(lower(metadata, vec![wrong_selector]).is_err());
+        }
+    }
+
+    #[test]
     fn inline_might_limit_uses_the_current_target_and_original_source_exclusion_is_scoped() {
         let mut event = entering_unit();
         event["effect_target"] = json!({"target_kind": "unit", "location": "board", "controller": "enemy", "max_might": 3});
@@ -1050,6 +1212,95 @@ mod tests {
                 .unwrap_err()
                 .mechanism,
             "ability/move"
+        );
+    }
+
+    #[test]
+    fn direct_deathknell_preserves_the_signed_keyword_and_capture_mode() {
+        let mut metadata = metadata();
+        metadata["compiler"] = json!("phase1");
+        metadata["permanent_runtime_version"] = json!(1);
+        metadata["keywords"] = json!(["Deathknell"]);
+        let mut event = json!({"kind": "unit_dies", "unit": "source", "keyword": "Deathknell"});
+        let body = json!([{"op": "CallRule", "args": {"rule": "riftbound.channel_runes", "player": "actor", "count": 1, "ready": false}}]);
+        let card = lower(
+            metadata.clone(),
+            vec![triggered(event.clone(), body.clone())],
+        )
+        .unwrap();
+        let effect = serde_json::to_value(&card.effects[0]).unwrap();
+        assert_eq!(effect["capture"], "source_last_known");
+        assert_eq!(effect["keyword"], "Deathknell");
+        assert_eq!(effect["active_zones"], json!(["base", "battlefield"]));
+        assert_eq!(effect["event"]["event"], "unit_dies");
+        assert_eq!(effect["event"]["subject"]["entity"]["kind"], "self");
+        let channel = &effect["body"][0]["intent"];
+        assert_eq!(channel["kind"], "move_prefix");
+        assert_eq!(channel["orientation"], "exhausted");
+        assert_eq!(channel["from"]["zone"], "rune_deck");
+        assert_eq!(channel["from"]["owner"]["kind"], "actor");
+        assert_eq!(channel["to"]["zone"], "runes");
+        assert_eq!(channel["to"]["owner"]["kind"], "actor");
+
+        event["requires_empowered"] = json!(true);
+        assert!(
+            lower(
+                metadata.clone(),
+                vec![triggered(event.clone(), body.clone())]
+            )
+            .is_err()
+        );
+        event.as_object_mut().unwrap().remove("requires_empowered");
+        metadata["permanent_runtime_version"] = json!(2);
+        assert_eq!(
+            lower(metadata, vec![triggered(event, body)])
+                .unwrap_err()
+                .mechanism,
+            "ability/unit_dies"
+        );
+
+        let current = lower(
+            self::metadata(),
+            vec![triggered(
+                entering_unit(),
+                json!([{"op": "Draw", "args": {"count": 1}}]),
+            )],
+        )
+        .unwrap();
+        let current = serde_json::to_value(&current.effects[0]).unwrap();
+        assert!(current.get("capture").is_none());
+        assert!(current.get("keyword").is_none());
+    }
+
+    #[test]
+    fn direct_deathknell_uses_only_the_audited_target_fallback() {
+        let mut metadata = metadata();
+        metadata["compiler"] = json!("catalog");
+        metadata["permanent_runtime_version"] = json!(1);
+        metadata["keywords"] = json!(["Deathknell"]);
+        metadata["target_filter"] = json!({"target_kind": "unit", "controller": "enemy"});
+        let event = json!({"kind": "unit_dies", "unit": "source", "keyword": "Deathknell"});
+        let body = json!([{"op": "CallRule", "args": {"rule": "riftbound.deal_damage", "amount": 4, "target": "$target"}}]);
+        let registration = triggered(event, body);
+        let card = lower(metadata.clone(), vec![registration.clone()]).unwrap();
+        let effect = serde_json::to_value(&card.effects[0]).unwrap();
+        assert_eq!(effect["targets"][0]["count"], json!([1, 1]));
+        assert_eq!(
+            effect["targets"][0]["item_filter"]["filters"][2]["player"]["kind"],
+            "opponent"
+        );
+        assert_eq!(
+            effect["body"][0]["body"][0]["intent"]["kind"],
+            "deal_damage"
+        );
+        assert_eq!(
+            effect["body"][0]["body"][0]["intent"]["source"]["kind"],
+            "self"
+        );
+        metadata["target_filter"]["location"] = json!("battlefield");
+        assert_eq!(
+            lower(metadata, vec![registration]).unwrap_err().mechanism,
+            "metadata.target_filter"
         );
     }
 }

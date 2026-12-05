@@ -50,6 +50,7 @@ stats:
   might: {payload_pointer: /stats/might}
   might_bonus: {payload_pointer: /stats/might_bonus}
 layers: [add_might, keywords]
+counters: [buff]
 pack_projection:
   keyword_mask:
     payload_pointer: /keywords

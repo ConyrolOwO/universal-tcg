@@ -14,6 +14,7 @@ pub trait ExprHost {
     /// Return each live entity once, in stable game order.
     fn entities(&self) -> Vec<EntityRef>;
 
+    /// Check the specified incarnation, including after the card changes zones.
     fn is_live(&self, entity: EntityRef) -> bool {
         self.entity_zone(entity).is_some()
     }
@@ -27,6 +28,11 @@ pub trait ExprHost {
     }
 
     fn zone_kind(&self, _zone: ZoneId) -> Option<u32> {
+        None
+    }
+
+    /// Return the zone's live objects in their physical zone order.
+    fn zone_members(&self, _zone: ZoneId) -> Option<Vec<EntityRef>> {
         None
     }
 
@@ -276,6 +282,22 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 let filter = node.child("filter")?;
                 let mut matches = Vec::new();
                 for entity in this.context.host.entities() {
+                    if this.filter_for(filter, entity)? {
+                        matches.push(entity);
+                    }
+                }
+                Ok(matches)
+            }
+            tag::ZONE_MEMBERS => {
+                let zone = this.zone(node.child("zone")?)?;
+                let filter = node.child("filter")?;
+                let members = this
+                    .context
+                    .host
+                    .zone_members(zone)
+                    .ok_or(EvalError::Unavailable("ordered zone membership"))?;
+                let mut matches = Vec::new();
+                for entity in members {
                     if this.filter_for(filter, entity)? {
                         matches.push(entity);
                     }
@@ -745,7 +767,7 @@ mod tag {
 
     tags! {
         SELF = "self", CURRENT_TARGET = "current_target", REGISTER = "register", INPUT = "input",
-        TARGET = "target", ENTITIES = "entities", MATCHING = "matching", ACTOR = "actor",
+        TARGET = "target", ENTITIES = "entities", MATCHING = "matching", ZONE_MEMBERS = "zone_members", ACTOR = "actor",
         OPPONENT = "opponent", CONTROLLER = "controller", OWNER = "owner", ZONE_KIND = "zone_kind",
         OWNED = "owned", ENTITY_ZONE = "entity_zone", OUTCOME_DESTINATION = "outcome_destination",
         OUTCOME_LKI_OWNER = "outcome_lki_owner", OUTCOME_LKI_CONTROLLER = "outcome_lki_controller",

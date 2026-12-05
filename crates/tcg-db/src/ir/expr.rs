@@ -25,11 +25,26 @@ pub enum EntityExpr {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EntitySetExpr {
-    Register { name: String },
-    Target { bind: String },
-    Input { name: String },
-    Entities { entities: Vec<EntityExpr> },
-    Matching { filter: Box<FilterExpr> },
+    Register {
+        name: String,
+    },
+    Target {
+        bind: String,
+    },
+    Input {
+        name: String,
+    },
+    Entities {
+        entities: Vec<EntityExpr>,
+    },
+    Matching {
+        filter: Box<FilterExpr>,
+    },
+    /// 取指定区域内满足过滤器的对象，保留它们的区内顺序。
+    ZoneMembers {
+        zone: ZoneExpr,
+        filter: Box<FilterExpr>,
+    },
 }
 
 /// 读取玩家身份或从实体关系取得玩家。

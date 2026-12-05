@@ -27,6 +27,10 @@ pub(super) fn check_set(ctx: &Context<'_>, scope: &Scope, expr: &EntitySetExpr) 
             .iter()
             .try_for_each(|entity| check_entity(ctx, scope, entity)),
         EntitySetExpr::Matching { filter } => check_filter(ctx, scope, filter),
+        EntitySetExpr::ZoneMembers { zone, filter } => {
+            check_zone(ctx, scope, zone)?;
+            check_filter(ctx, scope, filter)
+        }
     }
 }
 

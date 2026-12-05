@@ -70,6 +70,7 @@ const EFFECT_FIELDS: &[&str] = &[
     "body",
 ];
 const TRIGGERED_FIELDS: &[&str] = &["event", "optional", "chooser"];
+const TRIGGERED_OPTIONAL_FIELDS: &[&str] = &["capture", "keyword"];
 const ACTIVATED_FIELDS: &[&str] = &["timing", "cost"];
 const EVENT_FIELDS: &[&str] = &[
     "event",
@@ -96,10 +97,10 @@ pub fn read_usage_limit(
     }
     let root = program.root().ok_or(UsageSpecError::InvalidSlot(slot))?;
     let tag = root.tag.to_native();
-    let variant_fields: &[&str] = match tag {
-        RESOLVE => &[],
-        TRIGGERED => TRIGGERED_FIELDS,
-        ACTIVATED => ACTIVATED_FIELDS,
+    let (variant_fields, optional_fields): (&[&str], &[&str]) = match tag {
+        RESOLVE => (&[], &[]),
+        TRIGGERED => (TRIGGERED_FIELDS, TRIGGERED_OPTIONAL_FIELDS),
+        ACTIVATED => (ACTIVATED_FIELDS, &[]),
         _ => {
             return Err(UsageSpecError::InvalidTag {
                 field: "effect",
@@ -108,7 +109,7 @@ pub fn read_usage_limit(
         }
     };
     let fields = program.operands_in(&root.fields)?;
-    check_fields(tag, fields, EFFECT_FIELDS, variant_fields)?;
+    check_fields(tag, fields, EFFECT_FIELDS, variant_fields, optional_fields)?;
     let ArchivedCellValue::String(id) = field(fields, "id")? else {
         return Err(UsageSpecError::InvalidField("id"));
     };
@@ -143,7 +144,7 @@ pub fn read_usage_limit(
         }
     };
     let fields = program.node_fields(index)?;
-    check_fields(tag, fields, &["count", "reset"], &[])?;
+    check_fields(tag, fields, &["count", "reset"], &[], &[])?;
     let ArchivedCellValue::Unsigned(count) = field(fields, "count")? else {
         return Err(UsageSpecError::InvalidField("count"));
     };
@@ -172,7 +173,7 @@ fn read_reset(
         PER_TURN => UsageReset::PerTurn,
         PER_ROUND => UsageReset::PerRound,
         ON_EVENT => {
-            check_fields(tag, fields, &["event"], &[])?;
+            check_fields(tag, fields, &["event"], &[], &[])?;
             let event = node_index(field(fields, "event")?, "event")?;
             check_event(pack, program, event)?;
             return Ok(UsageReset::OnEvent(event));
@@ -184,7 +185,7 @@ fn read_reset(
             });
         }
     };
-    check_fields(tag, fields, &[], &[])?;
+    check_fields(tag, fields, &[], &[], &[])?;
     Ok(reset)
 }
 
@@ -201,7 +202,7 @@ fn check_event(
         });
     }
     let fields = program.node_fields(index)?;
-    check_fields(tag, fields, EVENT_FIELDS, &[])?;
+    check_fields(tag, fields, EVENT_FIELDS, &[], &[])?;
     let ArchivedCellValue::Symbol(event) = field(fields, "event")? else {
         return Err(UsageSpecError::InvalidField("event"));
     };
@@ -260,12 +261,14 @@ fn check_fields(
     cells: &[ArchivedOperandCell],
     common: &[&'static str],
     variant: &[&'static str],
+    optional: &[&'static str],
 ) -> Result<(), UsageSpecError> {
     for (index, cell) in cells.iter().enumerate() {
         let key = cell.key.to_native();
         if !common
             .iter()
             .chain(variant)
+            .chain(optional)
             .any(|name| symbol_tag(name) == key)
         {
             return Err(UsageSpecError::UnknownField { tag, key });

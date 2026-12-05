@@ -5,7 +5,7 @@ use crate::ir::{
     expr::EntityExpr,
     instructions::{
         BindingRef, ChainItemExpr, DamageTarget, ImmediateArg, Instruction, Intent, Operand,
-        RegisterType, RevealAudience, TriggerDuration,
+        PrefixSelection, PrintedCardFilter, RegisterType, RevealAudience, TriggerDuration,
     },
 };
 
@@ -229,6 +229,27 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_player(ctx, scope, player)?;
             check_zone(ctx, scope, zone)
         }
+        Intent::InspectPrefix {
+            player,
+            zone,
+            max_count,
+            selection,
+            filter,
+            selected_to,
+            ..
+        } => {
+            if !(1..=4).contains(max_count)
+                || (matches!(selection, PrefixSelection::RevealThenAutomatic {}) && *max_count != 1)
+            {
+                return Err(invalid(
+                    "invalid inspection prefix length for its selection policy",
+                ));
+            }
+            check_player(ctx, scope, player)?;
+            check_zone(ctx, scope, zone)?;
+            check_zone(ctx, scope, selected_to)?;
+            check_printed_card_filter(ctx, filter)
+        }
         Intent::PlayUnitTokens {
             player,
             token_card,
@@ -254,7 +275,7 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_zone(ctx, scope, to)?;
             check_int(ctx, scope, count)
         }
-        Intent::ReturnToOwner { cards, zone } => {
+        Intent::ReturnToOwner { cards, zone } | Intent::MoveToOwner { cards, zone } => {
             check_set(ctx, scope, cards)?;
             ctx.require("zone", zone)
         }
@@ -336,6 +357,15 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             ctx.require("counter", counter)?;
             check_int(ctx, scope, amount)
         }
+        Intent::AddCounters {
+            targets,
+            counter,
+            amount,
+        } => {
+            check_set(ctx, scope, targets)?;
+            ctx.require("counter", counter)?;
+            check_int(ctx, scope, amount)
+        }
         Intent::SetOrientation { target, .. } => check_entity(ctx, scope, target),
         Intent::SetGroupOrientation { targets, .. } => check_set(ctx, scope, targets),
         Intent::Reveal { cards, audience } => {
@@ -349,6 +379,35 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
         }
         Intent::Shuffle { zone } => check_zone(ctx, scope, zone),
     }
+}
+
+fn check_printed_card_filter(ctx: &Context<'_>, filter: &PrintedCardFilter) -> Check {
+    let mut kinds = BTreeSet::new();
+    if filter.card_types.is_empty() {
+        return Err(invalid("printed filter requires at least one card type"));
+    }
+    for kind in &filter.card_types {
+        ctx.require("card_type", kind)?;
+        if !kinds.insert(kind) {
+            return Err(invalid("duplicate card type in printed filter"));
+        }
+    }
+    let mut stats = BTreeSet::new();
+    for bounds in &filter.stat_bounds {
+        ctx.require("stat", &bounds.stat)?;
+        if !stats.insert(&bounds.stat)
+            || (bounds.min.is_none() && bounds.max.is_none())
+            || bounds
+                .min
+                .zip(bounds.max)
+                .is_some_and(|(min, max)| min > max)
+        {
+            return Err(invalid(
+                "invalid or duplicate stat bounds in printed filter",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_source(ctx: &Context<'_>, scope: &Scope, source: Option<&EntityExpr>) -> Check {

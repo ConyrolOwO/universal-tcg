@@ -746,6 +746,9 @@
                 "$ref": "#/$defs/Instruction"
               }
             },
+            "capture": {
+              "$ref": "#/$defs/TriggerCapture"
+            },
             "chooser": {
               "anyOf": [
                 {
@@ -773,6 +776,12 @@
             },
             "id": {
               "type": "string"
+            },
+            "keyword": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "kind": {
               "type": "string",
@@ -1052,6 +1061,28 @@
           "additionalProperties": false,
           "required": [
             "kind",
+            "filter"
+          ]
+        },
+        {
+          "description": "取指定区域内满足过滤器的对象，保留它们的区内顺序。",
+          "type": "object",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "zone_members"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone",
             "filter"
           ]
         }
@@ -2677,6 +2708,51 @@
           ]
         },
         {
+          "description": "从同一区域有序取得最多四张，按印刷条件选至多一张并移动，其余按指定规则放回。",
+          "type": "object",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/PrintedCardFilter"
+            },
+            "kind": {
+              "type": "string",
+              "const": "inspect_prefix"
+            },
+            "max_count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "remainder": {
+              "$ref": "#/$defs/PrefixRemainder"
+            },
+            "selected_to": {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            "selection": {
+              "$ref": "#/$defs/PrefixSelection"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "zone",
+            "max_count",
+            "selection",
+            "filter",
+            "selected_to",
+            "remainder"
+          ]
+        },
+        {
           "description": "按顺序登记待打出的单位衍生物。每个条目到达结算时，各自选择合法部署区并应用默认入场规则。",
           "type": "object",
           "properties": {
@@ -2793,6 +2869,28 @@
             "kind": {
               "type": "string",
               "const": "return_to_owner"
+            },
+            "zone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cards",
+            "zone"
+          ]
+        },
+        {
+          "description": "将牌按起点和原所有者分组，作为一次指令移入相应区域。",
+          "type": "object",
+          "properties": {
+            "cards": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "move_to_owner"
             },
             "zone": {
               "type": "string"
@@ -2996,6 +3094,32 @@
           "required": [
             "kind",
             "target",
+            "counter",
+            "amount"
+          ]
+        },
+        {
+          "description": "按规则定义的容量向合格对象添加计数器，再发布整个批次的事件。",
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "counter": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "add_counters"
+            },
+            "targets": {
+              "$ref": "#/$defs/EntitySetExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "targets",
             "counter",
             "amount"
           ]
@@ -3490,7 +3614,8 @@
         "effect",
         "discard",
         "return",
-        "recall"
+        "recall",
+        "relocate"
       ]
     },
     "ObjectCostAction": {
@@ -4158,6 +4283,118 @@
         }
       ]
     },
+    "PrefixRemainder": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "randomized_bottom"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "PrefixSelection": {
+      "description": "区分先公开展示再自动选择和先私看再可选公开展示。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reveal_then_automatic"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "look_then_optional_reveal_one"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "PrintedCardFilter": {
+      "description": "只匹配恰有一种印刷类型，且该类型属于列举范围的牌定义。",
+      "type": "object",
+      "properties": {
+        "card_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude_tokens": {
+          "type": "boolean",
+          "default": false
+        },
+        "stat_bounds": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PrintedStatBounds"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "card_types"
+      ]
+    },
+    "PrintedStatBounds": {
+      "description": "边界包含端点。没有印刷整数值时使用 missing，未提供时该条件不匹配。",
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null
+        },
+        "min": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null
+        },
+        "missing": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null
+        },
+        "stat": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stat"
+      ]
+    },
     "RegisterType": {
       "description": "子程序参数与结算局部寄存器的值类型。",
       "type": "string",
@@ -4626,6 +4863,14 @@
             "kind"
           ]
         }
+      ]
+    },
+    "TriggerCapture": {
+      "description": "Selects the state used for the source's identity, active zone and controller.",
+      "type": "string",
+      "enum": [
+        "current",
+        "source_last_known"
       ]
     },
     "TriggerDuration": {

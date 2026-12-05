@@ -1,0 +1,59 @@
+card: riftbound:trifarian-captain
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: inspect_prefix
+      player:
+        kind: actor
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+      max_count: 4
+      selection:
+        kind: look_then_optional_reveal_one
+      filter:
+        card_types:
+        - unit
+        - gear
+        exclude_tokens: true
+        stat_bounds:
+        - stat: energy
+          min: null
+          max: 3
+          missing: 0
+        - stat: power
+          min: null
+          max: 1
+          missing: 0
+      selected_to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      remainder:
+        kind: randomized_bottom
+    bind: null

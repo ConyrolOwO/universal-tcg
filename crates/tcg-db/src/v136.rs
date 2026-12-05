@@ -1,12 +1,14 @@
 //! 从冻结的旧发行提取可验证的强类型牌效，并报告未转译的槽位。
 
 mod abilities;
+mod counters;
 mod flow;
 mod hand;
 mod instructions;
 mod intrinsics;
 mod keywords;
 mod predict;
+mod prefix;
 mod source;
 mod spells;
 mod tokens;
@@ -344,20 +346,22 @@ fn lower_slot(
         ));
     }
     if !registrations.is_empty() {
+        let prefix_metadata = prefix::check_prefix_slot(slot)?
+            .then(|| without_metadata(slot, "reviewed_effect_requirements"));
+        let metadata = prefix_metadata.as_ref().unwrap_or(&slot.metadata);
         if let Some(effect) = abilities::lower_verified_registration(
-            &slot.metadata,
+            metadata,
             &registrations,
             format!("{}-0", slot.slot),
         )? {
             card.effects.push(effect);
             return Ok(SlotState::GenericIr);
         }
-        let mut registration_target =
-            abilities::legacy_metadata_target(&slot.metadata, &registrations)?;
-        spells::check_metadata(&slot.metadata, registration_target.is_some())?;
+        let mut registration_target = abilities::legacy_metadata_target(metadata, &registrations)?;
+        spells::check_metadata(metadata, registration_target.is_some())?;
         for (index, instruction) in registrations.iter().enumerate() {
             abilities::lower_registration(
-                &slot.metadata,
+                metadata,
                 gameplay,
                 instruction,
                 registration_target.take(),
@@ -375,15 +379,7 @@ fn lower_slot(
         } else {
             None
         };
-        let verified_metadata = consumed.map(|field| {
-            let mut fields = slot
-                .metadata
-                .as_object()
-                .expect("audited source metadata")
-                .clone();
-            fields.remove(field);
-            Value::Object(fields)
-        });
+        let verified_metadata = consumed.map(|field| without_metadata(slot, field));
         spells::lower_resolution(
             verified_metadata.as_ref().unwrap_or(&slot.metadata),
             &resolution,
@@ -392,6 +388,16 @@ fn lower_slot(
         )?;
     }
     Ok(SlotState::GenericIr)
+}
+
+fn without_metadata(slot: &LegacySlot, field: &str) -> Value {
+    let mut fields = slot
+        .metadata
+        .as_object()
+        .expect("audited source metadata")
+        .clone();
+    fields.remove(field);
+    Value::Object(fields)
 }
 
 fn inventory(value: &Value, opcodes: &mut BTreeSet<String>, rules: &mut BTreeSet<String>) {

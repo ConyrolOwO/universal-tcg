@@ -2,6 +2,8 @@
 
 #[path = "activation_spec.rs"]
 pub mod activation_spec;
+#[path = "trigger_spec.rs"]
+pub mod trigger_spec;
 
 use std::{collections::BTreeSet, fmt};
 
@@ -1553,6 +1555,183 @@ mod tests {
         pack.bytecode.slots[1].kind = SlotKind::Effect;
         pack.bytecode.slots[1].binding = Some(9);
         pack
+    }
+
+    fn trigger_fixture(capture: Option<&str>) -> GamePack {
+        use CellValue::{Bool, Instruction, Null, String, Symbol};
+
+        let mut fixture = Fixture::default();
+        let zones = fixture.list(&[Symbol(0)]);
+        let event = fixture.node(
+            "event",
+            &[
+                ("event", Symbol(3)),
+                ("player", Null),
+                ("subject", Null),
+                ("from", Null),
+                ("to", Null),
+                ("condition", Null),
+                ("require_last_timing", Bool(false)),
+            ],
+        );
+        let mut fields = vec![
+            ("id", String(9)),
+            ("active_zones", zones),
+            ("event", event),
+            ("optional", Bool(false)),
+            ("chooser", Null),
+            ("targets", fixture.list(&[])),
+            ("condition", Null),
+            ("usage_limit", Null),
+            ("body", fixture.list(&[Instruction(0)])),
+        ];
+        if capture.is_some() {
+            fields.extend([("capture", String(17)), ("keyword", Symbol(5))]);
+        }
+        let root = fixture.node("triggered", &fields);
+        let mut pack = fixture.pack(root);
+        pack.cards[0].play_slot = None;
+        let slot = &mut pack.bytecode.slots[1];
+        slot.kind = SlotKind::Effect;
+        slot.binding = Some(9);
+        if let Some(capture) = capture {
+            pack.strings
+                .extend([capture.into(), "keyword".into(), "echo".into()]);
+            pack.schema.symbols.push(SchemaSymbol {
+                kind: 18,
+                name: 19,
+                id: 23,
+                arg_kinds: Vec::new(),
+            });
+        }
+        pack
+    }
+
+    #[test]
+    fn archived_last_known_trigger_uses_original_incarnation_controller_and_independent_instances()
+    {
+        use tcg_core::{
+            EntityId, EntityRef, EntityState, Incarnation, Location, SeatId, ZoneId,
+            events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
+        };
+        use trigger_spec::{TriggerCapture, TriggerSpecError, read_trigger_spec};
+
+        let bytes = archive(&trigger_fixture(Some("source_last_known")));
+        let pack = read_pack(&bytes).unwrap().body;
+        let spec = read_trigger_spec(pack, CardDefId(0), 1).unwrap().unwrap();
+        assert_eq!(spec.capture, TriggerCapture::SourceLastKnown);
+        assert_eq!(spec.keyword.unwrap().name, "echo");
+        assert_eq!(spec.event.event.name, "finish");
+        assert_eq!(spec.body, [0]);
+        let source = EntityRef {
+            entity: EntityId(11),
+            incarnation: Incarnation(8),
+        };
+        let snapshot = LkiSnapshot {
+            entity: source,
+            state: EntityState {
+                incarnation: source.incarnation,
+                owner: SeatId::new(0).unwrap(),
+                controller: SeatId::new(1).unwrap(),
+                ..EntityState::default()
+            },
+            location: Location {
+                zone: ZoneId(5),
+                slot: 0,
+            },
+            derived: None,
+        };
+        let zones = |zone| (zone == ZoneId(5)).then_some(7);
+        let event = Event {
+            kind: EventKind(17),
+            intent_kind: IntentKind(3),
+            actor: Some(SeatId::new(0).unwrap()),
+            audience: Default::default(),
+            timing: TimingFlag::Last,
+            payload: (),
+            lki: vec![snapshot],
+        };
+        let capture = spec
+            .capture_last_known(source, &event, zones, |keyword, lki| {
+                assert_eq!(keyword.id, 23);
+                assert_eq!(*lki, snapshot);
+                1
+            })
+            .unwrap()
+            .unwrap();
+        let instances: Vec<_> = capture.instances().collect();
+        assert_eq!(
+            instances
+                .iter()
+                .map(|instance| instance.ordinal)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(
+            instances
+                .iter()
+                .all(|instance| instance.origin.source == source
+                    && instance.origin.actor == SeatId::new(1).unwrap()
+                    && instance.body_slot == 1
+                    && instance.total == 2)
+        );
+
+        let returned = EntityRef {
+            incarnation: Incarnation(9),
+            ..source
+        };
+        assert_eq!(
+            spec.capture_last_known(returned, &event, zones, |_, _| panic!("object changed")),
+            Ok(None)
+        );
+        assert_eq!(
+            spec.capture_last_known(
+                source,
+                &event,
+                |_| Some(33),
+                |_, _| panic!("ineligible source zone")
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            spec.capture_last_known(source, &event, zones, |_, _| u16::MAX),
+            Err(TriggerSpecError::InstanceOverflow)
+        );
+        let duplicate = Event {
+            lki: vec![snapshot, snapshot],
+            ..event.clone()
+        };
+        assert_eq!(
+            spec.capture_last_known(source, &duplicate, zones, |_, _| 0),
+            Err(TriggerSpecError::InvalidSourceLki)
+        );
+        let replaced = Event {
+            kind: EventKind(24),
+            ..event
+        };
+        assert_eq!(
+            spec.capture_last_known(source, &replaced, zones, |_, _| panic!("replacement event")),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn trigger_reader_defaults_old_archives_and_rejects_unknown_modes() {
+        use trigger_spec::{TriggerCapture, TriggerSpecError, read_trigger_spec};
+
+        let bytes = archive(&trigger_fixture(None));
+        let pack = read_pack(&bytes).unwrap().body;
+        let spec = read_trigger_spec(pack, CardDefId(0), 1).unwrap().unwrap();
+        assert_eq!(spec.capture, TriggerCapture::Current);
+        assert!(spec.keyword.is_none());
+        let bytes = archive(&trigger_fixture(Some("invalid")));
+        let pack = read_pack(&bytes).unwrap().body;
+        assert!(matches!(
+            read_trigger_spec(pack, CardDefId(0), 1),
+            Err(TriggerSpecError::Declaration(PlaySpecError::InvalidField(
+                "capture"
+            )))
+        ));
     }
 
     #[test]

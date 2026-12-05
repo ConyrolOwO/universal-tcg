@@ -7,7 +7,7 @@ use crate::ir::{
     declarations::{
         CostOverride, Effect, GrantDuration, PlayGrant, PlaySpec, TargetSpec, TimingOverride,
     },
-    expr::{Comparison, EntityExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr},
+    expr::{Comparison, EntityExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr, ZoneExpr},
 };
 
 use super::{Unsupported, flow::lower_flow_route, instructions::lower_body_with_targets};
@@ -146,6 +146,44 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
             .get("spell_runtime_version")
             .and_then(Value::as_u64),
     );
+    if runtime == (Some("composable"), Some(10))
+        && constraint.is_none()
+        && metadata.get("shared_declaration").is_none()
+        && metadata.get("shared_declaration_version").is_none()
+        && shape.len() == 2
+        && filter["target_kind"] == "unit"
+    {
+        let recovery = match (filter["zone"].as_str(), explicit_count) {
+            (Some("actor.trash"), Some(count)) if count == &serde_json::json!([1, 1]) => Some((
+                [1, 1],
+                FilterExpr::InZone {
+                    zone: ZoneExpr::Owned {
+                        zone: "trash".into(),
+                        owner: PlayerExpr::Actor {},
+                    },
+                },
+            )),
+            (Some("trashes"), Some(count)) if count == &serde_json::json!([0, 2]) => {
+                Some(([0, 2], in_zone("trash")))
+            }
+            _ => None,
+        };
+        if let Some((count, zone_filter)) = recovery {
+            return Ok(vec![TargetSpec {
+                bind: "target".into(),
+                count,
+                item_filter: FilterExpr::All {
+                    filters: vec![
+                        FilterExpr::CardType {
+                            card_type: "unit".into(),
+                        },
+                        zone_filter,
+                    ],
+                },
+                group_constraint: None,
+            }]);
+        }
+    }
     // These signed V136 layouts use ordinary unit targeting. Shared
     // declarations can select a different announcement handler.
     let ordinary_unit = shape.get("target_kind").and_then(Value::as_str) == Some("unit")
@@ -168,8 +206,13 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
             == Some(48)
         && shape.len() == 2
         && shape.get("controller").and_then(Value::as_str) == Some("actor");
-    let optional_unit_group =
-        ordinary_unit && matches!(runtime, (Some("catalog"), Some(4))) && shape.len() == 1;
+    let friendly_move = filter
+        == &serde_json::json!({
+            "controller":"actor", "location":"battlefield", "target_kind":"unit"
+        });
+    let optional_unit_group = ordinary_unit
+        && runtime == (Some("catalog"), Some(4))
+        && (shape.len() == 1 || friendly_move);
     let count = match explicit_count {
         Some(count) if count == &serde_json::json!([1, 1]) => [1, 1],
         Some(count) if reviewed_unit_pair && count == &serde_json::json!([2, 2]) => [2, 2],

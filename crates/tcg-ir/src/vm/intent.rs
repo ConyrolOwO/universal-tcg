@@ -9,8 +9,9 @@ use crate::{
 };
 
 use super::{
-    DeclarationRef, Duration, VmError, VmValue,
-    fields::{Fields, cell_node, symbol_id, unsigned},
+    DeclarationRef, Duration, PrefixRemainder, PrefixSelection, PrintedCardFilter,
+    PrintedStatBounds, VmError, VmValue,
+    fields::{Fields, cell_node, integer, symbol_id, unsigned},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +32,8 @@ pub enum MoveReason {
     Discard,
     Return,
     Recall,
+    /// Apply movement restrictions and publish movement facts without base payment.
+    Relocate,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,6 +98,17 @@ pub enum VmIntent {
         player: SeatId,
         zone: ZoneId,
     },
+    /// Resolve one ordered-prefix inspection. The host uses the policy to
+    /// place the public reveal and its replacements before or after selection.
+    InspectPrefix {
+        player: SeatId,
+        zone: ZoneId,
+        max_count: u16,
+        selection: PrefixSelection,
+        filter: PrintedCardFilter,
+        selected_to: ZoneId,
+        remainder: PrefixRemainder,
+    },
     /// Queue individual unit plays owned and controlled by the player. After
     /// the producer resolves, each play gets the player's legal deployment
     /// choice and the host's default entry orientation and replacements.
@@ -123,6 +137,11 @@ pub enum VmIntent {
     /// One owner-directed return, with the host's return replacement and
     /// exit rules applied to the entire group before committing.
     ReturnToOwner {
+        cards: Vec<EntityRef>,
+        zone_kind: u32,
+    },
+    /// Move cards by source zone and owner's destination in group order.
+    MoveToOwner {
         cards: Vec<EntityRef>,
         zone_kind: u32,
     },
@@ -170,6 +189,14 @@ pub enum VmIntent {
         target: EntityRef,
         counter: u32,
         amount: i32,
+    },
+    /// Add to the current count of each eligible incarnation in input order.
+    /// The host applies each counter's cap, scope and lifecycle, commits the
+    /// whole batch before capturing observers, and emits nothing for a no-op.
+    AddCounters {
+        targets: Vec<EntityRef>,
+        counter: u32,
+        amount: u16,
     },
     SetOrientation {
         target: EntityRef,
@@ -258,6 +285,7 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 player: self.context.player(args.node_id("player")?)?,
                 zone: self.context.zone(args.node_id("zone")?)?,
             },
+            t if t == symbol_tag("inspect_prefix") => self.inspect_prefix(args)?,
             t if t == symbol_tag("play_unit_tokens") => VmIntent::PlayUnitTokens {
                 player: self.context.player(args.node_id("player")?)?,
                 token_card: self.token_definition(args.value("token_card")?)?,
@@ -279,6 +307,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 orientation: orientation(unsigned(args.value("orientation")?)?)?,
             },
             t if t == symbol_tag("return_to_owner") => VmIntent::ReturnToOwner {
+                cards: self.context.set(args.node_id("cards")?)?,
+                zone_kind: self.symbol(args, "zone", "zone")?,
+            },
+            t if t == symbol_tag("move_to_owner") => VmIntent::MoveToOwner {
                 cards: self.context.set(args.node_id("cards")?)?,
                 zone_kind: self.symbol(args, "zone", "zone")?,
             },
@@ -314,6 +346,14 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 counter: self.symbol(args, "counter", "counter")?,
                 amount: self.context.int(args.node_id("amount")?)?,
             },
+            t if t == symbol_tag("add_counters") => VmIntent::AddCounters {
+                targets: self.distinct_targets(args)?,
+                counter: self.symbol(args, "counter", "counter")?,
+                amount: u16::try_from(self.context.int(args.node_id("amount")?)?)
+                    .ok()
+                    .filter(|amount| *amount > 0)
+                    .ok_or(VmError::Malformed("counter amount must be a positive u16"))?,
+            },
             t if t == symbol_tag("set_orientation") => VmIntent::SetOrientation {
                 target: self.context.entity(args.node_id("target")?)?,
                 orientation: orientation(unsigned(args.value("orientation")?)?)?,
@@ -348,9 +388,7 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
     }
 
     fn grant_keywords(&self, args: Fields<'_>) -> Result<VmIntent, VmError> {
-        let mut seen = BTreeSet::new();
-        let mut targets = self.context.set(args.node_id("targets")?)?;
-        targets.retain(|target| seen.insert(*target));
+        let targets = self.distinct_targets(args)?;
 
         let mut names = BTreeSet::new();
         let grants = args
@@ -387,6 +425,13 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
         })
     }
 
+    fn distinct_targets(&self, args: Fields<'_>) -> Result<Vec<EntityRef>, VmError> {
+        let mut seen = BTreeSet::new();
+        let mut targets = self.context.set(args.node_id("targets")?)?;
+        targets.retain(|target| seen.insert(*target));
+        Ok(targets)
+    }
+
     fn keyword_grant(&self, args: Fields<'_>) -> Result<VmKeywordGrant, VmError> {
         Ok(VmKeywordGrant {
             keyword: self.symbol(args, "keyword", "keyword")?,
@@ -399,6 +444,78 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
 
     fn tag(&self, node: u32) -> Result<u32, VmError> {
         Ok(self.program.node(node)?.tag.to_native())
+    }
+
+    fn inspect_prefix(&self, args: Fields<'_>) -> Result<VmIntent, VmError> {
+        let max_count = u16::try_from(integer(args.value("max_count")?)?)
+            .ok()
+            .filter(|count| (1..=4).contains(count))
+            .ok_or(VmError::Malformed("invalid inspection prefix length"))?;
+        let selection = match self.tag(args.node_id("selection")?)? {
+            tag if tag == symbol_tag("reveal_then_automatic") && max_count == 1 => {
+                PrefixSelection::RevealThenAutomatic
+            }
+            tag if tag == symbol_tag("look_then_optional_reveal_one") => {
+                PrefixSelection::LookThenOptionalRevealOne
+            }
+            _ => return Err(VmError::Malformed("invalid inspection selection policy")),
+        };
+        let remainder = match self.tag(args.node_id("remainder")?)? {
+            tag if tag == symbol_tag("randomized_bottom") => PrefixRemainder::RandomizedBottom,
+            _ => return Err(VmError::Malformed("invalid inspection remainder policy")),
+        };
+        let filter = Fields::node(self.program, args.node_id("filter")?)?;
+        let mut card_types = Vec::new();
+        for cell in filter.list("card_types")? {
+            let kind = symbol_id(self.pack, &cell.value, "card_type")?;
+            if card_types.contains(&kind) {
+                return Err(VmError::Malformed("duplicate printed card type"));
+            }
+            card_types.push(kind);
+        }
+        if card_types.is_empty() {
+            return Err(VmError::Malformed("empty printed card type filter"));
+        }
+        let mut stat_bounds: Vec<PrintedStatBounds> = Vec::new();
+        for cell in filter.list("stat_bounds")? {
+            let fields = Fields::node(self.program, cell_node(&cell.value)?)?;
+            let [min, max, missing] =
+                ["min", "max", "missing"].map(|name| match fields.optional(name) {
+                    None | Some(ArchivedCellValue::Null) => Ok(None),
+                    Some(value) => i32::try_from(integer(value)?)
+                        .map(Some)
+                        .map_err(|_| VmError::Malformed("printed stat bound outside i32")),
+                });
+            let (min, max, missing) = (min?, max?, missing?);
+            let stat = self.symbol(fields, "stat", "stat")?;
+            if (min.is_none() && max.is_none())
+                || min.zip(max).is_some_and(|(min, max)| min > max)
+                || stat_bounds.iter().any(|prior| prior.stat == stat)
+            {
+                return Err(VmError::Malformed(
+                    "invalid or duplicate printed stat bounds",
+                ));
+            }
+            stat_bounds.push(PrintedStatBounds {
+                stat,
+                min,
+                max,
+                missing,
+            });
+        }
+        Ok(VmIntent::InspectPrefix {
+            player: self.context.player(args.node_id("player")?)?,
+            zone: self.context.zone(args.node_id("zone")?)?,
+            max_count,
+            selection,
+            filter: PrintedCardFilter {
+                card_types,
+                exclude_tokens: filter.bool("exclude_tokens")?,
+                stat_bounds,
+            },
+            selected_to: self.context.zone(args.node_id("selected_to")?)?,
+            remainder,
+        })
     }
 
     fn token_definition(&self, cell: &ArchivedCellValue) -> Result<CardDefId, VmError> {
@@ -553,6 +670,7 @@ fn reason(tag: u64) -> Result<MoveReason, VmError> {
         t if t == u64::from(symbol_tag("discard")) => Ok(MoveReason::Discard),
         t if t == u64::from(symbol_tag("return")) => Ok(MoveReason::Return),
         t if t == u64::from(symbol_tag("recall")) => Ok(MoveReason::Recall),
+        t if t == u64::from(symbol_tag("relocate")) => Ok(MoveReason::Relocate),
         _ => Err(VmError::Malformed("unknown move reason")),
     }
 }
@@ -568,6 +686,9 @@ fn orientation(tag: u64) -> Result<Orientation, VmError> {
         _ => Err(VmError::Malformed("unknown orientation")),
     }
 }
+
+#[cfg(test)]
+mod counter_tests;
 
 #[cfg(test)]
 mod tests {

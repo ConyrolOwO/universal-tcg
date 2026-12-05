@@ -10,7 +10,7 @@ use crate::ir::{
     expr::{
         BoolExpr, Comparison, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr,
     },
-    instructions::{DamageTarget, Instruction, Intent, Operand, Orientation},
+    instructions::{DamageTarget, Instruction, Intent, MoveReason, Operand, Orientation},
 };
 
 const MIGHT_LAYER: &str = "add_might";
@@ -288,6 +288,68 @@ fn lower_rule(
                 Vec::new(),
             ))
         }
+        "riftbound.kill_all_units" => {
+            shape(args, &["rule"], &[], rule)?;
+            let cards = EntitySetExpr::Matching {
+                filter: Box::new(FilterExpr::All {
+                    filters: vec![
+                        board_filter(),
+                        FilterExpr::CardType {
+                            card_type: "unit".into(),
+                        },
+                    ],
+                }),
+            };
+            Ok(branch(
+                count_at_least(cards.clone(), 1),
+                vec![emit(Intent::Destroy { cards })],
+                Vec::new(),
+            ))
+        }
+        "riftbound.move_units_to_base" => {
+            shape(args, &["rule", "targets"], &[], rule)?;
+            require_target_operand(args, "targets", rule)?;
+            let (target, cards) = declared_target("$target", targets, rule)?;
+            if target.count != [0, 2] {
+                return Err(Unsupported::new(
+                    rule,
+                    "expected the ordinary up-to-two move target window",
+                ));
+            }
+            Ok(branch(
+                count_at_least(cards.clone(), 1),
+                vec![emit(Intent::Move {
+                    cards,
+                    to: ZoneExpr::Owned {
+                        zone: "base".into(),
+                        owner: PlayerExpr::Actor {},
+                    },
+                    position: None,
+                    reason: Some(MoveReason::Relocate),
+                    preserve_orientation: true,
+                })],
+                Vec::new(),
+            ))
+        }
+        "riftbound.recover_from_trash" => {
+            shape(args, &["rule", "targets"], &[], rule)?;
+            require_target_operand(args, "targets", rule)?;
+            let (target, cards) = declared_target("$target", targets, rule)?;
+            if !matches!(target.count, [1, 1] | [0, 2]) {
+                return Err(Unsupported::new(
+                    rule,
+                    "unsupported recovery target cardinality",
+                ));
+            }
+            Ok(branch(
+                count_at_least(cards.clone(), 1),
+                vec![emit(Intent::MoveToOwner {
+                    cards,
+                    zone: "hand".into(),
+                })],
+                Vec::new(),
+            ))
+        }
         "riftbound.exit_gear" => {
             shape(args, &["rule", "targets", "destination"], &[], rule)?;
             require_target_operand(args, "targets", rule)?;
@@ -325,6 +387,7 @@ fn lower_rule(
         }
         "riftbound.discard_from_hand" => super::hand::lower_discard_from_hand(args),
         "riftbound.predict" => super::predict::lower_predict(args),
+        "riftbound.deck_prefix" => super::prefix::lower_prefix(args),
         "riftbound.grant_keywords" => {
             let (target, cards) = declared_target("$target", targets, rule)?;
             if target.count != [1, 1] {
@@ -519,16 +582,20 @@ fn friendly_units(extra_filter: Option<FilterExpr>) -> EntitySetExpr {
         FilterExpr::CardType {
             card_type: "unit".into(),
         },
-        FilterExpr::AnyOf {
-            filters: ["base", "battlefield"]
-                .into_iter()
-                .map(|zone| FilterExpr::ZoneKind { zone: zone.into() })
-                .collect(),
-        },
+        board_filter(),
     ];
     filters.extend(extra_filter);
     EntitySetExpr::Matching {
         filter: Box::new(FilterExpr::All { filters }),
+    }
+}
+
+fn board_filter() -> FilterExpr {
+    FilterExpr::AnyOf {
+        filters: ["base", "battlefield"]
+            .into_iter()
+            .map(|zone| FilterExpr::ZoneKind { zone: zone.into() })
+            .collect(),
     }
 }
 

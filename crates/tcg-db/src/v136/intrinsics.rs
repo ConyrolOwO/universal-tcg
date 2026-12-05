@@ -137,7 +137,11 @@ fn headings(text: &str) -> impl Iterator<Item = &str> {
         .filter_map(|line| {
             let (label, suffix) = line.strip_prefix('[')?.split_once(']')?;
             let suffix = suffix.trim_start();
-            (suffix.is_empty() || suffix.starts_with("_(")).then_some(label)
+            let printed_death_trigger = label == "Deathknell"
+                && (suffix.starts_with('—') || suffix.starts_with("[>]"))
+                && suffix.ends_with("_(When I die, get the effect.)_");
+            (suffix.is_empty() || suffix.starts_with("_(") || printed_death_trigger)
+                .then_some(label)
         })
 }
 
@@ -200,6 +204,23 @@ mod tests {
                 .mechanism,
             "snapshot_keyword.no_intrinsic_header"
         );
+    }
+
+    #[test]
+    fn death_trigger_headings_require_a_printed_trigger_marker_and_reminder() {
+        let payload = json!({"keywords":[keyword("Deathknell", "")]});
+        for clause in ["[Deathknell] — Draw 1.", "[Deathknell][>] Draw 1."] {
+            let printed = slot(
+                &format!("{clause} _(When I die, get the effect.)_"),
+                "normal",
+            );
+            assert!(check(&payload, &[&printed], false, None).is_ok());
+        }
+        let mention = slot(
+            "[Deathknell][>] Choose another unit's death trigger.",
+            "normal",
+        );
+        assert!(check(&payload, &[&mention], false, None).is_err());
     }
 
     #[test]
