@@ -134,6 +134,14 @@ impl<H: ExprHost + ?Sized> EvalContext<'_, '_, H> {
         Evaluator::new(self).with_candidate(candidate).player(node)
     }
 
+    pub(crate) fn entity_at(&self, node: u32, candidate: Option<EntityRef>) -> Result<EntityRef> {
+        Evaluator::new(self).with_candidate(candidate).entity(node)
+    }
+
+    pub(crate) fn zone_at(&self, node: u32, candidate: Option<EntityRef>) -> Result<ZoneId> {
+        Evaluator::new(self).with_candidate(candidate).zone(node)
+    }
+
     pub(crate) fn bool_at(&self, node: u32, candidate: EntityRef) -> Result<bool> {
         Evaluator::new(self)
             .with_candidate(Some(candidate))

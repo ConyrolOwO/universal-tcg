@@ -1,0 +1,218 @@
+//! Checked access to the qualification and body of an archived replacement rule.
+
+use tcg_core::{EntityRef, SeatId, ZoneId, events::IntentKind};
+use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId};
+
+use super::{ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TextRef};
+use crate::{
+    ArchivedGamePack, RuleProgram,
+    eval::{EvalContext, EvalError, ExprHost},
+    vm::{Origin, TargetBindings},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IntentSubject {
+    pub kind: IntentKind,
+    pub actor: Option<SeatId>,
+    pub object: Option<EntityRef>,
+    pub source: Option<EntityRef>,
+    pub from: Option<ZoneId>,
+    pub to: Option<ZoneId>,
+}
+
+#[derive(Debug)]
+pub struct IntentFilterRef<'a> {
+    pub intent: SymbolRef<'a>,
+    pub actor: Option<ExprRef>,
+    pub subject: Option<ExprRef>,
+    pub source: Option<ExprRef>,
+    pub from: Option<ExprRef>,
+    pub to: Option<ExprRef>,
+    pub condition: Option<ExprRef>,
+}
+
+pub struct ReplacementSpecRef<'a> {
+    pub card: CardDefId,
+    pub slot_index: u32,
+    pub id: TextRef<'a>,
+    pub active_zones: Vec<SymbolRef<'a>>,
+    pub filter: IntentFilterRef<'a>,
+    pub bind_subject: Option<TextRef<'a>>,
+    pub optional: bool,
+    pub chooser: Option<ExprRef>,
+    pub body: Vec<u32>,
+    pack: &'a ArchivedGamePack,
+    program: RuleProgram<'a>,
+}
+
+impl<'a> ReplacementSpecRef<'a> {
+    pub fn program(&self) -> RuleProgram<'a> {
+        self.program
+    }
+
+    /// Match against the live pre-commit world. A present outer result means
+    /// the replacement qualifies and carries an optional chooser.
+    pub fn qualify(
+        &self,
+        host: &impl ExprHost,
+        origin: Origin,
+        intent: IntentSubject,
+    ) -> Result<Option<QualifiedReplacement>, EvalError> {
+        if u32::from(intent.kind.0) != self.filter.intent.id || !host.is_live(origin.source) {
+            return Ok(None);
+        }
+        if !self.active_zones.is_empty()
+            && !host
+                .entity_zone(origin.source)
+                .and_then(|zone| host.zone_kind(zone))
+                .is_some_and(|kind| self.active_zones.iter().any(|zone| zone.id == kind))
+        {
+            return Ok(None);
+        }
+        let context = EvalContext {
+            program: self.program,
+            pack: self.pack,
+            host,
+            registers: &Default::default(),
+            inputs: &Default::default(),
+            targets: &Default::default(),
+            actor: origin.actor,
+            source: origin.source,
+        };
+        let candidate = intent.object;
+        if let Some(filter) = self.filter.subject {
+            let Some(subject) = candidate.filter(|&object| host.is_live(object)) else {
+                return Ok(None);
+            };
+            if !context.filter(filter.index, subject)? {
+                return Ok(None);
+            }
+        }
+        if let Some(expr) = self.filter.actor
+            && Some(context.player_at(expr.index, candidate)?) != intent.actor
+        {
+            return Ok(None);
+        }
+        if let Some(expr) = self.filter.source
+            && Some(context.entity_at(expr.index, candidate)?) != intent.source
+        {
+            return Ok(None);
+        }
+        for (expr, value) in [(self.filter.from, intent.from), (self.filter.to, intent.to)] {
+            if let Some(expr) = expr
+                && Some(context.zone_at(expr.index, candidate)?) != value
+            {
+                return Ok(None);
+            }
+        }
+        if let Some(expr) = self.filter.condition {
+            let passes = match candidate {
+                Some(subject) => context.bool_at(expr.index, subject)?,
+                None => context.bool(expr.index)?,
+            };
+            if !passes {
+                return Ok(None);
+            }
+        }
+        let chooser = self
+            .chooser
+            .map(|expr| context.player_at(expr.index, candidate))
+            .transpose()?;
+        Ok(Some(QualifiedReplacement { chooser }))
+    }
+
+    /// After selecting this replacement, pass the affected object's current
+    /// reference to its VM frame without reopening a target ballot.
+    pub fn subject_targets(
+        &self,
+        subject: Option<EntityRef>,
+    ) -> Result<TargetBindings, PlaySpecError> {
+        let Some(bind) = self.bind_subject else {
+            return Ok(TargetBindings::new());
+        };
+        let subject = subject.ok_or(PlaySpecError::InvalidField("bind_subject"))?;
+        Ok(TargetBindings::from([(bind.index, vec![subject])]))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QualifiedReplacement {
+    pub chooser: Option<SeatId>,
+}
+
+pub fn read_replacement_spec(
+    pack: &ArchivedGamePack,
+    card: CardDefId,
+    slot_index: u32,
+) -> Result<ReplacementSpecRef<'_>, PlaySpecError> {
+    let definition = pack
+        .cards
+        .get(card.0 as usize)
+        .ok_or(PlaySpecError::UnknownCard(card))?;
+    let start = definition.slots.start.to_native();
+    let end = start
+        .checked_add(definition.slots.len.to_native())
+        .filter(|&end| end as usize <= pack.bytecode.slots.len())
+        .ok_or(PlaySpecError::InvalidSlot(slot_index))?;
+    if !(start..end).contains(&slot_index) {
+        return Err(PlaySpecError::InvalidSlot(slot_index));
+    }
+    let program = RuleProgram::new(pack, slot_index)?;
+    let slot = program.slot();
+    if !matches!(slot.kind, ArchivedSlotKind::Replacement)
+        || !matches!(slot.status, ArchivedSlotStatus::Executable)
+    {
+        return Err(PlaySpecError::InvalidSlot(slot_index));
+    }
+    let root = program
+        .root()
+        .ok_or(PlaySpecError::InvalidSlot(slot_index))?;
+    let reader = Reader { pack, program };
+    let fields = reader.fields(root)?.expect_tag("replacement")?.shape(&[
+        "id",
+        "active_zones",
+        "filter",
+        "bind_subject",
+        "optional",
+        "chooser",
+        "body",
+    ])?;
+    let filter = reader
+        .node(fields.value("filter")?, "filter")?
+        .expect_tag("filter")?
+        .shape(&[
+            "intent",
+            "actor",
+            "subject",
+            "source",
+            "from",
+            "to",
+            "condition",
+        ])?;
+    let subject = filter.optional_expr("subject", ExprKind::Filter)?;
+    let bind_subject = fields.optional_text("bind_subject")?;
+    if bind_subject.is_some_and(|bind| bind.value.is_empty() || subject.is_none()) {
+        return Err(PlaySpecError::InvalidField("bind_subject"));
+    }
+    Ok(ReplacementSpecRef {
+        card,
+        slot_index,
+        id: fields.text("id")?,
+        active_zones: fields.list("active_zones", |value| reader.symbol(value, "zone"))?,
+        filter: IntentFilterRef {
+            intent: filter.symbol("intent", "intent")?,
+            actor: filter.optional_expr("actor", ExprKind::Player)?,
+            subject,
+            source: filter.optional_expr("source", ExprKind::Entity)?,
+            from: filter.optional_expr("from", ExprKind::Zone)?,
+            to: filter.optional_expr("to", ExprKind::Zone)?,
+            condition: filter.optional_expr("condition", ExprKind::Boolean)?,
+        },
+        bind_subject,
+        optional: fields.boolean("optional")?,
+        chooser: fields.optional_expr("chooser", ExprKind::Player)?,
+        body: fields.body()?,
+        pack,
+        program,
+    })
+}

@@ -10,7 +10,14 @@ use crate::ir::{
     instructions::{Instruction, Intent, MoveReason, TokenDestination},
 };
 
-use super::super::{Unsupported, spells, tokens::RECRUIT};
+use super::super::{
+    Unsupported,
+    linked_exits::{gold_template, printed_keyword, queue_gold},
+    resource_gear::GOLD,
+    source::LegacySlot,
+    spells,
+    tokens::RECRUIT,
+};
 use super::{
     board_zones, fields, lower_body_with_targets, lower_trigger_target, object, self_filter,
     zone_kind,
@@ -42,6 +49,58 @@ pub(in crate::v136) fn verified_activation_token(
         Resolution::Recruit(_) => Some(RECRUIT),
         _ => None,
     }
+}
+
+/// Verify the printed Legend activation whose Gold remains independent of its return target.
+pub(in crate::v136) fn lower_bloodharbor(
+    slot: &LegacySlot,
+    gameplay: &Value,
+) -> Result<Option<Effect>, Unsupported> {
+    if slot.card_id != "riftbound:bloodharbor-ripper" || slot.slot != "rules" {
+        return Ok(None);
+    }
+    const TEXT: &str = ":rb_energy_1:, :rb_exhaust:: Return a friendly unit at a battlefield to its owner’s hand. Play a Gold gear token exhausted. _(It has “[Reaction][>] Kill this, :rb_exhaust:: [Add] :rb_rune_rainbow:.”)_";
+    let profile = Profile {
+        source: Source::Legend,
+        energy: 1,
+        fury_power: false,
+        action_timing: false,
+        keywords: &[],
+        target: Some(Target::FriendlyUnitAtBattlefield),
+        resolution: Resolution::ReturnAndGold,
+    };
+    let domains = json!(["fury", "chaos"]);
+    let metadata = json!({
+        "activation_entry":null, "compiler":"reviewed_effects", "domains":domains, "energy":0,
+        "gear_token_templates":{"Gold":gold_template()}, "hidden":false, "keywords":["Add", "Reaction"],
+        "kind":"legend", "legend_ability_keywords":[], "legend_ability_timing":"normal",
+        "legend_runtime_version":1, "might":null, "power":0, "reviewed_effect_introduced":61,
+        "reviewed_effect_requirements":["composed_activation"], "timing":"reaction"
+    });
+    let registration = profile.registration();
+    if slot.status != "executable"
+        || slot.source_text != TEXT
+        || slot.metadata != metadata
+        || slot.instructions.as_slice() != std::slice::from_ref(&registration)
+        || gameplay["card_types"] != json!(["legend"])
+        || gameplay["domains"] != domains
+        || gameplay["cost"] != json!({"energy":null, "power":null})
+        || gameplay["token_card_ids"] != json!([GOLD])
+        || gameplay["keywords"]
+            != json!([
+                printed_keyword("Reaction", false),
+                printed_keyword("Add", false)
+            ])
+    {
+        return Err(Unsupported::new(
+            ACTIVATED,
+            "the signed Legend activation, target or effective Gold reference changed",
+        ));
+    }
+    let body = registration["args"]["then"]
+        .as_array()
+        .expect("reviewed activation tape");
+    profile.lower("rules-0".into(), body).map(Some)
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +159,7 @@ enum Resolution {
     Buff,
     Grant(&'static str),
     Relocate,
+    ReturnAndGold,
 }
 
 impl Resolution {
@@ -126,6 +186,10 @@ impl Resolution {
             Self::Relocate => (
                 "move_unit",
                 json!({"rule":"riftbound.move_declared_unit", "destination":"controller_base", "target":"$target"}),
+            ),
+            Self::ReturnAndGold => (
+                "return",
+                json!({"rule":"riftbound.return_units_to_owner_hand", "targets":"$target"}),
             ),
         }
     }
@@ -288,8 +352,14 @@ impl Profile {
         if matches!(self.source, Source::BattlefieldUnit) {
             event["source_condition"] = json!("battlefield");
         }
-        json!({"op":"RegisterAbility", "args":{"kind":"activated", "event":event,
-            "then":[{"op":"CallRule", "args":args}]}})
+        let mut then = vec![json!({"op":"CallRule", "args":args})];
+        if matches!(self.resolution, Resolution::ReturnAndGold) {
+            then.push(json!({"op":"CallRule", "args":{
+                "rule":"riftbound.play_gear_tokens", "count":1, "location":"actor.base",
+                "player":"actor", "ready":false, "token":gold_template()
+            }}));
+        }
+        json!({"op":"RegisterAbility", "args":{"kind":"activated", "event":event, "then":then}})
     }
 
     fn lower(self, id: String, legacy_body: &[Value]) -> Result<Effect, Unsupported> {
@@ -321,6 +391,13 @@ impl Profile {
                 reason: Some(MoveReason::Relocate),
                 preserve_orientation: true,
             })],
+            Resolution::ReturnAndGold => vec![
+                when_target_survives(Intent::ReturnToOwner {
+                    cards: recipients,
+                    zone: "hand".into(),
+                }),
+                queue_gold(PlayerExpr::Actor {}, 1),
+            ],
             Resolution::Damage(_) | Resolution::Grant(_) => {
                 lower_body_with_targets(legacy_body, &targets)?
             }
@@ -685,6 +762,59 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn bloodharbor_keeps_gold_outside_the_return_target_guard() {
+        let mut slot = LegacySlot {
+            card_id: "riftbound:bloodharbor-ripper".into(),
+            revision_id: "208d82596077ead0219591f12e4b1b234eb30e41fd39d80dcdc7b9e00e5b58bd".into(),
+            slot: "rules".into(),
+            status: "executable".into(),
+            source_text: ":rb_energy_1:, :rb_exhaust:: Return a friendly unit at a battlefield to its owner’s hand. Play a Gold gear token exhausted. _(It has “[Reaction][>] Kill this, :rb_exhaust:: [Add] :rb_rune_rainbow:.”)_".into(),
+            instructions: vec![json!({"op":"RegisterAbility", "args":{
+                "event":{"action":"return", "cost":{"energy":1, "exhaust":true, "power":{}},
+                    "effect_target":{"controller":"actor", "location":"battlefield", "target_kind":"unit"},
+                    "kind":"riftbound.activated", "timing":"normal"},
+                "kind":"activated", "then":[
+                    {"op":"CallRule", "args":{"rule":"riftbound.return_units_to_owner_hand", "targets":"$target"}},
+                    {"op":"CallRule", "args":{"count":1, "location":"actor.base", "player":"actor", "ready":false,
+                        "rule":"riftbound.play_gear_tokens", "token":{"card_id":"riftbound:gold", "power":1}}}
+                ]
+            }})],
+            metadata: json!({
+                "activation_entry":null, "compiler":"reviewed_effects", "domains":["fury", "chaos"], "energy":0,
+                "gear_token_templates":{"Gold":{"card_id":"riftbound:gold", "power":1}},
+                "hidden":false, "keywords":["Add", "Reaction"], "kind":"legend", "legend_ability_keywords":[],
+                "legend_ability_timing":"normal", "legend_runtime_version":1, "might":null, "power":0,
+                "reviewed_effect_introduced":61, "reviewed_effect_requirements":["composed_activation"], "timing":"reaction"
+            }),
+            program_sha256: None,
+        };
+        let gameplay = json!({
+            "card_types":["legend"], "domains":["fury", "chaos"], "cost":{"energy":null, "power":null},
+            "token_card_ids":["riftbound:gold"], "keywords":[printed_keyword("Reaction", false), printed_keyword("Add", false)]
+        });
+        let effect = lower_bloodharbor(&slot, &gameplay).unwrap().unwrap();
+        let typed = serde_json::to_value(effect).unwrap();
+        assert_eq!(typed["active_zones"], json!(["legend"]));
+        assert_eq!(typed["timing"]["timing"], "own_main_priority");
+        assert_eq!(
+            typed["cost"]["stages"][0]["payments"][0]["resource"],
+            "energy"
+        );
+        assert_eq!(
+            typed["cost"]["stages"][0]["payments"][1]["action"]["kind"],
+            "exhaust"
+        );
+        assert_eq!(
+            typed["body"][0]["then"][0]["intent"]["kind"],
+            "return_to_owner"
+        );
+        assert_eq!(typed["body"][1]["intent"]["kind"], "queue_token_plays");
+        assert_eq!(typed["body"].as_array().unwrap().len(), 2);
+        slot.metadata["legend_ability_timing"] = json!("reaction");
+        assert!(lower_bloodharbor(&slot, &gameplay).is_err());
     }
 
     #[test]

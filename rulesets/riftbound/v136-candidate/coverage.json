@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 191,
-  "exported_slots": 191,
-  "exported_executable_slots": 161,
+  "lowered_slots": 206,
+  "exported_slots": 206,
+  "exported_executable_slots": 176,
   "exported_intrinsic_slots": 14,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 261,
-  "exported_cards": 184,
+  "archived_candidate_slots": 292,
+  "exported_cards": 197,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 168,
+  "exported_executable_cards": 181,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -317,7 +317,7 @@
     "ability/play_card": 15,
     "ability/riftbound.activated": 9,
     "ability/unit_buffed": 1,
-    "ability/unit_dies": 9,
+    "ability/unit_dies": 8,
     "archive_lowering": 1,
     "interceptor/riftbound.continuous_query": 7,
     "interceptor/riftbound.damage_query": 1,
@@ -329,11 +329,11 @@
     "interceptor/riftbound.play_cost_query": 1,
     "interceptor/riftbound.standard_move_destinations": 2,
     "interceptor/riftbound.unit_entering_board": 2,
-    "metadata.accelerate": 25,
-    "metadata.activation_entry": 57,
+    "metadata.accelerate": 23,
+    "metadata.activation_entry": 56,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
-    "metadata.attachment_definition": 31,
+    "metadata.attachment_definition": 27,
     "metadata.banish_permission_activation": 1,
     "metadata.banish_permission_version": 1,
     "metadata.banish_play_trigger_version": 1,
@@ -409,17 +409,17 @@
     "metadata.flow_power_any": 1,
     "metadata.gated_hand_play_profile": 2,
     "metadata.gear_event_receipt_profile": 2,
-    "metadata.gear_exit_choices": 6,
+    "metadata.gear_exit_choices": 5,
     "metadata.gear_keyword_grant_version": 2,
     "metadata.gear_result_followup_profile": 2,
     "metadata.gear_runtime_version": 7,
     "metadata.gear_target_declaration": 3,
-    "metadata.gear_token_templates": 8,
+    "metadata.gear_token_templates": 7,
     "metadata.granted_board_activation_version": 3,
     "metadata.hand_discard_cost": 2,
     "metadata.hidden_scope_capacity": 2,
     "metadata.hidden_scope_recovery": 1,
-    "metadata.hunt": 12,
+    "metadata.hunt": 10,
     "metadata.immediate_object_cost_version": 2,
     "metadata.immediate_resource_source": 2,
     "metadata.immediate_resource_trigger": 2,
@@ -523,9 +523,9 @@
     "metadata.unit_token_profile": 2,
     "metadata.unit_token_templates": 13,
     "metadata.weaponmaster_damage_profile": 2,
-    "mixed_registration_and_resolution": 39,
+    "mixed_registration_and_resolution": 37,
     "play_permission.ambush": 2,
-    "play_permission.hidden": 35,
+    "play_permission.hidden": 34,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 19,
     "riftbound.banish_and_play_unit": 2,
@@ -875,12 +875,12 @@
       "slot": "rules",
       "revision": "2610943b05809199eb319695cd291e7b6d2c0ff1dfaab77cae2c8527316ec74a",
       "source_program_sha256": "4503254fb0c0989673bbfab50f20694c5c2bbf55e84425b68421a28bbc45c94a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_exit_choices",
-        "detail": "gear_exit_choices, gear_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ancient-henge",
@@ -1827,12 +1827,12 @@
       "slot": "rules",
       "revision": "06ed5a8deda67d35112ff5f7916bdca38ce5781e33f5ec5479236a6a9f966d64",
       "source_program_sha256": "b64132ea44007015e4e49fe22121119df363ed3bb9777b5114db9e25d31ad146",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_token_templates",
-        "detail": "gear_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:blood-rose",
@@ -1863,12 +1863,11 @@
       "slot": "rules",
       "revision": "208d82596077ead0219591f12e4b1b234eb30e41fd39d80dcdc7b9e00e5b58bd",
       "source_program_sha256": "ae0a1aeb81bfbfda6ec86b40c54094256343053f847f29913bd352894edb6419",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, gear_token_templates, legend_ability_keywords, legend_ability_timing, legend_runtime_version, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:bloodscent-swarm",
@@ -2585,24 +2584,24 @@
       "slot": "effect",
       "revision": "da79140adb430f6154bc65a781c942b0de98be51e9f497460890b1ae81d189c4",
       "source_program_sha256": "ce02c0b48480f712052f707b020ca05aafa180391d005a9e1fa1e117af708ad1",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-shield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:cloth-armor",
       "slot": "rules",
       "revision": "da79140adb430f6154bc65a781c942b0de98be51e9f497460890b1ae81d189c4",
       "source_program_sha256": "7b1f56d9225a2452b52f32dd18769dbbc6cf75fd79cad22e8580b41bc3c2d1d5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip",
+        "effect:rules-quick-draw",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:cloud-drake",
@@ -3337,12 +3336,11 @@
       "slot": "rules",
       "revision": "ed92df8f467ee4fc905877ef77575ac5a9f61bf7eeadd05aadaa85d80af5ab3e",
       "source_program_sha256": "ba192f57cca820350aa7ad1e00f8e07b089816c2f676142bd921886848d89961",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:demacian-illuminators",
@@ -7294,12 +7292,14 @@
       "slot": "rules",
       "revision": "87606d2aa04553816ea45df7150ed62f6075c2f94bfaf966e197c1957df5fea9",
       "source_program_sha256": "7003d7b98207189c31c17e94a1892d1772b4cfc60f012b83e9c6e89983c067e8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip",
+        "effect:rules-quick-draw",
+        "play",
+        "static:rules-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:loose-cannon",
@@ -7910,12 +7910,12 @@
       "slot": "rules",
       "revision": "42446b38d4c8f729e6108e066449775b093396ec916ff3808c67d0a49c3fe8d4",
       "source_program_sha256": "6e8c01e558dd0535aa5fa4822589be53e59977fffd2a9e1d0a3a04c9668acd14",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the single printed cost domain is outside the verified family"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:mistfall",
@@ -8301,12 +8301,12 @@
       "slot": "rules",
       "revision": "346ac4488e84562c159766fd8ce8cd54b7197fe25b4dc95c56fe2e7f91d0aaab",
       "source_program_sha256": "790e5465a4bd75c4ec5b89ede7644f4c73fb8058f05343d1c438248381a1aef2",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "the single printed cost domain is outside the verified family"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:nine-tailed-fox",
@@ -9263,24 +9263,25 @@
       "slot": "effect",
       "revision": "db15f839cde8fd895bc6f583aa2874a7a41df29c17e03407f93e42a19f6fe2f3",
       "source_program_sha256": "6172d1e16c91d6d5dbe4426bb42df2b692d7f9a62f0d46e1826a8d18a18287e5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-might",
+        "static:effect-tank"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:protector-s-shield",
       "slot": "rules",
       "revision": "db15f839cde8fd895bc6f583aa2874a7a41df29c17e03407f93e42a19f6fe2f3",
       "source_program_sha256": "9badc9a62393de741c64d398633c3a635de0561d91ce82ccb7ad8e289607bca8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip",
+        "effect:rules-quick-draw",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:public-execution",
@@ -10547,12 +10548,11 @@
       "slot": "rules",
       "revision": "70ef96fff35d3c9f8ea1b371f28cbc23ca036e4ffc47c5eb3a5a10371921e8c8",
       "source_program_sha256": "30876f7f1e141c7500d0f5dfcf8ae50d5ba834f4e19bcadd621bdd6bef729291",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.hunt",
-        "detail": "hunt, level, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:scryer-s-bloom",
@@ -11918,12 +11918,14 @@
       "slot": "rules",
       "revision": "e9611e2790f84978166b519209cdefa963d2758ae4e641ef67ce41c2c6b5e796",
       "source_program_sha256": "286c24a39d6423dd7485aac4f96d8b726beef92f744e4c115a8900e748071f4a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip",
+        "effect:rules-quick-draw",
+        "play",
+        "static:rules-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:stoic-ferryman",
@@ -13340,12 +13342,11 @@
       "slot": "rules",
       "revision": "aa92524cd462ea018c619f62532094a078d7531f3c05b3e86260b75593fff7d7",
       "source_program_sha256": "b97d45940c925fe5d4ef7f248c545dd8a608dee36e3f3333bae205505945c390",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/unit_dies",
-        "detail": "unsupported field \"death_watch\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:viktor-innovator",
@@ -14075,12 +14076,12 @@
       "slot": "rules",
       "revision": "5503064c1f211acddf6d77878a45b9be6f284dcfde2bc2c7a8ed64766b30e369",
       "source_program_sha256": "225260a28848892e4713b709973a924c18c2e4021366a6854e53c5856280b938",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play",
+        "replacement:rules"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ziggs-explosive",

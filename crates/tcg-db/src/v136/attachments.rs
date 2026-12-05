@@ -1,14 +1,15 @@
 //! Convert signed V136 equipment activations and their full attached effects.
 
 mod basic;
+mod quick_draw;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ir::{
     declarations::{
-        Cost, CostBundle, CostStage, Effect, Modifier, StatOperation, StaticAbility, TargetSpec,
-        TimingOverride,
+        Cost, CostBundle, CostStage, Effect, Modifier, PlaySpec, StatOperation, StaticAbility,
+        TargetSpec, TimingOverride,
     },
     expr::{
         BoolExpr, Comparison, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr,
@@ -22,7 +23,9 @@ const RELATION: &str = "attached";
 const BIND: &str = "host";
 
 pub(super) struct LoweredAttachment {
+    pub(super) play: Option<PlaySpec>,
     pub(super) activation: Effect,
+    pub(super) on_play: Option<Effect>,
     pub(super) static_abilities: Vec<StaticAbility>,
     pub(super) static_source_slot: &'static str,
 }
@@ -33,12 +36,21 @@ pub(super) fn lower(
 ) -> Result<Option<LoweredAttachment>, Unsupported> {
     if let Some((activation, static_abilities)) = lower_pair(slots, gameplay)? {
         return Ok(Some(LoweredAttachment {
+            play: None,
             activation,
+            on_play: None,
             static_abilities,
             static_source_slot: "effect",
         }));
     }
-    basic::lower(slots, gameplay)
+    if let Some(equipment) = basic::lower(slots, gameplay)? {
+        return Ok(Some(equipment));
+    }
+    quick_draw::lower(slots, gameplay)
+}
+
+pub(super) fn verifies_quick_draw(slots: &[&LegacySlot], gameplay: &Value) -> bool {
+    quick_draw::verifies(slots, gameplay)
 }
 
 enum EquipCost {
@@ -323,18 +335,6 @@ fn zones() -> Vec<String> {
 }
 
 fn equip_activation(resource: String) -> Effect {
-    let host_filter = FilterExpr::All {
-        filters: vec![board(), kind("unit"), actor_control()],
-    };
-    let gear_filter = FilterExpr::All {
-        filters: vec![
-            board(),
-            kind("gear"),
-            FilterExpr::Not {
-                filter: Box::new(kind("unit")),
-            },
-        ],
-    };
     Effect::Activated {
         allow_consumed_source: false,
         id: "rules-equip".into(),
@@ -351,12 +351,7 @@ fn equip_activation(resource: String) -> Effect {
                 }],
             }],
         },
-        targets: vec![TargetSpec {
-            bind: BIND.into(),
-            count: [1, 1],
-            item_filter: host_filter.clone(),
-            group_constraint: None,
-        }],
+        targets: equip_targets(),
         condition: Some(BoolExpr::All {
             conditions: vec![
                 BoolExpr::Matches {
@@ -377,17 +372,44 @@ fn equip_activation(resource: String) -> Effect {
             ],
         }),
         usage_limit: None,
-        body: vec![Instruction::EmitIntent {
-            intent: Box::new(Intent::Attach {
-                relation: RELATION.into(),
-                attachment: EntityExpr::SelfEntity {},
-                host: EntityExpr::Target { bind: BIND.into() },
-                attachment_filter: Box::new(gear_filter),
-                host_filter: Box::new(host_filter),
-            }),
-            bind: None,
-        }],
+        body: attach_body(),
     }
+}
+
+fn host_filter() -> FilterExpr {
+    FilterExpr::All {
+        filters: vec![board(), kind("unit"), actor_control()],
+    }
+}
+
+fn equip_targets() -> Vec<TargetSpec> {
+    vec![TargetSpec {
+        bind: BIND.into(),
+        count: [1, 1],
+        item_filter: host_filter(),
+        group_constraint: None,
+    }]
+}
+
+fn attach_body() -> Vec<Instruction> {
+    vec![Instruction::EmitIntent {
+        intent: Box::new(Intent::Attach {
+            relation: RELATION.into(),
+            attachment: EntityExpr::SelfEntity {},
+            host: EntityExpr::Target { bind: BIND.into() },
+            attachment_filter: Box::new(FilterExpr::All {
+                filters: vec![
+                    board(),
+                    kind("gear"),
+                    FilterExpr::Not {
+                        filter: Box::new(kind("unit")),
+                    },
+                ],
+            }),
+            host_filter: Box::new(host_filter()),
+        }),
+        bind: None,
+    }]
 }
 
 fn attached_effect(id: String, layer: &str, modifier: Modifier) -> StaticAbility {

@@ -9,6 +9,8 @@ mod combat_keywords;
 mod completed_play;
 mod continuous;
 mod counters;
+mod death_replacements;
+mod experience;
 mod flow;
 mod gear_tokens;
 mod hand;
@@ -304,7 +306,9 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
                     if slot.slot == "rules" || slot.slot == attachment.static_source_slot =>
                 {
                     if slot.slot == "rules" {
+                        card.play.clone_from(&attachment.play);
                         card.effects.push(attachment.activation.clone());
+                        card.effects.extend(attachment.on_play.iter().cloned());
                     }
                     if slot.slot == attachment.static_source_slot {
                         card.static_abilities
@@ -523,7 +527,18 @@ fn lower_slot(
     if hidden_spells::lower(slot, gameplay, card)? || hidden_units::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
+    if death_replacements::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
     if linked_exits::lower(slot, gameplay, card)? {
+        if linked_exits::requires_gold(slot) {
+            require_token_template(token_templates, resource_gear::GOLD)?;
+        }
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effect) = abilities::lower_bloodharbor(slot, gameplay)? {
+        require_token_template(token_templates, resource_gear::GOLD)?;
+        card.effects.push(effect);
         return Ok(SlotState::GenericIr);
     }
     if let Some(abilities) = continuous::lower_continuous(slot, gameplay)? {
@@ -544,6 +559,19 @@ fn lower_slot(
     let combat_tape = combat_keywords::lower_combat_keywords(slot, gameplay)?;
     if combat_tape.as_ref().is_some_and(Vec::is_empty) {
         return Ok(SlotState::IntrinsicRules);
+    }
+    if let Some((play, effect)) = experience::lower(slot, gameplay)? {
+        if let Some(play) = play {
+            if card.play.is_some() {
+                return Err(Unsupported::new(
+                    "play_spec",
+                    "a preceding source slot already declared play",
+                ));
+            }
+            card.play = Some(play);
+        }
+        card.effects.push(effect);
+        return Ok(SlotState::GenericIr);
     }
     let accelerated = accelerate::lower_accelerate(slot)?;
     let (metadata, instructions) = match accelerated {

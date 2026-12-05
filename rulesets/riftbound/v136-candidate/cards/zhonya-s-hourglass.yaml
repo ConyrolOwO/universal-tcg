@@ -1,0 +1,162 @@
+card: riftbound:zhonya-s-hourglass
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition:
+      kind: zone_equals
+      left:
+        kind: entity_zone
+        entity:
+          kind: self
+      right:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  concealed:
+    origin_zones:
+    - hand
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing:
+      kind: named
+      timing: own_main_priority
+    cover_cost:
+      stages:
+      - payments:
+        - kind: any_resource
+          payer: null
+          resources:
+          - power_body
+          - power_calm
+          - power_chaos
+          - power_fury
+          - power_mind
+          - power_order
+          amount:
+            kind: constant
+            value: 1
+    reveal_timing:
+      kind: named
+      timing: reaction
+    reveal_base_cost:
+      kind: free
+    target_scope: declared
+  targets: []
+  modes: null
+replacements:
+- id: rules
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    intent: destroy
+    actor: null
+    subject:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: controller
+          entity:
+            kind: self
+    source: null
+    from: null
+    to: null
+    condition: null
+  bind_subject: protected_unit
+  optional: false
+  chooser:
+    kind: controller
+    entity:
+      kind: current_target
+  body:
+  - op: replace_original
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+    bind: null
+  - op: emit_intent
+    intent:
+      kind: set_counter
+      target:
+        kind: target
+        bind: protected_unit
+      counter: damage
+      amount:
+        kind: constant
+        value: 0
+    bind: null
+  - op: emit_intent
+    intent:
+      kind: set_orientation
+      target:
+        kind: target
+        bind: protected_unit
+      orientation: exhausted
+    bind: null
+  - op: branch
+    condition:
+      kind: not
+      value:
+        kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: target
+            bind: protected_unit
+        right:
+          kind: owned
+          zone: base
+          owner:
+            kind: controller
+            entity:
+              kind: target
+              bind: protected_unit
+    then:
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: entities
+          entities:
+          - kind: target
+            bind: protected_unit
+        to:
+          kind: owned
+          zone: base
+          owner:
+            kind: controller
+            entity:
+              kind: target
+              bind: protected_unit
+        position: null
+        reason: recall
+        preserve_orientation: true
+      bind: null
+    else: []

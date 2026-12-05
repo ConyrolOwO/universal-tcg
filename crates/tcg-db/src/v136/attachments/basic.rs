@@ -293,7 +293,9 @@ pub(super) fn lower(
         ),
     };
     Ok(Some(LoweredAttachment {
+        play: None,
         activation: equip_activation(format!("power_{}", pin.domain)),
+        on_play: None,
         static_abilities,
         static_source_slot: source_slot,
     }))

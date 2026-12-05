@@ -181,7 +181,7 @@ fn play_modifier(delta: i32) -> Value {
     )
 }
 
-fn play_spec(power_resource: &str) -> PlaySpec {
+pub(super) fn play_spec(power_resource: &str) -> PlaySpec {
     let conditions = ZONES
         .into_iter()
         .map(|zone| BoolExpr::ZoneEquals {

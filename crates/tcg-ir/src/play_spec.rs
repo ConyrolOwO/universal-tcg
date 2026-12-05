@@ -4,6 +4,8 @@
 pub mod activation_spec;
 #[path = "completed_play.rs"]
 pub mod completed_play;
+#[path = "replacement_spec.rs"]
+pub mod replacement_spec;
 #[path = "static_spec.rs"]
 pub mod static_spec;
 #[path = "trigger_spec.rs"]
@@ -86,6 +88,7 @@ pub struct SymbolRef<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExprKind {
+    Entity,
     Filter,
     Group,
     Boolean,
@@ -1274,6 +1277,14 @@ impl<'a> Fields<'a> {
 impl ExprKind {
     fn tags(self) -> &'static [&'static str] {
         match self {
+            Self::Entity => &[
+                "self",
+                "current_target",
+                "root_candidate",
+                "register",
+                "target",
+                "input",
+            ],
             Self::Filter => &[
                 "any",
                 "entity",

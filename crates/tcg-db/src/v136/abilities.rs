@@ -2,6 +2,7 @@
 
 #[path = "activations.rs"]
 mod activations;
+pub(super) use activations::lower_bloodharbor;
 #[path = "battle_targets.rs"]
 mod battle_targets;
 #[path = "phases.rs"]

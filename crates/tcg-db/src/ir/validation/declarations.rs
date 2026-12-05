@@ -382,12 +382,9 @@ fn check_replacement(ctx: &Context<'_>, replacement: &Replacement) -> Check {
         replacement: true,
         ..Scope::default()
     };
-    check_choice(
-        ctx,
-        &scope,
-        replacement.optional,
-        replacement.chooser.as_ref(),
-    )?;
+    // Mandatory replacements can still compete. The chooser controls ordering,
+    // while optional controls whether a matching rule can be declined.
+    check_optional_player(ctx, &scope, replacement.chooser.as_ref())?;
     check_optional_player(ctx, &scope, filter.actor.as_ref())?;
     if let Some(subject) = &filter.subject {
         check_filter(ctx, &scope, subject)?;
@@ -402,6 +399,15 @@ fn check_replacement(ctx: &Context<'_>, replacement: &Replacement) -> Check {
         check_zone(ctx, &scope, to)?;
     }
     check_condition(ctx, &scope, filter.condition.as_ref())?;
+    if let Some(bind) = &replacement.bind_subject {
+        if filter.subject.is_none() {
+            return Err(invalid(
+                "a bound replacement subject requires a subject filter",
+            ));
+        }
+        scope.bind_target(bind, [1, 1])?;
+    }
+    scope.candidate = false;
     check_body(ctx, &mut scope, &replacement.body)
 }
 

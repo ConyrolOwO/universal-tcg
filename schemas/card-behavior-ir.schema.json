@@ -4821,6 +4821,13 @@
             "type": "string"
           }
         },
+        "bind_subject": {
+          "description": "Supplies the affected object to the replacement body without a target choice.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "body": {
           "type": "array",
           "items": {
