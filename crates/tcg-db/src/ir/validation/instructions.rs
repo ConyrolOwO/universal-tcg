@@ -223,6 +223,17 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_binding(scope, allocation, RegisterType::Allocation)?;
             check_source(ctx, scope, source.as_ref())
         }
+        Intent::DealDamageBatch { hits } => {
+            if hits.is_empty() {
+                return Err(invalid("a damage batch requires at least one declared hit"));
+            }
+            for hit in hits {
+                check_entity(ctx, scope, &hit.source)?;
+                check_entity(ctx, scope, &hit.target)?;
+                check_int(ctx, scope, &hit.amount)?;
+            }
+            Ok(())
+        }
         Intent::DealGroupDamage {
             targets,
             amount,

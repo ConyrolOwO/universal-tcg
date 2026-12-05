@@ -902,6 +902,27 @@
         "exclude_current"
       ]
     },
+    "DirectedDamage": {
+      "description": "A hit attributed to its named source in a simultaneous damage batch.",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/IntExpr"
+        },
+        "source": {
+          "$ref": "#/$defs/EntityExpr"
+        },
+        "target": {
+          "$ref": "#/$defs/EntityExpr"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "target",
+        "amount"
+      ]
+    },
     "Effect": {
       "oneOf": [
         {
@@ -3140,6 +3161,26 @@
         {
           "type": "object",
           "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/DirectedDamage"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "deal_damage_batch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hits"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "count": {
               "$ref": "#/$defs/IntExpr"
             },
@@ -4504,6 +4545,23 @@
         }
       ]
     },
+    "OrderedTargetPair": {
+      "description": "Two distinct objects with required roles selected in order before quoting.",
+      "type": "object",
+      "properties": {
+        "first": {
+          "type": "string"
+        },
+        "second": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "first",
+        "second"
+      ]
+    },
     "Orientation": {
       "type": "string",
       "enum": [
@@ -4790,6 +4848,16 @@
             }
           ],
           "default": null
+        },
+        "ordered_pair": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrderedTargetPair"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "repeat_costs": {
           "type": "array",

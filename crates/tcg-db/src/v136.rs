@@ -35,6 +35,8 @@ mod keywords;
 mod linked_exits;
 mod modal_spells;
 mod movement_extra;
+mod mutual_damage;
+mod ordered_pairs;
 mod permanents;
 mod phase_predicates;
 mod player_targets_extra;
@@ -640,6 +642,9 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if movement_extra::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if ordered_pairs::lower(slot, gameplay, card)? || mutual_damage::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if hidden_extra::lower(slot, gameplay, card)? {

@@ -22,6 +22,13 @@ pub enum DamageTarget {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VmDamageHit {
+    pub source: EntityRef,
+    pub target: EntityRef,
+    pub amount: i32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Placement {
     Top,
     Bottom,
@@ -112,6 +119,11 @@ pub enum VmIntent {
     DealAllocatedDamage {
         allocation: Vec<(EntityRef, i32)>,
         source: Option<EntityRef>,
+    },
+    /// Quantities are sampled before replacements. Capture source attribution
+    /// at batch entry and commit the remaining hits in the same window.
+    DealDamageBatch {
+        hits: Vec<VmDamageHit>,
     },
     Draw {
         player: SeatId,
@@ -332,6 +344,25 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                     allocation,
                     source: self.optional_entity(args, "source")?,
                 }
+            }
+            t if t == symbol_tag("deal_damage_batch") => {
+                let declared = args.list("hits")?;
+                if declared.is_empty() {
+                    return Err(VmError::Malformed("empty damage declaration"));
+                }
+                let mut hits = Vec::with_capacity(declared.len());
+                for hit in declared {
+                    let hit = Fields::node(self.program, cell_node(&hit.value)?)?;
+                    let amount = self.context.int(hit.node_id("amount")?)?;
+                    if amount > 0 {
+                        hits.push(VmDamageHit {
+                            source: self.context.entity(hit.node_id("source")?)?,
+                            target: self.context.entity(hit.node_id("target")?)?,
+                            amount,
+                        });
+                    }
+                }
+                VmIntent::DealDamageBatch { hits }
             }
             t if t == symbol_tag("attach") => {
                 let relation = self.symbol(args, "relation", "relation")?;

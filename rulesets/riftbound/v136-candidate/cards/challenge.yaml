@@ -1,0 +1,189 @@
+card: riftbound:challenge
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: action
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: first
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+    group_constraint: null
+  - bind: second
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: not
+        filter:
+          kind: controlled_by
+          player:
+            kind: actor
+    group_constraint: null
+  ordered_pair:
+    first: first
+    second: second
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: all
+      conditions:
+      - kind: all
+        conditions:
+        - kind: compare
+          comparison:
+            kind: equal
+          left:
+            kind: count
+            entities:
+              kind: target
+              bind: first
+          right:
+            kind: constant
+            value: 1
+        - kind: matches
+          entity:
+            kind: target
+            bind: first
+          filter:
+            kind: all
+            filters:
+            - kind: all
+              filters:
+              - kind: card_type
+                card_type: unit
+              - kind: any_of
+                filters:
+                - kind: zone_kind
+                  zone: base
+                - kind: zone_kind
+                  zone: battlefield
+            - kind: controlled_by
+              player:
+                kind: actor
+      - kind: all
+        conditions:
+        - kind: compare
+          comparison:
+            kind: equal
+          left:
+            kind: count
+            entities:
+              kind: target
+              bind: second
+          right:
+            kind: constant
+            value: 1
+        - kind: matches
+          entity:
+            kind: target
+            bind: second
+          filter:
+            kind: all
+            filters:
+            - kind: all
+              filters:
+              - kind: card_type
+                card_type: unit
+              - kind: any_of
+                filters:
+                - kind: zone_kind
+                  zone: base
+                - kind: zone_kind
+                  zone: battlefield
+            - kind: not
+              filter:
+                kind: controlled_by
+                player:
+                  kind: actor
+    then:
+    - op: emit_intent
+      intent:
+        kind: deal_damage_batch
+        hits:
+        - source:
+            kind: target
+            bind: first
+          target:
+            kind: target
+            bind: second
+          amount:
+            kind: max
+            left:
+              kind: constant
+              value: 0
+            right:
+              kind: derived_stat
+              entity:
+                kind: target
+                bind: first
+              stat: might
+        - source:
+            kind: target
+            bind: second
+          target:
+            kind: target
+            bind: first
+          amount:
+            kind: max
+            left:
+              kind: constant
+              value: 0
+            right:
+              kind: derived_stat
+              entity:
+                kind: target
+                bind: second
+              stat: might
+      bind: null
+    else: []

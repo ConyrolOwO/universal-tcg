@@ -30,8 +30,8 @@ pub use inspect_prefix::{
 pub use inspect_top::{TopInspection, TopInspectionDecision};
 pub(crate) use intent::orientation as decode_orientation;
 pub use intent::{
-    AttachmentEligibility, Audience, DamageTarget, MoveReason, Orientation, Placement, VmIntent,
-    VmKeywordGrant, VmModifier, VmTokenDestination,
+    AttachmentEligibility, Audience, DamageTarget, MoveReason, Orientation, Placement, VmDamageHit,
+    VmIntent, VmKeywordGrant, VmModifier, VmTokenDestination,
 };
 pub use snapshot::VmSnapshotError;
 

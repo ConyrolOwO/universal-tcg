@@ -28,6 +28,8 @@ pub struct PlaySpec {
     pub targets: Vec<TargetSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_zone: Option<DeclaredZoneSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordered_pair: Option<OrderedTargetPair>,
     #[serde(default)]
     pub modes: Option<ModeSelection>,
 }
@@ -42,6 +44,14 @@ pub struct DeclaredZoneSelection {
     pub public_zones: Vec<String>,
     pub target_controller_zones: Vec<String>,
     pub exclude_current: bool,
+}
+
+/// Two distinct objects with required roles selected in order before quoting.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OrderedTargetPair {
+    pub first: String,
+    pub second: String,
 }
 
 /// A private placement in an eligible zone, followed by a play on a later turn.

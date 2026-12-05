@@ -57,6 +57,16 @@ pub(super) fn check_card(ctx: &Context<'_>, card: &CardBehaviorIR) -> Check {
 fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     let mut scope = Scope::default();
     check_targets(ctx, &mut scope, &play.targets)?;
+    if let Some(pair) = &play.ordered_pair
+        && (!matches!(play.targets.as_slice(), [first, second]
+            if first.bind == pair.first && second.bind == pair.second
+                && first.count == [1, 1] && second.count == [1, 1])
+            || play.modes.is_some())
+    {
+        return Err(invalid(
+            "an ordered pair requires two distinct required targets in role order",
+        ));
+    }
     if let Some(zone) = &play.declared_zone {
         require_name(&zone.bind, "declared zone")?;
         if scope.targets.get(&zone.target) != Some(&[1, 1])

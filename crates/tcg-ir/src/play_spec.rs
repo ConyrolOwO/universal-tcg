@@ -6,6 +6,8 @@ pub mod activation_spec;
 pub mod completed_play;
 #[path = "declared_zone.rs"]
 pub mod declared_zone;
+#[path = "ordered_pair.rs"]
+pub mod ordered_pair;
 #[path = "replacement_spec.rs"]
 pub mod replacement_spec;
 #[path = "static_spec.rs"]
@@ -123,6 +125,7 @@ pub struct PlaySpecRef<'a> {
     pub concealed: Option<ConcealedPlaySpecRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub declared_zone: Option<declared_zone::DeclaredZoneRef<'a>>,
+    pub ordered_pair: Option<ordered_pair::OrderedTargetPairRef<'a>>,
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
     program: RuleProgram<'a>,
@@ -185,6 +188,14 @@ impl<'a> PlaySpecRef<'a> {
                 .any(|(selection, expected)| selection.spec != TargetSpec::from(expected))
         {
             return Err(invalid("targets.resolutions"));
+        }
+        if self.ordered_pair.is_some()
+            && announced.as_chunks::<2>().0.iter().any(|pair| {
+                !matches!((pair[0].objects.as_slice(), pair[1].objects.as_slice()),
+                    ([first], [second]) if first.entity != second.entity)
+            })
+        {
+            return Err(invalid("ordered_pair.targets"));
         }
         Ok((0..count).map(move |index| {
             let start = usize::from(index) * stride;
@@ -735,6 +746,7 @@ pub fn read_play_spec(
         "concealed",
         "targets",
         "declared_zone",
+        "ordered_pair",
         "modes",
     ])?;
     let default = fields.optional("default", |value| reader.grant(value, "default"))?;
@@ -782,6 +794,12 @@ pub fn read_play_spec(
         return Err(invalid("repeat_costs.extra_mode_selections"));
     }
     let targets = fields.targets()?;
+    let ordered_pair = fields.optional_extension("ordered_pair", |value| {
+        ordered_pair::read_ordered_pair(reader, value, &targets)
+    })?;
+    if ordered_pair.is_some() && modes.is_some() {
+        return Err(invalid("ordered_pair.targets"));
+    }
     let declared_zone = fields.optional_extension("declared_zone", |value| {
         declared_zone::read_declared_zone(reader, value, slot_index)
     })?;
@@ -809,6 +827,7 @@ pub fn read_play_spec(
         concealed,
         targets,
         declared_zone,
+        ordered_pair,
         modes,
         definition,
         program,

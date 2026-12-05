@@ -81,6 +81,15 @@ pub enum DamageTarget {
     Player { player: PlayerExpr },
 }
 
+/// A hit attributed to its named source in a simultaneous damage batch.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectedDamage {
+    pub source: EntityExpr,
+    pub target: EntityExpr,
+    pub amount: IntExpr,
+}
+
 /// 区分先公开展示再自动选择和先私看再可选公开展示。
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -200,6 +209,9 @@ pub enum Intent {
         allocation: BindingRef,
         #[serde(default)]
         source: Option<EntityExpr>,
+    },
+    DealDamageBatch {
+        hits: Vec<DirectedDamage>,
     },
     Draw {
         player: PlayerExpr,
