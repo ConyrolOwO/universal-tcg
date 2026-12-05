@@ -1,0 +1,1403 @@
+//! Authoritative match state and native Chain resolution.
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    error::Error,
+    fmt,
+    num::{NonZeroU16, NonZeroU32},
+};
+
+use tcg_core::{
+    CardDefId, EntityRef, IncarnationChange, Location, SeatId, WorldError, WorldState, ZoneId,
+    events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
+    observation::{Ballot as ProjectionBallot, ObservationView, ObservedCard},
+    play::{FizzlePolicy, PaymentReceipt, ResourceId, ResourcePools},
+    random::RngSource,
+    usage::{UsageAttempt, UsageClock, UsageTracker},
+};
+use tcg_ir::{
+    eval::ExprHost,
+    play_spec::{
+        chain_target::{ChainEntryKind, FinalizedChainItem},
+        completed_play::{CompletedPlay, CompletedPlayKind},
+    },
+    vm::{
+        ChoiceAnswer, HostStep, Origin, OutcomeStatus, Progress, Vm, VmError, VmIntent, VmOutcome,
+    },
+};
+use tcg_pack::{ArchivedGamePack, PackView};
+
+use crate::{
+    board_view::{BoardFacts, BoardModel, BoardServices, BoardView},
+    combat_apply::{
+        CombatApplication, CombatControl, CombatInput, CombatPolicy, CombatReceipt, CombatState,
+        CombatVictory,
+    },
+    deployment::{
+        AnnouncedDeployment, DeploymentChoice, DeploymentContext, DeploymentState, Deployments,
+        EnteredDeployment,
+    },
+    main_deck::{self, DeckAction, DeckOutcome, DeckRequest},
+    movement::{
+        BattlefieldControl, MoveCommand, MoveCommit, MoveReceipt, MoveRoute, MoveState, Movement,
+        PreparedMove, RouteRule,
+    },
+    pack_symbol,
+    points::{BattlefieldAward, BattlefieldOutcome, BattlefieldScore, PointOutcome, ScorePolicy},
+    priority::{ChainId, Window},
+    resources::{RuneAction, RuneRules},
+    scoring::UnitScoringKind,
+    setup::{DuelEntry, SeatZone, Zones},
+    spells::{CastSpell, CounterResult, SpellChainItem, SpellChoice, SpellContext, Spells},
+    triggers::{
+        Announcement, CapturedTrigger, Committed, PreparedTrigger, TriggerSubject, Triggers,
+        placement_options,
+    },
+    turn::{RuneChannel, TurnFlow, TurnPhase},
+};
+
+const THRESHOLD: NonZeroU32 = NonZeroU32::new(8).unwrap();
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Item {
+    Spell(CastSpell),
+    Deployment(AnnouncedDeployment),
+    Trigger {
+        prepared: PreparedTrigger,
+        declared: Vec<EntityRef>,
+    },
+}
+
+impl From<CastSpell> for Item {
+    fn from(value: CastSpell) -> Self {
+        Self::Spell(value)
+    }
+}
+
+impl From<AnnouncedDeployment> for Item {
+    fn from(value: AnnouncedDeployment) -> Self {
+        Self::Deployment(value)
+    }
+}
+
+impl SpellChainItem for Item {
+    fn finalized(&self, id: ChainId, controller: SeatId) -> Option<FinalizedChainItem<'_>> {
+        match self {
+            Self::Spell(spell) => spell.finalized(id, controller),
+            Self::Deployment(deployment) => Some(FinalizedChainItem {
+                id: id.get(),
+                controller,
+                card: deployment.definition,
+                kind: ChainEntryKind::Card,
+                declared_objects: &[],
+            }),
+            Self::Trigger { prepared, declared } => Some(FinalizedChainItem {
+                id: id.get(),
+                controller,
+                card: prepared.capture.donor_definition,
+                kind: ChainEntryKind::Triggered,
+                declared_objects: declared,
+            }),
+        }
+    }
+
+    fn physical_card(&self) -> Option<EntityRef> {
+        match self {
+            Self::Spell(spell) => spell.physical_card(),
+            Self::Deployment(placement) => Some(placement.paid.source),
+            Self::Trigger { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum MatchError {
+    Window(Window),
+    PendingResolution,
+    NoResolution,
+    OrdinalOverflow,
+    MissingSymbol(&'static str),
+    PendingTriggers,
+    InvalidTriggerChoice,
+}
+
+impl fmt::Display for MatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Window(window) => write!(f, "match action is unavailable in {window:?}"),
+            Self::PendingResolution => f.write_str("a resolving effect has not finished"),
+            Self::NoResolution => f.write_str("there is no resolving effect"),
+            Self::OrdinalOverflow => f.write_str("play count exceeds the recorded turn capacity"),
+            Self::MissingSymbol(name) => write!(f, "missing frozen Riftbound symbol {name}"),
+            Self::PendingTriggers => {
+                f.write_str("captured triggers need placement before play can continue")
+            }
+            Self::InvalidTriggerChoice => {
+                f.write_str("the trigger is outside the current placement ballot")
+            }
+        }
+    }
+}
+impl Error for MatchError {}
+
+/// The resolution outcome is reported before the caller runs rule cleanup
+/// and places any newly captured triggers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ChainProgress {
+    Effect(Progress),
+    CleaningUp {
+        id: ChainId,
+        entered: Option<EnteredDeployment>,
+    },
+    Finished(SeatId),
+}
+
+pub struct DuelObservation<'a> {
+    board: ObservationView<'a>,
+    hidden_reserve: ZoneId,
+    pub turn: u32,
+    pub phase: TurnPhase,
+    pub active: SeatId,
+    pub priority: Option<SeatId>,
+    pub points: [u32; 2],
+}
+impl<'a> DuelObservation<'a> {
+    pub fn cards_in(&self, zone: ZoneId) -> Option<&'a [ObservedCard]> {
+        (zone != self.hidden_reserve).then(|| self.board.cards_in(zone))?
+    }
+    pub fn zone_total(&self, zone: ZoneId) -> Option<u16> {
+        (zone != self.hidden_reserve).then(|| {
+            self.board
+                .zones
+                .get(usize::from(zone.0))
+                .map(|entry| entry.total)
+        })?
+    }
+    pub fn candidates(&self) -> Option<&'a [tcg_core::observation::CandidateAction]> {
+        self.board.candidates
+    }
+}
+
+/// Holds one frozen pack and the real physical and random state from opening.
+/// Methods accepting raw entity references are for the authoritative host.
+pub struct Duel<'p, R> {
+    pack: &'p ArchivedGamePack,
+    entry: DuelEntry<R>,
+    turn: TurnFlow<Item>,
+    resources: ResourcePools,
+    board: BoardModel<'p>,
+    facts: BoardFacts,
+    fields: [BattlefieldControl; 2],
+    movement: Movement<'p>,
+    runes: RuneRules,
+    spells: Spells<'p>,
+    deployment: Deployments<'p>,
+    combat: CombatApplication<'p>,
+    triggers: Triggers<'p>,
+    pending_triggers: Vec<CapturedTrigger>,
+    usage: UsageTracker,
+    resolving: Option<(ChainId, Vm<'p>)>,
+    ordinals: [u16; 2],
+    threshold: NonZeroU32,
+    deck_actions: Vec<DeckOutcome>,
+    // Effective policies are sampled by the enclosing rules before in-line resolution.
+    point_prevention: [bool; 2],
+    protected_chain: Vec<ChainId>,
+    terminal_after_effect: Option<SeatId>,
+    beginning_dispatched: bool,
+}
+
+impl<'p, R: RngSource + Clone> Duel<'p, R> {
+    pub fn from_opening(pack: &PackView<'p>, entry: DuelEntry<R>) -> Result<Self> {
+        let zones = entry.zones;
+        let turn = TurnFlow::from_opening(pack.body, &entry)?;
+        let mut facts = BoardFacts::default();
+        let relation =
+            pack_symbol(pack.body, "relation", "site").ok_or(MatchError::MissingSymbol("site"))?;
+        for field in entry.battlefields {
+            facts.set_associated_zone(field.card, relation, Some(field.site));
+        }
+        let fields = zones.fields.map(|site| BattlefieldControl {
+            site,
+            controller: None,
+        });
+        Ok(Self {
+            pack: pack.body,
+            entry,
+            turn,
+            resources: ResourcePools::default(),
+            board: BoardModel::from_archive(pack.body)?,
+            facts,
+            fields,
+            movement: Movement::from_archive(pack.body, zones)?,
+            runes: RuneRules::read(pack, zones)?,
+            spells: Spells::from_pack(pack.body, zones)?,
+            deployment: Deployments::from_pack(pack.body, zones)?,
+            combat: CombatApplication::from_archive(pack.body, zones)?,
+            triggers: Triggers::from_archive(pack.body)?,
+            pending_triggers: Vec::new(),
+            usage: UsageTracker::default(),
+            resolving: None,
+            ordinals: [0; 2],
+            threshold: THRESHOLD,
+            deck_actions: Vec::new(),
+            point_prevention: [false; 2],
+            protected_chain: Vec::new(),
+            terminal_after_effect: None,
+            beginning_dispatched: false,
+        })
+    }
+
+    pub fn turn(&self) -> &TurnFlow<Item> {
+        &self.turn
+    }
+    pub fn world(&self) -> &WorldState {
+        &self.entry.world
+    }
+    pub fn zones(&self) -> Zones {
+        self.entry.zones
+    }
+    pub fn battlefield_control(&self) -> &[BattlefieldControl; 2] {
+        &self.fields
+    }
+    pub fn deck_actions(&self) -> &[DeckOutcome] {
+        &self.deck_actions
+    }
+
+    pub fn pending_triggers(&self) -> &[CapturedTrigger] {
+        &self.pending_triggers
+    }
+
+    /// Capture a committed event once, after its state mutation is visible.
+    pub fn capture_event(
+        &mut self,
+        event: &Event<Committed<'_>>,
+        additional_instances: impl Fn(u32, &LkiSnapshot) -> u16,
+    ) -> Result<usize> {
+        let captures = self.triggers.capture(
+            &self.entry.world,
+            &self.view(),
+            event,
+            self.turn.active(),
+            additional_instances,
+        )?;
+        let count = captures.len();
+        self.pending_triggers.extend(captures);
+        Ok(count)
+    }
+
+    /// Dispatch the receipt from an Applied standard move before entering the Showdown.
+    pub fn capture_moved(&mut self, moved: &MoveReceipt) -> Result<()> {
+        for event in moved.unit_events() {
+            let unit = event.payload;
+            let captured = Event {
+                kind: event.kind,
+                intent_kind: event.intent_kind,
+                actor: event.actor,
+                audience: event.audience,
+                timing: event.timing,
+                payload: Committed {
+                    subject: Some(TriggerSubject {
+                        object: unit.before.entity,
+                        controller: unit
+                            .before
+                            .derived
+                            .map_or(unit.before.state.controller, |state| state.controller),
+                    }),
+                    from: Some(unit.before.location.zone),
+                    to: Some(unit.destination),
+                    completed: None,
+                },
+                lki: event.lki,
+            };
+            self.capture_event(&captured, |_, _| 0)?;
+        }
+        Ok(())
+    }
+
+    pub fn begin_trigger_placement(&mut self) -> Result<()> {
+        if self.pending_triggers.is_empty() {
+            return Err(MatchError::InvalidTriggerChoice.into());
+        }
+        Ok(self.turn.priority_mut().begin_trigger_placement()?)
+    }
+
+    pub fn trigger_placement_options(&self) -> impl Iterator<Item = usize> + '_ {
+        placement_options(&self.pending_triggers, self.turn.active())
+    }
+
+    /// The caller submits a finalized and paid announcement. An optional
+    /// declined trigger is removed without producing a Chain entry.
+    pub fn place_trigger(
+        &mut self,
+        chooser: SeatId,
+        index: usize,
+        announcement: Announcement,
+    ) -> Result<Option<ChainId>> {
+        let window = self.turn.priority().window();
+        if window != Window::PlacingTriggers {
+            return Err(MatchError::Window(window).into());
+        }
+        if !self
+            .trigger_placement_options()
+            .any(|candidate| candidate == index)
+            || self.pending_triggers[index].chooser != chooser
+        {
+            return Err(MatchError::InvalidTriggerChoice.into());
+        }
+        let captured = self.pending_triggers[index].clone();
+        let prepared = self
+            .triggers
+            .prepare(captured, &self.view(), announcement)?;
+        let placed = if let Some(prepared) = prepared {
+            let mut usage = self.usage.clone();
+            let capture = &prepared.capture;
+            let actor = capture.origin.actor;
+            if let Some(limit) = capture.usage {
+                let turn = u64::from(self.turn.turn());
+                usage.record(
+                    &self.entry.world,
+                    limit,
+                    UsageAttempt {
+                        ability: capture.slot,
+                        source: capture.origin.source,
+                        actor,
+                        clock: UsageClock {
+                            turn,
+                            round: turn.div_ceil(2),
+                        },
+                    },
+                )?;
+            }
+            let declared = prepared.targets.values().flatten().copied().collect();
+            let id = self
+                .turn
+                .priority_mut()
+                .place_trigger(actor, Item::Trigger { prepared, declared })?;
+            self.usage = usage;
+            Some(id)
+        } else {
+            None
+        };
+        self.pending_triggers.remove(index);
+        Ok(placed)
+    }
+
+    pub fn finish_trigger_placement(&mut self) -> Result<Window> {
+        self.require_no_pending_triggers()?;
+        Ok(self.turn.priority_mut().finish_trigger_placement()?)
+    }
+
+    pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
+        for cache in &mut self.entry.observers {
+            cache.rebuild(&self.entry.world, ballot, |_, _, _, _| None)?;
+        }
+        Ok(())
+    }
+
+    pub fn observe(&self, seat: SeatId) -> Option<DuelObservation<'_>> {
+        let cache = self.entry.observers.get(usize::from(seat.index()))?;
+        let enemy = SeatId::new(1 - seat.index())?;
+        Some(DuelObservation {
+            board: cache.observe_view(),
+            hidden_reserve: self
+                .entry
+                .zones
+                .owned(enemy, SeatZone::BattlefieldReserve)?,
+            turn: self.turn.turn(),
+            phase: self.turn.phase(),
+            active: self.turn.active(),
+            priority: self.turn.priority().window().seat(),
+            points: [
+                self.turn.scores().points(SeatId::new(0)?).ok()?,
+                self.turn.scores().points(SeatId::new(1)?).ok()?,
+            ],
+        })
+    }
+
+    pub fn set_point_prevention(&mut self, seat: SeatId, prevents: bool) -> Result<()> {
+        let Some(value) = self.point_prevention.get_mut(usize::from(seat.index())) else {
+            return Err(MatchError::Window(self.turn.priority().window()).into());
+        };
+        *value = prevents;
+        Ok(())
+    }
+
+    pub fn set_protected_chain(&mut self, protected: Vec<ChainId>) {
+        self.protected_chain = protected;
+    }
+
+    pub fn rune(&mut self, actor: SeatId, action: RuneAction) -> Result<PaymentReceipt> {
+        Ok(self.runes.commit(
+            &mut self.entry.world,
+            &mut self.resources,
+            self.turn.priority_mut(),
+            actor,
+            action,
+        )?)
+    }
+
+    pub fn pass(&mut self, actor: SeatId) -> Result<Window> {
+        Ok(self.turn.priority_mut().pass(actor)?)
+    }
+
+    pub fn begin_ending(&mut self, actor: SeatId) -> Result<()> {
+        self.require_no_pending_triggers()?;
+        Ok(self.turn.begin_ending(actor)?)
+    }
+
+    pub fn finish_ending(&mut self) -> Result<SeatId> {
+        self.require_no_pending_triggers()?;
+        let next = self.turn.finish_ending(&mut self.resources)?;
+        self.ordinals = [0; 2];
+        self.beginning_dispatched = false;
+        if let Some(damage) = pack_symbol(self.pack, "counter", "damage") {
+            for (entity, state) in self.entry.world.entities() {
+                self.facts.set_counter(
+                    EntityRef {
+                        entity,
+                        incarnation: state.incarnation,
+                    },
+                    damage,
+                    0,
+                );
+            }
+        }
+        self.board.set_time(u64::from(self.turn.turn()));
+        Ok(next.seat)
+    }
+
+    pub fn awaken(&mut self, skip_units: bool) -> Result<Vec<EntityRef>> {
+        Ok(self
+            .turn
+            .awaken(self.pack, &mut self.entry.world, skip_units)?)
+    }
+
+    pub fn score(
+        &mut self,
+        score: BattlefieldScore,
+        policy: ScorePolicy,
+    ) -> Result<BattlefieldOutcome> {
+        let controller = self
+            .fields
+            .iter()
+            .find(|field| field.site == score.site)
+            .and_then(|field| field.controller);
+        let result = self.turn.score_site(score, controller, policy)?;
+        if let BattlefieldOutcome::Scored { award, .. } = result {
+            if matches!(
+                award,
+                BattlefieldAward::ConquerDraw | BattlefieldAward::ReplacementDraw { .. }
+            ) {
+                self.take_cards(score.actor, DeckAction::Draw, 1)?;
+                if let Some(winner) = self.terminal_after_effect.take() {
+                    self.turn.finish(winner);
+                    return Ok(result);
+                }
+            }
+            self.capture_score(score)?;
+        }
+        Ok(result)
+    }
+
+    /// Dispatch the first Beginning window before Hold and Channel. The printed
+    /// battlefield remains the effect source while the active player is its actor.
+    pub fn capture_beginning(&mut self) -> Result<usize> {
+        if self.turn.phase() != TurnPhase::Beginning || self.beginning_dispatched {
+            return Err(MatchError::Window(self.turn.priority().window()).into());
+        }
+        let actor = self.turn.active();
+        let Some(kind) = self.event_kind("beginning_phase_start") else {
+            return Ok(0);
+        };
+        let mut pending = Vec::new();
+        let sites = self.entry.battlefields;
+        let global = board_event(kind, actor, None);
+        pending.extend(self.triggers.capture_filtered(
+            &self.entry.world,
+            &self.view(),
+            &global,
+            actor,
+            |_, _| 0,
+            |candidate| !sites.iter().any(|site| site.card == candidate),
+        )?);
+        for site in sites {
+            let event = board_event(kind, actor, Some(site.card));
+            pending.extend(self.triggers.capture_filtered(
+                &self.entry.world,
+                &self.view(),
+                &event,
+                actor,
+                |_, _| 0,
+                |candidate| candidate == site.card,
+            )?);
+        }
+        self.beginning_dispatched = true;
+        let count = pending.len();
+        self.pending_triggers.extend(pending);
+        Ok(count)
+    }
+
+    fn capture_score(&mut self, score: BattlefieldScore) -> Result<()> {
+        let (site_event, unit_event) = match score.kind {
+            UnitScoringKind::Hold => ("battlefield_hold", "hold"),
+            UnitScoringKind::Conquer => ("battlefield_conquer", "conquer"),
+        };
+        if let Some(kind) = self.event_kind(site_event)
+            && let Some(site) = self
+                .entry
+                .battlefields
+                .iter()
+                .find(|site| site.site == score.site)
+        {
+            let event = board_event(kind, score.actor, Some(site.card));
+            let source = site.card;
+            let captured = self.triggers.capture_filtered(
+                &self.entry.world,
+                &self.view(),
+                &event,
+                self.turn.active(),
+                |_, _| 0,
+                |candidate| candidate == source,
+            )?;
+            self.pending_triggers.extend(captured);
+        }
+        if let Some(kind) = self.event_kind(unit_event) {
+            let unit = pack_symbol(self.pack, "card_type", "unit")
+                .ok_or(MatchError::MissingSymbol("unit"))?;
+            let objects = self.zone_members(score.site).unwrap_or_default();
+            for object in objects {
+                if self.controller(object) == Some(score.actor)
+                    && self.has_card_type(object, unit) == Some(true)
+                {
+                    let event = board_event(kind, score.actor, Some(object));
+                    self.capture_event(&event, |_, _| 0)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn event_kind(&self, name: &str) -> Option<EventKind> {
+        pack_symbol(self.pack, "event", name)
+            .and_then(|id| u16::try_from(id).ok())
+            .map(EventKind)
+    }
+
+    pub fn finish_beginning(&mut self) -> Result<()> {
+        if !self.beginning_dispatched {
+            self.capture_beginning()?;
+        }
+        self.require_no_pending_triggers()?;
+        Ok(self.turn.finish_beginning(self.threshold)?)
+    }
+
+    pub fn channel(&mut self, ready_count: u16, exhausted_bonus: u16) -> Result<RuneChannel> {
+        Ok(self
+            .turn
+            .channel(&mut self.entry.world, ready_count, exhausted_bonus)?)
+    }
+
+    pub fn draw_for_turn(&mut self) -> Result<&DeckOutcome> {
+        let receiver = self.turn.active().index() ^ 1;
+        let outcome = self.turn.draw(
+            &mut self.entry.world,
+            &mut self.entry.rng,
+            self.threshold,
+            self.point_prevention[usize::from(receiver)],
+        )?;
+        self.deck_actions.push(outcome);
+        Ok(self.deck_actions.last().expect("action recorded"))
+    }
+
+    pub fn finish_draw(&mut self) -> Result<()> {
+        self.require_no_pending_triggers()?;
+        Ok(self.turn.finish_draw()?)
+    }
+
+    pub fn prepare_move(
+        &self,
+        command: MoveCommand,
+        rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+    ) -> Result<PreparedMove> {
+        Ok(self
+            .movement
+            .prepare(&self.entry.world, &self.turn, &self.fields, command, rules)?)
+    }
+
+    pub fn commit_move<'m>(
+        &mut self,
+        request: &'m mut PreparedMove,
+        picks: &[u16],
+        rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+    ) -> Result<MoveCommit<'m>> {
+        let mut state = MoveState {
+            world: &mut self.entry.world,
+            turn: &mut self.turn,
+            resources: &mut self.resources,
+            fields: &mut self.fields,
+        };
+        Ok(self.movement.commit(&mut state, request, picks, rules)?)
+    }
+
+    /// Called after the Move's successful events and their triggers are processed.
+    pub fn open_move_showdown(
+        &mut self,
+        moved: &MoveReceipt,
+        has_pending_attack: bool,
+    ) -> Result<bool> {
+        self.require_no_pending_triggers()?;
+        let Some(showdown) = moved.showdown(&self.movement, &self.entry.world, &self.fields) else {
+            return Ok(false);
+        };
+        self.turn.priority_mut().open_showdown(
+            showdown.battlefield,
+            showdown.attacker,
+            has_pending_attack,
+        )?;
+        Ok(true)
+    }
+
+    /// Apply finalized assignments after both Focus passes. Death events
+    /// are captured before the later combat victory and control checks.
+    pub fn apply_combat(
+        &mut self,
+        input: CombatInput<'_>,
+        policy: &impl CombatPolicy,
+    ) -> Result<CombatReceipt> {
+        self.require_no_pending_triggers()?;
+        let priority = self.turn.priority();
+        let window = priority.window();
+        if window != Window::FinishShowdown
+            || !priority.showdown().is_some_and(|showdown| {
+                showdown.attacker == input.showdown.attacker
+                    && showdown.battlefield == input.showdown.battlefield
+            })
+        {
+            return Err(MatchError::Window(window).into());
+        }
+        let mut state = CombatState {
+            world: &mut self.entry.world,
+            facts: &mut self.facts,
+            model: &self.board,
+            history: self.turn.history(),
+            pools: Some(&self.resources),
+        };
+        Ok(self.combat.apply(&mut state, input, policy)?)
+    }
+
+    pub fn capture_combat_deaths(&mut self, combat: &CombatReceipt) -> Result<()> {
+        for event in combat.death_events() {
+            let death = event.payload;
+            let captured = Event {
+                kind: event.kind,
+                intent_kind: event.intent_kind,
+                actor: event.actor,
+                audience: event.audience,
+                timing: event.timing,
+                payload: Committed {
+                    subject: Some(TriggerSubject {
+                        object: death.before.lki.entity,
+                        controller: death.before.controller(),
+                    }),
+                    from: Some(death.before.lki.location.zone),
+                    to: Some(death.trash),
+                    completed: None,
+                },
+                lki: event.lki,
+            };
+            self.capture_event(&captured, |_, _| 0)?;
+        }
+        Ok(())
+    }
+
+    pub fn combat_victory(&mut self, receipt: &CombatReceipt) -> Result<Option<CombatVictory>> {
+        self.require_no_pending_triggers()?;
+        let state = CombatState {
+            world: &mut self.entry.world,
+            facts: &mut self.facts,
+            model: &self.board,
+            history: self.turn.history(),
+            pools: Some(&self.resources),
+        };
+        Ok(self.combat.victory(&state, receipt)?)
+    }
+
+    /// Run after combat-win observers. The returned Conquer can now be scored.
+    pub fn update_showdown_control(&mut self) -> Result<CombatControl> {
+        self.require_no_pending_triggers()?;
+        let priority = self.turn.priority();
+        if priority.window() != Window::FinishShowdown {
+            return Err(MatchError::Window(priority.window()).into());
+        }
+        let site = priority.showdown().expect("showdown exists").battlefield;
+        let index = self
+            .fields
+            .iter()
+            .position(|field| field.site == site)
+            .ok_or(MatchError::MissingSymbol("showdown site"))?;
+        let state = CombatState {
+            world: &mut self.entry.world,
+            facts: &mut self.facts,
+            model: &self.board,
+            history: self.turn.history(),
+            pools: Some(&self.resources),
+        };
+        let control = self.combat.control_change(&state, self.fields[index])?;
+        self.fields[index] = control.next;
+        Ok(control)
+    }
+
+    pub fn finish_showdown(&mut self) -> Result<()> {
+        self.require_no_pending_triggers()?;
+        if self.turn.priority().window() == Window::FinishShowdown
+            && let Some(winner) = self.turn.scores().winner(self.threshold)
+        {
+            self.turn.finish(winner);
+            return Ok(());
+        }
+        Ok(self.turn.priority_mut().finish_showdown()?)
+    }
+
+    pub fn cast(&mut self, choice: SpellChoice<'_>) -> Result<ChainId> {
+        self.require_no_pending_triggers()?;
+        let actor = choice.actor;
+        let ordinal = self.next_ordinal(actor)?;
+        let (history, priority) = self.turn.history_and_priority();
+        let board = self.board.spells(BoardServices {
+            history,
+            resources: None,
+            facts: &self.facts,
+        });
+        let id = self.spells.cast(
+            &mut SpellContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                rune_rules: &self.runes,
+                board: &board,
+            },
+            priority,
+            choice,
+        )?;
+        drop(board);
+        self.record_announced(actor, id, ordinal)?;
+        Ok(id)
+    }
+
+    pub fn deploy(&mut self, choice: DeploymentChoice) -> Result<ChainId> {
+        self.require_no_pending_triggers()?;
+        let actor = choice.actor;
+        let ordinal = self.next_ordinal(actor)?;
+        let (history, priority) = self.turn.history_and_priority();
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields,
+            services: BoardServices {
+                history,
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let id = self.deployment.announce(
+            &mut DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.runes,
+                board: &board,
+            },
+            priority,
+            choice,
+        )?;
+        self.record_announced(actor, id, ordinal)?;
+        Ok(id)
+    }
+
+    pub fn begin_chain_resolution(&mut self, fizzle: FizzlePolicy) -> Result<ChainProgress> {
+        if self.resolving.is_some() {
+            return Err(MatchError::PendingResolution.into());
+        }
+        let priority = self.turn.priority();
+        let Window::ReadyToResolve(id) = priority.window() else {
+            return Err(MatchError::Window(priority.window()).into());
+        };
+        let payload = priority
+            .chain()
+            .last()
+            .expect("ready item exists")
+            .payload
+            .clone();
+        match payload {
+            Item::Spell(spell) => {
+                let (history, priority) = self.turn.history_and_priority();
+                let board = self.board.spells(BoardServices {
+                    history,
+                    resources: None,
+                    facts: &self.facts,
+                });
+                let vm = self.spells.start_resolution(
+                    &SpellContext {
+                        world: &mut self.entry.world,
+                        pools: &mut self.resources,
+                        rune_rules: &self.runes,
+                        board: &board,
+                    },
+                    priority,
+                    id,
+                    &spell,
+                    fizzle,
+                )?;
+                priority.begin_resolution(id)?;
+                drop(board);
+                if let Some(vm) = vm {
+                    self.resolving = Some((id, vm));
+                    Ok(ChainProgress::Effect(Progress::Running))
+                } else {
+                    self.finish_spell(id)
+                }
+            }
+            Item::Deployment(item) => {
+                let (history, priority) = self.turn.history_and_priority();
+                let board = DeploymentBoard {
+                    board: &self.board,
+                    fields: &self.fields,
+                    services: BoardServices {
+                        history,
+                        resources: None,
+                        facts: &self.facts,
+                    },
+                };
+                priority.begin_resolution(id)?;
+                let entered = self.deployment.finish_entry(
+                    &mut DeploymentContext {
+                        world: &mut self.entry.world,
+                        pools: &mut self.resources,
+                        runes: &self.runes,
+                        board: &board,
+                    },
+                    priority,
+                    id,
+                    &item,
+                )?;
+                priority.finish_resolution(id)?;
+                Ok(ChainProgress::CleaningUp {
+                    id,
+                    entered: Some(entered),
+                })
+            }
+            Item::Trigger { prepared, .. } => {
+                let vm = self
+                    .triggers
+                    .revalidate(prepared, &self.view(), fizzle)?
+                    .map(|trigger| trigger.start(self.pack, id.get()))
+                    .transpose()?;
+                self.turn.priority_mut().begin_resolution(id)?;
+                if let Some(vm) = vm {
+                    self.resolving = Some((id, vm));
+                    Ok(ChainProgress::Effect(Progress::Running))
+                } else {
+                    self.finish_spell(id)
+                }
+            }
+        }
+    }
+
+    pub fn advance_effect(&mut self, steps: usize) -> Result<ChainProgress> {
+        self.run_effect(|vm, host| {
+            for _ in 0..steps {
+                let next = vm.step(host)?;
+                if next != Progress::Running || host.terminal_after_effect.is_some() {
+                    return Ok(next);
+                }
+            }
+            Ok(Progress::Running)
+        })
+    }
+
+    pub fn resume_effect(
+        &mut self,
+        ticket: u64,
+        actor: SeatId,
+        answer: &ChoiceAnswer,
+    ) -> Result<ChainProgress> {
+        self.run_effect(|vm, host| vm.resume(host, ticket, actor, answer))
+    }
+
+    pub fn finish_chain_cleanup(&mut self, id: ChainId) -> Result<Window> {
+        self.require_no_pending_triggers()?;
+        if let Some(winner) = self.turn.scores().winner(self.threshold) {
+            if self.turn.priority().window() != Window::CleaningUp(id) {
+                return Err(MatchError::Window(self.turn.priority().window()).into());
+            }
+            self.turn.finish(winner);
+            return Ok(Window::Ended);
+        }
+        Ok(self.turn.priority_mut().finish_cleanup(id)?)
+    }
+
+    fn run_effect(
+        &mut self,
+        execute: impl FnOnce(&mut Vm<'p>, &mut Self) -> std::result::Result<Progress, VmError>,
+    ) -> Result<ChainProgress> {
+        let (id, mut vm) = self.resolving.take().ok_or(MatchError::NoResolution)?;
+        let progress = execute(&mut vm, self);
+        if let Some(winner) = self.terminal_after_effect.take() {
+            self.turn.finish(winner);
+            return Ok(ChainProgress::Finished(winner));
+        }
+        match progress {
+            Ok(Progress::Complete(_)) => self.finish_spell(id),
+            outcome => {
+                self.resolving = Some((id, vm));
+                Ok(ChainProgress::Effect(outcome?))
+            }
+        }
+    }
+
+    fn finish_spell(&mut self, id: ChainId) -> Result<ChainProgress> {
+        let item = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .expect("resolving item exists");
+        if let Item::Spell(spell) = &item.payload {
+            self.spells.discard_resolved(&mut self.entry.world, spell)?;
+        }
+        self.turn.priority_mut().finish_resolution(id)?;
+        Ok(ChainProgress::CleaningUp { id, entered: None })
+    }
+
+    fn next_ordinal(&self, actor: SeatId) -> Result<NonZeroU16> {
+        let previous = self
+            .ordinals
+            .get(usize::from(actor.index()))
+            .copied()
+            .ok_or(MatchError::OrdinalOverflow)?;
+        previous
+            .checked_add(1)
+            .and_then(NonZeroU16::new)
+            .ok_or_else(|| MatchError::OrdinalOverflow.into())
+    }
+
+    fn record_announced(&mut self, actor: SeatId, id: ChainId, ordinal: NonZeroU16) -> Result<()> {
+        let (history, priority) = self.turn.history_and_priority();
+        let item = priority
+            .chain()
+            .last()
+            .filter(|entry| entry.id == id)
+            .expect("new announcement exists");
+        let (played, destination) = match &item.payload {
+            Item::Spell(spell) => (
+                CompletedPlay {
+                    actor,
+                    object: spell.paid.source,
+                    definition: spell.definition,
+                    kind: CompletedPlayKind::Card {
+                        ordinal,
+                        payment: &spell.paid.receipt,
+                    },
+                },
+                None,
+            ),
+            Item::Deployment(deployment) => (
+                deployment.completed_play(ordinal),
+                Some(deployment.destination),
+            ),
+            Item::Trigger { .. } => unreachable!("trigger placement does not record a card play"),
+        };
+        history.record_play(self.pack, &self.entry.world, &played, destination)?;
+        self.ordinals[usize::from(actor.index())] = ordinal.get();
+        Ok(())
+    }
+
+    fn view(&self) -> BoardView<'_, 'p> {
+        self.board.view(
+            &self.entry.world,
+            BoardServices {
+                history: self.turn.history(),
+                resources: Some(&self.resources),
+                facts: &self.facts,
+            },
+        )
+    }
+
+    fn require_no_pending_triggers(&self) -> Result<()> {
+        if self.pending_triggers.is_empty() {
+            Ok(())
+        } else {
+            Err(MatchError::PendingTriggers.into())
+        }
+    }
+}
+
+struct DeploymentBoard<'a, 'p> {
+    board: &'a BoardModel<'p>,
+    fields: &'a [BattlefieldControl],
+    services: BoardServices<'a>,
+}
+
+impl DeploymentState for DeploymentBoard<'_, '_> {
+    fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's {
+        self.board.view(world, self.services)
+    }
+    fn battlefield_controller(&self, _: &WorldState, zone: ZoneId) -> Option<SeatId> {
+        self.fields
+            .iter()
+            .find(|field| field.site == zone)
+            .and_then(|field| field.controller)
+    }
+}
+
+macro_rules! delegate_view {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
+        $(fn $name(&self, $($arg: $ty),*) -> $ret { self.view().$name($($arg),*) })*
+    };
+}
+
+impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
+    delegate_view! {
+        fn entities() -> Vec<EntityRef>;
+        fn is_live(entity: EntityRef) -> bool;
+        fn same_allocation(candidate: EntityRef, earlier: EntityRef) -> bool;
+        fn card_definition(entity: EntityRef) -> Option<CardDefId>;
+        fn entity_zone(entity: EntityRef) -> Option<ZoneId>;
+        fn zone(kind: u32, owner: Option<SeatId>) -> Option<ZoneId>;
+        fn zone_kind(zone: ZoneId) -> Option<u32>;
+        fn associated_zone(relation: u32, entity: EntityRef) -> Option<ZoneId>;
+        fn orientation(entity: EntityRef) -> Option<tcg_ir::vm::Orientation>;
+        fn zone_members(zone: ZoneId) -> Option<Vec<EntityRef>>;
+        fn owner(entity: EntityRef) -> Option<SeatId>;
+        fn controller(entity: EntityRef) -> Option<SeatId>;
+        fn opponent(player: SeatId) -> Option<SeatId>;
+        fn derived_stat(entity: EntityRef, stat: u32) -> Option<i32>;
+        fn counter(entity: EntityRef, counter: u32) -> Option<i32>;
+        fn resource_amount(player: SeatId, resource: u32) -> Option<u32>;
+        fn player_metric(player: SeatId, metric: u32) -> Option<i32>;
+        fn has_player_history(player: SeatId, history: u32, excluding: EntityRef) -> Option<bool>;
+        fn has_card_type(entity: EntityRef, kind: u32) -> Option<bool>;
+        fn has_trait(entity: EntityRef, kind: u32) -> Option<bool>;
+        fn has_keyword(entity: EntityRef, kind: u32) -> Option<bool>;
+        fn related(relation: u32, from: EntityRef, to: EntityRef) -> Option<bool>;
+    }
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    /// Take actual physical Main Deck cards using the same Burn Out path as turn draw.
+    fn take_cards(&mut self, player: SeatId, action: DeckAction, count: u32) -> Result<VmOutcome> {
+        let opponent = self
+            .view()
+            .opponent(player)
+            .ok_or(MatchError::Window(self.turn.priority().window()))?;
+        let outcome = main_deck::take(
+            &mut self.entry.world,
+            self.turn.scores_mut(),
+            &mut self.entry.rng,
+            self.entry.zones,
+            DeckRequest {
+                player,
+                action,
+                count,
+                check_victory_after: false,
+                victory_threshold: self.threshold,
+                prevent_burn_out_points: self.point_prevention[usize::from(opponent.index())],
+            },
+        )?;
+        let zone = self.entry.zones.owned(
+            player,
+            match action {
+                DeckAction::Draw => SeatZone::Hand,
+                DeckAction::Burn => SeatZone::Trash,
+            },
+        );
+        let result = applied(outcome.count as i32, zone);
+        self.terminal_after_effect = outcome.winner.or(self.terminal_after_effect);
+        self.deck_actions.push(outcome);
+        Ok(result)
+    }
+
+    fn gain_resources(&mut self, player: SeatId, resource: u32, count: i32) -> Result<VmOutcome> {
+        if player.index() >= self.entry.world.seat_count() {
+            return Err(MatchError::Window(self.turn.priority().window()).into());
+        }
+        let id =
+            ResourceId(u8::try_from(resource).map_err(|_| MatchError::MissingSymbol("resource"))?);
+        let amount = self
+            .resources
+            .amount(player, id)
+            .ok_or(MatchError::MissingSymbol("resource"))?;
+        let next = amount
+            .checked_add_signed(count)
+            .ok_or(MatchError::MissingSymbol("resource balance"))?;
+        self.resources.set(player, id, next)?;
+        Ok(applied(count, None))
+    }
+
+    fn native_orientation(orientation: tcg_ir::vm::Orientation) -> Result<u8> {
+        use tcg_ir::vm::Orientation;
+        match orientation {
+            Orientation::Ready => Ok(crate::setup::READY),
+            Orientation::Exhausted => Ok(crate::turn::EXHAUSTED),
+            _ => Err(MatchError::MissingSymbol("orientation").into()),
+        }
+    }
+
+    fn set_orientations(
+        &mut self,
+        targets: &[EntityRef],
+        orientation: tcg_ir::vm::Orientation,
+    ) -> Result<VmOutcome> {
+        let next = Self::native_orientation(orientation)?;
+        let changes = targets
+            .iter()
+            .filter_map(|&target| {
+                self.entry
+                    .world
+                    .resolve_entity(target)
+                    .filter(|state| state.orientation != next)
+                    .map(|_| target)
+            })
+            .collect::<Vec<_>>();
+        let world = &mut self.entry.world;
+        let mark = world.begin()?;
+        for &target in &changes {
+            if let Err(error) = world.set_orientation(target.entity, next) {
+                world.rollback(mark)?;
+                return Err(error.into());
+            }
+        }
+        world.commit(mark)?;
+        if let Some(kind) = self.event_kind("orientation_changed") {
+            for &target in &changes {
+                if let Some(actor) = self.controller(target) {
+                    let event = board_event(kind, actor, Some(target));
+                    self.capture_event(&event, |_, _| 0)?;
+                }
+            }
+        }
+        Ok(applied(changes.len() as i32, None))
+    }
+
+    fn return_to_owners(&mut self, targets: &[EntityRef], zone_kind: u32) -> Result<VmOutcome> {
+        let world = &mut self.entry.world;
+        let moves = targets
+            .iter()
+            .filter_map(|&card| {
+                world.resolve_entity(card).map(|entity| {
+                    let destination = (0..world.zone_count())
+                        .map(ZoneId)
+                        .find(|&zone| {
+                            world.zone(zone).is_some_and(|spec| {
+                                spec.owner == Some(entity.owner)
+                                    && u32::from(spec.kind) == zone_kind
+                            })
+                        })
+                        .ok_or(MatchError::MissingSymbol("owner exit zone"))?;
+                    Ok((card, entity.owner, destination))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mark = world.begin()?;
+        let result = (|| {
+            for &(card, owner, zone) in &moves {
+                let slot = world.members(zone).ok_or(WorldError::NoZone(zone))?.len() as u16;
+                world.move_entity(
+                    card.entity,
+                    Location { zone, slot },
+                    IncarnationChange::Advance,
+                )?;
+                world.set_controller(card.entity, owner)?;
+            }
+            Ok::<_, WorldError>(())
+        })();
+        if let Err(error) = result {
+            world.rollback(mark)?;
+            return Err(error.into());
+        }
+        world.commit(mark)?;
+        self.facts.retain_live(world);
+        let destination = moves
+            .first()
+            .map(|entry| entry.2)
+            .filter(|&zone| moves.iter().all(|entry| entry.2 == zone));
+        Ok(applied(moves.len() as i32, destination))
+    }
+
+    fn channel_from_effect(
+        &mut self,
+        player: SeatId,
+        from: ZoneId,
+        to: ZoneId,
+        count: u32,
+        orientation: tcg_ir::vm::Orientation,
+    ) -> Result<VmOutcome> {
+        if self.entry.zones.owned(player, SeatZone::RuneDeck) != Some(from)
+            || self.entry.zones.owned(player, SeatZone::Runes) != Some(to)
+        {
+            return Err(MatchError::MissingSymbol("rune channel zones").into());
+        }
+        let orientation = Self::native_orientation(orientation)?;
+        let world = &mut self.entry.world;
+        let available = world.members(from).ok_or(WorldError::NoZone(from))?;
+        let objects = available[..available.len().min(count as usize)].to_vec();
+        let bottom = world.members(to).ok_or(WorldError::NoZone(to))?.len();
+        let mark = world.begin()?;
+        let result = (|| {
+            for (index, &entity) in objects.iter().enumerate() {
+                world.set_orientation(entity, orientation)?;
+                world.move_entity(
+                    entity,
+                    Location {
+                        zone: to,
+                        slot: (bottom + index) as u16,
+                    },
+                    IncarnationChange::Advance,
+                )?;
+            }
+            Ok::<_, WorldError>(())
+        })();
+        if let Err(error) = result {
+            world.rollback(mark)?;
+            return Err(error.into());
+        }
+        world.commit(mark)?;
+        Ok(applied(objects.len() as i32, Some(to)))
+    }
+}
+
+impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
+    fn emit(
+        &mut self,
+        _: Origin,
+        intent: VmIntent,
+    ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        let outcome = (|| match intent {
+            VmIntent::Draw { player, count } => {
+                self.take_cards(player, DeckAction::Draw, u32::try_from(count)?)
+            }
+            VmIntent::DiscardDeckTop { player, count } => {
+                self.take_cards(player, DeckAction::Burn, count.get())
+            }
+            VmIntent::MoveToOwner { cards, zone_kind } => self.return_to_owners(&cards, zone_kind),
+            VmIntent::MovePrefix {
+                player,
+                from,
+                to,
+                count,
+                orientation,
+            } => self.channel_from_effect(player, from, to, u32::try_from(count)?, orientation),
+            VmIntent::CounterChainItem { .. } => {
+                let countered = self
+                    .spells
+                    .counter(
+                        &mut self.entry.world,
+                        self.turn.priority_mut(),
+                        &intent,
+                        |_, entry| self.protected_chain.contains(&entry.id),
+                    )?
+                    .expect("counter intent");
+                Ok(match countered {
+                    CounterResult::Removed { moved, .. } => {
+                        applied(1, moved.and_then(|card| self.entity_zone(card)))
+                    }
+                    CounterResult::Unavailable => applied(0, None),
+                    CounterResult::Prevented => VmOutcome {
+                        status: OutcomeStatus::Replaced,
+                        ..applied(0, None)
+                    },
+                })
+            }
+            VmIntent::AwardPoints { player, .. } => {
+                let prevented = *self
+                    .point_prevention
+                    .get(usize::from(player.index()))
+                    .ok_or(MatchError::Window(self.turn.priority().window()))?;
+                let point = self
+                    .turn
+                    .scores_mut()
+                    .resolve_points_intent(&intent, prevented)?;
+                Ok(match point {
+                    Some(PointOutcome::Gained { gain, .. }) => applied(gain.amount as i32, None),
+                    Some(PointOutcome::Prevented(_)) => VmOutcome {
+                        status: OutcomeStatus::Replaced,
+                        ..applied(0, None)
+                    },
+                    None => applied(0, None),
+                })
+            }
+            VmIntent::QueueExtraTurn { player } => {
+                self.turn.queue_extra_turn(player)?;
+                Ok(applied(1, None))
+            }
+            VmIntent::AddResource {
+                player,
+                resource,
+                count,
+            } => self.gain_resources(player, resource, count),
+            VmIntent::SetCounter {
+                target,
+                counter,
+                amount,
+            } => {
+                if self.is_live(target) {
+                    self.facts.set_counter(target, counter, amount);
+                    Ok(applied(1, None))
+                } else {
+                    Ok(applied(0, None))
+                }
+            }
+            VmIntent::SetOrientation {
+                target,
+                orientation,
+            } => self.set_orientations(&[target], orientation),
+            VmIntent::SetGroupOrientation {
+                targets,
+                orientation,
+            } => self.set_orientations(&targets, orientation),
+            other => {
+                Err(VmError::HostFailure(format!("unsupported Riftbound effect {other:?}")).into())
+            }
+        })();
+        outcome
+            .map(HostStep::Complete)
+            .map_err(|error: Box<dyn Error + Send + Sync>| VmError::HostFailure(error.to_string()))
+    }
+}
+
+fn applied(count: i32, destination: Option<ZoneId>) -> VmOutcome {
+    VmOutcome {
+        status: if count == 0 {
+            OutcomeStatus::Fizzled
+        } else {
+            OutcomeStatus::Applied
+        },
+        actual_count: count,
+        excess: 0,
+        destination,
+        lki: None,
+    }
+}
+
+fn board_event(
+    kind: EventKind,
+    actor: SeatId,
+    subject: Option<EntityRef>,
+) -> Event<Committed<'static>> {
+    Event {
+        kind,
+        intent_kind: IntentKind(kind.0),
+        actor: Some(actor),
+        audience: tcg_core::SeatMask::from_bits(3),
+        timing: TimingFlag::Last,
+        payload: Committed {
+            subject: subject.map(|object| TriggerSubject {
+                object,
+                controller: actor,
+            }),
+            ..Committed::default()
+        },
+        lki: Vec::new(),
+    }
+}

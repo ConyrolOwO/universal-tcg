@@ -487,3 +487,262 @@ fn v136_oracle_first_three_main_steps() {
     assert_eq!(turn.turns_started(), [2, 1]);
     assert_eq!(entry.rng.cursor(), cursor);
 }
+
+#[test]
+#[ignore = "requires the real V136 Constructed archive in TCG_RIFTBOUND_SETUP_PACK"]
+fn v136_duel_integrates_opening_runes_and_immediate_deployment() {
+    use tcg_core::play::FizzlePolicy;
+
+    use crate::{
+        deployment::DeploymentChoice,
+        duel::{ChainProgress, Duel},
+        priority::Window,
+    };
+
+    let archive = archive();
+    let pack = read_pack(&archive).unwrap();
+    let deck = deck();
+    let script = tape(include_str!("tests/v136-seed-1.txt"));
+    let mut setup =
+        Opening::new(&pack, [&deck, &deck], Some(A), ScriptedRng::new(&script)).unwrap();
+    for (actor, indexes) in [(A, &[3usize, 0][..]), (B, &[2usize][..])] {
+        let OpeningProgress::Mulligan { request_id, .. } = setup.advance() else {
+            panic!("expected mulligan");
+        };
+        let view = setup.observe(actor).unwrap();
+        let candidates = view.candidates().unwrap();
+        let handles = indexes
+            .iter()
+            .map(|&index| candidates[index].subject.unwrap())
+            .collect::<Vec<_>>();
+        setup.submit_mulligan(actor, request_id, &handles).unwrap();
+    }
+    let mut duel = Duel::from_opening(&pack, setup.into_beginning().unwrap()).unwrap();
+    let zones = duel.zones();
+    for (turn, actor, channel) in [(1, A, 2), (2, B, 3), (3, A, 2)] {
+        assert_eq!(duel.turn().active(), actor);
+        assert_eq!(duel.turn().turn(), turn);
+        if turn > 1 {
+            assert!(duel.awaken(false).unwrap().is_empty());
+        }
+        duel.finish_beginning().unwrap();
+        assert_eq!(
+            duel.channel(channel, 0).unwrap().ready.len(),
+            channel as usize
+        );
+        assert_eq!(duel.draw_for_turn().unwrap().count, 1);
+        duel.finish_draw().unwrap();
+        if turn < 3 {
+            duel.begin_ending(actor).unwrap();
+            assert_eq!(duel.finish_ending().unwrap(), other(actor));
+        }
+    }
+
+    let [champion, base, runes, rune_deck] = [
+        SeatZone::Champion,
+        SeatZone::Base,
+        SeatZone::Runes,
+        SeatZone::RuneDeck,
+    ]
+    .map(|role| zones.owned(A, role).unwrap());
+    let source = duel
+        .world()
+        .bind_entity(duel.world().members(champion).unwrap()[0])
+        .unwrap();
+    assert_eq!(source.entity.0 + 1, 2);
+    let id = duel
+        .deploy(DeploymentChoice {
+            actor: A,
+            source,
+            destination: base,
+            accelerate: true,
+        })
+        .unwrap();
+    assert_eq!(duel.turn().priority().window(), Window::ReadyToResolve(id));
+    let ChainProgress::CleaningUp {
+        id: resolved,
+        entered: Some(entered),
+    } = duel
+        .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap()
+    else {
+        panic!("normal deployment should enter immediately");
+    };
+    assert_eq!(resolved, id);
+    assert_eq!(entered.object.entity, source.entity);
+    assert_ne!(entered.object.incarnation, source.incarnation);
+    assert_eq!(entered.destination, base);
+    assert_eq!(entered.orientation, READY);
+    assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(A));
+    let physical = |zone| {
+        duel.world()
+            .members(zone)
+            .unwrap()
+            .iter()
+            .map(|entity| entity.0 + 1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(physical(runes), [48, 53, 47]);
+    assert_eq!(physical(rune_deck), [43, 46, 51, 52, 49, 45, 50, 42, 44]);
+
+    duel.project(None).unwrap();
+    let a = duel.observe(A).unwrap();
+    let b = duel.observe(B).unwrap();
+    let opponent_reserve = zones.owned(B, SeatZone::BattlefieldReserve).unwrap();
+    assert_eq!(a.zone_total(opponent_reserve), None);
+    assert_eq!(b.zone_total(opponent_reserve), Some(2));
+    assert_eq!(a.cards_in(base).unwrap().len(), 1);
+    assert_eq!(b.cards_in(base).unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "requires the real V136 Constructed archive in TCG_RIFTBOUND_SETUP_PACK"]
+fn v136_whole_bashful_mirror_conquer_and_hold_reaches_eight() {
+    use std::num::NonZeroU32;
+
+    use crate::{
+        deployment::DeploymentChoice,
+        duel::{ChainProgress, Duel},
+        movement::{MoveCommand, MoveCommit, RouteRule},
+        points::{BattlefieldScore, ScorePolicy},
+        priority::Window,
+        scoring::UnitScoringKind,
+        turn::TurnPhase,
+    };
+    use tcg_core::play::FizzlePolicy;
+
+    let archive = archive();
+    let pack = read_pack(&archive).unwrap();
+    let deck = deck();
+    let script = tape(include_str!("tests/v136-seed-1.txt"));
+    let mut setup =
+        Opening::new(&pack, [&deck, &deck], Some(A), ScriptedRng::new(&script)).unwrap();
+    for (actor, indexes) in [(A, &[3usize, 0][..]), (B, &[2usize][..])] {
+        let OpeningProgress::Mulligan { request_id, .. } = setup.advance() else {
+            panic!("expected mulligan")
+        };
+        let view = setup.observe(actor).unwrap();
+        let handles = indexes
+            .iter()
+            .map(|&index| view.candidates().unwrap()[index].subject.unwrap())
+            .collect::<Vec<_>>();
+        setup.submit_mulligan(actor, request_id, &handles).unwrap();
+    }
+    let mut duel = Duel::from_opening(&pack, setup.into_beginning().unwrap()).unwrap();
+    let zones = duel.zones();
+    let base = zones.owned(A, SeatZone::Base).unwrap();
+    let hand = zones.owned(A, SeatZone::Hand).unwrap();
+    let site = zones.fields[1];
+    let points = ScorePolicy {
+        threshold: NonZeroU32::new(8).unwrap(),
+        battlefield_prevented: false,
+        point_gain_prevented: false,
+        replace_point_with_draw: None,
+    };
+    let expected_score = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8];
+    for (offset, expected) in expected_score.into_iter().enumerate() {
+        let number = offset as u32 + 1;
+        let actor = if number % 2 == 1 { A } else { B };
+        assert_eq!((duel.turn().turn(), duel.turn().active()), (number, actor));
+        if number > 1 {
+            duel.awaken(false).unwrap();
+        }
+        assert_eq!(duel.capture_beginning().unwrap(), 0);
+        if actor == A && number >= 5 {
+            duel.score(
+                BattlefieldScore {
+                    actor,
+                    site,
+                    kind: UnitScoringKind::Hold,
+                },
+                points,
+            )
+            .unwrap();
+        }
+        duel.finish_beginning().unwrap();
+        if number == 17 {
+            assert_eq!(duel.turn().phase(), TurnPhase::Finished);
+            assert_eq!(duel.turn().winner(), Some(A));
+        } else {
+            let runes = duel.turn().base_channel_limit();
+            duel.channel(runes, 0).unwrap();
+            duel.draw_for_turn().unwrap();
+            duel.finish_draw().unwrap();
+        }
+
+        if number == 1 {
+            let id = duel
+                .world()
+                .members(hand)
+                .unwrap()
+                .iter()
+                .copied()
+                .find(|&id| id.0 + 1 == 40)
+                .unwrap();
+            let source = duel.world().bind_entity(id).unwrap();
+            let card = &pack.body.cards
+                [duel.world().resolve_entity(source).unwrap().definition.0 as usize];
+            assert_eq!(
+                pack.body.strings[card.card_id.to_native() as usize].as_str(),
+                "riftbound:watchful-sentry"
+            );
+            let chain = duel
+                .deploy(DeploymentChoice {
+                    actor,
+                    source,
+                    destination: base,
+                    accelerate: false,
+                })
+                .unwrap();
+            assert!(
+                matches!(duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects).unwrap(), ChainProgress::CleaningUp { id, entered: Some(_) } if id == chain)
+            );
+            duel.finish_chain_cleanup(chain).unwrap();
+        }
+
+        if number == 3 {
+            let mut request = duel
+                .prepare_move(
+                    MoveCommand {
+                        actor,
+                        destination: site,
+                    },
+                    |_, _| RouteRule::default(),
+                )
+                .unwrap();
+            let MoveCommit::Applied(moved) = duel
+                .commit_move(&mut request, &[0], |_, _| RouteRule::default())
+                .unwrap()
+            else {
+                panic!("expected actual move")
+            };
+            duel.capture_moved(moved).unwrap();
+            assert!(duel.open_move_showdown(moved, false).unwrap());
+            assert_eq!(duel.pass(A).unwrap(), Window::ShowdownFocus(B));
+            assert_eq!(duel.pass(B).unwrap(), Window::FinishShowdown);
+            let control = duel.update_showdown_control().unwrap();
+            duel.score(control.conquer.unwrap(), points).unwrap();
+            duel.finish_showdown().unwrap();
+        }
+        assert_eq!(
+            duel.turn().scores().points(A).unwrap(),
+            expected,
+            "turn {number}"
+        );
+        assert_eq!(duel.turn().scores().points(B).unwrap(), 0, "turn {number}");
+        if number != 17 {
+            duel.begin_ending(actor).unwrap();
+            duel.finish_ending().unwrap();
+        }
+    }
+    let (id, orientation) = duel
+        .world()
+        .members(site)
+        .unwrap()
+        .iter()
+        .map(|&id| (id.0 + 1, duel.world().entity(id).unwrap().orientation))
+        .next()
+        .unwrap();
+    assert_eq!((id, orientation), (40, READY));
+    assert_eq!(duel.turn().priority().window(), Window::Ended);
+}

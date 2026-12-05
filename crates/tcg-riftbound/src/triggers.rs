@@ -278,8 +278,21 @@ impl<'p> Triggers<'p> {
         active: SeatId,
         extra: impl Fn(u32, &LkiSnapshot) -> u16,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        self.capture_filtered(world, host, event, active, extra, |_| true)
+    }
+
+    /// Some events are dispatched only to the rule source selected by the host.
+    pub fn capture_filtered(
+        &self,
+        world: &WorldState,
+        host: &impl ExprHost,
+        event: &Event<Committed<'_>>,
+        active: SeatId,
+        extra: impl Fn(u32, &LkiSnapshot) -> u16,
+        observes: impl Fn(EntityRef) -> bool,
+    ) -> Result<Vec<CapturedTrigger>, TriggerError> {
         let mut collected = Vec::new();
-        for donor in host.entities() {
+        for donor in host.entities().into_iter().filter(|&donor| observes(donor)) {
             let Some(card) = host.card_definition(donor) else {
                 continue;
             };
@@ -306,7 +319,11 @@ impl<'p> Triggers<'p> {
                 self.capture_current(world, spec, host, event, origin, &mut collected)?;
             }
         }
-        for snapshot in &event.lki {
+        for snapshot in event
+            .lki
+            .iter()
+            .filter(|snapshot| observes(snapshot.entity))
+        {
             for spec in self.specs(snapshot.state.definition).iter().filter(|spec| {
                 spec.capture == TriggerCapture::SourceLastKnown && dispatches(spec, event)
             }) {

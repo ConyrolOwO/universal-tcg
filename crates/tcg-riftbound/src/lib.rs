@@ -7,6 +7,7 @@ pub mod combat;
 pub mod combat_apply;
 pub mod deck;
 pub mod deployment;
+pub mod duel;
 pub mod empower;
 pub mod history;
 pub mod main_deck;

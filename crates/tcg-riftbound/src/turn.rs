@@ -211,6 +211,10 @@ impl<C> TurnFlow<C> {
     pub fn priority_mut(&mut self) -> &mut Priority<C> {
         &mut self.priority
     }
+
+    pub(crate) fn history_and_priority(&mut self) -> (&mut TurnHistory, &mut Priority<C>) {
+        (&mut self.history, &mut self.priority)
+    }
     pub fn scores(&self) -> &ScoreTrack {
         &self.scores
     }
