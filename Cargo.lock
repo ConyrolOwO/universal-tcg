@@ -817,6 +817,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tcg-mtg"
+version = "0.1.0"
+dependencies = [
+ "tcg-core",
+ "tcg-ir",
+ "tcg-pack",
+]
+
+[[package]]
 name = "tcg-pack"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,11 @@
+[package]
+name = "tcg-mtg"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tcg-core = { path = "../tcg-core" }
+
+[dev-dependencies]
+tcg-ir = { path = "../tcg-ir" }
+tcg-pack = { path = "../tcg-pack" }
