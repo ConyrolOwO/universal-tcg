@@ -8,6 +8,8 @@ use tcg_pack::{
 
 use super::*;
 
+mod tournament;
+
 const SEED_1: &str = include_str!("tests/v136-seed-1.txt");
 const SEED_2: &str = include_str!("tests/v136-seed-2.txt");
 const SNAPSHOT: &str = "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f";

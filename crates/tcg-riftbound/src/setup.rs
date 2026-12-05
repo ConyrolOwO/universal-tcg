@@ -92,6 +92,8 @@ pub struct Zones {
     pub fields: [ZoneId; 2],
     /// Public zone containing the two printed battlefield objects.
     pub battlefield_cards: ZoneId,
+    /// Facedown locations paired by index with the unit locations.
+    pub concealed: [ZoneId; 2],
     seats: [[ZoneId; SeatZone::ALL.len()]; 2],
 }
 
@@ -588,9 +590,14 @@ fn create_zones(world: &mut WorldState, pack: &ArchivedGamePack) -> Result<Zones
                 add(role.kind(), Some(seat), role.visibility(seat))?;
         }
     }
+    let concealed = [
+        add("concealed", None, SeatMask::EMPTY)?,
+        add("concealed", None, SeatMask::EMPTY)?,
+    ];
     Ok(Zones {
         fields,
         battlefield_cards,
+        concealed,
         seats,
     })
 }
