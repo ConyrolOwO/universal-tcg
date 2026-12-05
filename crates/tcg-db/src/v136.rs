@@ -4,7 +4,9 @@ mod abilities;
 mod accelerate;
 mod area_damage;
 mod attachments;
+mod combat_keywords;
 mod completed_play;
+mod continuous;
 mod counters;
 mod flow;
 mod hand;
@@ -476,6 +478,10 @@ fn lower_slot(
     if slot.status != "executable" {
         return Err(Unsupported::new("source_status", &slot.status));
     }
+    if let Some(abilities) = continuous::lower_continuous(slot, gameplay)? {
+        card.static_abilities.extend(abilities);
+        return Ok(SlotState::GenericIr);
+    }
     if let Some(play) = ready_entry::lower_ready_entry(slot, gameplay)? {
         if card.play.is_some() {
             return Err(Unsupported::new(
@@ -487,6 +493,10 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     let area_metadata = area_damage::verified_metadata(slot)?;
+    let combat_tape = combat_keywords::lower_combat_keywords(slot, gameplay)?;
+    if combat_tape.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(SlotState::IntrinsicRules);
+    }
     let accelerated = accelerate::lower_accelerate(slot)?;
     let (metadata, instructions) = match accelerated {
         Some(accelerated) => {
@@ -502,7 +512,10 @@ fn lower_slot(
             }
             (Some(accelerated.metadata), accelerated.instructions)
         }
-        None => (None, slot.instructions.clone()),
+        None => (
+            None,
+            combat_tape.unwrap_or_else(|| slot.instructions.clone()),
+        ),
     };
     let (registrations, resolution): (Vec<_>, Vec<_>) =
         instructions.into_iter().partition(|instruction| {

@@ -1,0 +1,37 @@
+card: riftbound:repair-specialist
+static_abilities:
+- id: rules-continuous
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: entity
+      entity:
+        kind: self
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Assault
+    argument:
+      kind: count
+      entities:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: card_type
+            card_type: gear
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield

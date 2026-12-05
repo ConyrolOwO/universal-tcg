@@ -106,6 +106,8 @@ pub struct SymbolExclusion {
     pub payload_pointer: String,
     pub equals: serde_json::Value,
     pub names: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub card_ids: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_matches: Option<ProjectionMatch>,
 }
@@ -120,6 +122,7 @@ pub struct ProjectionMatch {
 impl SymbolListProjection {
     pub(crate) fn excludes(
         &self,
+        card_id: &str,
         payload: &serde_json::Value,
         item: &serde_json::Value,
         name: &str,
@@ -127,6 +130,7 @@ impl SymbolListProjection {
         self.exclude.as_ref().is_some_and(|exclusions| {
             exclusions.rules().iter().any(|excluded| {
                 excluded.names.contains(name)
+                    && (excluded.card_ids.is_empty() || excluded.card_ids.contains(card_id))
                     && payload.pointer(&excluded.payload_pointer) == Some(&excluded.equals)
                     && excluded.item_matches.as_ref().is_none_or(|condition| {
                         item.pointer(&condition.pointer) == Some(&condition.equals)
@@ -279,6 +283,9 @@ fn validate_pack_projection(projection: &PackProjection, dict: &SchemaDict) -> C
                 require_projection_pointer(&excluded.payload_pointer)?;
                 if excluded.names.is_empty() || !excluded.names.is_subset(names) {
                     return Err(invalid("mask exclusion must name known dictionary symbols"));
+                }
+                for card_id in &excluded.card_ids {
+                    require_name(card_id, "mask exclusion card")?;
                 }
                 if let Some(condition) = &excluded.item_matches {
                     require_projection_pointer(&condition.pointer)?;

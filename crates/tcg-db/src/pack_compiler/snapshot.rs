@@ -60,8 +60,14 @@ fn compile_card(
     let mut payload = PayloadEncoder::new(strings);
     let payload_root = payload.encode_root(&source)?;
     let base_stats = compile_stats(dict, &source, payload_root, &mut payload)?;
-    let keyword_mask = compile_mask(&source, projection.keyword_mask.as_ref(), &dict.keywords)?;
+    let keyword_mask = compile_mask(
+        &card.card_id,
+        &source,
+        projection.keyword_mask.as_ref(),
+        &dict.keywords,
+    )?;
     let card_type_mask = compile_mask(
+        &card.card_id,
         &source,
         projection.card_type_mask.as_ref(),
         &dict.card_types,
@@ -159,6 +165,7 @@ fn compile_stats(
 }
 
 fn compile_mask(
+    card_id: &str,
     source: &Value,
     projection: Option<&SymbolListProjection>,
     symbols: &BTreeSet<String>,
@@ -197,7 +204,7 @@ fn compile_mask(
                 projection.payload_pointer
             )));
         }
-        if !projection.excludes(source, item, name) {
+        if !projection.excludes(card_id, source, item, name) {
             selected.insert(name);
         }
     }
@@ -455,12 +462,12 @@ mod tests {
         .unwrap();
         let mut source = json!({"class":["one"],"keywords":[{"name":"ability"},{"name":"timing"}]});
         assert_eq!(
-            compile_mask(&source, Some(&projection), &keys).unwrap(),
+            compile_mask("fixture:piece", &source, Some(&projection), &keys).unwrap(),
             [2]
         );
         source["class"] = json!(["one", "other"]);
         assert_eq!(
-            compile_mask(&source, Some(&projection), &keys).unwrap(),
+            compile_mask("fixture:piece", &source, Some(&projection), &keys).unwrap(),
             [3]
         );
     }
@@ -477,12 +484,33 @@ mod tests {
         let mut source =
             json!({"class":["piece"],"keywords":[{"name":"ability","source":"grant"}]});
         assert_eq!(
-            compile_mask(&source, Some(&projection), &keys).unwrap(),
+            compile_mask("fixture:piece", &source, Some(&projection), &keys).unwrap(),
             [0]
         );
         source["keywords"][0]["source"] = json!("printed");
         assert_eq!(
-            compile_mask(&source, Some(&projection), &keys).unwrap(),
+            compile_mask("fixture:piece", &source, Some(&projection), &keys).unwrap(),
+            [1]
+        );
+    }
+
+    #[test]
+    fn a_scoped_mask_exclusion_preserves_the_same_symbol_on_other_cards() {
+        let keys = BTreeSet::from(["ability".into()]);
+        let projection = serde_json::from_value(json!({
+            "payload_pointer":"/keywords", "item_pointer":"/name",
+            "exclude":[{"card_ids":["fixture:reference"],"payload_pointer":"/class",
+                "equals":["piece"],"names":["ability"],
+                "item_matches":{"pointer":"/source","equals":"grant"}}]
+        }))
+        .unwrap();
+        let source = json!({"class":["piece"],"keywords":[{"name":"ability","source":"grant"}]});
+        assert_eq!(
+            compile_mask("fixture:reference", &source, Some(&projection), &keys).unwrap(),
+            [0]
+        );
+        assert_eq!(
+            compile_mask("fixture:intrinsic", &source, Some(&projection), &keys).unwrap(),
             [1]
         );
     }

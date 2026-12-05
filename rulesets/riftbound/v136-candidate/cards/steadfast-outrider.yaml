@@ -1,0 +1,55 @@
+card: riftbound:steadfast-outrider
+static_abilities:
+- id: rules-continuous
+  active_zones:
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: entity
+      entity:
+        kind: self
+  condition:
+    kind: compare
+    comparison:
+      kind: greater_or_equal
+    left:
+      kind: count
+      entities:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: in_zone
+            zone:
+              kind: entity_zone
+              entity:
+                kind: self
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: not
+            filter:
+              kind: entity
+              entity:
+                kind: self
+          - kind: any_of
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: card_type
+              card_type: gear
+    right:
+      kind: constant
+      value: 2
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation:
+      kind: add
+    amount:
+      kind: constant
+      value: 2

@@ -10,7 +10,7 @@ pub mod vm;
 
 use std::fmt;
 
-pub use play_spec::{activation_spec, trigger_spec};
+pub use play_spec::{activation_spec, static_spec, trigger_spec};
 pub use tcg_pack::game_pack::{
     ArchivedCellValue, ArchivedExprNode, ArchivedGamePack, ArchivedInstructionWord,
     ArchivedOperandCell, ArchivedSlotDef, ArchivedSpan, Opcode,

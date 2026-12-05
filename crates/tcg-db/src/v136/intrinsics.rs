@@ -22,6 +22,7 @@ pub(super) fn check(
         }
     };
     let mut reaction = false;
+    let card_id = slots.first().map_or("", |slot| slot.card_id.as_str());
     for keyword in keywords {
         let name = keyword["name"]
             .as_str()
@@ -45,11 +46,12 @@ pub(super) fn check(
             return Err(Unsupported::new(mechanism, detail));
         }
         let printed_as_intrinsic = has_intrinsic_heading(keyword, name, slots)
-            || slots
-                .iter()
-                .any(|slot| super::ready_entry::verifies_intrinsic(slot, payload, name));
-        let excluded =
-            projection.is_some_and(|projection| projection.excludes(payload, keyword, name));
+            || slots.iter().any(|slot| {
+                super::ready_entry::verifies_intrinsic(slot, payload, name)
+                    || super::combat_keywords::verifies_intrinsic(slot, payload, name)
+            });
+        let excluded = projection
+            .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));
         let attachment_grant = attachment_keywords.contains(&name);
         if attachment_grant && !excluded {
             return Err(Unsupported::new(

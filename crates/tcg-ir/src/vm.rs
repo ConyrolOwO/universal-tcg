@@ -34,6 +34,21 @@ pub use snapshot::VmSnapshotError;
 pub type Bindings = BTreeMap<u32, VmValue>;
 pub type TargetBindings = BTreeMap<u32, Vec<EntityRef>>;
 
+pub(crate) fn evaluate_modifier(
+    context: &EvalContext<'_, '_, impl ExprHost>,
+    slot: u32,
+    node: u32,
+    candidate: EntityRef,
+) -> Result<VmModifier, VmError> {
+    intent::IntentReader {
+        pack: context.pack,
+        program: context.program,
+        slot,
+        context,
+    }
+    .modifier_at(node, Some(candidate))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VmValue {
     Int(i32),

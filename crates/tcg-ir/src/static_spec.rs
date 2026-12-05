@@ -1,0 +1,154 @@
+//! Checked continuous declaration and its candidate-scoped modifiers.
+
+use tcg_core::EntityRef;
+use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId};
+
+use super::{ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TextRef, invalid};
+use crate::{
+    ArchivedGamePack, RuleProgram,
+    eval::{EvalContext, EvalError, ExprHost},
+    vm::{VmError, VmModifier, evaluate_modifier},
+};
+
+pub struct StaticSpecRef<'a> {
+    pub card: CardDefId,
+    pub slot_index: u32,
+    pub id: TextRef<'a>,
+    pub active_zones: Vec<SymbolRef<'a>>,
+    pub filter: ExprRef,
+    pub condition: Option<ExprRef>,
+    pub layer: SymbolRef<'a>,
+    modifiers: Vec<u32>,
+    pack: &'a ArchivedGamePack,
+    program: RuleProgram<'a>,
+}
+
+impl StaticSpecRef<'_> {
+    /// Evaluate in the selected layer's view. The view supplies the source's
+    /// effective controller and the candidate's properties at this layer.
+    pub fn modifiers_for(
+        &self,
+        host: &impl ExprHost,
+        source: EntityRef,
+        candidate: EntityRef,
+    ) -> Result<Vec<VmModifier>, VmError> {
+        let Some(zone) = host.entity_zone(source) else {
+            return Ok(Vec::new());
+        };
+        if !host.is_live(candidate) {
+            return Ok(Vec::new());
+        }
+        if !self.active_zones.is_empty() {
+            let kind = host
+                .zone_kind(zone)
+                .ok_or(EvalError::Unavailable("source zone kind"))?;
+            if !self.active_zones.iter().any(|zone| zone.id == kind) {
+                return Ok(Vec::new());
+            }
+        }
+        let actor = host
+            .controller(source)
+            .ok_or(EvalError::Unavailable("source controller"))?;
+        let context = EvalContext {
+            program: self.program,
+            pack: self.pack,
+            host,
+            registers: &Default::default(),
+            inputs: &Default::default(),
+            targets: &Default::default(),
+            actor,
+            source,
+        };
+        if !context.filter(self.filter.index, candidate)? {
+            return Ok(Vec::new());
+        }
+        if let Some(condition) = self.condition
+            && !context.bool_at(condition.index, candidate)?
+        {
+            return Ok(Vec::new());
+        }
+        self.modifiers
+            .iter()
+            .map(|&modifier| evaluate_modifier(&context, self.slot_index, modifier, candidate))
+            .collect()
+    }
+}
+
+/// Read one executable static declaration owned by this card.
+pub fn read_static_spec(
+    pack: &ArchivedGamePack,
+    card: CardDefId,
+    slot_index: u32,
+) -> Result<StaticSpecRef<'_>, PlaySpecError> {
+    let card_def = pack
+        .cards
+        .get(card.0 as usize)
+        .ok_or(PlaySpecError::UnknownCard(card))?;
+    let start = card_def.slots.start.to_native();
+    let end = start
+        .checked_add(card_def.slots.len.to_native())
+        .filter(|&end| end as usize <= pack.bytecode.slots.len())
+        .ok_or(PlaySpecError::InvalidSlot(slot_index))?;
+    if !(start..end).contains(&slot_index) {
+        return Err(PlaySpecError::InvalidSlot(slot_index));
+    }
+    let program = RuleProgram::new(pack, slot_index)?;
+    let slot = program.slot();
+    if !matches!(slot.kind, ArchivedSlotKind::StaticAbility)
+        || !matches!(slot.status, ArchivedSlotStatus::Executable)
+    {
+        return Err(PlaySpecError::InvalidSlot(slot_index));
+    }
+    let root = program
+        .root()
+        .ok_or(PlaySpecError::InvalidSlot(slot_index))?;
+    let reader = Reader { pack, program };
+    let fields = reader.fields(root)?.expect_tag("static_ability")?.shape(&[
+        "id",
+        "active_zones",
+        "filter",
+        "condition",
+        "layer",
+        "modifiers",
+    ])?;
+    let id = fields.text("id")?;
+    if slot.binding.as_ref().map(|value| value.to_native()) != Some(id.index) {
+        return Err(invalid("id"));
+    }
+    let modifiers = fields.list("modifiers", |value| {
+        let crate::ArchivedCellValue::Node(index) = value else {
+            return Err(invalid("modifiers"));
+        };
+        reader.node(value, "modifiers")?.variant(
+            "modifiers",
+            &[
+                "stat",
+                "swap_stats",
+                "add_keyword",
+                "remove_keyword",
+                "remove_all_abilities",
+                "add_trait",
+                "remove_trait",
+                "add_type",
+                "remove_type",
+                "set_types",
+                "set_controller",
+                "restrict",
+                "grant_play",
+            ],
+        )?;
+        Ok(index.to_native())
+    })?;
+    Ok(StaticSpecRef {
+        card,
+        slot_index,
+        id,
+        active_zones: fields.list("active_zones", |value| reader.symbol(value, "zone"))?,
+        filter: fields.expr("filter", ExprKind::Filter)?,
+        condition: fields.optional_expr("condition", ExprKind::Boolean)?,
+        layer: fields.symbol("layer", "layer")?,
+        modifiers,
+        pack,
+        program,
+    })
+}

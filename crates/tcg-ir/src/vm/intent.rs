@@ -490,11 +490,19 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
     }
 
     fn keyword_grant(&self, args: Fields<'_>) -> Result<VmKeywordGrant, VmError> {
+        self.keyword_grant_at(args, None)
+    }
+
+    fn keyword_grant_at(
+        &self,
+        args: Fields<'_>,
+        candidate: Option<EntityRef>,
+    ) -> Result<VmKeywordGrant, VmError> {
         Ok(VmKeywordGrant {
             keyword: self.symbol(args, "keyword", "keyword")?,
             argument: args
                 .optional_node("argument")?
-                .map(|node| self.context.int(node))
+                .map(|node| self.context.int_at(node, candidate))
                 .transpose()?,
         })
     }
@@ -662,11 +670,19 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
     }
 
     fn modifier(&self, node: u32) -> Result<VmModifier, VmError> {
+        self.modifier_at(node, None)
+    }
+
+    pub(super) fn modifier_at(
+        &self,
+        node: u32,
+        candidate: Option<EntityRef>,
+    ) -> Result<VmModifier, VmError> {
         let args = Fields::node(self.program, node)?;
         Ok(match self.tag(node)? {
             t if t == symbol_tag("stat") => {
                 let stat = self.symbol(args, "stat", "stat")?;
-                let amount = self.context.int(args.node_id("amount")?)?;
+                let amount = self.context.int_at(args.node_id("amount")?, candidate)?;
                 match self.tag(args.node_id("operation")?)? {
                     t if t == symbol_tag("set") => VmModifier::SetStat { stat, amount },
                     t if t == symbol_tag("add") => VmModifier::AddStat { stat, amount },
@@ -679,7 +695,8 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 right: self.symbol(args, "right", "stat")?,
             },
             t if t == symbol_tag("add_keyword") => {
-                let VmKeywordGrant { keyword, argument } = self.keyword_grant(args)?;
+                let VmKeywordGrant { keyword, argument } =
+                    self.keyword_grant_at(args, candidate)?;
                 VmModifier::AddKeyword { keyword, argument }
             }
             t if t == symbol_tag("remove_keyword") => {
@@ -704,9 +721,9 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                     .map(|cell| symbol_id(self.pack, &cell.value, "card_type"))
                     .collect::<Result<_, _>>()?,
             ),
-            t if t == symbol_tag("set_controller") => {
-                VmModifier::SetController(self.context.player(args.node_id("player")?)?)
-            }
+            t if t == symbol_tag("set_controller") => VmModifier::SetController(
+                self.context.player_at(args.node_id("player")?, candidate)?,
+            ),
             t if t == symbol_tag("restrict") => {
                 VmModifier::Restriction(self.declaration(args.node_id("restriction")?)?)
             }

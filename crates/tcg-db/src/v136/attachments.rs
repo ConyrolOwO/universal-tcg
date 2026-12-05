@@ -593,10 +593,25 @@ mod tests {
                 }
                 _ => panic!("extra attached effects"),
             }
-            assert!(projection.excludes(&payload, &payload["keywords"][1], keyword));
-            assert!(!projection.excludes(&payload, &payload["keywords"][0], "Equip"));
+            assert!(projection.excludes(
+                "riftbound:fixture",
+                &payload,
+                &payload["keywords"][1],
+                keyword
+            ));
+            assert!(!projection.excludes(
+                "riftbound:fixture",
+                &payload,
+                &payload["keywords"][0],
+                "Equip"
+            ));
             payload["keywords"][1]["occurrences"][0]["slot"] = json!("rules");
-            assert!(!projection.excludes(&payload, &payload["keywords"][1], keyword));
+            assert!(!projection.excludes(
+                "riftbound:fixture",
+                &payload,
+                &payload["keywords"][1],
+                keyword
+            ));
             validate_card_ir(
                 &dict,
                 &CardBehaviorIR {

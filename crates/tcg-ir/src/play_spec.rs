@@ -4,6 +4,8 @@
 pub mod activation_spec;
 #[path = "completed_play.rs"]
 pub mod completed_play;
+#[path = "static_spec.rs"]
+pub mod static_spec;
 #[path = "trigger_spec.rs"]
 pub mod trigger_spec;
 
@@ -1830,6 +1832,143 @@ mod tests {
         filter.minimum_printed.clear();
         filter.ordinal = None;
         assert_eq!(filter.matches(pack, old_self, &played), Ok(true));
+    }
+
+    #[test]
+    fn static_modifiers_check_active_source_and_use_each_candidate_in_conditions_and_amounts() {
+        use crate::{eval::ExprHost, static_spec::read_static_spec, vm::VmModifier};
+        use tcg_core::{EntityRef, ZoneId};
+
+        struct LayerView<'a>(&'a WorldState);
+        impl ExprHost for LayerView<'_> {
+            fn entities(&self) -> Vec<EntityRef> {
+                self.0
+                    .entities()
+                    .filter_map(|(id, _)| self.0.bind_entity(id))
+                    .collect()
+            }
+            fn entity_zone(&self, entity: EntityRef) -> Option<ZoneId> {
+                self.0.resolve_entity(entity)?;
+                self.0.locate(entity.entity).map(|location| location.zone)
+            }
+            fn zone_kind(&self, zone: ZoneId) -> Option<u32> {
+                self.0.zone(zone).map(|zone| u32::from(zone.kind))
+            }
+            fn controller(&self, entity: EntityRef) -> Option<SeatId> {
+                self.0.resolve_entity(entity).map(|state| state.controller)
+            }
+            fn derived_stat(&self, entity: EntityRef, _: u32) -> Option<i32> {
+                self.0
+                    .resolve_entity(entity)
+                    .map(|state| i32::from(state.orientation))
+            }
+        }
+
+        let mut fixture = Fixture::default();
+        let zones = fixture.list(&[CellValue::Symbol(0)]);
+        let any = fixture.node("any", &[]);
+        let candidate = fixture.node("current_target", &[]);
+        let amount = fixture.node(
+            "derived_stat",
+            &[("entity", candidate), ("stat", CellValue::Symbol(6))],
+        );
+        let limit = fixture.node("constant", &[("value", CellValue::Int(2))]);
+        let greater = fixture.node("greater", &[]);
+        let condition = fixture.node(
+            "compare",
+            &[("comparison", greater), ("left", amount), ("right", limit)],
+        );
+        let add = fixture.node("add", &[]);
+        let stat = fixture.node(
+            "stat",
+            &[
+                ("stat", CellValue::Symbol(6)),
+                ("operation", add),
+                ("amount", amount),
+            ],
+        );
+        let modifiers = fixture.list(&[stat]);
+        let root = fixture.node(
+            "static_ability",
+            &[
+                ("id", CellValue::String(17)),
+                ("active_zones", zones),
+                ("filter", any),
+                ("condition", condition),
+                ("layer", CellValue::Symbol(5)),
+                ("modifiers", modifiers),
+            ],
+        );
+        let mut pack = fixture.pack(root);
+        pack.strings
+            .extend(["benefit", "layer", "adjustment", "stat", "charge"].map(str::to_owned));
+        pack.schema.symbols.extend([
+            SchemaSymbol {
+                kind: 18,
+                name: 19,
+                id: 2,
+                arg_kinds: vec![],
+            },
+            SchemaSymbol {
+                kind: 20,
+                name: 21,
+                id: 3,
+                arg_kinds: vec![],
+            },
+        ]);
+        pack.bytecode.slots[1].kind = SlotKind::StaticAbility;
+        pack.bytecode.slots[1].binding = Some(17);
+        pack.cards[0].play_slot = None;
+        let archive = archive(&pack);
+        let pack = read_pack(&archive).unwrap().body;
+        let spec = read_static_spec(pack, CardDefId(0), 1).unwrap();
+        assert_eq!(spec.layer.name, "adjustment");
+        let mut world = WorldState::new(2).unwrap();
+        let home = world
+            .add_zone(ZoneSpec {
+                kind: 7,
+                ..ZoneSpec::default()
+            })
+            .unwrap();
+        let away = world.add_zone(ZoneSpec::default()).unwrap();
+        let pieces = [0, 2, 3].map(|orientation| {
+            let slot = world.members(home).unwrap().len() as u16;
+            world
+                .add_entity(
+                    EntityState {
+                        orientation,
+                        ..EntityState::default()
+                    },
+                    Location { zone: home, slot },
+                )
+                .unwrap()
+        });
+        let [source, low, high] = pieces.map(|entity| world.bind_entity(entity).unwrap());
+        assert!(
+            spec.modifiers_for(&LayerView(&world), source, low)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            spec.modifiers_for(&LayerView(&world), source, high)
+                .unwrap(),
+            [VmModifier::AddStat { stat: 3, amount: 3 }]
+        );
+        world
+            .move_entity(
+                source.entity,
+                Location {
+                    zone: away,
+                    slot: 0,
+                },
+                tcg_core::IncarnationChange::Preserve,
+            )
+            .unwrap();
+        assert!(
+            spec.modifiers_for(&LayerView(&world), source, high)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

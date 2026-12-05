@@ -1,0 +1,39 @@
+card: riftbound:petal-pixie
+static_abilities:
+- id: rules-continuous
+  active_zones:
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: entity
+      entity:
+        kind: self
+  condition: null
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation:
+      kind: add
+    amount:
+      kind: count
+      entities:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: in_zone
+            zone:
+              kind: entity_zone
+              entity:
+                kind: self
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: card_type
+            card_type: unit
+          - kind: keyword
+            keyword: Temporary

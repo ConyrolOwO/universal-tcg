@@ -1,0 +1,44 @@
+card: riftbound:master-yi-meditative
+static_abilities:
+- id: rules-continuous
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: entity
+      entity:
+        kind: self
+  condition:
+    kind: compare
+    comparison:
+      kind: greater_or_equal
+    left:
+      kind: count
+      entities:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: zone_kind
+            zone: runes
+          - kind: card_type
+            card_type: rune
+          - kind: controlled_by
+            player:
+              kind: actor
+    right:
+      kind: constant
+      value: 8
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation:
+      kind: add
+    amount:
+      kind: constant
+      value: 4

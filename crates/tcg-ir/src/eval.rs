@@ -114,6 +114,20 @@ impl<H: ExprHost + ?Sized> EvalContext<'_, '_, H> {
     pub fn group(&self, node: u32, members: &[EntityRef]) -> Result<bool> {
         Evaluator::new(self).group(node, members)
     }
+
+    pub(crate) fn int_at(&self, node: u32, candidate: Option<EntityRef>) -> Result<i32> {
+        Evaluator::new(self).with_candidate(candidate).int(node)
+    }
+
+    pub(crate) fn player_at(&self, node: u32, candidate: Option<EntityRef>) -> Result<SeatId> {
+        Evaluator::new(self).with_candidate(candidate).player(node)
+    }
+
+    pub(crate) fn bool_at(&self, node: u32, candidate: EntityRef) -> Result<bool> {
+        Evaluator::new(self)
+            .with_candidate(Some(candidate))
+            .bool(node)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,6 +228,11 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             active: [0; MAX_DEPTH],
             depth: 0,
         }
+    }
+
+    fn with_candidate(mut self, candidate: Option<EntityRef>) -> Self {
+        self.candidate = candidate;
+        self
     }
 
     fn node<T>(
