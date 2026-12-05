@@ -63,6 +63,7 @@ impl Zones {
 pub enum RandomAction {
     CoinFlip,
     Shuffle(SeatId),
+    ShuffleAfterSearch(SeatId),
 }
 
 /// Each pick is bounded by the outstanding Fisher–Yates prefix. A scripted
@@ -299,6 +300,7 @@ pub struct FirstMain<'p, R> {
     pub random: R,
     pub player: SeatId,
     pub observations: [ObservationCache; 2],
+    pub(crate) setup_events: Vec<(SetupEvent, Option<SeatId>)>,
 }
 
 impl<'p, R: SetupRandom> Setup<'p, R> {
@@ -504,6 +506,7 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
             random: self.random,
             player: self.state.first(),
             observations: self.views,
+            setup_events: self.events,
         })
     }
 
@@ -1045,4 +1048,4 @@ fn opponent(seat: SeatId) -> SeatId {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

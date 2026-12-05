@@ -23,7 +23,7 @@ const PIKACHU_REPRINT: &str = "ptcg:me2pt5-276";
 const ULTRA_BALL: &str = "ptcg:sv1-196";
 const FIGHTING: &str = "ptcg:sve-6";
 
-fn archived() -> PackView<'static> {
+pub(crate) fn archived() -> PackView<'static> {
     static BYTES: OnceLock<PackBytes> = OnceLock::new();
     read_pack(BYTES.get_or_init(|| {
         let path = std::env::var_os("TCG_PTCG_SETUP_PACK").expect(
@@ -58,7 +58,7 @@ struct Pick {
 }
 
 #[derive(Clone)]
-struct ReplayRng {
+pub(crate) struct ReplayRng {
     tape: Arc<[Pick]>,
     cursor: usize,
 }
@@ -67,30 +67,54 @@ impl ReplayRng {
     fn from_journal(opening: &Opening) -> Self {
         let mut tape = Vec::new();
         for shuffle in opening.shuffles {
-            // In descending Fisher–Yates, each finalized tail uniquely
-            // identifies the accepted pick, independent of rejected draws.
-            let mut order = shuffle.before.to_vec();
-            assert_eq!(order.len(), shuffle.after.len());
-            for tail in (1..order.len()).rev() {
-                let selected = shuffle.after[tail];
-                let pick = order[..=tail]
-                    .iter()
-                    .position(|&id| id == selected)
-                    .unwrap();
-                tape.push(Pick {
-                    action: RandomAction::Shuffle(shuffle.seat),
-                    upper: (tail + 1) as u16,
-                    value: pick as u16,
-                });
-                order.swap(tail, pick);
-            }
-            assert_eq!(order, shuffle.after);
+            recover_shuffle(
+                &mut tape,
+                RandomAction::Shuffle(shuffle.seat),
+                shuffle.before,
+                shuffle.after,
+            );
         }
         Self {
             tape: tape.into(),
             cursor: 0,
         }
     }
+
+    pub(crate) fn add_search_shuffle(&mut self, seat: SeatId, before: &[u16], after: &[u16]) {
+        let mut tape = self.tape.to_vec();
+        recover_shuffle(
+            &mut tape,
+            RandomAction::ShuffleAfterSearch(seat),
+            before,
+            after,
+        );
+        self.tape = tape.into();
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        self.cursor == self.tape.len()
+    }
+}
+
+fn recover_shuffle(tape: &mut Vec<Pick>, action: RandomAction, before: &[u16], after: &[u16]) {
+    // Each finalized tail in descending Fisher–Yates identifies the
+    // accepted bounded pick independently of the rejected RNG draws.
+    let mut order = before.to_vec();
+    assert_eq!(order.len(), after.len());
+    for tail in (1..order.len()).rev() {
+        let selected = after[tail];
+        let pick = order[..=tail]
+            .iter()
+            .position(|&id| id == selected)
+            .unwrap();
+        tape.push(Pick {
+            action,
+            upper: (tail + 1) as u16,
+            value: pick as u16,
+        });
+        order.swap(tail, pick);
+    }
+    assert_eq!(order, after);
 }
 
 impl SetupRandom for ReplayRng {
@@ -292,9 +316,7 @@ fn verify_opening_game(mut setup: Setup<'static, ReplayRng>, opening: &Opening) 
     assert_eq!(game.world.entities().count(), 120);
 }
 
-#[test]
-#[ignore = "requires the SHA-pinned Expanded candidate at TCG_PTCG_SETUP_PACK"]
-fn original_seed_2402_opening_through_first_main() {
+pub(crate) fn drive_seed_2402_opening() -> Setup<'static, ReplayRng> {
     let mut setup = game(&SEED_2402);
     active(&mut setup, A, &[4], 0);
     distinct_ordinals(&setup, B, A, ZoneKind::Active, 1);
@@ -310,7 +332,13 @@ fn original_seed_2402_opening_through_first_main() {
             cards
         },
     );
-    verify_opening_game(setup, &SEED_2402);
+    setup
+}
+
+#[test]
+#[ignore = "requires the SHA-pinned Expanded candidate at TCG_PTCG_SETUP_PACK"]
+fn original_seed_2402_opening_through_first_main() {
+    verify_opening_game(drive_seed_2402_opening(), &SEED_2402);
 }
 
 #[test]
