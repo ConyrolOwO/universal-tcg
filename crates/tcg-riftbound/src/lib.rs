@@ -7,6 +7,7 @@ pub mod deck;
 pub mod empower;
 pub mod history;
 pub mod main_deck;
+pub mod movement;
 pub mod points;
 pub mod priority;
 pub mod resources;

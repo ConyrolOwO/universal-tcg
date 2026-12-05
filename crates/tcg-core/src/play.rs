@@ -769,6 +769,16 @@ impl<'a> PaymentContext<'a> {
     }
 
     pub fn move_to_end(&mut self, source: EntityRef, zone: ZoneId) -> Result<EntityRef, PlayError> {
+        self.move_to_end_with(source, zone, IncarnationChange::Advance)
+    }
+
+    /// The caller supplies the object's lifetime rule for this movement.
+    pub fn move_to_end_with(
+        &mut self,
+        source: EntityRef,
+        zone: ZoneId,
+        change: IncarnationChange,
+    ) -> Result<EntityRef, PlayError> {
         require_live(self.world, source)?;
         let members = self.world.members(zone).ok_or(WorldError::NoZone(zone))?;
         let in_zone = self
@@ -776,11 +786,8 @@ impl<'a> PaymentContext<'a> {
             .locate(source.entity)
             .is_some_and(|location| location.zone == zone);
         let slot = (members.len() - usize::from(in_zone)) as u16;
-        self.world.move_entity(
-            source.entity,
-            Location { zone, slot },
-            IncarnationChange::Advance,
-        )?;
+        self.world
+            .move_entity(source.entity, Location { zone, slot }, change)?;
         self.world
             .bind_entity(source.entity)
             .ok_or(PlayError::StaleEntity(source))
