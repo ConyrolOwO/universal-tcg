@@ -297,7 +297,7 @@ mod tests {
                 subroutines: Vec::new(),
             };
             validate_card_ir(&dict, &card).unwrap();
-            intrinsics::check(&payload, &[&slot], false, projection, &[]).unwrap();
+            intrinsics::check(&payload, &[&slot], false, false, projection, &[]).unwrap();
         }
     }
 

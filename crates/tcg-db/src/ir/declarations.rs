@@ -22,10 +22,33 @@ pub struct PlaySpec {
     pub entry_after_cost: Option<EntryAfterCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_orientation: Option<Orientation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concealed: Option<ConcealedPlaySpec>,
     #[serde(default)]
     pub targets: Vec<TargetSpec>,
     #[serde(default)]
     pub modes: Option<ModeSelection>,
+}
+
+/// A private placement in an eligible zone, followed by a play on a later turn.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConcealedPlaySpec {
+    pub origin_zones: Vec<String>,
+    pub locked_zone: String,
+    pub private_zone: String,
+    pub cover_timing: TimingOverride,
+    pub cover_cost: CostBundle,
+    pub reveal_timing: TimingOverride,
+    pub reveal_base_cost: CostOverride,
+    pub target_scope: RevealTargetScope,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RevealTargetScope {
+    Declared,
+    LockedZone,
 }
 
 /// Override the entry orientation after the named optional cost commits.
@@ -136,6 +159,13 @@ pub enum Cost {
         #[serde(default)]
         payer: Option<PlayerExpr>,
         resource: String,
+        amount: IntExpr,
+    },
+    /// Pay the amount from any combination of the named resources.
+    AnyResource {
+        #[serde(default)]
+        payer: Option<PlayerExpr>,
+        resources: Vec<String>,
         amount: IntExpr,
     },
     Object {

@@ -8,6 +8,7 @@ pub(super) fn check(
     payload: &Value,
     slots: &[&LegacySlot],
     has_flow_route: bool,
+    has_hidden_route: bool,
     projection: Option<&SymbolListProjection>,
     attachment_keywords: &[&str],
 ) -> Result<(), Unsupported> {
@@ -32,7 +33,7 @@ pub(super) fn check(
                 "play_permission.ambush",
                 "Ambush requires a reactive play route limited to battlefields containing your units",
             )),
-            "Hidden" => Some((
+            "Hidden" if !has_hidden_route => Some((
                 "play_permission.hidden",
                 "Hidden requires a distinct play route",
             )),
@@ -195,12 +196,12 @@ mod tests {
             "normal",
         );
         let exact = json!({"keywords": [keyword("Shield", "2"), keyword("Tank", "")]});
-        assert!(check(&exact, &[&printed], false, None, &[]).is_ok());
+        assert!(check(&exact, &[&printed], false, false, None, &[]).is_ok());
 
         let wrong_amount = json!({"keywords": [keyword("Shield", "")]});
-        assert!(check(&wrong_amount, &[&printed], false, None, &[]).is_err());
+        assert!(check(&wrong_amount, &[&printed], false, false, None, &[]).is_err());
         let wrong_slot = json!({"keywords": [{"name": "Tank", "occurrences": [{"slot": "effect", "argument": ""}]}]});
-        assert!(check(&wrong_slot, &[&printed], false, None, &[]).is_err());
+        assert!(check(&wrong_slot, &[&printed], false, false, None, &[]).is_err());
     }
 
     #[test]
@@ -210,16 +211,16 @@ mod tests {
             "normal",
         );
         let payload = json!({"keywords": [keyword("Flow", ":rb_energy_2:")]});
-        assert!(check(&payload, &[&rendered], true, None, &[]).is_ok());
+        assert!(check(&payload, &[&rendered], true, false, None, &[]).is_ok());
         assert_eq!(
-            check(&payload, &[&rendered], false, None, &[])
+            check(&payload, &[&rendered], false, false, None, &[])
                 .unwrap_err()
                 .mechanism,
             "play_permission.flow"
         );
         let other_cost = json!({"keywords": [keyword("Flow", ":rb_energy_4:")]});
         assert_eq!(
-            check(&other_cost, &[&rendered], true, None, &[])
+            check(&other_cost, &[&rendered], true, false, None, &[])
                 .unwrap_err()
                 .mechanism,
             "snapshot_keyword.no_intrinsic_header"
@@ -234,13 +235,13 @@ mod tests {
                 &format!("{clause} _(When I die, get the effect.)_"),
                 "normal",
             );
-            assert!(check(&payload, &[&printed], false, None, &[]).is_ok());
+            assert!(check(&payload, &[&printed], false, false, None, &[]).is_ok());
         }
         let mention = slot(
             "[Deathknell][>] Choose another unit's death trigger.",
             "normal",
         );
-        assert!(check(&payload, &[&mention], false, None, &[]).is_err());
+        assert!(check(&payload, &[&mention], false, false, None, &[]).is_err());
     }
 
     #[test]
@@ -252,7 +253,8 @@ mod tests {
             ("[Empowered] [>] I have +1 Might.", "Empowered"),
         ] {
             let payload = json!({"keywords": [keyword(name, "")]});
-            let error = check(&payload, &[&slot(text, "normal")], false, None, &[]).unwrap_err();
+            let error =
+                check(&payload, &[&slot(text, "normal")], false, false, None, &[]).unwrap_err();
             assert_eq!(error.mechanism, "snapshot_keyword.no_intrinsic_header");
         }
     }
@@ -262,10 +264,10 @@ mod tests {
         let reaction = slot("[Reaction] _(Play any time.)_", "reaction");
         let timing = keyword("Reaction", "");
         let spell = json!({"card_types": ["spell"], "keywords": [timing]});
-        assert!(check(&spell, &[&reaction], false, None, &[]).is_ok());
+        assert!(check(&spell, &[&reaction], false, false, None, &[]).is_ok());
         let champion =
             json!({"card_types": ["unit"], "super_types": ["champion"], "keywords": [timing]});
-        let error = check(&champion, &[&reaction], false, None, &[]).unwrap_err();
+        let error = check(&champion, &[&reaction], false, false, None, &[]).unwrap_err();
         assert_eq!(error.mechanism, "play_permission.reaction_unit");
         for (name, mechanism) in [
             ("Ambush", "play_permission.ambush"),
@@ -274,7 +276,7 @@ mod tests {
         ] {
             let payload = json!({"keywords": [keyword(name, "")]});
             assert_eq!(
-                check(&payload, &[], false, None, &[])
+                check(&payload, &[], false, false, None, &[])
                     .unwrap_err()
                     .mechanism,
                 mechanism
@@ -291,10 +293,10 @@ mod tests {
         .unwrap();
         let payload = json!({"card_types":["spell"],"keywords":[keyword("Assault", "3")]});
         let grant = slot("Give a unit [Assault 3] this turn.", "normal");
-        assert!(check(&payload, &[&grant], false, Some(&projection), &[]).is_ok());
+        assert!(check(&payload, &[&grant], false, false, Some(&projection), &[]).is_ok());
         let printed = slot("[Assault 3]\nGive a unit +1 this turn.", "normal");
         assert_eq!(
-            check(&payload, &[&printed], false, Some(&projection), &[])
+            check(&payload, &[&printed], false, false, Some(&projection), &[])
                 .unwrap_err()
                 .mechanism,
             "snapshot_keyword.projection_excludes_intrinsic"

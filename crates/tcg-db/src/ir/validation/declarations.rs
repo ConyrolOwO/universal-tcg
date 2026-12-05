@@ -76,6 +76,20 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     for grant in &play.alt_routes {
         check_grant(ctx, &scope, grant)?;
     }
+    if let Some(concealed) = &play.concealed {
+        if concealed.origin_zones.is_empty() || concealed.private_zone == concealed.locked_zone {
+            return Err(invalid(
+                "concealment requires origins and distinct private and locked zones",
+            ));
+        }
+        check_zones(ctx, &concealed.origin_zones)?;
+        ctx.require("zone", &concealed.locked_zone)?;
+        ctx.require("zone", &concealed.private_zone)?;
+        check_timing(ctx, &concealed.cover_timing)?;
+        check_timing(ctx, &concealed.reveal_timing)?;
+        check_cost(ctx, &mut Scope::default(), &concealed.cover_cost)?;
+        check_cost_override(ctx, &mut scope.clone(), &concealed.reveal_base_cost)?;
+    }
 
     if let Some(cost) = &play.additional_cost {
         check_cost(ctx, &mut scope, cost)?;
@@ -159,13 +173,17 @@ pub(super) fn check_grant(ctx: &Context<'_>, scope: &Scope, grant: &PlayGrant) -
     if let GrantDuration::UntilEvent { event } = &grant.duration {
         check_event(ctx, &scope, event)?;
     }
-    match &grant.cost_override {
+    check_cost_override(ctx, &mut scope, &grant.cost_override)
+}
+
+fn check_cost_override(ctx: &Context<'_>, scope: &mut Scope, cost: &CostOverride) -> Check {
+    match cost {
         CostOverride::Base {} | CostOverride::Free {} => Ok(()),
-        CostOverride::Alternative { cost } => check_cost(ctx, &mut scope, cost),
+        CostOverride::Alternative { cost } => check_cost(ctx, scope, cost),
         CostOverride::Discount { adjustments } => {
             for adjustment in adjustments {
                 ctx.require("resource", &adjustment.resource)?;
-                check_int(ctx, &scope, &adjustment.amount)?;
+                check_int(ctx, scope, &adjustment.amount)?;
             }
             Ok(())
         }
@@ -189,6 +207,26 @@ fn check_cost(ctx: &Context<'_>, scope: &mut Scope, cost: &CostBundle) -> Check 
                     amount,
                 } => {
                     ctx.require("resource", resource)?;
+                    check_optional_player(ctx, scope, payer.as_ref())?;
+                    check_int(ctx, scope, amount)?;
+                }
+                Cost::AnyResource {
+                    payer,
+                    resources,
+                    amount,
+                } => {
+                    if resources.is_empty() {
+                        return Err(invalid(
+                            "a flexible resource cost requires at least one resource",
+                        ));
+                    }
+                    unique_names(
+                        "flexible resource cost",
+                        resources.iter().map(String::as_str),
+                    )?;
+                    for resource in resources {
+                        ctx.require("resource", resource)?;
+                    }
                     check_optional_player(ctx, scope, payer.as_ref())?;
                     check_int(ctx, scope, amount)?;
                 }

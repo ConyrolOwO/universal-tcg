@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 166,
-  "exported_slots": 166,
-  "exported_executable_slots": 136,
+  "lowered_slots": 172,
+  "exported_slots": 172,
+  "exported_executable_slots": 142,
   "exported_intrinsic_slots": 14,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 225,
-  "exported_cards": 161,
+  "archived_candidate_slots": 236,
+  "exported_cards": 167,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 145,
+  "exported_executable_cards": 151,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -526,7 +526,7 @@
     "metadata.weaponmaster_damage_profile": 2,
     "mixed_registration_and_resolution": 41,
     "play_permission.ambush": 2,
-    "play_permission.hidden": 42,
+    "play_permission.hidden": 36,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 19,
     "riftbound.banish_and_play_unit": 2,
@@ -1817,12 +1817,12 @@
       "slot": "rules",
       "revision": "59accc605e90d4415b2b27c3b6c9573c2c1b07d85c5bccfd58726ae6710d1049",
       "source_program_sha256": "e4593153a5ddb2e5dfebe3538340e5c0bee0523d4c990ba0f994a9148dbc9c58",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:blood-money",
@@ -2742,12 +2742,12 @@
       "slot": "rules",
       "revision": "faf2f157c2948ae395c9bcf922bcc0582081f8485e12c292fba300721704ebc0",
       "source_program_sha256": "bdf1606dc28f52de5f733629cd0a65ee0834b6645a6b263cd9dffddbb2a0f541",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:consuming-curse",
@@ -4568,12 +4568,12 @@
       "slot": "rules",
       "revision": "2891119e792136971674395717f1cb8a0fe2a69d34b4d38403cb25a0143e31f9",
       "source_program_sha256": "044f32ffcfd908c9eb2587f811c799ac89c916dfffac858f59ce159149cad04b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:final-spark",
@@ -7882,12 +7882,12 @@
       "slot": "rules",
       "revision": "282cf0d015a7d20075cf02d6d80ff31c84abb202aab451af02fa7af78fd0faf8",
       "source_program_sha256": "e640cbfce5e7e8f35945b5ef501b9eb194a857e48f9d1b071c880dfa340a29ef",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:miss-fortune-buccaneer",
@@ -8680,12 +8680,11 @@
       "slot": "rules",
       "revision": "85e4c2ddb3f217c9bb9de60da81ca1662f115a0ff09d4e30884fc0fc5ebdbfd2",
       "source_program_sha256": "b8a165f44d609cc1e26e1bb42b9a8e35c4f014c5bfe670bdd7b0d421116411c3",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:pakaa-protector",
@@ -12262,12 +12261,12 @@
       "slot": "rules",
       "revision": "1ce69ca14a43ae51f5d5c6ebf693fedfb93a5fcb1aa9a52de51af5a1f2460c09",
       "source_program_sha256": "59b262001e9a0796e6aa163fd29e7f6ec22ddf181f4aef01151bca8d11071661",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:teemo-strategist",

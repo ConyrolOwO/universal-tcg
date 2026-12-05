@@ -374,6 +374,56 @@ fn lower_rule(
                 Vec::new(),
             ))
         }
+        super::hidden_spells::TYPED_BOARD_TARGETS => {
+            shape(args, &["rule", "operation"], &[], rule)?;
+            let (target, entities) = declared_target("$target", targets, rule)?;
+            let board_unit = FilterExpr::All {
+                filters: vec![
+                    FilterExpr::ZoneKind {
+                        zone: "battlefield".into(),
+                    },
+                    FilterExpr::CardType {
+                        card_type: "unit".into(),
+                    },
+                ],
+            };
+            if args["operation"] != "move_to_base"
+                || target.count != [1, 1]
+                || target.item_filter != board_unit
+                || target.group_constraint.is_some()
+            {
+                return Err(Unsupported::new(
+                    rule,
+                    "expected one declared battlefield unit",
+                ));
+            }
+            let entity = EntityExpr::Register {
+                name: MEMBER.into(),
+            };
+            Ok(Instruction::ForEach {
+                entities,
+                bind: MEMBER.into(),
+                body: vec![branch(
+                    BoolExpr::Matches {
+                        entity: entity.clone(),
+                        filter: Box::new(board_unit),
+                    },
+                    vec![emit(Intent::Move {
+                        cards: EntitySetExpr::Entities {
+                            entities: vec![entity.clone()],
+                        },
+                        to: ZoneExpr::Owned {
+                            zone: "base".into(),
+                            owner: PlayerExpr::Controller { entity },
+                        },
+                        position: None,
+                        reason: Some(MoveReason::Relocate),
+                        preserve_orientation: true,
+                    })],
+                    Vec::new(),
+                )],
+            })
+        }
         "riftbound.recover_from_trash" => {
             shape(args, &["rule", "targets"], &[], rule)?;
             require_target_operand(args, "targets", rule)?;

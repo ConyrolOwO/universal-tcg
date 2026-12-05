@@ -1,7 +1,7 @@
 game_id: riftbound
 ir_abi_version: 1
 dialect_abi_version: 1
-zones: [banish, base, battlefield, battlefields, deck, hand, legend, rune_deck, runes, trash, champion]
+zones: [banish, base, battlefield, battlefields, deck, hand, legend, rune_deck, runes, trash, champion, concealed]
 keywords:
   - Accelerate
   - Action
@@ -96,6 +96,13 @@ pack_projection:
         equals: [unit]
         card_ids: ['riftbound:petal-pixie']
         names: [Temporary]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:block']
+        names: [Tank]
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]

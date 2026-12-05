@@ -10,6 +10,9 @@ mod continuous;
 mod counters;
 mod flow;
 mod hand;
+mod hidden;
+mod hidden_spells;
+mod hidden_units;
 mod instructions;
 mod intrinsics;
 mod keywords;
@@ -342,6 +345,10 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
                 .iter()
                 .any(|route| route.id.as_deref() == Some(flow::FLOW_ROUTE_ID))
         });
+        let has_hidden_route = card
+            .play
+            .as_ref()
+            .is_some_and(|play| play.concealed.is_some());
         let keyword_projection = dict
             .pack_projection
             .as_ref()
@@ -350,6 +357,7 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             &payload,
             &slots,
             has_flow_route,
+            has_hidden_route,
             keyword_projection,
             &attachment_keywords,
         )
@@ -477,6 +485,9 @@ fn lower_slot(
     }
     if slot.status != "executable" {
         return Err(Unsupported::new("source_status", &slot.status));
+    }
+    if hidden_spells::lower(slot, gameplay, card)? || hidden_units::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
     }
     if let Some(abilities) = continuous::lower_continuous(slot, gameplay)? {
         card.static_abilities.extend(abilities);

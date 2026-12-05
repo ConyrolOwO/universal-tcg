@@ -4,6 +4,7 @@
 
 pub mod checkpoint;
 pub mod choice;
+pub mod concealed;
 pub mod deck_validator;
 pub mod derived;
 pub mod events;

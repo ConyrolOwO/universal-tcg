@@ -342,7 +342,7 @@ mod tests {
                 assert_eq!(effect["body"][0]["then"][0]["count"], json!([1, 1]));
                 assert_eq!(effect["body"][0]["then"][1]["intent"]["reason"], "discard");
             }
-            intrinsics::check(&payload, &[&slot], false, projection, &[]).unwrap();
+            intrinsics::check(&payload, &[&slot], false, false, projection, &[]).unwrap();
             validate_card_ir(&dict, &card).unwrap();
         }
     }

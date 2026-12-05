@@ -12,7 +12,8 @@ pub mod trigger_spec;
 use std::{collections::BTreeSet, fmt};
 
 use tcg_core::{
-    WorldState,
+    EntityRef, WorldState, ZoneId,
+    concealed::ConcealedRecord,
     play::{Delivery, PaidPlay, PaymentReceipt, PlayGrant, TargetSelection, TargetSpec},
 };
 use tcg_pack::{ArchivedCardDef, ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
@@ -110,6 +111,7 @@ pub struct PlaySpecRef<'a> {
     pub repeat_costs: Vec<RepeatCostRef<'a>>,
     pub entry_after_cost: Option<EntryAfterCostRef<'a>>,
     pub entry_orientation: Option<Orientation>,
+    pub concealed: Option<ConcealedPlaySpecRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
@@ -197,6 +199,7 @@ impl<'a> PlaySpecRef<'a> {
             (self.additional_cost.is_some(), "additional_cost"),
             (!self.repeat_costs.is_empty(), "repeat_costs"),
             (self.entry_orientation.is_some(), "entry_orientation"),
+            (self.concealed.is_some(), "concealed"),
             (!self.targets.is_empty(), "targets"),
             (self.modes.is_some(), "modes"),
             (grant.target_filter.is_some(), "target_filter"),
@@ -237,6 +240,120 @@ impl<'a> PlaySpecRef<'a> {
 pub struct EntryAfterCostRef<'a> {
     pub cost: TextRef<'a>,
     pub orientation: Orientation,
+}
+
+#[derive(Debug)]
+pub struct ConcealedPlaySpecRef<'a> {
+    pub origin_zones: Vec<SymbolRef<'a>>,
+    pub locked_zone: SymbolRef<'a>,
+    pub private_zone: SymbolRef<'a>,
+    pub cover_timing: TimingRef<'a>,
+    pub cover_cost: CostBundleRef<'a>,
+    pub reveal_timing: TimingRef<'a>,
+    pub reveal_base_cost: CostOverrideRef<'a>,
+    pub target_scope: RevealTargetScope,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RevealTargetScope {
+    Declared,
+    LockedZone,
+}
+
+impl RevealTargetScope {
+    /// Apply this alongside the regular target predicate on announcement and revalidation.
+    pub fn allows(self, locked: ZoneId, current: Option<ZoneId>) -> bool {
+        self == Self::Declared || current == Some(locked)
+    }
+}
+
+impl ConcealedPlaySpecRef<'_> {
+    pub fn cover_grant(
+        &self,
+        world: &WorldState,
+        private: ZoneId,
+        locked: ZoneId,
+        inherited_timing: u16,
+    ) -> Result<PlayGrant, PlaySpecError> {
+        self.check_placement(world, private, locked)?;
+        Self::grant(
+            &self.origin_zones,
+            self.cover_timing,
+            inherited_timing,
+            Delivery::Immediate {
+                zone: Some(private),
+            },
+        )
+    }
+
+    pub fn reveal_grant(
+        &self,
+        world: &WorldState,
+        record: &ConcealedRecord,
+        inherited_timing: u16,
+        delivery: Delivery,
+    ) -> Result<PlayGrant, PlaySpecError> {
+        self.check_placement(world, record.private_zone, record.placement.locked_zone)?;
+        Self::grant(
+            std::slice::from_ref(&self.private_zone),
+            self.reveal_timing,
+            inherited_timing,
+            delivery,
+        )
+    }
+
+    pub fn allows_revealed_target(
+        &self,
+        world: &WorldState,
+        record: &ConcealedRecord,
+        target: EntityRef,
+    ) -> bool {
+        let current = world
+            .resolve_entity(target)
+            .and_then(|_| world.locate(target.entity))
+            .map(|location| location.zone);
+        self.target_scope
+            .allows(record.placement.locked_zone, current)
+    }
+
+    fn check_placement(
+        &self,
+        world: &WorldState,
+        private: ZoneId,
+        locked: ZoneId,
+    ) -> Result<(), PlaySpecError> {
+        for (zone, expected) in [(private, self.private_zone), (locked, self.locked_zone)] {
+            if !world
+                .zone(zone)
+                .is_some_and(|zone| u32::from(zone.kind) == expected.id)
+            {
+                return Err(invalid("concealed.zones"));
+            }
+        }
+        Ok(())
+    }
+
+    fn grant(
+        origins: &[SymbolRef<'_>],
+        timing: TimingRef<'_>,
+        inherited_timing: u16,
+        delivery: Delivery,
+    ) -> Result<PlayGrant, PlaySpecError> {
+        let origin_kinds = origins
+            .iter()
+            .map(|zone| u8::try_from(zone.id).map_err(|_| invalid("origin_zones")))
+            .collect::<Result<_, _>>()?;
+        let timing = match timing {
+            TimingRef::Named(symbol) => u16::try_from(symbol.id).map_err(|_| invalid("timing"))?,
+            TimingRef::Inherit => inherited_timing,
+            TimingRef::Immediate => return Err(PlaySpecError::UnsupportedSimplePlay("timing")),
+        };
+        Ok(PlayGrant {
+            origin_kinds,
+            timing,
+            delivery,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -307,6 +424,11 @@ pub enum PaymentRef<'a> {
     Resource {
         payer: Option<ExprRef>,
         resource: SymbolRef<'a>,
+        amount: ExprRef,
+    },
+    AnyResource {
+        payer: Option<ExprRef>,
+        resources: Vec<SymbolRef<'a>>,
         amount: ExprRef,
     },
     Object {
@@ -417,6 +539,7 @@ pub fn read_play_spec(
         "repeat_costs",
         "entry_after_cost",
         "entry_orientation",
+        "concealed",
         "targets",
         "modes",
     ])?;
@@ -448,6 +571,7 @@ pub fn read_play_spec(
     let entry_orientation = fields.optional_extension("entry_orientation", |value| {
         orientation(value, "entry_orientation")
     })?;
+    let concealed = fields.optional_extension("concealed", |value| reader.concealed(value))?;
     if let Some(entry) = entry_after_cost
         && !repeat_costs.iter().any(|repeat| repeat.id == entry.cost)
     {
@@ -472,6 +596,7 @@ pub fn read_play_spec(
         repeat_costs,
         entry_after_cost,
         entry_orientation,
+        concealed,
         targets: fields.targets()?,
         modes,
         definition,
@@ -486,6 +611,49 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn concealed(
+        self,
+        value: &ArchivedCellValue,
+    ) -> Result<ConcealedPlaySpecRef<'a>, PlaySpecError> {
+        let fields = self
+            .node(value, "concealed")?
+            .expect_tag("concealed")?
+            .shape(&[
+                "origin_zones",
+                "locked_zone",
+                "private_zone",
+                "cover_timing",
+                "cover_cost",
+                "reveal_timing",
+                "reveal_base_cost",
+                "target_scope",
+            ])?;
+        let origin_zones = fields.list("origin_zones", |value| self.symbol(value, "zone"))?;
+        let locked_zone = fields.symbol("locked_zone", "zone")?;
+        let private_zone = fields.symbol("private_zone", "zone")?;
+        if origin_zones.is_empty() || locked_zone.id == private_zone.id {
+            return Err(invalid("concealed.zones"));
+        }
+        let ArchivedCellValue::Unsigned(scope) = fields.value("target_scope")? else {
+            return Err(invalid("target_scope"));
+        };
+        let target_scope = match scope.to_native() {
+            tag if tag == u64::from(symbol_tag("declared")) => RevealTargetScope::Declared,
+            tag if tag == u64::from(symbol_tag("locked_zone")) => RevealTargetScope::LockedZone,
+            _ => return Err(invalid("target_scope")),
+        };
+        Ok(ConcealedPlaySpecRef {
+            origin_zones,
+            locked_zone,
+            private_zone,
+            cover_timing: self.timing(fields.value("cover_timing")?)?,
+            cover_cost: self.cost(fields.value("cover_cost")?, "cover_cost")?,
+            reveal_timing: self.timing(fields.value("reveal_timing")?)?,
+            reveal_base_cost: self.cost_override(fields.value("reveal_base_cost")?)?,
+            target_scope,
+        })
+    }
+
     fn fields(self, node: &'a ArchivedExprNode) -> Result<Fields<'a>, PlaySpecError> {
         Ok(Fields {
             reader: self,
@@ -735,21 +903,37 @@ impl<'a> Reader<'a> {
 
     fn payment(self, value: &ArchivedCellValue) -> Result<PaymentRef<'a>, PlaySpecError> {
         let fields = self.node(value, "payments")?;
-        if fields.variant("payments", &["resource", "object"])? == "resource" {
-            let fields = fields.shape(&["payer", "resource", "amount"])?;
-            Ok(PaymentRef::Resource {
-                payer: fields.optional_expr("payer", ExprKind::Player)?,
-                resource: fields.symbol("resource", "resource")?,
-                amount: fields.expr("amount", ExprKind::Integer)?,
-            })
-        } else {
-            let fields = fields.shape(&["action", "candidates", "count", "bind"])?;
-            Ok(PaymentRef::Object {
-                action: self.action(fields.value("action")?)?,
-                candidates: fields.expr("candidates", ExprKind::Filter)?,
-                count: fields.count()?,
-                bind: fields.optional_text("bind")?,
-            })
+        match fields.variant("payments", &["resource", "any_resource", "object"])? {
+            "resource" => {
+                let fields = fields.shape(&["payer", "resource", "amount"])?;
+                Ok(PaymentRef::Resource {
+                    payer: fields.optional_expr("payer", ExprKind::Player)?,
+                    resource: fields.symbol("resource", "resource")?,
+                    amount: fields.expr("amount", ExprKind::Integer)?,
+                })
+            }
+            "any_resource" => {
+                let fields = fields.shape(&["payer", "resources", "amount"])?;
+                let resources = fields.list("resources", |value| self.symbol(value, "resource"))?;
+                let distinct: BTreeSet<_> = resources.iter().map(|resource| resource.id).collect();
+                if resources.is_empty() || resources.len() != distinct.len() {
+                    return Err(invalid("resources"));
+                }
+                Ok(PaymentRef::AnyResource {
+                    payer: fields.optional_expr("payer", ExprKind::Player)?,
+                    resources,
+                    amount: fields.expr("amount", ExprKind::Integer)?,
+                })
+            }
+            _ => {
+                let fields = fields.shape(&["action", "candidates", "count", "bind"])?;
+                Ok(PaymentRef::Object {
+                    action: self.action(fields.value("action")?)?,
+                    candidates: fields.expr("candidates", ExprKind::Filter)?,
+                    count: fields.count()?,
+                    bind: fields.optional_text("bind")?,
+                })
+            }
         }
     }
 
@@ -1969,6 +2153,173 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn concealed_spec_reads_a_flexible_fee_and_locks_the_exact_zone() {
+        use CellValue::{Int, Null, Symbol, Unsigned};
+        use tcg_core::concealed::Placement;
+
+        let mut fixture = Fixture::default();
+        let origins = fixture.list(&[Symbol(0)]);
+        let resources = fixture.list(&[Symbol(2), Symbol(7)]);
+        let amount = fixture.node("constant", &[("value", Int(1))]);
+        let fee = fixture.node(
+            "any_resource",
+            &[
+                ("payer", Null),
+                ("resources", resources),
+                ("amount", amount),
+            ],
+        );
+        let cover_cost = fixture.cost("cover_cost", &[fee]);
+        let cover_timing = fixture.node("named", &[("timing", Symbol(1))]);
+        let reveal_timing = fixture.node("inherit", &[]);
+        let free = fixture.node("free", &[]);
+        let concealed = fixture.node(
+            "concealed",
+            &[
+                ("origin_zones", origins),
+                ("private_zone", Symbol(5)),
+                ("locked_zone", Symbol(6)),
+                ("cover_cost", cover_cost),
+                ("cover_timing", cover_timing),
+                ("reveal_timing", reveal_timing),
+                ("reveal_base_cost", free),
+                (
+                    "target_scope",
+                    Unsigned(u64::from(symbol_tag("locked_zone"))),
+                ),
+            ],
+        );
+        let empty = fixture.list(&[]);
+        let root = fixture.node(
+            "play_spec",
+            &[
+                ("default", Null),
+                ("alt_routes", empty),
+                ("additional_cost", Null),
+                ("repeat_costs", empty),
+                ("targets", empty),
+                ("modes", Null),
+                ("concealed", concealed),
+            ],
+        );
+        let mut pack = fixture.pack(root);
+        pack.strings
+            .extend(["covered", "site", "credit"].map(str::to_owned));
+        pack.schema.symbols.extend([
+            SchemaSymbol {
+                kind: 3,
+                name: 17,
+                id: 8,
+                arg_kinds: vec![],
+            },
+            SchemaSymbol {
+                kind: 3,
+                name: 18,
+                id: 9,
+                arg_kinds: vec![],
+            },
+            SchemaSymbol {
+                kind: 7,
+                name: 19,
+                id: 14,
+                arg_kinds: vec![],
+            },
+        ]);
+        let bytes = archive(&pack);
+        let pack = read_pack(&bytes).unwrap().body;
+        let spec = read_play_spec(pack, CardDefId(0)).unwrap().unwrap();
+        let concealed = spec.concealed.as_ref().unwrap();
+        assert!(matches!(concealed.reveal_base_cost, CostOverrideRef::Free));
+        let [
+            PaymentRef::AnyResource {
+                payer: None,
+                resources,
+                ..
+            },
+        ] = concealed.cover_cost.stages[0].payments.as_slice()
+        else {
+            panic!("expected a flexible resource fee");
+        };
+        assert_eq!(
+            resources
+                .iter()
+                .map(|resource| resource.id)
+                .collect::<Vec<_>>(),
+            [13, 14]
+        );
+
+        let mut world = WorldState::new(2).unwrap();
+        let [private, locked, another] = [8, 9, 9].map(|kind| {
+            world
+                .add_zone(ZoneSpec {
+                    kind,
+                    ..ZoneSpec::default()
+                })
+                .unwrap()
+        });
+        let source = world
+            .add_entity(
+                EntityState::default(),
+                Location {
+                    zone: private,
+                    slot: 0,
+                },
+            )
+            .unwrap();
+        let other = world
+            .add_entity(
+                EntityState::default(),
+                Location {
+                    zone: another,
+                    slot: 0,
+                },
+            )
+            .unwrap();
+        let target = world
+            .add_entity(
+                EntityState::default(),
+                Location {
+                    zone: locked,
+                    slot: 0,
+                },
+            )
+            .unwrap();
+        let record = ConcealedRecord {
+            actor: SeatId::new(0).unwrap(),
+            source: world.bind_entity(source).unwrap(),
+            private_zone: private,
+            placement: Placement {
+                locked_zone: locked,
+                turn: 1,
+            },
+        };
+        let cover = concealed.cover_grant(&world, private, locked, 0).unwrap();
+        assert_eq!(cover.origin_kinds, [7]);
+        assert_eq!(
+            cover.delivery,
+            Delivery::Immediate {
+                zone: Some(private)
+            }
+        );
+        assert_eq!(cover.timing, 11);
+        let reveal = concealed
+            .reveal_grant(&world, &record, 12, Delivery::Queued { zone: locked })
+            .unwrap();
+        assert_eq!(reveal.origin_kinds, [8]);
+        assert_eq!(reveal.timing, 12);
+        assert!(concealed.allows_revealed_target(
+            &world,
+            &record,
+            world.bind_entity(target).unwrap()
+        ));
+        assert!(!concealed.allows_revealed_target(
+            &world,
+            &record,
+            world.bind_entity(other).unwrap()
+        ));
     }
 
     #[test]

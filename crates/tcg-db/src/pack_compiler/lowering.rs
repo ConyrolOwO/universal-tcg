@@ -249,7 +249,7 @@ impl SlotBuilder<'_, '_> {
 
         match field {
             "register_type" | "return_type" | "visibility" | "position" | "reason"
-            | "orientation" | "entry_orientation" => {
+            | "orientation" | "entry_orientation" | "target_scope" => {
                 Ok(CellValue::Unsigned(u64::from(self.tag(value)?)))
             }
             _ => self.string(value),
@@ -314,7 +314,7 @@ fn opcode(op: &str) -> Result<Opcode, CompileError> {
 
 fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> {
     match field {
-        "active_zones" | "origin_zones" | "zone" => Some("zone"),
+        "active_zones" | "origin_zones" | "zone" | "private_zone" | "locked_zone" => Some("zone"),
         "stat" => Some("stat"),
         "left" | "right" if variant == Some("swap_stats") => Some("stat"),
         "trait_id" | "trait_name" => Some("trait"),
@@ -323,7 +323,7 @@ fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> 
         "keyword" => Some("keyword"),
         "timing" => Some("timing"),
         "event" => Some("event"),
-        "resource" => Some("resource"),
+        "resource" | "resources" => Some("resource"),
         "relation" => Some("relation"),
         "counter" => Some("counter"),
         "action" => Some("action"),

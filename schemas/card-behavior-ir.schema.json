@@ -502,6 +502,50 @@
       },
       "additionalProperties": false
     },
+    "ConcealedPlaySpec": {
+      "description": "A private placement in an eligible zone, followed by a play on a later turn.",
+      "type": "object",
+      "properties": {
+        "cover_cost": {
+          "$ref": "#/$defs/CostBundle"
+        },
+        "cover_timing": {
+          "$ref": "#/$defs/TimingOverride"
+        },
+        "locked_zone": {
+          "type": "string"
+        },
+        "origin_zones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "private_zone": {
+          "type": "string"
+        },
+        "reveal_base_cost": {
+          "$ref": "#/$defs/CostOverride"
+        },
+        "reveal_timing": {
+          "$ref": "#/$defs/TimingOverride"
+        },
+        "target_scope": {
+          "$ref": "#/$defs/RevealTargetScope"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin_zones",
+        "locked_zone",
+        "private_zone",
+        "cover_timing",
+        "cover_cost",
+        "reveal_timing",
+        "reveal_base_cost",
+        "target_scope"
+      ]
+    },
     "Cost": {
       "oneOf": [
         {
@@ -534,6 +578,42 @@
           "required": [
             "kind",
             "resource",
+            "amount"
+          ]
+        },
+        {
+          "description": "Pay the amount from any combination of the named resources.",
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "any_resource"
+            },
+            "payer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayerExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "resources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "resources",
             "amount"
           ]
         },
@@ -4238,6 +4318,16 @@
             "$ref": "#/$defs/PlayGrant"
           }
         },
+        "concealed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConcealedPlaySpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "default": {
           "anyOf": [
             {
@@ -4803,6 +4893,13 @@
             "players"
           ]
         }
+      ]
+    },
+    "RevealTargetScope": {
+      "type": "string",
+      "enum": [
+        "declared",
+        "locked_zone"
       ]
     },
     "SelectionVisibility": {
