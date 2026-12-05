@@ -1,0 +1,660 @@
+//! Basic rune actions and ordinary Riftbound Energy and Power payments.
+
+use std::{collections::BTreeMap, fmt};
+
+use tcg_core::{
+    CardDefId, EntityRef, SeatId, WorldState, ZoneId,
+    observation::ActionSpec,
+    play::{
+        CostBundle, Delivery, Payment, PaymentContext, PaymentReceipt, PlayError, PlayGrant,
+        PlayPolicy, PlayRequest, ResourceId, ResourcePools, play,
+    },
+};
+use tcg_pack::{
+    ArchivedCardDef, ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell, ArchivedSpan,
+    PackView, PayloadTag,
+};
+
+use crate::{
+    has_type, pack_symbol,
+    priority::{Priority, ResourcePasses, Timing},
+    setup::{READY, SeatZone, Zones},
+    turn::EXHAUSTED,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub enum RuneDomain {
+    Body,
+    Calm,
+    Chaos,
+    Fury,
+    Mind,
+    Order,
+}
+
+impl RuneDomain {
+    pub const ALL: [Self; 6] = [
+        Self::Body,
+        Self::Calm,
+        Self::Chaos,
+        Self::Fury,
+        Self::Mind,
+        Self::Order,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Body => "body",
+            Self::Calm => "calm",
+            Self::Chaos => "chaos",
+            Self::Fury => "fury",
+            Self::Mind => "mind",
+            Self::Order => "order",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|domain| domain.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum RuneActionKind {
+    Exhaust = 0x100,
+    Recycle = 0x101,
+}
+
+impl RuneActionKind {
+    pub const fn from_code(code: u16) -> Option<Self> {
+        match code {
+            0x100 => Some(Self::Exhaust),
+            0x101 => Some(Self::Recycle),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuneAction {
+    pub source: EntityRef,
+    pub kind: RuneActionKind,
+}
+
+impl RuneAction {
+    fn as_payment(self) -> Payment {
+        Payment::Produce {
+            ability: self.kind as u16,
+            source: self.source,
+        }
+    }
+
+    fn as_action(self) -> ActionSpec {
+        ActionSpec {
+            kind: self.kind as u16,
+            subject: Some(self.source),
+            ..ActionSpec::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PowerRequirement {
+    None,
+    /// A printed box can be paid using any combination of these domains.
+    OneOf {
+        amount: u32,
+        domains: Vec<RuneDomain>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoxCost {
+    pub energy: u32,
+    pub power: PowerRequirement,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ResourceError {
+    MissingSymbol(String),
+    InvalidCard(CardDefId),
+}
+
+impl fmt::Display for ResourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSymbol(symbol) => write!(f, "missing Riftbound resource symbol {symbol}"),
+            Self::InvalidCard(card) => {
+                write!(f, "invalid Riftbound resource payload for card {}", card.0)
+            }
+        }
+    }
+}
+
+impl std::error::Error for ResourceError {}
+
+pub struct RuneRules {
+    zones: [RuneZones; 2],
+    energy: ResourceId,
+    wild: ResourceId,
+    power: [ResourceId; RuneDomain::ALL.len()],
+    rune_kind: u8,
+    resource_timing: u16,
+    domains: BTreeMap<CardDefId, RuneDomain>,
+}
+
+#[derive(Clone, Copy)]
+struct RuneZones {
+    board: ZoneId,
+    deck: ZoneId,
+}
+
+impl RuneRules {
+    pub fn read(pack: &PackView<'_>, zones: Zones) -> Result<Self, ResourceError> {
+        let rune_zones = [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()].map(|seat| RuneZones {
+            board: zones
+                .owned(seat, SeatZone::Runes)
+                .expect("duel layout has a rune zone for each seat"),
+            deck: zones
+                .owned(seat, SeatZone::RuneDeck)
+                .expect("duel layout has a rune deck for each seat"),
+        });
+        Self::read_zones(pack.body, rune_zones)
+    }
+
+    fn read_zones(pack: &ArchivedGamePack, zones: [RuneZones; 2]) -> Result<Self, ResourceError> {
+        let energy = resource(pack, "energy")?;
+        let wild = resource(pack, "power_wild")?;
+        let mut power = [wild; RuneDomain::ALL.len()];
+        for domain in RuneDomain::ALL {
+            power[domain as usize] = resource(pack, &format!("power_{}", domain.name()))?;
+        }
+        let rune_kind = pack_symbol(pack, "zone", "runes")
+            .and_then(|id| u8::try_from(id).ok())
+            .ok_or_else(|| ResourceError::MissingSymbol("runes".into()))?;
+        let resource_timing = pack_symbol(pack, "timing", "resource_ability")
+            .and_then(|id| u16::try_from(id).ok())
+            .ok_or_else(|| ResourceError::MissingSymbol("resource_ability".into()))?;
+        let rune_type = pack_symbol(pack, "card_type", "rune")
+            .ok_or_else(|| ResourceError::MissingSymbol("rune".into()))?;
+        let mut domains = BTreeMap::new();
+        for (index, card) in pack
+            .cards
+            .iter()
+            .enumerate()
+            .filter(|(_, card)| has_type(card, rune_type))
+        {
+            let id = CardDefId(index as u32);
+            let [domain] = printed_domains(pack, card).ok_or(ResourceError::InvalidCard(id))?[..]
+            else {
+                return Err(ResourceError::InvalidCard(id));
+            };
+            domains.insert(
+                id,
+                RuneDomain::parse(domain).ok_or(ResourceError::InvalidCard(id))?,
+            );
+        }
+        Ok(Self {
+            zones,
+            energy,
+            wild,
+            power,
+            rune_kind,
+            resource_timing,
+            domains,
+        })
+    }
+
+    pub const fn energy(&self) -> ResourceId {
+        self.energy
+    }
+
+    pub const fn power(&self, domain: RuneDomain) -> ResourceId {
+        self.power[domain as usize]
+    }
+
+    pub const fn wild(&self) -> ResourceId {
+        self.wild
+    }
+
+    pub fn domain(&self, card: CardDefId) -> Option<RuneDomain> {
+        self.domains.get(&card).copied()
+    }
+
+    /// Append private priority options in physical rune order, Exhaust before Recycle.
+    pub fn actions<T>(
+        &self,
+        world: &WorldState,
+        priority: &Priority<T>,
+        actor: SeatId,
+        out: &mut Vec<ActionSpec>,
+    ) {
+        if !priority.allows(actor, Timing::Resource) {
+            return;
+        }
+        for rune in self.live_runes(world, actor) {
+            if rune.ready {
+                out.push(
+                    RuneAction {
+                        source: rune.source,
+                        kind: RuneActionKind::Exhaust,
+                    }
+                    .as_action(),
+                );
+            }
+            out.push(
+                RuneAction {
+                    source: rune.source,
+                    kind: RuneActionKind::Recycle,
+                }
+                .as_action(),
+            );
+        }
+    }
+
+    /// Apply a trusted action bound from the acting seat's ballot.
+    /// Action eligibility is checked again here before opening a transaction.
+    pub fn commit<T>(
+        &self,
+        world: &mut WorldState,
+        pools: &mut ResourcePools,
+        priority: &mut Priority<T>,
+        actor: SeatId,
+        action: RuneAction,
+    ) -> Result<PaymentReceipt, PlayError> {
+        if !priority.allows(actor, Timing::Resource) {
+            return Err(PlayError::Timing);
+        }
+        let paid = play(
+            world,
+            pools,
+            &ImmediateRune(self),
+            &PlayRequest {
+                actor,
+                source: action.source,
+                grant: PlayGrant {
+                    origin_kinds: vec![self.rune_kind],
+                    timing: self.resource_timing,
+                    delivery: Delivery::ImmediateFromLastKnown,
+                },
+                modes: Vec::new(),
+                targets: Vec::new(),
+                costs: CostBundle {
+                    stages: vec![vec![action.as_payment()]],
+                },
+            },
+        )?;
+        priority
+            .resource_committed(actor, ResourcePasses::Reset)
+            .expect("this immediate action keeps the verified priority window");
+        Ok(paid.receipt)
+    }
+
+    /// Payment policy callback for a staged rune production. Other ability
+    /// codes are handled by the caller's existing payment policy.
+    pub fn produce(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        ability: u16,
+        source: EntityRef,
+    ) -> Option<Result<(), PlayError>> {
+        let kind = RuneActionKind::from_code(ability)?;
+        Some(self.produce_rune(context, actor, RuneAction { source, kind }))
+    }
+
+    fn produce_rune(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        action: RuneAction,
+    ) -> Result<(), PlayError> {
+        let rune = self
+            .live_rune(context.world(), actor, action.source)
+            .ok_or(PlayError::IllegalTarget(action.source))?;
+        match action.kind {
+            RuneActionKind::Exhaust if rune.ready => {
+                context.set_orientation(action.source, EXHAUSTED)?;
+                context.credit(actor, self.energy, 1)
+            }
+            RuneActionKind::Exhaust => Err(PlayError::IllegalTarget(action.source)),
+            RuneActionKind::Recycle => {
+                let destination = self.zones[usize::from(actor.index())].deck;
+                context.move_to_end(action.source, destination)?;
+                context.credit(actor, self.power(rune.domain), 1)
+            }
+        }
+    }
+
+    /// Quote ordinary box requirements. The enclosing play pipeline rechecks
+    /// and commits this plan, including its selected rune productions, in one undo transaction.
+    pub fn quote_box(
+        &self,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        cost: &BoxCost,
+    ) -> Option<CostBundle> {
+        if actor.index() >= world.seat_count() {
+            return None;
+        }
+        let available = self.live_runes(world, actor).collect::<Vec<_>>();
+        let missing = cost
+            .energy
+            .saturating_sub(pools.amount(actor, self.energy)?);
+        let exhausted: Vec<_> = available
+            .iter()
+            .filter(|rune| rune.ready)
+            .take(missing as usize)
+            .map(|rune| rune.source)
+            .collect();
+        if exhausted.len() != missing as usize {
+            return None;
+        }
+        let mut power_plan = PowerPlan {
+            rules: self,
+            pools,
+            actor,
+            runes: &available,
+            exhausted: &exhausted,
+            recycle: Vec::new(),
+            spend: Vec::new(),
+        };
+        match &cost.power {
+            PowerRequirement::None => (),
+            PowerRequirement::OneOf { amount, domains } => power_plan.one_of(*amount, domains)?,
+        }
+        let mut stage: Vec<_> = exhausted
+            .iter()
+            .map(|&source| {
+                RuneAction {
+                    source,
+                    kind: RuneActionKind::Exhaust,
+                }
+                .as_payment()
+            })
+            .collect();
+        stage.extend(power_plan.recycle.iter().map(|&source| {
+            RuneAction {
+                source,
+                kind: RuneActionKind::Recycle,
+            }
+            .as_payment()
+        }));
+        if cost.energy > 0 {
+            stage.push(Payment::Spend {
+                payer: actor,
+                resource: self.energy,
+                amount: cost.energy,
+            });
+        }
+        stage.extend(
+            power_plan
+                .spend
+                .into_iter()
+                .map(|(resource, amount)| Payment::Spend {
+                    payer: actor,
+                    resource,
+                    amount,
+                }),
+        );
+        Some(CostBundle {
+            stages: vec![stage],
+        })
+    }
+
+    fn live_runes<'a>(
+        &'a self,
+        world: &'a WorldState,
+        actor: SeatId,
+    ) -> impl Iterator<Item = LiveRune> + 'a {
+        self.zones
+            .get(usize::from(actor.index()))
+            .and_then(|zones| world.members(zones.board))
+            .into_iter()
+            .flatten()
+            .filter_map(move |&entity| self.live_rune(world, actor, world.bind_entity(entity)?))
+    }
+
+    fn live_rune(&self, world: &WorldState, actor: SeatId, source: EntityRef) -> Option<LiveRune> {
+        let rune = world.resolve_entity(source)?;
+        let physical = world.locate(source.entity)?;
+        if physical.zone != self.zones.get(usize::from(actor.index()))?.board
+            || rune.owner != actor
+            || rune.controller != actor
+            || ![READY, EXHAUSTED].contains(&rune.orientation)
+        {
+            return None;
+        }
+        Some(LiveRune {
+            source,
+            domain: self.domain(rune.definition)?,
+            ready: rune.orientation == READY,
+        })
+    }
+}
+
+/// Read the ordinary printed box. Alternative costs and contextual discounts
+/// are selected by the play host before it passes requirements to the planner.
+pub fn printed_box(pack: &ArchivedGamePack, id: CardDefId) -> Result<BoxCost, ResourceError> {
+    let invalid = || ResourceError::InvalidCard(id);
+    let card = pack.cards.get(id.0 as usize).ok_or_else(invalid)?;
+    let box_node = match payload_field(pack, card, card.payload_root.to_native(), "cost")
+        .ok_or_else(invalid)?
+    {
+        ArchivedCellValue::Node(node) => node.to_native(),
+        _ => return Err(invalid()),
+    };
+    let energy = printed_amount(payload_field(pack, card, box_node, "energy").ok_or_else(invalid)?)
+        .ok_or_else(invalid)?;
+    let amount = printed_amount(payload_field(pack, card, box_node, "power").ok_or_else(invalid)?)
+        .ok_or_else(invalid)?;
+    if amount == 0 {
+        return Ok(BoxCost {
+            energy,
+            power: PowerRequirement::None,
+        });
+    }
+    let labels = printed_domains(pack, card).ok_or_else(invalid)?;
+    let domains = if labels.contains(&"neutral") {
+        RuneDomain::ALL.to_vec()
+    } else {
+        labels
+            .into_iter()
+            .map(RuneDomain::parse)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(invalid)?
+    };
+    if domains.is_empty() {
+        return Err(invalid());
+    }
+    Ok(BoxCost {
+        energy,
+        power: PowerRequirement::OneOf { amount, domains },
+    })
+}
+
+#[derive(Clone, Copy)]
+struct LiveRune {
+    source: EntityRef,
+    domain: RuneDomain,
+    ready: bool,
+}
+
+struct PowerPlan<'a> {
+    rules: &'a RuneRules,
+    pools: &'a ResourcePools,
+    actor: SeatId,
+    runes: &'a [LiveRune],
+    exhausted: &'a [EntityRef],
+    recycle: Vec<EntityRef>,
+    spend: Vec<(ResourceId, u32)>,
+}
+
+impl PowerPlan<'_> {
+    fn take_stored(&mut self, resource: ResourceId, missing: u32) -> Option<u32> {
+        let amount = missing.min(self.pools.amount(self.actor, resource)?);
+        self.record_spend(resource, amount);
+        Some(missing - amount)
+    }
+
+    fn record_spend(&mut self, resource: ResourceId, amount: u32) {
+        if amount == 0 {
+            return;
+        }
+        if let Some((_, demand)) = self
+            .spend
+            .iter_mut()
+            .find(|(existing, _)| *existing == resource)
+        {
+            *demand += amount;
+        } else {
+            self.spend.push((resource, amount));
+        }
+    }
+
+    fn take_runes(&mut self, domains: &[RuneDomain], mut missing: u32) -> u32 {
+        // Preserve world order in each group. Prefer already exhausted runes
+        // and those exhausted during Energy production before unused ready runes.
+        for prioritize_ready in [false, true] {
+            for rune in self.runes {
+                let unused_ready = rune.ready && !self.exhausted.contains(&rune.source);
+                if missing > 0 && unused_ready == prioritize_ready && domains.contains(&rune.domain)
+                {
+                    self.recycle.push(rune.source);
+                    self.record_spend(self.rules.power(rune.domain), 1);
+                    missing -= 1;
+                }
+            }
+        }
+        missing
+    }
+
+    fn one_of(&mut self, mut missing: u32, domains: &[RuneDomain]) -> Option<()> {
+        let mut seen = [false; RuneDomain::ALL.len()];
+        if missing > 0 && domains.is_empty() {
+            return None;
+        }
+        for &domain in domains {
+            if seen[domain as usize] {
+                return None;
+            }
+            seen[domain as usize] = true;
+            missing = self.take_stored(self.rules.power(domain), missing)?;
+        }
+        missing = self.take_stored(self.rules.wild, missing)?;
+        (self.take_runes(domains, missing) == 0).then_some(())
+    }
+}
+
+struct ImmediateRune<'a>(&'a RuneRules);
+
+impl PlayPolicy for ImmediateRune<'_> {
+    fn timing_allows(&self, _: &WorldState, _: SeatId, _: EntityRef, timing: u16) -> bool {
+        timing == self.0.resource_timing
+    }
+
+    fn modes_allow(&self, _: &WorldState, _: SeatId, _: EntityRef, modes: &[u16]) -> bool {
+        modes.is_empty()
+    }
+
+    fn matches_target(
+        &self,
+        _: &WorldState,
+        _: SeatId,
+        _: EntityRef,
+        _: u32,
+        _: EntityRef,
+    ) -> bool {
+        false
+    }
+
+    fn matches_group(
+        &self,
+        _: &WorldState,
+        _: SeatId,
+        _: EntityRef,
+        _: u32,
+        _: &[EntityRef],
+    ) -> bool {
+        false
+    }
+
+    fn produce(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        ability: u16,
+        source: EntityRef,
+    ) -> Result<(), PlayError> {
+        self.0
+            .produce(context, actor, ability, source)
+            .unwrap_or(Err(PlayError::UnsupportedPayment(ability)))
+    }
+}
+
+fn resource(pack: &ArchivedGamePack, name: &str) -> Result<ResourceId, ResourceError> {
+    pack_symbol(pack, "resource", name)
+        .and_then(|id| u8::try_from(id).ok())
+        .map(ResourceId)
+        .ok_or_else(|| ResourceError::MissingSymbol(name.into()))
+}
+
+fn operands<'a>(
+    card: &'a ArchivedCardDef,
+    span: &ArchivedSpan,
+) -> Option<&'a [ArchivedOperandCell]> {
+    let start = span.start.to_native();
+    card.payload
+        .operands
+        .get(start as usize..start.checked_add(span.len.to_native())? as usize)
+}
+
+fn payload_field<'a>(
+    pack: &ArchivedGamePack,
+    card: &'a ArchivedCardDef,
+    node: u32,
+    key: &str,
+) -> Option<&'a ArchivedCellValue> {
+    let root = card.payload.nodes.get(node as usize)?;
+    if root.tag.to_native() != PayloadTag::Object as u32 {
+        return None;
+    }
+    let field = operands(card, &root.fields)?.iter().find(|field| {
+        pack.strings
+            .get(field.key.to_native() as usize)
+            .is_some_and(|text| text.as_str() == key)
+    })?;
+    Some(&field.value)
+}
+
+fn printed_domains<'a>(pack: &'a ArchivedGamePack, card: &ArchivedCardDef) -> Option<Vec<&'a str>> {
+    let ArchivedCellValue::List(list) =
+        payload_field(pack, card, card.payload_root.to_native(), "domains")?
+    else {
+        return None;
+    };
+    operands(card, list)?
+        .iter()
+        .map(|item| {
+            let ArchivedCellValue::String(index) = item.value else {
+                return None;
+            };
+            Some(pack.strings.get(index.to_native() as usize)?.as_str())
+        })
+        .collect()
+}
+
+fn printed_amount(value: &ArchivedCellValue) -> Option<u32> {
+    match value {
+        ArchivedCellValue::Null => Some(0),
+        ArchivedCellValue::Int(value) => value.to_native().try_into().ok(),
+        ArchivedCellValue::Unsigned(value) => value.to_native().try_into().ok(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "resources/tests.rs"]
+mod tests;

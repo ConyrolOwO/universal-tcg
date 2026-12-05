@@ -9,6 +9,7 @@ pub mod history;
 pub mod main_deck;
 pub mod points;
 pub mod priority;
+pub mod resources;
 pub mod scoring;
 pub mod setup;
 pub mod turn;
