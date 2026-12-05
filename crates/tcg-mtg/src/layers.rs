@@ -2,7 +2,10 @@
 
 mod archive;
 
-use std::{collections::BTreeSet, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use tcg_core::{CardDefId, EntityRef, WorldState};
 use tcg_ir::{
@@ -270,8 +273,23 @@ impl<'p> Layers<'p> {
         resolved: &[ResolvedEffect],
         now: u64,
     ) -> Result<LayerView<'w>, LayerError> {
-        let mut view = LayerView::printed(world, self.pack, &self.symbols)?;
+        self.calculate_with_attachments(world, static_effects, resolved, now, None)
+    }
+
+    pub(crate) fn calculate_with_attachments<'w, 'e>(
+        &'w self,
+        world: &'w WorldState,
+        static_effects: impl IntoIterator<Item = &'e StaticEffect<'p>>,
+        resolved: &[ResolvedEffect],
+        now: u64,
+        attachments: Option<&'w BTreeMap<EntityRef, EntityRef>>,
+    ) -> Result<LayerView<'w>, LayerError>
+    where
+        'p: 'e,
+    {
+        let mut view = LayerView::printed(world, self.pack, &self.symbols, attachments)?;
         let mut registered = BTreeSet::new();
+        let mut effects = Vec::new();
         for effect in static_effects {
             if !std::ptr::eq(self.pack, effect.pack)
                 || !effect
@@ -281,17 +299,14 @@ impl<'p> Layers<'p> {
             {
                 return Err(LayerError::Invalid("duplicate or foreign static effect"));
             }
+            effects.push(Effect::from_static(effect));
         }
-        let mut effects: Vec<_> = static_effects
-            .iter()
-            .map(Effect::from_static)
-            .chain(
-                resolved
-                    .iter()
-                    .filter(|effect| now < effect.expires_at)
-                    .map(Effect::from_resolved),
-            )
-            .collect();
+        effects.extend(
+            resolved
+                .iter()
+                .filter(|effect| now < effect.expires_at)
+                .map(Effect::from_resolved),
+        );
         // Stable input order can break host-provided timestamp ties. If Magic
         // requires a choice between simultaneous timestamps, the host assigns it.
         effects.sort_by_key(Effect::timestamp);

@@ -20,6 +20,7 @@ pub(super) struct Symbols<'a> {
     pub(super) power: u32,
     pub(super) toughness: u32,
     mana_value: Option<u32>,
+    attachment: Option<u32>,
     types: BTreeMap<u32, &'a str>,
     traits: BTreeMap<&'a str, u32>,
     layers: BTreeMap<u32, &'a str>,
@@ -30,6 +31,7 @@ impl<'a> Symbols<'a> {
         let mut power = None;
         let mut toughness = None;
         let mut mana_value = None;
+        let mut attachment = None;
         let mut types = BTreeMap::new();
         let mut traits = BTreeMap::new();
         let mut layers = BTreeMap::new();
@@ -41,6 +43,7 @@ impl<'a> Symbols<'a> {
                 ("stat", "power") => power = Some(id),
                 ("stat", "toughness") => toughness = Some(id),
                 ("stat", "mana_value") => mana_value = Some(id),
+                ("relation", "attached") => attachment = Some(id),
                 ("card_type", _) => {
                     types.insert(id, name);
                 }
@@ -57,6 +60,7 @@ impl<'a> Symbols<'a> {
             power: power.ok_or(LayerError::Invalid("power stat"))?,
             toughness: toughness.ok_or(LayerError::Invalid("toughness stat"))?,
             mana_value,
+            attachment,
             types,
             traits,
             layers,
@@ -74,6 +78,7 @@ pub struct LayerView<'a> {
     world: &'a WorldState,
     symbols: &'a Symbols<'a>,
     objects: BTreeMap<EntityRef, Characteristics>,
+    attachments: Option<&'a BTreeMap<EntityRef, EntityRef>>,
 }
 
 impl<'a> LayerView<'a> {
@@ -81,6 +86,7 @@ impl<'a> LayerView<'a> {
         world: &'a WorldState,
         pack: &'a ArchivedGamePack,
         symbols: &'a Symbols<'a>,
+        attachments: Option<&'a BTreeMap<EntityRef, EntityRef>>,
     ) -> Result<Self, LayerError> {
         let mut objects = BTreeMap::new();
         for (id, entity) in world.entities() {
@@ -99,6 +105,7 @@ impl<'a> LayerView<'a> {
             world,
             symbols,
             objects,
+            attachments,
         })
     }
 
@@ -212,6 +219,19 @@ impl ExprHost for LayerView<'_> {
 
     fn has_keyword(&self, entity: EntityRef, keyword: u32) -> Option<bool> {
         Some(self.object(entity)?.keywords.contains(&keyword))
+    }
+
+    fn related(&self, relation: u32, from: EntityRef, to: EntityRef) -> Option<bool> {
+        if self.symbols.attachment != Some(relation) {
+            return None;
+        }
+        Some(
+            self.is_live(from)
+                && self.is_live(to)
+                && self
+                    .attachments
+                    .is_some_and(|attachments| attachments.get(&from) == Some(&to)),
+        )
     }
 }
 
