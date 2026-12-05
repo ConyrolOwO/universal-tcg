@@ -1,0 +1,52 @@
+card: riftbound:desert-s-call
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs:
+  - id: repeat
+    cost:
+      stages:
+      - payments:
+        - kind: resource
+          payer: null
+          resource: energy
+          amount:
+            kind: constant
+            value: 2
+    max_repetitions: 1
+    condition: null
+    extra_mode_selections: 0
+    extra_resolutions: 1
+  targets: []
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: play_unit_tokens
+      player:
+        kind: actor
+      token_card: riftbound:sand-soldier
+      count:
+        kind: constant
+        value: 1
+    bind: null

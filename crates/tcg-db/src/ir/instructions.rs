@@ -272,6 +272,16 @@ pub enum Intent {
     Destroy {
         cards: EntitySetExpr,
     },
+    /// Install this card's replacement for the original subject until turn end.
+    /// A host finishes any pending damage choices before accepting this intent.
+    RegisterTurnReplacement {
+        rule_ref: String,
+        subject: EntityExpr,
+    },
+    /// Schedule a turn before the next ordinary turn without moving its cursor.
+    QueueExtraTurn {
+        player: PlayerExpr,
+    },
     AddResource {
         player: PlayerExpr,
         resource: String,

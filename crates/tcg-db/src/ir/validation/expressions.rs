@@ -118,6 +118,10 @@ pub(super) fn check_int(ctx: &Context<'_>, scope: &Scope, expr: &IntExpr) -> Che
             ctx.require("stat", stat)?;
             check_entity(ctx, scope, entity)
         }
+        IntExpr::PlayerResource { player, resource } => {
+            ctx.require("resource", resource)?;
+            check_player(ctx, scope, player)
+        }
         IntExpr::OutcomeActualCount { outcome } | IntExpr::OutcomeExcess { outcome } => {
             scope.register(outcome, RegisterType::IntentOutcome)
         }

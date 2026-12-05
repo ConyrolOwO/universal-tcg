@@ -843,7 +843,7 @@ impl<'p> Vm<'p> {
                     slot: frame.slot,
                     context: &context,
                 }
-                .intent(fields.node_id("intent")?)?,
+                .intent(fields.node_id("intent")?, self.card)?,
                 bind: bind()?,
             },
             Opcode::ReplaceOriginal => {

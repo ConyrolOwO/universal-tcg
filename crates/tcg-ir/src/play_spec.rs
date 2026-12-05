@@ -1324,6 +1324,7 @@ impl ExprKind {
                 "input",
                 "count",
                 "derived_stat",
+                "player_resource",
                 "outcome_actual_count",
                 "outcome_excess",
                 "outcome_lki_stat",

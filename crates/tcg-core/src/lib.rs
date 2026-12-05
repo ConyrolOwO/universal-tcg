@@ -12,6 +12,7 @@ mod identity;
 pub mod observation;
 pub mod play;
 pub mod random;
+pub mod turn_order;
 pub mod usage;
 mod world;
 

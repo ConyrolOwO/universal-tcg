@@ -1,0 +1,40 @@
+card: riftbound:time-warp
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement:
+      kind: owned
+      zone: banish
+      owner:
+        kind: owner
+        entity:
+          kind: self
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets: []
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: queue_extra_turn
+      player:
+        kind: actor
+    bind: null

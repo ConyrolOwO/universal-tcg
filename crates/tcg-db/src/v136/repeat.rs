@@ -1,5 +1,11 @@
 //! Ordinary V136 Repeat payments with a single additional execution.
 
+mod verified;
+
+pub(super) use verified::{
+    SAND_SOLDIER, check_sand_soldier_base, lower_verified, verifies_intrinsic,
+};
+
 use serde_json::{Value, json};
 
 use crate::ir::{

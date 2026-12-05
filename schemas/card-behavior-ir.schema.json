@@ -2565,6 +2565,27 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "player_resource"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "resource"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "outcome_actual_count"
             },
             "outcome": {
@@ -3204,6 +3225,46 @@
           "required": [
             "kind",
             "cards"
+          ]
+        },
+        {
+          "description": "Install this card's replacement for the original subject until turn end.\nA host finishes any pending damage choices before accepting this intent.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "register_turn_replacement"
+            },
+            "rule_ref": {
+              "type": "string"
+            },
+            "subject": {
+              "$ref": "#/$defs/EntityExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule_ref",
+            "subject"
+          ]
+        },
+        {
+          "description": "Schedule a turn before the next ordinary turn without moving its cursor.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "queue_extra_turn"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player"
           ]
         },
         {
@@ -4854,6 +4915,10 @@
         "optional": {
           "type": "boolean",
           "default": false
+        },
+        "requires_registration": {
+          "description": "Only a resolved registration can activate a rule with this flag.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,

@@ -6,6 +6,7 @@ use tcg_pack::game_pack::symbol_tag;
 use crate::{
     ArchivedCellValue, ArchivedGamePack, RuleProgram,
     eval::{EvalContext, ExprHost},
+    replacement_spec::{TurnRegistration, registered_rule_slot},
 };
 
 use super::{
@@ -186,6 +187,12 @@ pub enum VmIntent {
     Destroy {
         cards: Vec<EntityRef>,
     },
+    /// Commit after damage choices settle and before scanning the resulting
+    /// state for destruction. Ignore a subject that left its incarnation.
+    RegisterTurnReplacement(TurnRegistration),
+    QueueExtraTurn {
+        player: SeatId,
+    },
     AddResource {
         player: SeatId,
         resource: u32,
@@ -265,7 +272,7 @@ pub(super) struct IntentReader<'a, 'p, H> {
 }
 
 impl<H: ExprHost> IntentReader<'_, '_, H> {
-    pub fn intent(&self, node: u32) -> Result<VmIntent, VmError> {
+    pub fn intent(&self, node: u32, card: CardDefId) -> Result<VmIntent, VmError> {
         let args = Fields::node(self.program, node)?;
         let tag = self.tag(node)?;
         Ok(match tag {
@@ -398,6 +405,20 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             },
             t if t == symbol_tag("destroy") => VmIntent::Destroy {
                 cards: self.context.set(args.node_id("cards")?)?,
+            },
+            t if t == symbol_tag("register_turn_replacement") => {
+                let rule = args.string("rule_ref")?;
+                let slot = registered_rule_slot(self.pack, card, rule).map_err(|_| {
+                    VmError::Malformed("replacement registration references an invalid rule")
+                })?;
+                VmIntent::RegisterTurnReplacement(TurnRegistration {
+                    card,
+                    slot,
+                    subject: self.context.entity(args.node_id("subject")?)?,
+                })
+            }
+            t if t == symbol_tag("queue_extra_turn") => VmIntent::QueueExtraTurn {
+                player: self.context.player(args.node_id("player")?)?,
             },
             t if t == symbol_tag("add_resource") => VmIntent::AddResource {
                 player: self.context.player(args.node_id("player")?)?,

@@ -11,6 +11,7 @@ mod continuous;
 mod counters;
 mod death_replacements;
 mod experience;
+mod extra_turn;
 mod flow;
 mod gear_tokens;
 mod hand;
@@ -219,6 +220,21 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         )),
     };
     token_templates.insert(gold, gold_template);
+    let sand_soldier = repeat::SAND_SOLDIER;
+    let sand_template = match (
+        gameplay.get(sand_soldier),
+        by_card.get(sand_soldier).map(Vec::as_slice),
+    ) {
+        (Some(source), Some([slot])) => {
+            let payload = serde_json::from_str(&source.gameplay_payload_json)?;
+            repeat::check_sand_soldier_base(slot, &payload)
+        }
+        _ => Err(Unsupported::new(
+            "unit_token_templates",
+            "the two-unit producer requires a frozen token source slot",
+        )),
+    };
+    token_templates.insert(sand_soldier, sand_template);
     let mut pin = catalog.prepare(
         "SELECT EXISTS (SELECT 1 FROM legacy_card_revision_map
          WHERE legacy_revision_id = ?1 AND card_id = ?2 AND gameplay_sha256 = ?3)",
@@ -528,6 +544,15 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if death_replacements::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if extra_turn::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if repeat::lower_verified(slot, gameplay, token_templates, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if experience::level::lower_slot(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if linked_exits::lower(slot, gameplay, card)? {

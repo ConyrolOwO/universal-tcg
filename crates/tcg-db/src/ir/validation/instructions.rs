@@ -218,6 +218,7 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_int(ctx, scope, amount)?;
             check_source(ctx, scope, source.as_ref())
         }
+        Intent::QueueExtraTurn { player } => check_player(ctx, scope, player),
         Intent::Draw { player, count }
         | Intent::GainLife {
             player,
@@ -312,6 +313,14 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_filter(ctx, scope, host_filter)
         }
         Intent::Destroy { cards } => check_set(ctx, scope, cards),
+        Intent::RegisterTurnReplacement { rule_ref, subject } => {
+            if scope.replacement || !ctx.registered_replacements.contains(rule_ref.as_str()) {
+                return Err(invalid(format!(
+                    "invalid replacement registration {rule_ref:?}"
+                )));
+            }
+            check_entity(ctx, scope, subject)
+        }
         Intent::AddResource {
             player,
             resource,

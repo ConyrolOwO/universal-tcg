@@ -34,6 +34,9 @@ pub(super) fn lower(
     slots: &[&LegacySlot],
     gameplay: &Value,
 ) -> Result<Option<LoweredAttachment>, Unsupported> {
+    if let Some(equipment) = super::experience::level::lower_attachment(slots, gameplay)? {
+        return Ok(Some(equipment));
+    }
     if let Some((activation, static_abilities)) = lower_pair(slots, gameplay)? {
         return Ok(Some(LoweredAttachment {
             play: None,
@@ -334,7 +337,7 @@ fn zones() -> Vec<String> {
     vec!["base".into(), "battlefield".into()]
 }
 
-fn equip_activation(resource: String) -> Effect {
+pub(super) fn equip_activation(resource: String) -> Effect {
     Effect::Activated {
         allow_consumed_source: false,
         id: "rules-equip".into(),
@@ -433,7 +436,7 @@ fn attached_effect(id: String, layer: &str, modifier: Modifier) -> StaticAbility
     }
 }
 
-fn attached_might(id: &str, amount: i32) -> StaticAbility {
+pub(super) fn attached_might(id: &str, amount: i32) -> StaticAbility {
     attached_effect(
         id.into(),
         "add_might",

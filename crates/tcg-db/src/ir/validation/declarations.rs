@@ -375,6 +375,13 @@ fn check_restriction(ctx: &Context<'_>, scope: &Scope, restriction: &Restriction
 
 fn check_replacement(ctx: &Context<'_>, replacement: &Replacement) -> Check {
     check_zones(ctx, &replacement.active_zones)?;
+    if replacement.requires_registration
+        && (!replacement.active_zones.is_empty() || replacement.bind_subject.is_none())
+    {
+        return Err(invalid(
+            "a registered replacement must bind its subject and has no active source zone",
+        ));
+    }
     let filter = &replacement.filter;
     ctx.require("intent", &filter.intent)?;
     let mut scope = Scope {

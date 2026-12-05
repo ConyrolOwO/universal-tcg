@@ -5,25 +5,32 @@ use serde_json::{Value, json};
 use crate::ir::{
     CardBehaviorIR,
     declarations::{
-        CostOverride, GrantDuration, IntentFilter, PlayGrant, PlaySpec, Replacement, TimingOverride,
+        CostOverride, GrantDuration, IntentFilter, PlayGrant, PlaySpec, Replacement, TargetSpec,
+        TimingOverride,
     },
     expr::{BoolExpr, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
-    instructions::{Instruction, Intent, MoveReason, Orientation},
+    instructions::{DamageTarget, Instruction, Intent, MoveReason, Orientation},
 };
 
-use super::{LegacySlot, Unsupported, hidden};
+use super::{LegacySlot, Unsupported, hidden, spells::install_hand_resolution};
 
 const HOURGLASS: &str = "riftbound:zhonya-s-hourglass";
 const REVISION: &str = "5503064c1f211acddf6d77878a45b9be6f284dcfde2bc2c7a8ed64766b30e369";
 const PROGRAM: &str = "225260a28848892e4713b709973a924c18c2e4021366a6854e53c5856280b938";
 const TEXT: &str = "[Hidden] _(Hide now for :rb_rune_rainbow: to react with later for :rb_energy_0:.)_\nIf a friendly unit would die, kill this instead. Heal that unit, exhaust it, and recall it. _(Send it to base. This isn’t a move.)_";
 const SUBJECT: &str = "protected_unit";
+const SMITE: &str = "riftbound:smite";
+const SMITE_TARGET: &str = "target";
+const SMITE_RULE: &str = "redirect-destruction";
 
 pub(super) fn lower(
     slot: &LegacySlot,
     gameplay: &Value,
     card: &mut CardBehaviorIR,
 ) -> Result<bool, Unsupported> {
+    if slot.card_id == SMITE {
+        return lower_smite(slot, gameplay, card);
+    }
     if slot.card_id != HOURGLASS {
         return Ok(false);
     }
@@ -87,6 +94,162 @@ pub(super) fn lower(
     Ok(true)
 }
 
+fn lower_smite(
+    slot: &LegacySlot,
+    gameplay: &Value,
+    card: &mut CardBehaviorIR,
+) -> Result<bool, Unsupported> {
+    let metadata = json!({"compiler":"catalog","domains":["fury"],"energy":2,
+        "hidden":false,"keywords":["Action"],"kind":"spell","power":1,"spell_runtime_version":8,
+        "target_count":[1,1],"target_filter":{"location":"battlefield","target_kind":"unit"},
+        "timing":"action"});
+    let instructions = [json!({"op":"CallRule","args":{
+        "rule":"riftbound.smite","amount":3,"target":"$target"
+    }})];
+    let text = "[Action] _(Play on your turn or in showdowns.)_\nDeal 3 to a unit at a battlefield. If it would die this turn, banish it instead.";
+    if card.card != SMITE
+        || slot.slot != "rules"
+        || slot.status != "executable"
+        || slot.revision_id != "3aaeb165223dbd0a2ef0798e990203ca7796e474ea39af6009f637237db040e8"
+        || slot.program_sha256.as_deref()
+            != Some("ce5abb56bc4350c08822e7174da61d25ee35e8792bdc62ffcefdb3eefd2fa10b")
+        || slot.source_text != text
+        || slot.metadata != metadata
+        || slot.instructions != instructions
+    {
+        return Err(Unsupported::new(
+            "death_replacement.smite_source",
+            "the frozen damage amount, target, timing, or replacement scope changed",
+        ));
+    }
+    let profile = json!({
+        "card_types":["spell"], "domains":["fury"], "cost":{"energy":2,"power":1},
+        "stats":{"might":null,"might_bonus":null}, "effect_constraints":{}, "token_card_ids":[],
+        "keywords":[{"name":"Action","source_listed":true,"is_cost_keyword":false,
+            "is_card_modifier":false,"occurrences":[{"slot":"rules","argument":"","parameters":null}]}]
+    });
+    if profile
+        .as_object()
+        .expect("pinned gameplay profile is an object")
+        .iter()
+        .any(|(key, expected)| gameplay.get(key) != Some(expected))
+    {
+        return Err(Unsupported::new(
+            "death_replacement.smite_gameplay",
+            "the effective printed spell profile changed",
+        ));
+    }
+    let battlefield_unit = FilterExpr::All {
+        filters: vec![
+            FilterExpr::CardType {
+                card_type: "unit".into(),
+            },
+            FilterExpr::ZoneKind {
+                zone: "battlefield".into(),
+            },
+        ],
+    };
+    let played_target = EntityExpr::Register {
+        name: "unit".into(),
+    };
+    let body = vec![Instruction::ForEach {
+        entities: EntitySetExpr::Target {
+            bind: SMITE_TARGET.into(),
+        },
+        bind: "unit".into(),
+        body: vec![
+            emit(Intent::DealDamage {
+                target: DamageTarget::Entity {
+                    entity: played_target.clone(),
+                },
+                amount: IntExpr::Constant { value: 3 },
+                source: Some(EntityExpr::SelfEntity {}),
+            }),
+            Instruction::Branch {
+                condition: Box::new(BoolExpr::Matches {
+                    entity: played_target.clone(),
+                    filter: Box::new(board_unit()),
+                }),
+                then: vec![emit(Intent::RegisterTurnReplacement {
+                    rule_ref: SMITE_RULE.into(),
+                    subject: played_target,
+                })],
+                otherwise: vec![],
+            },
+        ],
+    }];
+    install_hand_resolution(
+        card,
+        "rules",
+        TimingOverride::Named {
+            timing: "action".into(),
+        },
+        PlaySpec {
+            targets: vec![TargetSpec {
+                bind: SMITE_TARGET.into(),
+                count: [1, 1],
+                item_filter: battlefield_unit,
+                group_constraint: None,
+            }],
+            ..PlaySpec::default()
+        },
+        body,
+    )?;
+    card.replacements.push(Replacement {
+        id: SMITE_RULE.into(),
+        active_zones: Vec::new(),
+        filter: IntentFilter {
+            intent: "destroy".into(),
+            actor: None,
+            subject: Some(board_unit()),
+            source: None,
+            from: None,
+            to: None,
+            condition: None,
+        },
+        requires_registration: true,
+        bind_subject: Some(SUBJECT.into()),
+        optional: false,
+        chooser: Some(PlayerExpr::Controller {
+            entity: EntityExpr::CurrentTarget {},
+        }),
+        body: vec![
+            Instruction::ReplaceOriginal {},
+            emit(Intent::MoveToOwner {
+                cards: EntitySetExpr::Target {
+                    bind: SUBJECT.into(),
+                },
+                zone: "banish".into(),
+            }),
+        ],
+    });
+    Ok(true)
+}
+
+fn board_unit() -> FilterExpr {
+    FilterExpr::All {
+        filters: vec![
+            FilterExpr::CardType {
+                card_type: "unit".into(),
+            },
+            board_zones(),
+        ],
+    }
+}
+
+fn board_zones() -> FilterExpr {
+    FilterExpr::AnyOf {
+        filters: vec![
+            FilterExpr::ZoneKind {
+                zone: "base".into(),
+            },
+            FilterExpr::ZoneKind {
+                zone: "battlefield".into(),
+            },
+        ],
+    }
+}
+
 fn hourglass_replacement() -> Replacement {
     let subject = EntityExpr::Target {
         bind: SUBJECT.into(),
@@ -108,16 +271,7 @@ fn hourglass_replacement() -> Replacement {
                     FilterExpr::CardType {
                         card_type: "unit".into(),
                     },
-                    FilterExpr::AnyOf {
-                        filters: vec![
-                            FilterExpr::ZoneKind {
-                                zone: "base".into(),
-                            },
-                            FilterExpr::ZoneKind {
-                                zone: "battlefield".into(),
-                            },
-                        ],
-                    },
+                    board_zones(),
                     FilterExpr::ControlledBy {
                         player: PlayerExpr::Controller {
                             entity: EntityExpr::SelfEntity {},
@@ -130,6 +284,7 @@ fn hourglass_replacement() -> Replacement {
             to: None,
             condition: None,
         },
+        requires_registration: false,
         bind_subject: Some(SUBJECT.into()),
         optional: false,
         chooser: Some(PlayerExpr::Controller {

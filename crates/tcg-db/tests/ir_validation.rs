@@ -9,6 +9,7 @@ dialect_abi_version: 1
 cards: [example:sample]
 zones: [board, hand]
 events: [entered]
+intents: [destroy]
 stats: {strength: {payload_pointer: /strength}}
 layers: [modifiers]
 dialect_ops:
@@ -24,6 +25,41 @@ fn check(yaml: &str) -> Result<(), String> {
 fn rejects(yaml: &str, message: &str) {
     let error = check(yaml).unwrap_err();
     assert!(error.contains(message), "{error}");
+}
+
+#[test]
+fn validates_turn_registration_against_a_bound_replacement_of_the_same_card() {
+    let valid = r#"card: example:sample
+replacements:
+- id: redirect
+  active_zones: []
+  requires_registration: true
+  filter: {intent: destroy, subject: {kind: any}}
+  bind_subject: subject
+  body: [{op: replace_original}]
+effects:
+- kind: resolve
+  id: effect
+  body:
+  - op: emit_intent
+    intent: {kind: register_turn_replacement, rule_ref: redirect, subject: {kind: self}}
+"#;
+    check(valid).unwrap();
+    rejects(
+        &valid.replace("rule_ref: redirect", "rule_ref: unrelated"),
+        "invalid replacement registration",
+    );
+    rejects(
+        &valid.replace(
+            "requires_registration: true",
+            "requires_registration: false",
+        ),
+        "invalid replacement registration",
+    );
+    rejects(
+        &valid.replace("active_zones: []", "active_zones: [board]"),
+        "has no active source zone",
+    );
 }
 
 #[test]

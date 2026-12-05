@@ -1,0 +1,33 @@
+card: riftbound:targonian-visionary
+static_abilities:
+- id: rules-level
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: entity
+    entity:
+      kind: self
+  condition:
+    kind: compare
+    comparison:
+      kind: greater_or_equal
+    left:
+      kind: player_resource
+      player:
+        kind: controller
+        entity:
+          kind: self
+      resource: experience
+    right:
+      kind: constant
+      value: 11
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation:
+      kind: add
+    amount:
+      kind: constant
+      value: 4

@@ -603,3 +603,137 @@ fn announcement_and_resolution_reuse_the_filter_group_and_object_version() {
         CheckedTargets::Resolve(vec![CheckedGroup::Targets(Vec::new())])
     );
 }
+
+#[test]
+fn same_zone_reselection_keeps_one_maximal_group_per_execution() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let add_target = |world: &mut WorldState, zone, slot| {
+        let entity = world
+            .add_entity(
+                EntityState {
+                    keywords: KeywordBitset::from_words([1, 0]),
+                    ..EntityState::default()
+                },
+                Location { zone, slot },
+            )
+            .unwrap();
+        world.bind_entity(entity).unwrap()
+    };
+    let third = add_target(&mut fixture.world, fixture.active, 3);
+    let uninvolved = add_target(&mut fixture.world, fixture.spent, 0);
+    let spec = TargetSpec {
+        count: [0, 3],
+        filter: 1,
+        group_constraint: Some(2),
+    };
+    let mut request = fixture.request(CostBundle::default());
+    request.targets.extend([
+        TargetSelection {
+            spec,
+            objects: vec![fixture.first, fixture.second, third],
+        },
+        TargetSelection {
+            spec,
+            objects: vec![fixture.second],
+        },
+    ]);
+    let paid = play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    for (slot, target) in [(1, third), (2, fixture.second)] {
+        fixture
+            .world
+            .move_entity(
+                target.entity,
+                Location {
+                    zone: fixture.spent,
+                    slot,
+                },
+                IncarnationChange::Preserve,
+            )
+            .unwrap();
+    }
+    let recheck_execution = |world: &WorldState, targets: &[TargetSelection]| {
+        revalidate_selected_targets(
+            world,
+            &policy,
+            &paid,
+            targets,
+            FizzlePolicy::KeepIndependentEffects,
+            GroupInvalidPolicy::Reselect,
+        )
+    };
+    let CheckedTargets::Resolve(first) = recheck_execution(&fixture.world, &paid.targets[..1])
+    else {
+        panic!("first execution should require a repair");
+    };
+    let ballot = SameZoneReselection::new(&fixture.world, &policy, &paid, &first[0]).unwrap();
+    assert_eq!(
+        ballot.options(),
+        [vec![fixture.first], vec![fixture.second, third]]
+    );
+    assert_eq!(
+        ballot.resolve(&fixture.world, &policy, &[fixture.first]),
+        Some(vec![fixture.first])
+    );
+    assert_eq!(
+        ballot.resolve(&fixture.world, &policy, &[third, fixture.second]),
+        Some(vec![fixture.second, third])
+    );
+    for invalid in [
+        vec![],
+        vec![fixture.second],
+        vec![fixture.second, fixture.second],
+        vec![fixture.first, fixture.second],
+        vec![fixture.second, third, uninvolved],
+    ] {
+        assert_eq!(ballot.resolve(&fixture.world, &policy, &invalid), None);
+    }
+    assert_eq!(
+        recheck_execution(&fixture.world, &paid.targets[1..]),
+        CheckedTargets::Resolve(vec![CheckedGroup::Targets(vec![fixture.second])])
+    );
+
+    fixture
+        .world
+        .move_entity(
+            third.entity,
+            Location {
+                zone: fixture.active,
+                slot: 1,
+            },
+            IncarnationChange::Advance,
+        )
+        .unwrap();
+    fixture
+        .world
+        .move_entity(
+            third.entity,
+            Location {
+                zone: fixture.spent,
+                slot: 2,
+            },
+            IncarnationChange::Advance,
+        )
+        .unwrap();
+    let new_third = fixture.world.bind_entity(third.entity).unwrap();
+    assert_ne!(new_third, third);
+    for invalid in [
+        vec![fixture.second, third],
+        vec![fixture.second, new_third],
+        vec![fixture.second],
+    ] {
+        assert_eq!(ballot.resolve(&fixture.world, &policy, &invalid), None);
+    }
+    let CheckedTargets::Resolve(first) = recheck_execution(&fixture.world, &paid.targets[..1])
+    else {
+        panic!("survivors remain split across two zones");
+    };
+    assert_eq!(
+        SameZoneReselection::new(&fixture.world, &policy, &paid, &first[0])
+            .unwrap()
+            .options(),
+        [vec![fixture.first], vec![fixture.second]]
+    );
+}

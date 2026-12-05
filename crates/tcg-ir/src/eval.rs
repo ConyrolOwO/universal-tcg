@@ -63,6 +63,11 @@ pub trait ExprHost {
         None
     }
 
+    /// Read the current amount in a player's resource pool. A known empty pool returns zero.
+    fn resource_amount(&self, _player: SeatId, _resource: u32) -> Option<u32> {
+        None
+    }
+
     fn has_card_type(&self, _entity: EntityRef, _card_type: u32) -> Option<bool> {
         None
     }
@@ -445,6 +450,16 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 let stat = this.symbol(node, "stat", "stat")?;
                 let entity = this.entity(node.child("entity")?)?;
                 this.derived_stat(entity, stat)
+            }
+            tag::PLAYER_RESOURCE => {
+                let resource = this.symbol(node, "resource", "resource")?;
+                let player = this.player(node.child("player")?)?;
+                let amount = this
+                    .context
+                    .host
+                    .resource_amount(player, resource)
+                    .ok_or(EvalError::Unavailable("player resource amount"))?;
+                i32::try_from(amount).map_err(|_| EvalError::Overflow)
             }
             tag::OUTCOME_ACTUAL_COUNT => Ok(this.outcome(node)?.actual_count),
             tag::OUTCOME_EXCESS => Ok(this.outcome(node)?.excess),
@@ -855,7 +870,8 @@ mod tag {
         OUTCOME_LKI_OWNER = "outcome_lki_owner", OUTCOME_LKI_CONTROLLER = "outcome_lki_controller",
         OUTCOME_LKI_ZONE = "outcome_lki_zone", OUTCOME_LKI_STAT = "outcome_lki_stat",
         OUTCOME_ACTUAL_COUNT = "outcome_actual_count", OUTCOME_EXCESS = "outcome_excess",
-        CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat", ADD = "add",
+        CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat",
+        PLAYER_RESOURCE = "player_resource", ADD = "add",
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
         COMPARE = "compare", ZONE_EQUALS = "zone_equals", MATCHES = "matches",
@@ -911,6 +927,23 @@ mod tests {
             match entity {
                 FIRST => Some(2),
                 SECOND => Some(5),
+                _ => None,
+            }
+        }
+
+        fn controller(&self, entity: EntityRef) -> Option<SeatId> {
+            match entity {
+                FIRST => SeatId::new(0),
+                SECOND => SeatId::new(1),
+                _ => None,
+            }
+        }
+
+        fn resource_amount(&self, player: SeatId, resource: u32) -> Option<u32> {
+            match (player.index(), resource) {
+                (0, 7) => Some(0),
+                (1, 7) => Some(3),
+                (_, 9) => Some(u32::MAX),
                 _ => None,
             }
         }
@@ -1046,6 +1079,74 @@ mod tests {
                 context.int(bad),
                 Err(EvalError::Program(ProgramError::IndexOutOfBounds { .. }))
             ));
+        });
+    }
+
+    #[test]
+    fn resource_reads_use_controller_and_validate_symbol_namespace() {
+        let mut pack = GamePack {
+            strings: ["effect", "resource", "balance", "limit", "absent", "stat"]
+                .map(String::from)
+                .to_vec(),
+            ..GamePack::default()
+        };
+        for (kind, name, id) in [(1, 2, 7), (1, 3, 9), (1, 4, 10), (5, 2, 7)] {
+            pack.schema.symbols.push(SchemaSymbol {
+                kind,
+                name,
+                id,
+                arg_kinds: Vec::new(),
+            });
+        }
+        let actor = node(&mut pack, "actor", &[]);
+        let read = |pack: &mut GamePack, player, resource| {
+            node(
+                pack,
+                "player_resource",
+                &[
+                    ("player", CellValue::Node(player)),
+                    ("resource", CellValue::Symbol(resource)),
+                ],
+            )
+        };
+        let current = node(&mut pack, "current_target", &[]);
+        let controller = node(
+            &mut pack,
+            "controller",
+            &[("entity", CellValue::Node(current))],
+        );
+        let count = read(&mut pack, controller, 0);
+        let threshold = node(&mut pack, "constant", &[("value", CellValue::Int(3))]);
+        let comparison = node(&mut pack, "greater_or_equal", &[]);
+        let filter = node(
+            &mut pack,
+            "compare",
+            &[
+                ("left", CellValue::Node(count)),
+                ("right", CellValue::Node(threshold)),
+                ("comparison", CellValue::Node(comparison)),
+            ],
+        );
+        let zero = read(&mut pack, actor, 0);
+        let overflow = read(&mut pack, actor, 1);
+        let missing = read(&mut pack, actor, 2);
+        let wrong_kind = read(&mut pack, actor, 3);
+        evaluate(&mut pack, |context| {
+            assert_eq!(context.filter(filter, FIRST), Ok(false));
+            assert_eq!(context.filter(filter, SECOND), Ok(true));
+            assert_eq!(context.int(zero), Ok(0));
+            assert_eq!(context.int(overflow), Err(EvalError::Overflow));
+            assert_eq!(
+                context.int(missing),
+                Err(EvalError::Unavailable("player resource amount"))
+            );
+            assert_eq!(
+                context.int(wrong_kind),
+                Err(EvalError::InvalidSymbol {
+                    index: 3,
+                    expected: "resource",
+                })
+            );
         });
     }
 

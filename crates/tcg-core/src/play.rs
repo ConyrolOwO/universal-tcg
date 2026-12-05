@@ -1,9 +1,10 @@
 //! 按宣告、分段付费、入链或即时启动顺序推进；试算和实付共享路径。
 
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 use crate::{
-    EntityRef, IncarnationChange, Location, Savepoint, SeatId, WorldError, WorldState, ZoneId,
+    EntityRef, IncarnationChange, Location, Savepoint, SeatId, WorldError, WorldState,
+    ZONE_CAPACITY, ZoneId,
 };
 
 const RESOURCE_CAPACITY: usize = 64;
@@ -737,6 +738,94 @@ pub enum CheckedTargets {
     Resolve(Vec<CheckedGroup>),
 }
 
+/// A repair ballot for a single execution whose group constraint is SameZone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SameZoneReselection {
+    actor: SeatId,
+    source: EntityRef,
+    spec: TargetSpec,
+    available: Vec<EntityRef>,
+    options: Vec<Vec<EntityRef>>,
+}
+
+impl SameZoneReselection {
+    /// Only use this for a SameZone constraint identified by the rule interpreter.
+    pub fn new(
+        world: &WorldState,
+        policy: &impl PlayPolicy,
+        paid: &PaidPlay,
+        group: &CheckedGroup,
+    ) -> Option<Self> {
+        let CheckedGroup::NeedsReselection { spec, available } = group else {
+            return None;
+        };
+        let mut ballot = Self {
+            actor: paid.actor,
+            source: paid.source,
+            spec: *spec,
+            available: available.clone(),
+            options: Vec::new(),
+        };
+        ballot.options = ballot.current_options(world, policy);
+        (!ballot.options.is_empty()).then_some(ballot)
+    }
+
+    /// Each nonempty option is maximal within its zone. Options and their targets
+    /// follow the original announcement order.
+    pub fn options(&self) -> &[Vec<EntityRef>] {
+        &self.options
+    }
+
+    /// Accept an offered set only if it is still eligible and maximal. Return it
+    /// in announcement order, independently of the order in the response.
+    pub fn resolve(
+        &self,
+        world: &WorldState,
+        policy: &impl PlayPolicy,
+        answer: &[EntityRef],
+    ) -> Option<Vec<EntityRef>> {
+        if answer.is_empty() || answer.len() > self.available.len() {
+            return None;
+        }
+        let selected: HashSet<_> = answer.iter().copied().collect();
+        if selected.len() != answer.len() {
+            return None;
+        }
+        let offered = self.options.iter().find(|option| {
+            option.len() == selected.len() && option.iter().all(|target| selected.contains(target))
+        })?;
+        self.current_options(world, policy)
+            .into_iter()
+            .find(|option| option == offered)
+    }
+
+    fn current_options(&self, world: &WorldState, policy: &impl PlayPolicy) -> Vec<Vec<EntityRef>> {
+        let Some(constraint) = self.spec.group_constraint else {
+            return Vec::new();
+        };
+        let mut options = Vec::<Vec<EntityRef>>::new();
+        let mut groups_by_zone = [usize::MAX; ZONE_CAPACITY];
+        for &target in &self.available {
+            if !matches_live_target(world, policy, self.actor, self.source, self.spec, target) {
+                continue;
+            }
+            let Some(location) = world.locate(target.entity) else {
+                continue;
+            };
+            let group = &mut groups_by_zone[usize::from(location.zone.0)];
+            if *group == usize::MAX {
+                *group = options.len();
+                options.push(Vec::new());
+            }
+            options[*group].push(target);
+        }
+        options.retain(|option| {
+            policy.matches_group(world, self.actor, self.source, constraint, option)
+        });
+        options
+    }
+}
+
 /// 结算前复用宣告谓词及化生版本。需要组重选时保留实际可用对象。
 pub fn revalidate_targets(
     world: &WorldState,
@@ -767,14 +856,14 @@ pub fn revalidate_selected_targets(
             .iter()
             .copied()
             .filter(|&target| {
-                world.resolve_entity(target).is_some()
-                    && policy.matches_target(
-                        world,
-                        paid.actor,
-                        paid.source,
-                        selection.spec.filter,
-                        target,
-                    )
+                matches_live_target(
+                    world,
+                    policy,
+                    paid.actor,
+                    paid.source,
+                    selection.spec,
+                    target,
+                )
             })
             .collect();
         if let Some(constraint) = selection.spec.group_constraint
@@ -799,6 +888,18 @@ pub fn revalidate_selected_targets(
     } else {
         CheckedTargets::Resolve(selections)
     }
+}
+
+fn matches_live_target(
+    world: &WorldState,
+    policy: &impl PlayPolicy,
+    actor: SeatId,
+    source: EntityRef,
+    spec: TargetSpec,
+    target: EntityRef,
+) -> bool {
+    world.resolve_entity(target).is_some()
+        && policy.matches_target(world, actor, source, spec.filter, target)
 }
 
 #[cfg(test)]

@@ -37,6 +37,7 @@ pub struct ReplacementSpecRef<'a> {
     pub id: TextRef<'a>,
     pub active_zones: Vec<SymbolRef<'a>>,
     pub filter: IntentFilterRef<'a>,
+    pub requires_registration: bool,
     pub bind_subject: Option<TextRef<'a>>,
     pub optional: bool,
     pub chooser: Option<ExprRef>,
@@ -58,7 +59,7 @@ impl<'a> ReplacementSpecRef<'a> {
         origin: Origin,
         intent: IntentSubject,
     ) -> Result<Option<QualifiedReplacement>, EvalError> {
-        if u32::from(intent.kind.0) != self.filter.intent.id || !host.is_live(origin.source) {
+        if self.requires_registration || !host.is_live(origin.source) {
             return Ok(None);
         }
         if !self.active_zones.is_empty()
@@ -67,6 +68,18 @@ impl<'a> ReplacementSpecRef<'a> {
                 .and_then(|zone| host.zone_kind(zone))
                 .is_some_and(|kind| self.active_zones.iter().any(|zone| zone.id == kind))
         {
+            return Ok(None);
+        }
+        self.qualify_subject(host, origin, intent)
+    }
+
+    fn qualify_subject(
+        &self,
+        host: &impl ExprHost,
+        origin: Origin,
+        intent: IntentSubject,
+    ) -> Result<Option<QualifiedReplacement>, EvalError> {
+        if u32::from(intent.kind.0) != self.filter.intent.id {
             return Ok(None);
         }
         let context = EvalContext {
@@ -140,21 +153,79 @@ pub struct QualifiedReplacement {
     pub chooser: Option<SeatId>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TurnRegistration {
+    pub card: CardDefId,
+    pub slot: u32,
+    pub subject: EntityRef,
+}
+
+impl TurnRegistration {
+    /// The host supplies the current turn at commit, after damage replacements.
+    pub const fn bind(self, origin: Origin, turn: u64) -> TurnReplacement {
+        TurnReplacement {
+            registration: self,
+            origin,
+            turn,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TurnReplacement {
+    pub registration: TurnRegistration,
+    pub origin: Origin,
+    pub turn: u64,
+}
+
+impl TurnReplacement {
+    /// The registered object must remain live. The originating object may leave
+    /// its zone after resolution. The host drops these records at turn end.
+    pub fn qualify(
+        self,
+        spec: &ReplacementSpecRef<'_>,
+        host: &impl ExprHost,
+        turn: u64,
+        intent: IntentSubject,
+    ) -> Result<Option<QualifiedReplacement>, EvalError> {
+        if !spec.requires_registration
+            || (spec.card, spec.slot_index) != (self.registration.card, self.registration.slot)
+            || self.turn != turn
+            || intent.object != Some(self.registration.subject)
+            || !host.is_live(self.registration.subject)
+        {
+            return Ok(None);
+        }
+        spec.qualify_subject(host, self.origin, intent)
+    }
+}
+
+pub(crate) fn registered_rule_slot(
+    pack: &ArchivedGamePack,
+    card: CardDefId,
+    rule_name: u32,
+) -> Result<u32, PlaySpecError> {
+    for slot in card_slots(pack, card)? {
+        if !matches!(
+            pack.bytecode.slots[slot as usize].kind,
+            ArchivedSlotKind::Replacement
+        ) {
+            continue;
+        }
+        let rule = read_replacement_spec(pack, card, slot)?;
+        if rule.id.index == rule_name && rule.requires_registration {
+            return Ok(slot);
+        }
+    }
+    Err(PlaySpecError::InvalidField("rule_ref"))
+}
+
 pub fn read_replacement_spec(
     pack: &ArchivedGamePack,
     card: CardDefId,
     slot_index: u32,
 ) -> Result<ReplacementSpecRef<'_>, PlaySpecError> {
-    let definition = pack
-        .cards
-        .get(card.0 as usize)
-        .ok_or(PlaySpecError::UnknownCard(card))?;
-    let start = definition.slots.start.to_native();
-    let end = start
-        .checked_add(definition.slots.len.to_native())
-        .filter(|&end| end as usize <= pack.bytecode.slots.len())
-        .ok_or(PlaySpecError::InvalidSlot(slot_index))?;
-    if !(start..end).contains(&slot_index) {
+    if !card_slots(pack, card)?.contains(&slot_index) {
         return Err(PlaySpecError::InvalidSlot(slot_index));
     }
     let program = RuleProgram::new(pack, slot_index)?;
@@ -172,6 +243,7 @@ pub fn read_replacement_spec(
         "id",
         "active_zones",
         "filter",
+        "requires_registration",
         "bind_subject",
         "optional",
         "chooser",
@@ -194,11 +266,20 @@ pub fn read_replacement_spec(
     if bind_subject.is_some_and(|bind| bind.value.is_empty() || subject.is_none()) {
         return Err(PlaySpecError::InvalidField("bind_subject"));
     }
+    let active_zones = fields.list("active_zones", |value| reader.symbol(value, "zone"))?;
+    let requires_registration = match fields.boolean("requires_registration") {
+        Ok(value) => value,
+        Err(PlaySpecError::MissingField("requires_registration")) => false,
+        Err(error) => return Err(error),
+    };
+    if requires_registration && (bind_subject.is_none() || !active_zones.is_empty()) {
+        return Err(PlaySpecError::InvalidField("requires_registration"));
+    }
     Ok(ReplacementSpecRef {
         card,
         slot_index,
         id: fields.text("id")?,
-        active_zones: fields.list("active_zones", |value| reader.symbol(value, "zone"))?,
+        active_zones,
         filter: IntentFilterRef {
             intent: filter.symbol("intent", "intent")?,
             actor: filter.optional_expr("actor", ExprKind::Player)?,
@@ -208,6 +289,7 @@ pub fn read_replacement_spec(
             to: filter.optional_expr("to", ExprKind::Zone)?,
             condition: filter.optional_expr("condition", ExprKind::Boolean)?,
         },
+        requires_registration,
         bind_subject,
         optional: fields.boolean("optional")?,
         chooser: fields.optional_expr("chooser", ExprKind::Player)?,
@@ -215,4 +297,20 @@ pub fn read_replacement_spec(
         pack,
         program,
     })
+}
+
+fn card_slots(
+    pack: &ArchivedGamePack,
+    card: CardDefId,
+) -> Result<std::ops::Range<u32>, PlaySpecError> {
+    let definition = pack
+        .cards
+        .get(card.0 as usize)
+        .ok_or(PlaySpecError::UnknownCard(card))?;
+    let start = definition.slots.start.to_native();
+    let end = start
+        .checked_add(definition.slots.len.to_native())
+        .filter(|&end| end as usize <= pack.bytecode.slots.len())
+        .ok_or(PlaySpecError::InvalidSlot(start))?;
+    Ok(start..end)
 }

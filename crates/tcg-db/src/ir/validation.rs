@@ -354,6 +354,12 @@ fn check_card(dict: &SchemaDict, card: &CardBehaviorIR) -> Check {
     let mut ctx = Context {
         dict,
         subroutines: BTreeMap::new(),
+        registered_replacements: card
+            .replacements
+            .iter()
+            .filter(|rule| rule.requires_registration)
+            .map(|rule| rule.id.as_str())
+            .collect(),
     };
     ctx.require("card", &card.card)?;
     for subroutine in &card.subroutines {
@@ -416,6 +422,7 @@ fn require_name(name: &str, kind: &str) -> Check {
 struct Context<'a> {
     pub dict: &'a SchemaDict,
     pub subroutines: BTreeMap<&'a str, &'a Subroutine>,
+    pub registered_replacements: BTreeSet<&'a str>,
 }
 
 impl Context<'_> {

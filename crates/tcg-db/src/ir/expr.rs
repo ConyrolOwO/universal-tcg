@@ -175,6 +175,10 @@ pub enum IntExpr {
         entity: EntityExpr,
         stat: String,
     },
+    PlayerResource {
+        player: PlayerExpr,
+        resource: String,
+    },
     OutcomeActualCount {
         outcome: String,
     },

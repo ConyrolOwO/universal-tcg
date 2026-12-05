@@ -359,6 +359,9 @@ pub struct Replacement {
     pub id: String,
     pub active_zones: Vec<String>,
     pub filter: IntentFilter,
+    /// Only a resolved registration can activate a rule with this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_registration: bool,
     /// Supplies the affected object to the replacement body without a target choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bind_subject: Option<String>,
