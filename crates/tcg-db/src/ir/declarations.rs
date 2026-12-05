@@ -386,6 +386,7 @@ pub enum Effect {
         cost: CostBundle,
         #[serde(default)]
         targets: Vec<TargetSpec>,
+        /// 宣告时检查，结算过程中由指令自身重验所需对象。
         #[serde(default)]
         condition: Option<BoolExpr>,
         #[serde(default)]

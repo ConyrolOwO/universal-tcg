@@ -154,6 +154,25 @@ pub enum RevealAudience {
     Players { players: Vec<PlayerExpr> },
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TokenDestination {
+    ChooseLegal {},
+    Fixed { zone: ZoneExpr },
+}
+
+impl Default for TokenDestination {
+    fn default() -> Self {
+        Self::ChooseLegal {}
+    }
+}
+
+impl TokenDestination {
+    fn chooses_legal(&self) -> bool {
+        matches!(self, Self::ChooseLegal {})
+    }
+}
+
 /// 提交给替代与提交管线的状态变化。牌面基础定义仍由卡库快照提供。
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -195,11 +214,15 @@ pub enum Intent {
         selected_to: ZoneExpr,
         remainder: PrefixRemainder,
     },
-    /// 按顺序登记待打出的单位衍生物。每个条目到达结算时，各自选择合法部署区并应用默认入场规则。
+    /// 按顺序登记待打出的单位衍生物，再逐个结算部署和入场规则。
     PlayUnitTokens {
         player: PlayerExpr,
         token_card: String,
         count: IntExpr,
+        #[serde(default, skip_serializing_if = "TokenDestination::chooses_legal")]
+        destination: TokenDestination,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ready: bool,
     },
     Move {
         cards: EntitySetExpr,
@@ -228,6 +251,14 @@ pub enum Intent {
     MoveToOwner {
         cards: EntitySetExpr,
         zone: String,
+    },
+    /// 重验两个原对象，再由宿主在同一个提交中更新位置及关系边。
+    Attach {
+        relation: String,
+        attachment: EntityExpr,
+        host: EntityExpr,
+        attachment_filter: Box<FilterExpr>,
+        host_filter: Box<FilterExpr>,
     },
     Destroy {
         cards: EntitySetExpr,

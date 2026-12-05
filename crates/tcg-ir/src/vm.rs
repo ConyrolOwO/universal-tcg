@@ -25,8 +25,8 @@ pub use inspect_prefix::{
 };
 pub use inspect_top::{TopInspection, TopInspectionDecision};
 pub use intent::{
-    Audience, DamageTarget, MoveReason, Orientation, Placement, VmIntent, VmKeywordGrant,
-    VmModifier,
+    AttachmentEligibility, Audience, DamageTarget, MoveReason, Orientation, Placement, VmIntent,
+    VmKeywordGrant, VmModifier, VmTokenDestination,
 };
 pub use snapshot::VmSnapshotError;
 

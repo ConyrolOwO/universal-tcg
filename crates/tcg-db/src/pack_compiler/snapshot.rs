@@ -197,7 +197,7 @@ fn compile_mask(
                 projection.payload_pointer
             )));
         }
-        if !projection.excludes(source, name) {
+        if !projection.excludes(source, item, name) {
             selected.insert(name);
         }
     }
@@ -462,6 +462,28 @@ mod tests {
         assert_eq!(
             compile_mask(&source, Some(&projection), &keys).unwrap(),
             [3]
+        );
+    }
+
+    #[test]
+    fn item_predicate_preserves_the_ability_when_its_source_slot_changes() {
+        let keys = BTreeSet::from(["ability".into()]);
+        let projection = serde_json::from_value(json!({
+            "payload_pointer":"/keywords", "item_pointer":"/name",
+            "exclude":[{"payload_pointer":"/class","equals":["piece"],"names":["ability"],
+                "item_matches":{"pointer":"/source","equals":"grant"}}]
+        }))
+        .unwrap();
+        let mut source =
+            json!({"class":["piece"],"keywords":[{"name":"ability","source":"grant"}]});
+        assert_eq!(
+            compile_mask(&source, Some(&projection), &keys).unwrap(),
+            [0]
+        );
+        source["keywords"][0]["source"] = json!("printed");
+        assert_eq!(
+            compile_mask(&source, Some(&projection), &keys).unwrap(),
+            [1]
         );
     }
 }

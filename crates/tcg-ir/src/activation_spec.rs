@@ -64,6 +64,7 @@ pub struct ActivationSpecRef<'a> {
     pub timing: TimingRef<'a>,
     pub cost: CostBundleRef<'a>,
     pub targets: Vec<TargetSpecRef<'a>>,
+    /// Check on announcement before committing activation costs.
     pub condition: Option<ExprRef>,
     pub usage_limit: Option<UsageLimit>,
     pub body: Vec<u32>,

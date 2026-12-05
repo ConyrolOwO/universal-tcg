@@ -835,6 +835,7 @@
               }
             },
             "condition": {
+              "description": "宣告时检查，结算过程中由指令自身重验所需对象。",
               "anyOf": [
                 {
                   "$ref": "#/$defs/BoolExpr"
@@ -2753,11 +2754,14 @@
           ]
         },
         {
-          "description": "按顺序登记待打出的单位衍生物。每个条目到达结算时，各自选择合法部署区并应用默认入场规则。",
+          "description": "按顺序登记待打出的单位衍生物，再逐个结算部署和入场规则。",
           "type": "object",
           "properties": {
             "count": {
               "$ref": "#/$defs/IntExpr"
+            },
+            "destination": {
+              "$ref": "#/$defs/TokenDestination"
             },
             "kind": {
               "type": "string",
@@ -2765,6 +2769,9 @@
             },
             "player": {
               "$ref": "#/$defs/PlayerExpr"
+            },
+            "ready": {
+              "type": "boolean"
             },
             "token_card": {
               "type": "string"
@@ -2901,6 +2908,40 @@
             "kind",
             "cards",
             "zone"
+          ]
+        },
+        {
+          "description": "重验两个原对象，再由宿主在同一个提交中更新位置及关系边。",
+          "type": "object",
+          "properties": {
+            "attachment": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "attachment_filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "host": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "host_filter": {
+              "$ref": "#/$defs/FilterExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "attach"
+            },
+            "relation": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "relation",
+            "attachment",
+            "host",
+            "attachment_filter",
+            "host_filter"
           ]
         },
         {
@@ -4861,6 +4902,40 @@
           "additionalProperties": false,
           "required": [
             "kind"
+          ]
+        }
+      ]
+    },
+    "TokenDestination": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "choose_legal"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fixed"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone"
           ]
         }
       ]

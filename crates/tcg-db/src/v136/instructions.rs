@@ -399,7 +399,7 @@ fn lower_rule(
             let grant = super::keywords::lower_grant(args, cards.clone())?;
             Ok(branch(count_at_least(cards, 1), vec![grant], Vec::new()))
         }
-        "riftbound.play_unit_tokens" => super::tokens::lower_recruit(args),
+        "riftbound.play_unit_tokens" => super::tokens::lower_token_spell(args),
         "riftbound.gain_experience" => {
             shape(args, &["rule", "count", "player"], &[], rule)?;
             require_actor(args, rule)?;

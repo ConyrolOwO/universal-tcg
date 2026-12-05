@@ -1,12 +1,14 @@
 //! 从冻结的旧发行提取可验证的强类型牌效，并报告未转译的槽位。
 
 mod abilities;
+mod attachments;
 mod counters;
 mod flow;
 mod hand;
 mod instructions;
 mod intrinsics;
 mod keywords;
+mod permanents;
 mod predict;
 mod prefix;
 mod source;
@@ -30,6 +32,7 @@ use crate::{
         validation::{parse_schema_dict, validate_card_with_dictionary, validate_schema_dict},
     },
     legacy::LegacyError,
+    pack_compiler::SlotInspector,
     pack_inputs::read_snapshot_inputs,
 };
 
@@ -91,6 +94,9 @@ pub struct MigrationReport {
     pub lowered_slots: usize,
     pub exported_slots: usize,
     pub exported_executable_slots: usize,
+    pub exported_intrinsic_slots: usize,
+    pub exported_dialect_slots: usize,
+    pub archived_candidate_slots: usize,
     pub exported_cards: usize,
     pub exported_base_only_cards: usize,
     pub exported_executable_cards: usize,
@@ -109,6 +115,9 @@ struct SlotResult {
     slot: String,
     revision: String,
     source_program_sha256: Option<String>,
+    exported: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    archive_slots: Vec<String>,
     state: SlotState,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<Unsupported>,
@@ -118,7 +127,9 @@ struct SlotResult {
 #[serde(rename_all = "snake_case")]
 enum SlotState {
     BaseRules,
+    IntrinsicRules,
     GenericIr,
+    DialectIr,
     Blocked,
 }
 
@@ -160,17 +171,24 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             "dictionary names a card outside the snapshot".into(),
         ));
     }
-    let recruit_template = match (gameplay.get(tokens::RECRUIT), by_card.get(tokens::RECRUIT)) {
-        (Some(card), Some(slots)) if matches!(slots.as_slice(), [slot] if slot.status == "base_rules" && slot.instructions.is_empty()) => {
-            tokens::check_recruit_base(&serde_json::from_str(&card.gameplay_payload_json)?)
-        }
-        _ => Err(Unsupported::new(
-            "unit_token_templates",
-            "Recruit must have one base-rules-only source slot",
-        )),
-    };
+    let token_templates = [tokens::RECRUIT, tokens::MECH, tokens::TENTACLE]
+        .into_iter()
+        .map(|id| {
+            let proof = match (gameplay.get(id), by_card.get(id)) {
+                (Some(card), Some(slots))
+                    if matches!(slots.as_slice(), [slot] if slot.status == "base_rules" && slot.instructions.is_empty()) =>
+                {
+                    tokens::check_plain_token_base(id, &serde_json::from_str(&card.gameplay_payload_json)?)
+                }
+                _ => Err(Unsupported::new("unit_token_templates", format!("{id} must have one base-rules-only source slot"))),
+            };
+            Ok::<_, MigrationError>((id, proof))
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
     dict.cards = snapshot_cards;
     validate_schema_dict(&dict).map_err(|error| MigrationError::Invalid(error.to_string()))?;
+    let inspector =
+        SlotInspector::new(&dict).map_err(|error| MigrationError::Invalid(error.to_string()))?;
     let mut pin = catalog.prepare(
         "SELECT EXISTS (SELECT 1 FROM legacy_card_revision_map
          WHERE legacy_revision_id = ?1 AND card_id = ?2 AND gameplay_sha256 = ?3)",
@@ -198,6 +216,9 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         lowered_slots: 0,
         exported_slots: 0,
         exported_executable_slots: 0,
+        exported_intrinsic_slots: 0,
+        exported_dialect_slots: 0,
+        archived_candidate_slots: 0,
         exported_cards: 0,
         exported_base_only_cards: 0,
         exported_executable_cards: 0,
@@ -210,8 +231,11 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         slot_results: Vec::with_capacity(release.slots.len()),
     };
     let mut files = BTreeMap::new();
+    let mut used_dialect_ops = BTreeSet::new();
     for (id, slots) in by_card {
         let payload = serde_json::from_str(&gameplay[id].gameplay_payload_json)?;
+        let attachment = attachments::lower_pair(&slots, &payload);
+        let verified_attachment = matches!(&attachment, Ok(Some(_)));
         let mut card = CardBehaviorIR {
             card: id.to_owned(),
             play: None,
@@ -223,6 +247,8 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         let start = report.slot_results.len();
         let mut complete = true;
         let mut executable = false;
+        let mut declarations = BTreeMap::new();
+        let mut card_dialect_ops = BTreeSet::new();
         for slot in &slots {
             if slot.status == "executable" {
                 executable = true;
@@ -234,12 +260,42 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             }
             tally(&mut report.source_opcode_slots, opcodes);
             tally(&mut report.source_rule_slots, rules);
-            let state = lower_slot(slot, &payload, &recruit_template, &mut card);
-            let (state, reason) = match state {
-                Ok(state) => (state, None),
+            let translated = match &attachment {
+                Ok(Some((equip, _))) if slot.slot == "rules" => {
+                    card.effects.push(equip.clone());
+                    Ok(SlotState::GenericIr)
+                }
+                Ok(Some((_, shield))) if slot.slot == "effect" => {
+                    card.static_abilities.push(shield.clone());
+                    Ok(SlotState::GenericIr)
+                }
+                Ok(Some(_)) => Err(Unsupported::new(
+                    "attachment_slot",
+                    "unknown slot within verified attachment pair",
+                )),
+                Ok(None) => lower_slot(slot, &payload, &token_templates, &mut card),
+                Err(reason) => Err(reason.clone()),
+            };
+            let state = translated.and_then(|state| {
+                let next = inspector
+                    .executable(&card)
+                    .map_err(|error| Unsupported::new("archive_lowering", error.to_string()))?;
+                let emitted = trace_emitted(&declarations, &next)
+                    .map_err(|error| Unsupported::new("archive_lowering", error.to_string()))?;
+                declarations = next;
+                let state = match (state, emitted.0.is_empty(), emitted.1.is_empty()) {
+                    (SlotState::GenericIr, true, _) => SlotState::IntrinsicRules,
+                    (SlotState::GenericIr, false, false) => SlotState::DialectIr,
+                    (state, _, _) => state,
+                };
+                card_dialect_ops.extend(emitted.1);
+                Ok((state, emitted.0))
+            });
+            let (state, archive_slots, reason) = match state {
+                Ok((state, archive_slots)) => (state, archive_slots, None),
                 Err(reason) => {
                     complete = false;
-                    (SlotState::Blocked, Some(reason))
+                    (SlotState::Blocked, Vec::new(), Some(reason))
                 }
             };
             report.slot_results.push(SlotResult {
@@ -247,11 +303,16 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
                 slot: slot.slot.clone(),
                 revision: slot.revision_id.clone(),
                 source_program_sha256: slot.program_sha256.clone(),
+                exported: false,
+                archive_slots,
                 state,
                 reason,
             });
         }
         if !complete {
+            for result in &mut report.slot_results[start..] {
+                result.archive_slots.clear();
+            }
             continue;
         }
         let yaml = serde_saphyr::to_string(&card)
@@ -266,24 +327,53 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             .pack_projection
             .as_ref()
             .and_then(|projection| projection.keyword_mask.as_ref());
-        let validation = intrinsics::check(&payload, &slots, has_flow_route, keyword_projection)
-            .and_then(|()| {
-                validate_card_with_dictionary(&dict, &parsed)
-                    .map_err(|error| Unsupported::new("typed_ir_validation", error.to_string()))
-            });
+        let validation = intrinsics::check(
+            &payload,
+            &slots,
+            has_flow_route,
+            keyword_projection,
+            verified_attachment,
+        )
+        .and_then(|()| {
+            validate_card_with_dictionary(&dict, &parsed)
+                .map_err(|error| Unsupported::new("typed_ir_validation", error.to_string()))
+        })
+        .and_then(|()| {
+            let archived = inspector
+                .executable(&parsed)
+                .map_err(|error| Unsupported::new("archive_lowering", error.to_string()))?;
+            if archived != declarations {
+                return Err(Unsupported::new(
+                    "archive_round_trip",
+                    "declarations differ after reloading candidate YAML",
+                ));
+            }
+            Ok(())
+        });
         if let Err(reason) = validation {
             for result in &mut report.slot_results[start..] {
                 result.state = SlotState::Blocked;
                 result.reason = Some(reason.clone());
+                result.archive_slots.clear();
             }
             continue;
         }
         report.exported_cards += 1;
         report.exported_slots += report.slot_results.len() - start;
-        report.exported_executable_slots += report.slot_results[start..]
-            .iter()
-            .filter(|result| matches!(result.state, SlotState::GenericIr))
-            .count();
+        report.archived_candidate_slots += declarations.len().max(1);
+        used_dialect_ops.extend(card_dialect_ops);
+        for result in &mut report.slot_results[start..] {
+            result.exported = true;
+            if declarations.is_empty() {
+                result.archive_slots.push("base".into());
+            }
+            match result.state {
+                SlotState::GenericIr => report.exported_executable_slots += 1,
+                SlotState::IntrinsicRules => report.exported_intrinsic_slots += 1,
+                SlotState::DialectIr => report.exported_dialect_slots += 1,
+                SlotState::BaseRules | SlotState::Blocked => {}
+            }
+        }
         if executable {
             report.exported_executable_cards += 1;
         } else {
@@ -291,6 +381,7 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         }
         files.insert(card_file(id)?, yaml.into_bytes());
     }
+    report.exported_dialect_ops = used_dialect_ops.len();
     for slot in &report.slot_results {
         if let Some(reason) = &slot.reason {
             *report
@@ -320,10 +411,46 @@ fn group_slots(slots: &[LegacySlot]) -> BTreeMap<&str, Vec<&LegacySlot>> {
     cards
 }
 
+fn trace_emitted(
+    prior: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+) -> Result<(Vec<String>, BTreeSet<String>), serde_json::Error> {
+    let mut slots = Vec::new();
+    let mut dialect_ops = BTreeSet::new();
+    for (name, ast) in current {
+        if prior.get(name) != Some(ast) {
+            slots.push(name.clone());
+            collect_dialect_ops(&serde_json::from_str(ast)?, &mut dialect_ops);
+        }
+    }
+    Ok((slots, dialect_ops))
+}
+
+fn collect_dialect_ops(value: &Value, ids: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(object) => {
+            if value["op"] == "dialect_op"
+                && let Some(id) = value["op_id"].as_str()
+            {
+                ids.insert(id.to_owned());
+            }
+            for field in object.values() {
+                collect_dialect_ops(field, ids);
+            }
+        }
+        Value::Array(values) => {
+            for field in values {
+                collect_dialect_ops(field, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn lower_slot(
     slot: &LegacySlot,
     gameplay: &Value,
-    recruit_template: &Result<(), Unsupported>,
+    token_templates: &BTreeMap<&str, Result<(), Unsupported>>,
     card: &mut CardBehaviorIR,
 ) -> Result<SlotState, Unsupported> {
     if slot.status == "base_rules" && slot.instructions.is_empty() {
@@ -346,9 +473,19 @@ fn lower_slot(
         ));
     }
     if !registrations.is_empty() {
-        let prefix_metadata = prefix::check_prefix_slot(slot)?
-            .then(|| without_metadata(slot, "reviewed_effect_requirements"));
-        let metadata = prefix_metadata.as_ref().unwrap_or(&slot.metadata);
+        let verified_metadata = if prefix::check_prefix_slot(slot)? {
+            Some(without_metadata(slot, "reviewed_effect_requirements"))
+        } else {
+            permanents::verified_metadata(slot)?
+        };
+        let metadata = verified_metadata.as_ref().unwrap_or(&slot.metadata);
+        if let Some((token, effect)) =
+            tokens::lower_fixed_deathknell(metadata, &registrations, format!("{}-0", slot.slot))?
+        {
+            require_token_template(token_templates, token)?;
+            card.effects.push(effect);
+            return Ok(SlotState::GenericIr);
+        }
         if let Some(effect) = abilities::lower_verified_registration(
             metadata,
             &registrations,
@@ -371,8 +508,8 @@ fn lower_slot(
         }
     } else {
         let consumed = if slot.metadata.get("unit_token_templates").is_some() {
-            tokens::check_recruit_producer(&slot.metadata, &resolution)?;
-            recruit_template.clone()?;
+            let token = tokens::check_token_spell(&slot.metadata, &resolution)?;
+            require_token_template(token_templates, token)?;
             Some("unit_token_templates")
         } else if keywords::check_perfect_execution(&slot.metadata, &resolution).is_ok() {
             Some("reviewed_effect_requirements")
@@ -398,6 +535,18 @@ fn without_metadata(slot: &LegacySlot, field: &str) -> Value {
         .clone();
     fields.remove(field);
     Value::Object(fields)
+}
+
+fn require_token_template(
+    templates: &BTreeMap<&str, Result<(), Unsupported>>,
+    token: &str,
+) -> Result<(), Unsupported> {
+    templates.get(token).cloned().unwrap_or_else(|| {
+        Err(Unsupported::new(
+            "unit_token_templates",
+            format!("missing verified token definition {token:?}"),
+        ))
+    })
 }
 
 fn inventory(value: &Value, opcodes: &mut BTreeSet<String>, rules: &mut BTreeSet<String>) {
@@ -485,4 +634,24 @@ fn verify_candidate(
         "candidate contains different files: {}",
         output.display()
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_attributes_changed_declarations_and_nested_dialect_ops_to_the_source_slot() {
+        let prior = BTreeMap::from([("effect:first".into(), "{}".into())]);
+        let mut current = prior.clone();
+        current.insert(
+            "effect:second".into(),
+            r#"{"body":[{"op":"branch","then":[{"op":"dialect_op","op_id":"custom"}]}]}"#.into(),
+        );
+        current.insert("static:third".into(), "{}".into());
+        let (slots, dialect_ops) = trace_emitted(&prior, &current).unwrap();
+        assert_eq!(slots, ["effect:second", "static:third"]);
+        assert_eq!(dialect_ops, BTreeSet::from(["custom".into()]));
+        assert!(trace_emitted(&current, &current).unwrap().0.is_empty());
+    }
 }

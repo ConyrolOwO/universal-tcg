@@ -5,7 +5,8 @@ use crate::ir::{
     expr::EntityExpr,
     instructions::{
         BindingRef, ChainItemExpr, DamageTarget, ImmediateArg, Instruction, Intent, Operand,
-        PrefixSelection, PrintedCardFilter, RegisterType, RevealAudience, TriggerDuration,
+        PrefixSelection, PrintedCardFilter, RegisterType, RevealAudience, TokenDestination,
+        TriggerDuration,
     },
 };
 
@@ -254,10 +255,16 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             player,
             token_card,
             count,
+            destination,
+            ..
         } => {
             check_player(ctx, scope, player)?;
             ctx.require("card", token_card)?;
-            check_int(ctx, scope, count)
+            check_int(ctx, scope, count)?;
+            if let TokenDestination::Fixed { zone } = destination {
+                check_zone(ctx, scope, zone)?;
+            }
+            Ok(())
         }
         Intent::Move { cards, to, .. } => {
             check_set(ctx, scope, cards)?;
@@ -278,6 +285,19 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
         Intent::ReturnToOwner { cards, zone } | Intent::MoveToOwner { cards, zone } => {
             check_set(ctx, scope, cards)?;
             ctx.require("zone", zone)
+        }
+        Intent::Attach {
+            relation,
+            attachment,
+            host,
+            attachment_filter,
+            host_filter,
+        } => {
+            ctx.require("relation", relation)?;
+            check_entity(ctx, scope, attachment)?;
+            check_entity(ctx, scope, host)?;
+            check_filter(ctx, scope, attachment_filter)?;
+            check_filter(ctx, scope, host_filter)
         }
         Intent::Destroy { cards } => check_set(ctx, scope, cards),
         Intent::AddResource {

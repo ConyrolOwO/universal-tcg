@@ -68,6 +68,27 @@ pub struct CompiledSlot {
     pub bytecode: Vec<u8>,
 }
 
+/// Inspect the same declaration lowering used for archives without constructing
+/// a full pack. Each value is the canonical source fragment for that slot.
+pub(crate) struct SlotInspector<'a>(lowering::LoweringDictionary<'a>);
+
+impl<'a> SlotInspector<'a> {
+    pub(crate) fn new(dictionary: &'a SchemaDict) -> Result<Self, CompileError> {
+        Ok(Self(lowering::LoweringDictionary::new(dictionary)?))
+    }
+
+    pub(crate) fn executable(
+        &self,
+        card: &CardBehaviorIR,
+    ) -> Result<BTreeMap<String, String>, CompileError> {
+        Ok(lowering::lower_card(&self.0, card)?
+            .into_iter()
+            .filter(|slot| slot.status == SlotStatus::Executable)
+            .map(|slot| (slot.name, slot.ast_json))
+            .collect())
+    }
+}
+
 pub fn build_pack(
     catalog: &Path,
     snapshot_id: &str,

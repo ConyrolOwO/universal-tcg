@@ -77,6 +77,19 @@ pub struct VmKeywordGrant {
     pub argument: Option<i32>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VmTokenDestination {
+    ChooseLegal,
+    Fixed(ZoneId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttachmentEligibility {
+    Eligible,
+    HostInvalidated,
+    AttachmentUnavailable,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VmIntent {
     DealDamage {
@@ -109,13 +122,18 @@ pub enum VmIntent {
         selected_to: ZoneId,
         remainder: PrefixRemainder,
     },
-    /// Queue individual unit plays owned and controlled by the player. After
-    /// the producer resolves, each play gets the player's legal deployment
-    /// choice and the host's default entry orientation and replacements.
+    /// Queue individual plays owned and controlled by the player. Apply the
+    /// fixed destination's restrictions and token replacements before queuing.
+    /// Resolve each queued play after the producer resolves, choosing a legal
+    /// destination only where requested. Recheck restrictions before entry.
+    /// An explicit ready request still uses the same entry procedure as a play
+    /// with the host's usual orientation.
     PlayUnitTokens {
         player: SeatId,
         token_card: CardDefId,
         count: u16,
+        destination: VmTokenDestination,
+        ready: bool,
     },
     Move {
         cards: Vec<EntityRef>,
@@ -144,6 +162,17 @@ pub enum VmIntent {
     MoveToOwner {
         cards: Vec<EntityRef>,
         zone_kind: u32,
+    },
+    /// Handle one attempted attachment. An ineligible request reports the
+    /// missed attachment without changing relations or refunding costs. For an
+    /// eligible request the host rechecks both incarnations and commits any
+    /// move to the host's zone and replacement of the old edge atomically.
+    /// An identical existing edge does not produce a new attachment event.
+    Attach {
+        relation: u32,
+        attachment: EntityRef,
+        host: EntityRef,
+        eligibility: AttachmentEligibility,
     },
     Destroy {
         cards: Vec<EntityRef>,
@@ -277,6 +306,28 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                     source: self.optional_entity(args, "source")?,
                 }
             }
+            t if t == symbol_tag("attach") => {
+                let relation = self.symbol(args, "relation", "relation")?;
+                let attachment = self.context.entity(args.node_id("attachment")?)?;
+                let host = self.context.entity(args.node_id("host")?)?;
+                let attachment_filter = args.node_id("attachment_filter")?;
+                let host_filter = args.node_id("host_filter")?;
+                let eligibility = if !self.context.filter(host_filter, host)? {
+                    AttachmentEligibility::HostInvalidated
+                } else if host == attachment
+                    || !self.context.filter(attachment_filter, attachment)?
+                {
+                    AttachmentEligibility::AttachmentUnavailable
+                } else {
+                    AttachmentEligibility::Eligible
+                };
+                VmIntent::Attach {
+                    relation,
+                    attachment,
+                    host,
+                    eligibility,
+                }
+            }
             t if t == symbol_tag("draw") => VmIntent::Draw {
                 player: self.context.player(args.node_id("player")?)?,
                 count: self.context.int(args.node_id("count")?)?,
@@ -291,6 +342,12 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 token_card: self.token_definition(args.value("token_card")?)?,
                 count: u16::try_from(self.context.int(args.node_id("count")?)?)
                     .map_err(|_| VmError::Malformed("unit-token count must fit u16"))?,
+                destination: self.token_destination(args)?,
+                ready: args
+                    .optional("ready")
+                    .map(|_| args.bool("ready"))
+                    .transpose()?
+                    .unwrap_or_default(),
             },
             t if t == symbol_tag("move") => VmIntent::Move {
                 cards: self.context.set(args.node_id("cards")?)?,
@@ -543,6 +600,23 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
         Ok(CardDefId(id))
     }
 
+    fn token_destination(&self, args: Fields<'_>) -> Result<VmTokenDestination, VmError> {
+        let Some(cell) = args.optional("destination") else {
+            return Ok(VmTokenDestination::ChooseLegal);
+        };
+        let node = cell_node(cell)?;
+        match self.tag(node)? {
+            t if t == symbol_tag("choose_legal") => Ok(VmTokenDestination::ChooseLegal),
+            t if t == symbol_tag("fixed") => {
+                let target = Fields::node(self.program, node)?;
+                Ok(VmTokenDestination::Fixed(
+                    self.context.zone(target.node_id("zone")?)?,
+                ))
+            }
+            _ => Err(VmError::Malformed("unknown token deployment policy")),
+        }
+    }
+
     fn symbol(
         &self,
         args: Fields<'_>,
@@ -691,6 +765,9 @@ fn orientation(tag: u64) -> Result<Orientation, VmError> {
 mod counter_tests;
 
 #[cfg(test)]
+mod attachment_tests;
+
+#[cfg(test)]
 mod tests {
     use tcg_core::{EntityId, Incarnation};
     use tcg_pack::game_pack::{CellValue, SchemaSymbol, SlotKind, read_pack};
@@ -708,6 +785,10 @@ mod tests {
     impl ExprHost for QueueHost {
         fn entities(&self) -> Vec<EntityRef> {
             Vec::new()
+        }
+
+        fn zone(&self, kind: u32, owner: Option<SeatId>) -> Option<ZoneId> {
+            (kind == 8 && owner == Some(SeatId::default())).then_some(ZoneId(12))
         }
     }
 
@@ -833,6 +914,84 @@ mod tests {
     }
 
     #[test]
+    fn fixed_unit_token_deployment_uses_the_same_queue_in_both_orientations() {
+        for ready in [
+            CellValue::Bool(false),
+            CellValue::Bool(true),
+            CellValue::Int(0),
+        ] {
+            let mut body = Body::default();
+            let actor = body.node("actor", &[]);
+            let count = body.constant(2);
+            let zone = body.node("owned", &[("zone", CellValue::Symbol(1)), ("owner", actor)]);
+            let destination = body.node("fixed", &[("zone", zone)]);
+            let intent = body.node(
+                "play_unit_tokens",
+                &[
+                    ("player", actor),
+                    ("token_card", CellValue::Symbol(0)),
+                    ("count", count),
+                    ("destination", destination),
+                    ("ready", ready),
+                ],
+            );
+            let emit = body.instruction(
+                crate::Opcode::EmitIntent,
+                &[("intent", intent), ("bind", CellValue::Null)],
+            );
+            let root = body.root([emit]);
+            let bytes = packed(
+                vec![(body, root, SlotKind::Effect, None)],
+                &["fixture-token", "card", "zone", "home"],
+                [(1, 0, 0), (2, 3, 8)]
+                    .map(|(kind, name, id)| SchemaSymbol {
+                        kind,
+                        name,
+                        id,
+                        arg_kinds: Vec::new(),
+                    })
+                    .to_vec(),
+            );
+            let view = read_pack(&bytes).unwrap();
+            let mut host = QueueHost::default();
+            let origin = Origin {
+                actor: SeatId::default(),
+                source: EntityRef {
+                    entity: EntityId(0),
+                    incarnation: Incarnation(3),
+                },
+                chain_item: None,
+            };
+            let mut vm = Vm::new(
+                view.body,
+                CardDefId(0),
+                0,
+                origin,
+                TargetBindings::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            let result = vm.advance(&mut host, 16);
+            if let CellValue::Bool(value) = ready {
+                assert_eq!(result.unwrap(), Progress::Complete(None));
+                assert_eq!(
+                    host.0,
+                    [VmIntent::PlayUnitTokens {
+                        player: origin.actor,
+                        token_card: CardDefId(0),
+                        count: 2,
+                        destination: VmTokenDestination::Fixed(ZoneId(12)),
+                        ready: value,
+                    }]
+                );
+            } else {
+                assert!(matches!(result, Err(VmError::Malformed(_))));
+                assert!(host.0.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn unit_token_requests_require_an_exact_card_definition_identity() {
         for (id, name, count, valid) in [
             (0, 0, 4, true),
@@ -895,6 +1054,8 @@ mod tests {
                         player: origin.actor,
                         token_card: CardDefId(0),
                         count: 4,
+                        destination: VmTokenDestination::ChooseLegal,
+                        ready: false,
                     }]
                 );
             } else {

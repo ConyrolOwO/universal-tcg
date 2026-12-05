@@ -1,7 +1,7 @@
 game_id: riftbound
 ir_abi_version: 1
 dialect_abi_version: 1
-zones: [banish, base, battlefield, deck, hand, legend, rune_deck, runes, trash]
+zones: [banish, base, battlefield, battlefields, deck, hand, legend, rune_deck, runes, trash]
 keywords:
   - Accelerate
   - Action
@@ -39,8 +39,8 @@ keywords:
   - Weaponmaster
 traits: [Mech]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
-timings: [action, reaction]
-events: [attack, beginning_phase_start, conquer, defend, hold, move, play_card, unit_dies]
+timings: [action, own_main_priority, reaction]
+events: [attack, battlefield_conquer, battlefield_hold, beginning_phase_start, conquer, defend, hold, move, play_card, unit_dies]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
 resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
@@ -51,12 +51,19 @@ stats:
   might_bonus: {payload_pointer: /stats/might_bonus}
 layers: [add_might, keywords]
 counters: [buff]
+relations: [attached]
 pack_projection:
   keyword_mask:
     payload_pointer: /keywords
     item_pointer: /name
     exclude:
-      payload_pointer: /card_types
-      equals: [spell]
-      names: [Assault, Ganking, Mighty, Shield]
+      - payload_pointer: /card_types
+        equals: [spell]
+        names: [Assault, Ganking, Mighty, Shield]
+      - payload_pointer: /card_types
+        equals: [gear]
+        names: [Shield]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: effect, argument: "2", parameters: {kind: amount, value: 2}}]
   card_type_mask: {payload_pointer: /card_types}

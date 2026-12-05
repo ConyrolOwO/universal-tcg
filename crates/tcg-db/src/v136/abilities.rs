@@ -238,6 +238,21 @@ fn lower_ability(
                 "the source card kind is absent from the V136 slot",
             )
         })?;
+    if kind == "battlefield" && matches!(event_name, "hold" | "conquer") {
+        if metadata_target.is_some() {
+            return Err(Unsupported::new(
+                &mechanism,
+                "the verified battlefield scoring trigger has no declared target",
+            ));
+        }
+        card.effects.push(super::permanents::lower_battlefield(
+            metadata,
+            &args["event"],
+            &args["then"],
+            id,
+        )?);
+        return Ok(());
+    }
     let (anchor, zones) = match (event_name, kind) {
         ("play_card", "unit" | "gear") => ("object", board_zones()),
         ("move" | "unit_dies", "unit") => ("unit", board_zones()),
@@ -983,7 +998,7 @@ mod tests {
             effects: Vec::new(),
             subroutines: Vec::new(),
         };
-        lower_slot(&slot, &json!({}), &Ok(()), &mut card)?;
+        lower_slot(&slot, &json!({}), &Default::default(), &mut card)?;
         Ok(card)
     }
 

@@ -80,7 +80,23 @@ pub struct SymbolListProjection {
     #[serde(default)]
     pub item_pointer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exclude: Option<SymbolExclusion>,
+    pub exclude: Option<SymbolExclusions>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum SymbolExclusions {
+    One(SymbolExclusion),
+    Many(Vec<SymbolExclusion>),
+}
+
+impl SymbolExclusions {
+    fn rules(&self) -> &[SymbolExclusion] {
+        match self {
+            Self::One(rule) => std::slice::from_ref(rule),
+            Self::Many(rules) => rules,
+        }
+    }
 }
 
 /// Names mentioned by a definition that are inapplicable to its source type.
@@ -90,13 +106,32 @@ pub struct SymbolExclusion {
     pub payload_pointer: String,
     pub equals: serde_json::Value,
     pub names: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_matches: Option<ProjectionMatch>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectionMatch {
+    pub pointer: String,
+    pub equals: serde_json::Value,
 }
 
 impl SymbolListProjection {
-    pub(crate) fn excludes(&self, payload: &serde_json::Value, name: &str) -> bool {
-        self.exclude.as_ref().is_some_and(|excluded| {
-            excluded.names.contains(name)
-                && payload.pointer(&excluded.payload_pointer) == Some(&excluded.equals)
+    pub(crate) fn excludes(
+        &self,
+        payload: &serde_json::Value,
+        item: &serde_json::Value,
+        name: &str,
+    ) -> bool {
+        self.exclude.as_ref().is_some_and(|exclusions| {
+            exclusions.rules().iter().any(|excluded| {
+                excluded.names.contains(name)
+                    && payload.pointer(&excluded.payload_pointer) == Some(&excluded.equals)
+                    && excluded.item_matches.as_ref().is_none_or(|condition| {
+                        item.pointer(&condition.pointer) == Some(&condition.equals)
+                    })
+            })
         })
     }
 }
@@ -239,10 +274,15 @@ fn validate_pack_projection(projection: &PackProjection, dict: &SchemaDict) -> C
         if let Some(pointer) = &mask.item_pointer {
             require_projection_pointer(pointer)?;
         }
-        if let Some(excluded) = &mask.exclude {
-            require_projection_pointer(&excluded.payload_pointer)?;
-            if excluded.names.is_empty() || !excluded.names.is_subset(names) {
-                return Err(invalid("mask exclusion must name known dictionary symbols"));
+        if let Some(exclusions) = &mask.exclude {
+            for excluded in exclusions.rules() {
+                require_projection_pointer(&excluded.payload_pointer)?;
+                if excluded.names.is_empty() || !excluded.names.is_subset(names) {
+                    return Err(invalid("mask exclusion must name known dictionary symbols"));
+                }
+                if let Some(condition) = &excluded.item_matches {
+                    require_projection_pointer(&condition.pointer)?;
+                }
             }
         }
     }
