@@ -6,11 +6,36 @@ use tcg_pack::{DeckSpec, read_pack};
 
 use super::*;
 use crate::{
+    ballots::PriorityActionKind,
     combat::{AssignmentRules, Combat, CombatCatalog, CombatProgress},
     combat_apply::OrdinaryCombat,
     movement::ShowdownStart,
     setup::{Opening, OpeningProgress, READY},
 };
+
+fn submit_pass(duel: &mut Duel<'_, Xoshiro256PlusPlus>, seat: SeatId) -> Window {
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let PriorityPrompt::Choice { request, actor } = duel.open_priority(routes, &[]).unwrap() else {
+        panic!("the active window must offer a pass");
+    };
+    assert_eq!(actor, seat);
+    let view = duel.observe(seat).unwrap();
+    let option = view
+        .candidates()
+        .unwrap()
+        .iter()
+        .position(|action| action.kind == PriorityActionKind::Pass as u16)
+        .unwrap();
+    let response = PriorityResponse {
+        request,
+        option: u16::try_from(option).unwrap(),
+    };
+    let PrioritySubmission::Passed(window) = duel.submit_priority(seat, response, routes).unwrap()
+    else {
+        panic!("the seat's projected pass must advance priority");
+    };
+    window
+}
 
 fn place(
     duel: &mut Duel<'_, Xoshiro256PlusPlus>,
@@ -80,15 +105,33 @@ fn v136_native_showdown_runs_deathknell_before_conquer() {
     let stronger = place(&mut duel, "riftbound:navori-scout", a, base);
     let defeated = place(&mut duel, "riftbound:soaring-scout", b, battlefield);
     duel.fields[0].controller = Some(b);
-    let mut move_request = duel
-        .prepare_move(
-            MoveCommand {
-                actor: a,
-                destination: battlefield,
-            },
-            |_, _| RouteRule::default(),
-        )
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let PriorityPrompt::Choice { request, actor } = duel.open_priority(routes, &[]).unwrap() else {
+        panic!("the attacker must choose a main action");
+    };
+    assert_eq!(actor, a);
+    let option = duel
+        .observe(a)
+        .unwrap()
+        .candidates()
+        .unwrap()
+        .iter()
+        .position(|action| {
+            action.kind == PriorityActionKind::Move as u16 && action.aux == u16::from(battlefield.0)
+        })
         .unwrap();
+    let response = PriorityResponse {
+        request,
+        option: u16::try_from(option).unwrap(),
+    };
+    let PrioritySubmission::Move(mut move_request) =
+        duel.submit_priority(a, response, routes).unwrap()
+    else {
+        panic!("a movement option continues with the eligible unit group");
+    };
+    assert_eq!(move_request.candidates().len(), 1);
+    assert_eq!(move_request.candidates()[0].unit, stronger);
+    assert_eq!(duel.world().locate(stronger.entity).unwrap().zone, base);
     let MoveCommit::Applied(moved) = duel
         .commit_move(&mut move_request, &[0], |_, _| RouteRule::default())
         .unwrap()
@@ -97,8 +140,8 @@ fn v136_native_showdown_runs_deathknell_before_conquer() {
     };
     duel.capture_moved(moved).unwrap();
     assert!(duel.open_move_showdown(moved, false).unwrap());
-    assert_eq!(duel.pass(a).unwrap(), Window::ShowdownFocus(b));
-    assert_eq!(duel.pass(b).unwrap(), Window::FinishShowdown);
+    assert_eq!(submit_pass(&mut duel, a), Window::ShowdownFocus(b));
+    assert_eq!(submit_pass(&mut duel, b), Window::FinishShowdown);
 
     let catalog = CombatCatalog::from_archive(pack.body).unwrap();
     let roster = [(defeated, b), (stronger, a)].map(|(entity, owner)| {
@@ -156,8 +199,8 @@ fn v136_native_showdown_runs_deathknell_before_conquer() {
         duel.finish_trigger_placement().unwrap(),
         Window::SpellPriority(b)
     );
-    assert_eq!(duel.pass(b).unwrap(), Window::SpellPriority(a));
-    assert_eq!(duel.pass(a).unwrap(), Window::ReadyToResolve(id));
+    assert_eq!(submit_pass(&mut duel, b), Window::SpellPriority(a));
+    assert_eq!(submit_pass(&mut duel, a), Window::ReadyToResolve(id));
     assert_eq!(
         duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
             .unwrap(),

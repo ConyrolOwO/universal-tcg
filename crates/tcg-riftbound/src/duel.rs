@@ -1,6 +1,8 @@
 //! Authoritative match state and native Chain resolution.
 
 #[cfg(test)]
+mod priority_tests;
+#[cfg(test)]
 mod tests;
 
 use std::{
@@ -12,7 +14,7 @@ use std::{
 use tcg_core::{
     CardDefId, EntityRef, IncarnationChange, Location, SeatId, WorldError, WorldState, ZoneId,
     events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
-    observation::{Ballot as ProjectionBallot, ObservationView, ObservedCard},
+    observation::{Ballot as ProjectionBallot, CandidateAction, ObservationView, ObservedCard},
     play::{FizzlePolicy, PaymentReceipt, ResourceId, ResourcePools},
     random::RngSource,
     usage::{UsageAttempt, UsageClock, UsageTracker},
@@ -30,6 +32,10 @@ use tcg_ir::{
 use tcg_pack::{ArchivedGamePack, PackView};
 
 use crate::{
+    ballots::{
+        ActionCost, BallotError, DeferredAction, PriorityAction, PriorityBallot,
+        PriorityBallotState, PriorityChoices, PriorityResponse,
+    },
     board_view::{BoardFacts, BoardModel, BoardServices, BoardView},
     combat_apply::{
         CombatApplication, CombatControl, CombatInput, CombatPolicy, CombatReceipt, CombatState,
@@ -122,6 +128,7 @@ enum MatchError {
     MissingSymbol(&'static str),
     PendingTriggers,
     InvalidTriggerChoice,
+    PrioritySequenceExhausted,
 }
 
 impl fmt::Display for MatchError {
@@ -138,6 +145,7 @@ impl fmt::Display for MatchError {
             Self::InvalidTriggerChoice => {
                 f.write_str("the trigger is outside the current placement ballot")
             }
+            Self::PrioritySequenceExhausted => f.write_str("priority request IDs exhausted"),
         }
     }
 }
@@ -155,9 +163,33 @@ pub enum ChainProgress {
     Finished(SeatId),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PriorityPrompt {
+    Wait(Window),
+    Choice { request: NonZeroU32, actor: SeatId },
+}
+
+/// Completion or the next trusted continuation for a submitted priority option.
+pub enum PrioritySubmission {
+    Deployment(ChainId),
+    Move(PreparedMove),
+    Rune(PaymentReceipt),
+    EndTurn,
+    Passed(Window),
+    Unsupported(DeferredAction),
+}
+
+enum ProjectedChoice {
+    None,
+    External,
+    Priority { turn: u32, ballot: PriorityBallot },
+}
+
 pub struct DuelObservation<'a> {
     board: ObservationView<'a>,
     hidden_reserve: ZoneId,
+    candidates: Option<&'a [CandidateAction]>,
+    ballot: Option<&'a PriorityBallot>,
     pub turn: u32,
     pub phase: TurnPhase,
     pub active: SeatId,
@@ -176,8 +208,14 @@ impl<'a> DuelObservation<'a> {
                 .map(|entry| entry.total)
         })?
     }
-    pub fn candidates(&self) -> Option<&'a [tcg_core::observation::CandidateAction]> {
-        self.board.candidates
+    pub fn candidates(&self) -> Option<&'a [CandidateAction]> {
+        self.candidates
+    }
+    pub fn priority_request(&self) -> Option<NonZeroU32> {
+        self.ballot.map(PriorityBallot::request)
+    }
+    pub fn priority_cost(&self, id: u16) -> Option<ActionCost> {
+        self.ballot?.cost(id)
     }
 }
 
@@ -208,6 +246,8 @@ pub struct Duel<'p, R> {
     protected_chain: Vec<ChainId>,
     terminal_after_effect: Option<SeatId>,
     beginning_dispatched: bool,
+    projected_choice: ProjectedChoice,
+    priority_sequence: u32,
 }
 
 impl<'p, R: RngSource + Clone> Duel<'p, R> {
@@ -248,6 +288,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             protected_chain: Vec::new(),
             terminal_after_effect: None,
             beginning_dispatched: false,
+            projected_choice: ProjectedChoice::None,
+            priority_sequence: 0,
         })
     }
 
@@ -392,17 +434,132 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
-        for cache in &mut self.entry.observers {
-            cache.rebuild(&self.entry.world, ballot, |_, _, _, _| None)?;
-        }
+        self.rebuild_observers(ballot)?;
+        self.projected_choice = if ballot.is_some() {
+            ProjectedChoice::External
+        } else {
+            ProjectedChoice::None
+        };
         Ok(())
+    }
+
+    /// Publish the next native seat choice or clear choices at an automatic window.
+    /// `deferred` contains declarations already verified by the enclosing rules.
+    pub fn open_priority(
+        &mut self,
+        routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+        deferred: &[DeferredAction],
+    ) -> Result<PriorityPrompt> {
+        let window = self.turn.priority().window();
+        if window.seat().is_none() {
+            self.project(None)?;
+            return Ok(PriorityPrompt::Wait(window));
+        }
+        self.require_no_pending_triggers()?;
+        let request = self
+            .priority_sequence
+            .checked_add(1)
+            .and_then(NonZeroU32::new)
+            .ok_or(MatchError::PrioritySequenceExhausted)?;
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields,
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let choices = PriorityChoices {
+            deployments: &self.deployment,
+            movement: &self.movement,
+            fields: &self.fields,
+        };
+        let ballot = choices.build(
+            &DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.runes,
+                board: &board,
+            },
+            &self.turn,
+            request,
+            routes,
+            deferred,
+        )?;
+        let PriorityBallotState::Choice(ballot) = ballot else {
+            unreachable!("the current priority window belongs to a seat");
+        };
+        self.rebuild_observers(Some(ballot.projection()))?;
+        let actor = ballot.actor();
+        self.priority_sequence = request.get();
+        self.projected_choice = ProjectedChoice::Priority {
+            turn: self.turn.turn(),
+            ballot,
+        };
+        Ok(PriorityPrompt::Choice { request, actor })
+    }
+
+    /// Bind a seat's option against its last projection before running the command.
+    /// A Move returns the group selection continuation before units are exhausted.
+    pub fn submit_priority(
+        &mut self,
+        actor: SeatId,
+        response: PriorityResponse,
+        routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+    ) -> Result<PrioritySubmission> {
+        let ballot = self.priority_ballot().ok_or(BallotError::StaleRequest)?;
+        let cache = self
+            .entry
+            .observers
+            .get(usize::from(actor.index()))
+            .ok_or(BallotError::WrongSeat)?;
+        let action = ballot.bind(
+            &self.entry.world,
+            self.turn.priority().window(),
+            cache,
+            actor,
+            response,
+        )?;
+        let result = match action {
+            PriorityAction::Deploy(option) => {
+                PrioritySubmission::Deployment(self.deploy(option.choice)?)
+            }
+            PriorityAction::Move(command) => {
+                PrioritySubmission::Move(self.prepare_move(command, routes)?)
+            }
+            PriorityAction::Rune(action) => PrioritySubmission::Rune(self.rune(actor, action)?),
+            PriorityAction::EndTurn => {
+                self.begin_ending(actor)?;
+                PrioritySubmission::EndTurn
+            }
+            PriorityAction::Pass => PrioritySubmission::Passed(self.pass(actor)?),
+            PriorityAction::Unsupported(action) => PrioritySubmission::Unsupported(action),
+        };
+        self.invalidate_priority_ballot();
+        Ok(result)
     }
 
     pub fn observe(&self, seat: SeatId) -> Option<DuelObservation<'_>> {
         let cache = self.entry.observers.get(usize::from(seat.index()))?;
         let enemy = SeatId::new(1 - seat.index())?;
+        let board = cache.observe_view();
+        let ballot = self.priority_ballot().filter(|ballot| {
+            ballot.actor() == seat
+                && board.cards.first().is_some_and(|card| {
+                    cache
+                        .resolve_handle(&self.entry.world, card.handle)
+                        .is_some()
+                })
+        });
+        let candidates = (ballot.is_some()
+            || matches!(self.projected_choice, ProjectedChoice::External))
+        .then_some(board.candidates)
+        .flatten();
         Some(DuelObservation {
-            board: cache.observe_view(),
+            board,
+            ballot,
+            candidates,
             hidden_reserve: self
                 .entry
                 .zones
@@ -431,22 +588,28 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn rune(&mut self, actor: SeatId, action: RuneAction) -> Result<PaymentReceipt> {
-        Ok(self.runes.commit(
+        let receipt = self.runes.commit(
             &mut self.entry.world,
             &mut self.resources,
             self.turn.priority_mut(),
             actor,
             action,
-        )?)
+        )?;
+        self.invalidate_priority_ballot();
+        Ok(receipt)
     }
 
     pub fn pass(&mut self, actor: SeatId) -> Result<Window> {
-        Ok(self.turn.priority_mut().pass(actor)?)
+        let window = self.turn.priority_mut().pass(actor)?;
+        self.invalidate_priority_ballot();
+        Ok(window)
     }
 
     pub fn begin_ending(&mut self, actor: SeatId) -> Result<()> {
         self.require_no_pending_triggers()?;
-        Ok(self.turn.begin_ending(actor)?)
+        self.turn.begin_ending(actor)?;
+        self.invalidate_priority_ballot();
+        Ok(())
     }
 
     pub fn finish_ending(&mut self) -> Result<SeatId> {
@@ -784,6 +947,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )?;
         drop(board);
         self.record_announced(actor, id, ordinal)?;
+        self.invalidate_priority_ballot();
         Ok(id)
     }
 
@@ -812,6 +976,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             choice,
         )?;
         self.record_announced(actor, id, ordinal)?;
+        self.invalidate_priority_ballot();
         Ok(id)
     }
 
@@ -1022,6 +1187,34 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 facts: &self.facts,
             },
         )
+    }
+
+    fn rebuild_observers(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
+        let mut observers = self.entry.observers.clone();
+        for cache in &mut observers {
+            cache.rebuild(&self.entry.world, ballot, |_, _, _, _| None)?;
+        }
+        self.entry.observers = observers;
+        Ok(())
+    }
+
+    fn priority_ballot(&self) -> Option<&PriorityBallot> {
+        match &self.projected_choice {
+            ProjectedChoice::Priority { turn, ballot }
+                if *turn == self.turn.turn()
+                    && ballot.window() == self.turn.priority().window()
+                    && self.pending_triggers.is_empty() =>
+            {
+                Some(ballot)
+            }
+            _ => None,
+        }
+    }
+
+    fn invalidate_priority_ballot(&mut self) {
+        if matches!(self.projected_choice, ProjectedChoice::Priority { .. }) {
+            self.projected_choice = ProjectedChoice::None;
+        }
     }
 
     fn require_no_pending_triggers(&self) -> Result<()> {
