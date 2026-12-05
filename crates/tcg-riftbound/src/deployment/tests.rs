@@ -552,3 +552,349 @@ fn v136_printed_base_rules_unit_and_controlled_battlefield() {
         (5, base, EXHAUSTED)
     );
 }
+
+struct ClockworkBoard {
+    base: Board,
+    calm: std::cell::Cell<u32>,
+}
+
+impl DeploymentState for ClockworkBoard {
+    fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's {
+        self.base.expressions(world)
+    }
+
+    fn battlefield_controller(&self, world: &WorldState, zone: ZoneId) -> Option<SeatId> {
+        self.base.battlefield_controller(world, zone)
+    }
+
+    fn clockwork_calm_price(&self, _: &WorldState, _: DeploymentChoice) -> u32 {
+        self.calm.get()
+    }
+}
+
+fn local_move(world: &mut WorldState, source: EntityRef, zone: ZoneId) -> EntityRef {
+    let slot = world.members(zone).unwrap().len() as u16;
+    world
+        .move_entity(
+            source.entity,
+            Location { zone, slot },
+            IncarnationChange::Advance,
+        )
+        .unwrap();
+    world.bind_entity(source.entity).unwrap()
+}
+
+fn clockwork_world(
+    pack: &PackView<'_>,
+    calm: bool,
+    rebate: bool,
+) -> (WorldState, Zones, EntityRef) {
+    // The read-only oracle fixture first stocked these Runes, then returned
+    // them to Rune Deck before adding the two physical payment witnesses.
+    let initial = if rebate {
+        "ezreal-prodigy"
+    } else {
+        "clockwork-keeper"
+    };
+    let initial_runes = if rebate {
+        ["mind-rune", "mind-rune", "mind-rune", "order-rune"].as_slice()
+    } else {
+        ["calm-rune", "calm-rune", "order-rune"].as_slice()
+    };
+    let (mut world, zones, initial_source) = directed(pack, initial, false, initial_runes);
+    let site = owned(zones, A, SeatZone::Runes);
+    let library = owned(zones, A, SeatZone::RuneDeck);
+    for id in world.members(site).unwrap().to_vec() {
+        let reference = world.bind_entity(id).unwrap();
+        local_move(&mut world, reference, library);
+    }
+    let source = if rebate {
+        local_move(&mut world, initial_source, owned(zones, A, SeatZone::Base));
+        put(
+            &mut world,
+            pack.body,
+            "clockwork-keeper",
+            A,
+            owned(zones, A, SeatZone::Hand),
+        )
+    } else {
+        initial_source
+    };
+    for slug in [if calm { "calm-rune" } else { "body-rune" }, "body-rune"] {
+        put(&mut world, pack.body, slug, A, site);
+    }
+    (world, zones, source)
+}
+
+#[test]
+#[ignore = "requires a signed Clockwork V136 archive in TCG_RIFTBOUND_DEPLOYMENT_PACK"]
+fn v136_clockwork_optional_ballots_and_signed_draw_capture() {
+    let bytes = archived();
+    let pack = read_pack(&bytes).unwrap();
+    assert_eq!(pack.header.snapshot_id, SNAPSHOT);
+    let definition = printed(pack.body, "clockwork-keeper");
+    let spec = read_play_spec(pack.body, definition).unwrap().unwrap();
+    let component = spec.repeat_costs[0].id.index;
+    let slots = &pack.body.cards[definition.0 as usize].slots;
+    let draw = (slots.start.to_native()..slots.start.to_native() + slots.len.to_native())
+        .filter_map(|index| {
+            tcg_ir::trigger_spec::read_trigger_spec(pack.body, definition, index)
+                .ok()
+                .flatten()
+        })
+        .find(|trigger| trigger.event.event.name == "completed_play_before_observers")
+        .unwrap();
+    let filter = draw.event.completed_play.as_ref().unwrap();
+
+    // V136 oracle `tcg-v136-clockwork-optional-oracle.log`, pinned release
+    // 6fe85e10… . The test supplies the measured Ezreal rebate through the board
+    // policy without substituting a different card or archived trigger body.
+    for (calm, rebate, answer, quoted, digest) in [
+        (
+            true,
+            false,
+            OptionalDeploymentAnswer::Pay,
+            Some(1),
+            "eab25a17cab45efc8d58cb6e249b0829b2e8f96faa153897e4963c436d1c450a",
+        ),
+        (
+            true,
+            false,
+            OptionalDeploymentAnswer::Skip,
+            None,
+            "3ed66b09a358ad7159ba4ef2643cbc813e87220696a2e0fd71bfa1e83973efdf",
+        ),
+        (
+            false,
+            false,
+            OptionalDeploymentAnswer::Skip,
+            None,
+            "8a4892a576014e764647ba134b5fb1fd880a5dece50195ea6ed9aebe68fa002a",
+        ),
+        (
+            false,
+            true,
+            OptionalDeploymentAnswer::Pay,
+            Some(0),
+            "9a1e134c4536cbb2f5903e2bb6dcf6d29a9828592d3ecc61c22885bd4dad934c",
+        ),
+    ] {
+        let (mut world, zones, source) = clockwork_world(&pack, calm, rebate);
+        let rules = Deployments::from_pack(pack.body, zones).unwrap();
+        let runes = RuneRules::read(&pack, zones).unwrap();
+        let board = ClockworkBoard {
+            base: Board([None, Some(B)], zones),
+            calm: std::cell::Cell::new(u32::from(!rebate)),
+        };
+        let mut pools = ResourcePools::default();
+        let mut priority = Priority::<AnnouncedDeployment>::new(A).unwrap();
+        let choice = DeploymentChoice {
+            actor: A,
+            source,
+            destination: owned(zones, A, SeatZone::Base),
+            accelerate: false,
+        };
+        let mut context = DeploymentContext {
+            world: &mut world,
+            pools: &mut pools,
+            runes: &runes,
+            board: &board,
+        };
+        let found = rules
+            .options(&context, &priority, A)
+            .into_iter()
+            .find(|option| option.choice == choice)
+            .unwrap_or_else(|| panic!("missing signed source {digest}"));
+        assert_eq!((found.energy, found.power), (2, 0));
+        let pending = rules
+            .optional_payment(&context, &priority, choice)
+            .unwrap()
+            .unwrap();
+        let expected_pay = OptionalDeploymentOption {
+            answer: OptionalDeploymentAnswer::Pay,
+            calm: Some(u32::from(!rebate)),
+        };
+        let skip = OptionalDeploymentOption {
+            answer: OptionalDeploymentAnswer::Skip,
+            calm: None,
+        };
+        let expected = if calm || rebate {
+            vec![expected_pay, skip]
+        } else {
+            vec![skip]
+        };
+        assert_eq!(pending.options_for(A), expected);
+        assert!(pending.options_for(B).is_empty());
+        assert_eq!(pending.choice(), choice);
+        let field = owned(zones, A, SeatZone::Runes);
+        let library = owned(zones, A, SeatZone::RuneDeck);
+        let before = context.world.members(field).unwrap().to_vec();
+        let library_before = context.world.members(library).unwrap().to_vec();
+        assert!(matches!(
+            rules.announce(&mut context, &mut priority, choice),
+            Err(DeploymentError::OptionalPaymentRequired)
+        ));
+        assert!(matches!(
+            rules.submit_optional_payment(&mut context, &mut priority, &pending, B, answer),
+            Err(DeploymentError::InvalidOptionalPayment)
+        ));
+        if !calm && !rebate {
+            assert!(matches!(
+                rules.submit_optional_payment(
+                    &mut context,
+                    &mut priority,
+                    &pending,
+                    A,
+                    OptionalDeploymentAnswer::Pay
+                ),
+                Err(DeploymentError::InvalidOptionalPayment)
+            ));
+        }
+        assert_eq!(
+            context.world.locate(source.entity).unwrap().zone,
+            owned(zones, A, SeatZone::Hand)
+        );
+        assert_eq!(context.world.members(field).unwrap(), before);
+        assert_eq!(*context.pools, ResourcePools::default());
+        assert!(priority.chain().is_empty());
+
+        let id = rules
+            .submit_optional_payment(&mut context, &mut priority, &pending, A, answer)
+            .unwrap();
+        assert_eq!(priority.window(), Window::ReadyToResolve(id));
+        let item = &priority.chain()[0].payload;
+        let unit = item.paid.source;
+        assert_eq!(
+            context.world.locate(source.entity).unwrap().zone,
+            owned(zones, A, SeatZone::Chain)
+        );
+        assert_eq!(item.optional_calm_paid, quoted);
+        let pay = matches!(answer, OptionalDeploymentAnswer::Pay);
+        let receipt = &item.paid.receipt;
+        assert_eq!(receipt.component_count(component), usize::from(pay));
+        assert_eq!(receipt.spent_amount(A, runes.energy()), 2);
+        assert_eq!(
+            receipt.spent_amount(A, runes.power(RuneDomain::Calm)),
+            quoted.unwrap_or_default()
+        );
+        let legacy_runes = if rebate { [30, 31] } else { [28, 29] };
+        let mut productions_expected = legacy_runes
+            .map(|id| (RuneActionKind::Exhaust, id))
+            .to_vec();
+        let mut expected_trailing = library_before;
+        if quoted == Some(1) {
+            expected_trailing.push(before[0]);
+            productions_expected.push((RuneActionKind::Recycle, legacy_runes[0]));
+        }
+        assert_eq!(productions(receipt), productions_expected);
+        assert_eq!(context.world.members(library).unwrap(), expected_trailing);
+        assert_eq!(
+            filter
+                .matches_with_receipt(
+                    pack.body,
+                    context.world,
+                    unit,
+                    &item.completed_play(NonZeroU16::MIN),
+                    item.placement
+                )
+                .unwrap(),
+            pay
+        );
+        priority.begin_resolution(id).unwrap();
+        let entered = rules
+            .finish_entry(&mut context, &priority, id, &priority.chain()[0].payload)
+            .unwrap();
+        assert_eq!(
+            (entered.object.entity, entered.orientation),
+            (source.entity, EXHAUSTED)
+        );
+        priority.finish_resolution(id).unwrap();
+        assert_eq!(priority.finish_cleanup(id).unwrap(), Window::Main(A));
+        assert!(matches!(
+            rules.submit_optional_payment(&mut context, &mut priority, &pending, A, answer),
+            Err(DeploymentError::InvalidSource)
+        ));
+    }
+}
+
+#[test]
+#[ignore = "requires a signed Clockwork V136 archive in TCG_RIFTBOUND_DEPLOYMENT_PACK"]
+fn v136_clockwork_unaffordable_or_stale_continuation_applies_no_payment() {
+    let bytes = archived();
+    let pack = read_pack(&bytes).unwrap();
+    let (mut world, zones, source) = clockwork_world(&pack, true, false);
+    let rules = Deployments::from_pack(pack.body, zones).unwrap();
+    let runes = RuneRules::read(&pack, zones).unwrap();
+    let board = ClockworkBoard {
+        base: Board([None, None], zones),
+        calm: std::cell::Cell::new(1),
+    };
+    let mut pools = ResourcePools::default();
+    let mut priority = Priority::<AnnouncedDeployment>::new(A).unwrap();
+    let field = owned(zones, A, SeatZone::Runes);
+    let deck = owned(zones, A, SeatZone::RuneDeck);
+    put(&mut world, pack.body, "body-rune", A, field);
+    let choice = DeploymentChoice {
+        actor: A,
+        source,
+        destination: owned(zones, A, SeatZone::Base),
+        accelerate: false,
+    };
+    let mut context = DeploymentContext {
+        world: &mut world,
+        pools: &mut pools,
+        runes: &runes,
+        board: &board,
+    };
+    let pending = rules
+        .optional_payment(&context, &priority, choice)
+        .unwrap()
+        .unwrap();
+    let calm = context
+        .world
+        .bind_entity(context.world.members(field).unwrap()[0])
+        .unwrap();
+    local_move(context.world, calm, deck);
+    let after_external_move = context.world.members(field).unwrap().to_vec();
+    assert!(matches!(
+        rules.submit_optional_payment(
+            &mut context,
+            &mut priority,
+            &pending,
+            A,
+            OptionalDeploymentAnswer::Pay
+        ),
+        Err(DeploymentError::Unaffordable)
+    ));
+    assert_eq!(context.world.members(field).unwrap(), after_external_move);
+    for &rune in &after_external_move {
+        assert_eq!(context.world.entity(rune).unwrap().orientation, READY);
+    }
+    assert_eq!(*context.pools, ResourcePools::default());
+    assert_eq!(priority.window(), Window::Main(A));
+    assert!(context.world.resolve_entity(source).is_some());
+    board.calm.set(0);
+    assert!(matches!(
+        rules.submit_optional_payment(
+            &mut context,
+            &mut priority,
+            &pending,
+            A,
+            OptionalDeploymentAnswer::Pay
+        ),
+        Err(DeploymentError::InvalidOptionalPayment)
+    ));
+    assert_eq!(*context.pools, ResourcePools::default());
+    assert!(priority.chain().is_empty());
+    board.calm.set(1);
+    rules
+        .submit_optional_payment(
+            &mut context,
+            &mut priority,
+            &pending,
+            A,
+            OptionalDeploymentAnswer::Skip,
+        )
+        .unwrap();
+    assert_eq!(priority.chain()[0].payload.optional_calm_paid, None);
+}

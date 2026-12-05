@@ -33,6 +33,14 @@ use crate::{
 #[path = "deployment/tests.rs"]
 mod tests;
 
+const CLOCKWORK_KEEPER: &str = "riftbound:clockwork-keeper";
+const OPTIONAL_CALM: &str = "optional_calm";
+// Address the V2 archive's projected gameplay identity.
+const CLOCKWORK_GAMEPLAY: [u8; 32] = [
+    0x92, 0xfd, 0xf0, 0xb4, 0xfd, 0x83, 0x2f, 0xac, 0x3c, 0x3e, 0x32, 0x4b, 0x15, 0x70, 0x83, 0x74,
+    0xcd, 0x5b, 0xf0, 0xfc, 0xf8, 0x2e, 0x79, 0x9a, 0x3f, 0xbc, 0xd6, 0x96, 0x10, 0xea, 0x88, 0xbc,
+];
+
 /// Live rules state used for the default route and continuous play modifiers.
 pub trait DeploymentState {
     fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's;
@@ -55,6 +63,12 @@ pub trait DeploymentState {
         orientation: u8,
     ) -> u8 {
         orientation
+    }
+
+    /// Remaining Power of the signed optional Calm fee after live rebates have
+    /// been evaluated by the host. The only available prices are zero and one.
+    fn clockwork_calm_price(&self, _world: &WorldState, _choice: DeploymentChoice) -> u32 {
+        1
     }
 }
 
@@ -87,6 +101,46 @@ pub struct DeploymentOption {
     pub power: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OptionalDeploymentAnswer {
+    Pay,
+    Skip,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OptionalDeploymentOption {
+    pub answer: OptionalDeploymentAnswer,
+    pub calm: Option<u32>,
+}
+
+/// Follow-up after the actor selected an eligible printed object and destination.
+/// The host associates this ticket with its seat-local outstanding request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingDeploymentPayment {
+    choice: DeploymentChoice,
+    definition: CardDefId,
+    fee: OptionalCalm,
+    payable: bool,
+    options: [OptionalDeploymentOption; 2],
+}
+
+impl PendingDeploymentPayment {
+    pub const fn actor(&self) -> SeatId {
+        self.choice.actor
+    }
+
+    pub const fn choice(&self) -> DeploymentChoice {
+        self.choice
+    }
+
+    pub fn options_for(&self, viewer: SeatId) -> &[OptionalDeploymentOption] {
+        if viewer != self.actor() {
+            return &[];
+        }
+        &self.options[usize::from(!self.payable)..]
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnnouncedDeployment {
     pub paid: PaidPlay,
@@ -94,6 +148,8 @@ pub struct AnnouncedDeployment {
     pub kind: DeploymentKind,
     pub destination: ZoneId,
     pub placement: ReceiptPlacement,
+    /// The elected remaining fee, including a paid fee reduced to zero.
+    pub optional_calm_paid: Option<u32>,
     orientation: u8,
 }
 
@@ -131,6 +187,8 @@ pub enum DeploymentError {
     InvalidSource,
     InvalidDestination,
     UnavailableAccelerate,
+    OptionalPaymentRequired,
+    InvalidOptionalPayment,
     Unaffordable,
     Spec(PlaySpecError),
     Priority(PriorityError),
@@ -153,6 +211,12 @@ impl fmt::Display for DeploymentError {
             Self::InvalidDestination => f.write_str("illegal deployment destination"),
             Self::UnavailableAccelerate => {
                 f.write_str("the archived Accelerate route is unavailable")
+            }
+            Self::OptionalPaymentRequired => {
+                f.write_str("deployment awaits its optional payment choice")
+            }
+            Self::InvalidOptionalPayment => {
+                f.write_str("the optional deployment payment is unavailable")
             }
             Self::Unaffordable => f.write_str("insufficient resources for deployment"),
             Self::Spec(error) => error.fmt(f),
@@ -268,7 +332,7 @@ impl<'p> Deployments<'p> {
                             destination,
                             accelerate,
                         };
-                        if let Ok(plan) = self.prepare(context, priority, choice) {
+                        if let Ok(plan) = self.prepare(context, priority, choice, false) {
                             let list = match plan.kind {
                                 DeploymentKind::Unit => &mut units,
                                 DeploymentKind::Gear => &mut gear,
@@ -294,7 +358,7 @@ impl<'p> Deployments<'p> {
         priority: &Priority<T>,
         choice: DeploymentChoice,
     ) -> Result<PaymentReceipt, DeploymentError> {
-        let plan = self.prepare(context, priority, choice)?;
+        let plan = self.prepare(context, priority, choice, false)?;
         let payment = DeploymentPayment {
             runes: context.runes,
             timing: self.main_timing,
@@ -313,7 +377,84 @@ impl<'p> Deployments<'p> {
         priority: &mut Priority<T>,
         choice: DeploymentChoice,
     ) -> Result<ChainId, DeploymentError> {
-        let plan = self.prepare(context, priority, choice)?;
+        let plan = self.prepare(context, priority, choice, false)?;
+        if plan.optional_calm.is_some() {
+            return Err(DeploymentError::OptionalPaymentRequired);
+        }
+        self.commit(context, priority, choice, plan)
+    }
+
+    /// Quote the separate payment ballot after the actor declares the object
+    /// and destination. The declaration leaves resources and the world intact.
+    pub fn optional_payment<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        choice: DeploymentChoice,
+    ) -> Result<Option<PendingDeploymentPayment>, DeploymentError> {
+        let base = self.prepare(context, priority, choice, false)?;
+        let Some(fee) = base.optional_calm else {
+            return Ok(None);
+        };
+        let payable = match self.prepare(context, priority, choice, true) {
+            Ok(_) => true,
+            Err(DeploymentError::Unaffordable) => false,
+            Err(error) => return Err(error),
+        };
+        Ok(Some(PendingDeploymentPayment {
+            choice,
+            definition: base.definition,
+            fee,
+            payable,
+            options: [
+                OptionalDeploymentOption {
+                    answer: OptionalDeploymentAnswer::Pay,
+                    calm: Some(fee.remaining),
+                },
+                OptionalDeploymentOption {
+                    answer: OptionalDeploymentAnswer::Skip,
+                    calm: None,
+                },
+            ],
+        }))
+    }
+
+    /// Revalidate the locked declaration against the current board and commit
+    /// the full base payment and any elected fee in one payment transaction.
+    pub fn submit_optional_payment<T: From<AnnouncedDeployment>>(
+        &self,
+        context: &mut DeploymentContext<'_, impl DeploymentState>,
+        priority: &mut Priority<T>,
+        pending: &PendingDeploymentPayment,
+        actor: SeatId,
+        answer: OptionalDeploymentAnswer,
+    ) -> Result<ChainId, DeploymentError> {
+        if !pending
+            .options_for(actor)
+            .iter()
+            .any(|option| option.answer == answer)
+        {
+            return Err(DeploymentError::InvalidOptionalPayment);
+        }
+        let plan = self.prepare(
+            context,
+            priority,
+            pending.choice,
+            answer == OptionalDeploymentAnswer::Pay,
+        )?;
+        if plan.definition != pending.definition || plan.optional_calm != Some(pending.fee) {
+            return Err(DeploymentError::InvalidOptionalPayment);
+        }
+        self.commit(context, priority, pending.choice, plan)
+    }
+
+    fn commit<T: From<AnnouncedDeployment>>(
+        &self,
+        context: &mut DeploymentContext<'_, impl DeploymentState>,
+        priority: &mut Priority<T>,
+        choice: DeploymentChoice,
+        plan: DeploymentPlan,
+    ) -> Result<ChainId, DeploymentError> {
         let payment = DeploymentPayment {
             runes: context.runes,
             timing: self.main_timing,
@@ -328,6 +469,7 @@ impl<'p> Deployments<'p> {
                 origin: plan.origin,
                 turn_player: priority.active(),
             },
+            optional_calm_paid: plan.optional_calm_paid,
             orientation: plan.orientation,
         };
         // Preparation checked the exact window, actor and remaining Chain ID.
@@ -404,6 +546,7 @@ impl<'p> Deployments<'p> {
         context: &DeploymentContext<'_, impl DeploymentState>,
         priority: &Priority<T>,
         choice: DeploymentChoice,
+        elect_optional: bool,
     ) -> Result<DeploymentPlan, DeploymentError> {
         let DeploymentChoice {
             actor,
@@ -473,6 +616,7 @@ impl<'p> Deployments<'p> {
         };
         let mut cost = printed_box(self.pack, id)?;
         let mut acceleration = None;
+        let mut optional_calm = None;
         if let Some(spec) = &spec {
             let host = context.board.expressions(world);
             let bindings = Bindings::new();
@@ -488,6 +632,18 @@ impl<'p> Deployments<'p> {
                 source,
             };
             validate_default(spec, origin_kind, &eval)?;
+            let printed = self
+                .pack
+                .strings
+                .get(archived.card_id.to_native() as usize)
+                .map(|key| key.as_str());
+            if printed == Some(CLOCKWORK_KEEPER) {
+                if kind != DeploymentKind::Unit || archived.gameplay_sha256 != CLOCKWORK_GAMEPLAY {
+                    return Err(DeploymentError::Unsupported(id));
+                }
+                let remaining = context.board.clockwork_calm_price(world, choice);
+                optional_calm = Some(read_clockwork_fee(spec, &eval, context.runes, remaining)?);
+            }
             if let Some(mask) = spec.entry_orientation {
                 orientation = orientation_code(mask, id)?;
             }
@@ -505,6 +661,16 @@ impl<'p> Deployments<'p> {
         } else if accelerate {
             return Err(DeploymentError::UnavailableAccelerate);
         }
+        let mut optional_payment = if elect_optional {
+            let elected = optional_calm.ok_or(DeploymentError::InvalidOptionalPayment)?;
+            let payment = elected.payment();
+            payment
+                .add_to(&mut cost)
+                .map_err(|_| DeploymentError::InvalidOptionalPayment)?;
+            Some(payment)
+        } else {
+            None
+        };
         context.board.adjust_printed_box(world, choice, &mut cost);
         let mut costs = context
             .runes
@@ -513,6 +679,14 @@ impl<'p> Deployments<'p> {
         if let Some(mut fee) = acceleration {
             fee.cap_at_payment(&cost)?;
             fee.mark_payment(&mut costs, context.runes.energy())?;
+        }
+        if let Some(fee) = optional_payment.as_mut() {
+            fee.cap_at_payment(&cost)
+                .map_err(|_| DeploymentError::InvalidOptionalPayment)?;
+        }
+        if let Some(fee) = optional_payment {
+            fee.mark_payment(&mut costs, context.runes.energy())
+                .map_err(|_| DeploymentError::InvalidOptionalPayment)?;
         }
         let chain = self
             .zones
@@ -541,6 +715,10 @@ impl<'p> Deployments<'p> {
             orientation,
             energy: cost.energy,
             power,
+            optional_calm,
+            optional_calm_paid: optional_calm
+                .filter(|_| elect_optional)
+                .map(|fee| fee.remaining),
         })
     }
 
@@ -589,6 +767,8 @@ struct DeploymentPlan {
     orientation: u8,
     energy: u32,
     power: u32,
+    optional_calm: Option<OptionalCalm>,
+    optional_calm_paid: Option<u32>,
 }
 
 fn validate_default(
@@ -636,7 +816,66 @@ fn orientation_code(orientation: Orientation, card: CardDefId) -> Result<u8, Dep
     }
 }
 
-struct Acceleration {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct OptionalCalm {
+    component: u32,
+    remaining: u32,
+}
+
+impl OptionalCalm {
+    fn payment(self) -> DeploymentFee {
+        DeploymentFee {
+            id: self.component,
+            energy: 0,
+            power: (self.remaining > 0).then_some((RuneDomain::Calm, self.remaining)),
+        }
+    }
+}
+
+fn read_clockwork_fee(
+    spec: &PlaySpecRef<'_>,
+    eval: &EvalContext<'_, '_, impl ExprHost>,
+    runes: &RuneRules,
+    remaining: u32,
+) -> Result<OptionalCalm, DeploymentError> {
+    let unsupported = || DeploymentError::Unsupported(spec.card);
+    let [fee] = spec.repeat_costs.as_slice() else {
+        return Err(unsupported());
+    };
+    let [stage] = fee.cost.stages.as_slice() else {
+        return Err(unsupported());
+    };
+    let [
+        PaymentRef::Resource {
+            payer: None,
+            resource,
+            amount,
+        },
+    ] = stage.payments.as_slice()
+    else {
+        return Err(unsupported());
+    };
+    if fee.id.value != OPTIONAL_CALM
+        || fee.max_repetitions != 1
+        || fee.condition.is_some()
+        || fee.extra_mode_selections != 0
+        || fee.extra_resolutions != 0
+        || spec.entry_after_cost.is_some()
+        || resource.id != u32::from(runes.power(RuneDomain::Calm).0)
+        || eval.int(amount.index).map_err(VmError::from)? != 1
+    {
+        return Err(unsupported());
+    }
+    if remaining > 1 {
+        return Err(DeploymentError::InvalidOptionalPayment);
+    }
+    Ok(OptionalCalm {
+        component: fee.id.index,
+        remaining,
+    })
+}
+
+struct DeploymentFee {
     id: u32,
     energy: u32,
     power: Option<(RuneDomain, u32)>,
@@ -646,7 +885,7 @@ fn accelerate_cost(
     spec: &PlaySpecRef<'_>,
     eval: &EvalContext<'_, '_, impl ExprHost>,
     runes: &RuneRules,
-) -> Result<(u8, Acceleration), DeploymentError> {
+) -> Result<(u8, DeploymentFee), DeploymentError> {
     let unavailable = || DeploymentError::UnavailableAccelerate;
     let entry = spec.entry_after_cost.ok_or_else(unavailable)?;
     let price = spec
@@ -665,7 +904,7 @@ fn accelerate_cost(
     {
         return Err(unavailable());
     }
-    let mut fee = Acceleration {
+    let mut fee = DeploymentFee {
         id: price.id.index,
         energy: 0,
         power: None,
@@ -704,7 +943,7 @@ fn accelerate_cost(
     Ok((orientation_code(entry.orientation, spec.card)?, fee))
 }
 
-impl Acceleration {
+impl DeploymentFee {
     fn add_to(&self, cost: &mut BoxCost) -> Result<(), DeploymentError> {
         let unavailable = || DeploymentError::UnavailableAccelerate;
         cost.energy = cost
