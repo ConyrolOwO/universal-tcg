@@ -17,6 +17,7 @@ pub mod resources;
 pub mod scoring;
 pub mod setup;
 pub mod spells;
+pub mod triggers;
 pub mod turn;
 
 fn pack_symbol(pack: &tcg_pack::ArchivedGamePack, namespace: &str, name: &str) -> Option<u32> {
