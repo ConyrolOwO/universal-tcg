@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ballots;
+pub mod battlefield_effects;
 pub mod board_view;
 pub mod combat;
 pub mod combat_apply;

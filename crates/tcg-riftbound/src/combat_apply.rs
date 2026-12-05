@@ -40,7 +40,7 @@ pub struct CombatState<'a, 'p> {
 }
 
 impl<'p> CombatState<'_, 'p> {
-    fn view(&self) -> BoardView<'_, 'p> {
+    pub(crate) fn view(&self) -> BoardView<'_, 'p> {
         self.model.view(
             self.world,
             BoardServices {
@@ -239,7 +239,7 @@ pub struct CombatApplication<'p> {
     zones: Zones,
     damage: u32,
     unit_type: u32,
-    non_token_unit: PrintedCardFilter,
+    non_token_permanent: PrintedCardFilter,
     death_event: EventKind,
 }
 
@@ -259,8 +259,8 @@ impl<'p> CombatApplication<'p> {
             unit_type,
             damage: symbol("counter", "damage")?,
             death_event: EventKind(death_event),
-            non_token_unit: PrintedCardFilter {
-                card_types: vec![unit_type],
+            non_token_permanent: PrintedCardFilter {
+                card_types: vec![unit_type, symbol("card_type", "gear")?],
                 exclude_tokens: true,
                 stat_bounds: Vec::new(),
             },
@@ -348,21 +348,13 @@ impl<'p> CombatApplication<'p> {
         permanently: bool,
     ) -> Result<CombatReceipt, CombatApplyError> {
         self.check_input(state, input)?;
-        let savepoint = state.world.begin()?;
-        let mut damage_undo = Vec::new();
-        let result = self.apply_assignment(state, input, policy, &mut damage_undo);
-        if let (true, Ok(receipt)) = (permanently, &result) {
-            state.world.commit(savepoint)?;
-            if !receipt.deaths.is_empty() {
-                state.facts.retain_live(state.world);
-            }
-        } else {
-            state.world.rollback(savepoint)?;
-            for (unit, prior) in damage_undo.into_iter().rev() {
-                state.facts.set_counter(unit, self.damage, prior);
-            }
+        let receipt = board_transaction(state, self.damage, permanently, |state, undo| {
+            self.apply_assignment(state, input, policy, undo)
+        })?;
+        if permanently && !receipt.deaths.is_empty() {
+            state.facts.retain_live(state.world);
         }
-        result
+        Ok(receipt)
     }
 
     fn check_input(
@@ -430,7 +422,11 @@ impl<'p> CombatApplication<'p> {
         }
     }
 
-    fn check_seat(&self, world: &WorldState, seat: SeatId) -> Result<(), CombatApplyError> {
+    pub(crate) fn check_seat(
+        &self,
+        world: &WorldState,
+        seat: SeatId,
+    ) -> Result<(), CombatApplyError> {
         if world.seat_count() == 2 && seat.index() < 2 {
             Ok(())
         } else {
@@ -502,23 +498,36 @@ impl<'p> CombatApplication<'p> {
                 },
             )?;
             if defeated {
-                deaths.push(before);
+                let printed_token = self.is_printed_token(before.lki.state.definition)?;
+                deaths.push((before, policy.ceases_in_trash(&before, printed_token)));
             }
         }
-        for before in deaths {
+        receipt.deaths = self.kill_units(state, undo, deaths)?;
+        self.heal_board(state, undo, &mut receipt.healed)?;
+        self.recall(state, input, &mut receipt.recalls)?;
+        Ok(receipt)
+    }
+
+    /// Move the pre-snapshotted deaths in the caller's adjudicated order.
+    pub(crate) fn kill_units(
+        &self,
+        state: &mut CombatState<'_, '_>,
+        undo: &mut Vec<(EntityRef, i32)>,
+        deaths: Vec<(UnitBeforeCombatEvent, bool)>,
+    ) -> Result<Vec<CombatDeath>, CombatApplyError> {
+        let mut result = Vec::with_capacity(deaths.len());
+        for (before, token) in deaths {
             let unit = before.lki.entity;
             let trash = self.owned(before.lki.state.owner, SeatZone::Trash)?;
-            let printed_token = self.is_printed_token(before.lki.state.definition)?;
-            let token = policy.ceases_in_trash(&before, printed_token);
             let after = move_to(state.world, unit, trash, IncarnationChange::Advance)?;
             self.write_damage(state, undo, before, 0)?;
-            receipt.deaths.push(CombatDeath {
+            result.push(CombatDeath {
                 before,
                 trash,
                 in_trash: (!token).then_some(after),
             });
         }
-        for death in &receipt.deaths {
+        for death in &result {
             if death.in_trash.is_none() {
                 let id = death.before.lki.entity.entity;
                 let corpse = state
@@ -528,9 +537,7 @@ impl<'p> CombatApplication<'p> {
                 state.world.retire_entity(corpse)?;
             }
         }
-        self.heal_board(state, undo, &mut receipt.healed)?;
-        self.recall(state, input, &mut receipt.recalls)?;
-        Ok(receipt)
+        Ok(result)
     }
 
     fn heal_board(
@@ -614,7 +621,7 @@ impl<'p> CombatApplication<'p> {
             .ok_or(CombatApplyError::InvalidSeat(seat))
     }
 
-    fn unit_members(
+    pub(crate) fn unit_members(
         &self,
         state: &CombatState<'_, '_>,
         zone: ZoneId,
@@ -639,7 +646,7 @@ impl<'p> CombatApplication<'p> {
         Ok(result)
     }
 
-    fn snapshot(
+    pub(crate) fn snapshot(
         &self,
         state: &CombatState<'_, '_>,
         unit: EntityRef,
@@ -670,7 +677,11 @@ impl<'p> CombatApplication<'p> {
         })
     }
 
-    fn write_damage(
+    pub(crate) fn damage_counter(&self) -> u32 {
+        self.damage
+    }
+
+    pub(crate) fn write_damage(
         &self,
         state: &mut CombatState<'_, '_>,
         undo: &mut Vec<(EntityRef, i32)>,
@@ -684,20 +695,24 @@ impl<'p> CombatApplication<'p> {
         Ok(())
     }
 
-    fn is_printed_token(&self, id: CardDefId) -> Result<bool, CombatApplyError> {
+    pub(crate) fn is_printed_token(&self, id: CardDefId) -> Result<bool, CombatApplyError> {
         let card = self
             .pack
             .cards
             .get(id.0 as usize)
             .ok_or(CombatApplyError::StaleRoster)?;
-        let printed_unit_only = card
+        let printed_permanent_only = card
             .card_type_mask
             .iter()
             .map(|word| word.to_native().count_ones())
             .sum::<u32>()
             == 1
-            && crate::has_type(card, self.unit_type);
-        Ok(printed_unit_only && !self.non_token_unit.matches(self.pack, id)?)
+            && self
+                .non_token_permanent
+                .card_types
+                .iter()
+                .any(|&kind| crate::has_type(card, kind));
+        Ok(printed_permanent_only && !self.non_token_permanent.matches(self.pack, id)?)
     }
 }
 
@@ -705,7 +720,39 @@ fn opponent(seat: SeatId) -> SeatId {
     SeatId::new(seat.index() ^ 1).expect("only two seats participate in combat")
 }
 
-fn move_to(
+/// Transaction for physical moves plus the narrow damage-counter sidecar.
+/// A preview restores both, while optional outer trials prohibit nested writes
+/// to BoardFacts that a world-only rollback cannot undo.
+pub(crate) fn board_transaction<T, E: From<CombatApplyError>>(
+    state: &mut CombatState<'_, '_>,
+    damage_counter: u32,
+    permanently: bool,
+    apply: impl FnOnce(&mut CombatState<'_, '_>, &mut Vec<(EntityRef, i32)>) -> Result<T, E>,
+) -> Result<T, E> {
+    if permanently && state.world.has_savepoint() {
+        return Err(CombatApplyError::OpenSavepoint.into());
+    }
+    let savepoint = state.world.begin().map_err(CombatApplyError::from)?;
+    let mut damage_undo = Vec::new();
+    let result = apply(state, &mut damage_undo);
+    if permanently && result.is_ok() {
+        state
+            .world
+            .commit(savepoint)
+            .map_err(CombatApplyError::from)?;
+    } else {
+        state
+            .world
+            .rollback(savepoint)
+            .map_err(CombatApplyError::from)?;
+        for (unit, prior) in damage_undo.into_iter().rev() {
+            state.facts.set_counter(unit, damage_counter, prior);
+        }
+    }
+    result
+}
+
+pub(crate) fn move_to(
     world: &mut WorldState,
     source: EntityRef,
     zone: ZoneId,
