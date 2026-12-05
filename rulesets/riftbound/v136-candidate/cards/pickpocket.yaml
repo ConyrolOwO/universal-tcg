@@ -1,0 +1,101 @@
+card: riftbound:pickpocket
+effects:
+- kind: triggered
+  id: rules-completed_play_before_observers
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: true
+  chooser:
+    kind: actor
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: gear
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: compare
+        comparison:
+          kind: less_or_equal
+        left:
+          kind: printed_stat
+          entity:
+            kind: current_target
+          stat: energy
+        right:
+          kind: constant
+          value: 1
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: target
+        bind: target
+    bind: exit
+  - op: branch
+    condition:
+      kind: all
+      conditions:
+      - kind: outcome_status
+        outcome: exit
+        status:
+          kind: applied
+      - kind: has_outcome_destination
+        outcome: exit
+      - kind: zone_has_kind
+        zone:
+          kind: outcome_destination
+          outcome: exit
+        zone_kind: trash
+    then:
+    - op: emit_intent
+      intent:
+        kind: queue_token_plays
+        player:
+          kind: actor
+        token_card: riftbound:gold
+        count:
+          kind: constant
+          value: 1
+        destination:
+          kind: owned
+          zone: base
+          owner:
+            kind: actor
+      bind: null
+    else: []

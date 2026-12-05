@@ -218,6 +218,11 @@ pub enum IntExpr {
         entity: EntityExpr,
         stat: String,
     },
+    /// Read the definition's numeric value, with omitted values treated as zero.
+    PrintedStat {
+        entity: EntityExpr,
+        stat: String,
+    },
     Counter {
         entity: EntityExpr,
         counter: String,

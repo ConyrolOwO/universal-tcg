@@ -1,8 +1,21 @@
 //! Shared checked reads of the immutable card payload.
 
-use tcg_pack::game_pack::{ArchivedCardDef, PayloadTag};
+use tcg_pack::game_pack::{ArchivedBaseStatValue, ArchivedCardDef, PayloadTag};
 
 use crate::{ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell};
+
+pub(crate) fn printed_stat(card: &ArchivedCardDef, stat: u32) -> Option<i32> {
+    let amount = card
+        .base_stats
+        .iter()
+        .find(|entry| entry.stat_id.to_native() == stat);
+    match amount.map(|entry| &entry.value) {
+        None => Some(0),
+        Some(ArchivedBaseStatValue::Int(value)) => value.to_native().try_into().ok(),
+        Some(ArchivedBaseStatValue::Unsigned(value)) => value.to_native().try_into().ok(),
+        _ => None,
+    }
+}
 
 pub(crate) fn printed_list_contains(
     pack: &ArchivedGamePack,

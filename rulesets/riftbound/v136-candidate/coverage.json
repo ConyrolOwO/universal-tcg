@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 458,
-  "exported_slots": 458,
-  "exported_executable_slots": 426,
+  "lowered_slots": 474,
+  "exported_slots": 474,
+  "exported_executable_slots": 442,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 698,
-  "exported_cards": 436,
+  "archived_candidate_slots": 721,
+  "exported_cards": 452,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 420,
+  "exported_executable_cards": 436,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -308,12 +308,12 @@
     "riftbound.xp_source_might_damage": 1
   },
   "blocked_by": {
-    "ability/attack": 7,
+    "ability/attack": 6,
     "ability/battlefield_score": 3,
     "ability/cards_discarded": 3,
     "ability/hold": 4,
     "ability/move": 1,
-    "ability/play_card": 9,
+    "ability/play_card": 6,
     "ability/riftbound.activated": 1,
     "ability/unit_buffed": 1,
     "ability/unit_dies": 8,
@@ -338,7 +338,7 @@
     "metadata.banish_play_trigger_version": 1,
     "metadata.banished_replay_profile": 1,
     "metadata.baron_pit_producer": 1,
-    "metadata.battlefield_target_filter": 4,
+    "metadata.battlefield_target_filter": 1,
     "metadata.beginning_conditional_death": 1,
     "metadata.beginning_death_watch": 1,
     "metadata.beginning_gear_death": 1,
@@ -406,10 +406,8 @@
     "metadata.flow_power_any": 1,
     "metadata.gated_hand_play_profile": 2,
     "metadata.gear_event_receipt_profile": 2,
-    "metadata.gear_exit_choices": 5,
     "metadata.gear_keyword_grant_version": 2,
-    "metadata.gear_result_followup_profile": 2,
-    "metadata.gear_target_declaration": 3,
+    "metadata.gear_result_followup_profile": 1,
     "metadata.gear_token_templates": 5,
     "metadata.granted_board_activation_version": 3,
     "metadata.hand_discard_cost": 2,
@@ -598,12 +596,11 @@
       "slot": "rules",
       "revision": "aa635fba21e508bd2b14661e2918695ec57b66988e577d356435375fa19fe291",
       "source_program_sha256": "3072a58c8d07bfaeac544aababc4a5e1f77978f3a2c09a58a04332eeee1c3752",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_exit_choices",
-        "detail": "gear_exit_choices"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-conquer"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:affectionate-poro",
@@ -2309,12 +2306,11 @@
       "slot": "rules",
       "revision": "c27a02865427c1dfd3b848706f53f9f7b503d1250c3f5bb9282ccdac661ca638",
       "source_program_sha256": "dd7be8f2e6bd52db7c8b8172ff9d050006cf8fe1d6a2c988639f7545850d9b3f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_before_observers"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:carrion-dredger",
@@ -3433,12 +3429,11 @@
       "slot": "rules",
       "revision": "a408d7491bd5d62ee9661e253a93522089938e18d6e4d770f810fb8c83f51b8a",
       "source_program_sha256": "19cd9e731c655e7f93a95171505e4dfb404330f09b8d634b05afd01e575ac02e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_exit_choices",
-        "detail": "gear_exit_choices"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_before_observers"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:disciple-of-shen",
@@ -3636,12 +3631,12 @@
       "slot": "rules",
       "revision": "88b74ebedb05141344ccacacffeeea065b877401caee8dbe189844d32da2941d",
       "source_program_sha256": "62062565164c0f97e08d394f6b83ec7c62b0db83f5f0b97c2b63fcc214e6ba12",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_target_declaration",
-        "detail": "gear_target_declaration"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:dr-mundo-expert",
@@ -4370,12 +4365,12 @@
       "slot": "rules",
       "revision": "8f64af5d3d991a3cc62abebb34dbd933348a4c82e664d872fb64c3c002b4e775",
       "source_program_sha256": "8de505f426610cd514e418ab678d17aa0efae76fec44b810fc3aa07e95217302",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_target_declaration",
-        "detail": "gear_target_declaration"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:fading-memories",
@@ -4417,12 +4412,11 @@
       "slot": "rules",
       "revision": "7165c41aa3471a27f7679bfe4c1483c1ab26f927e2b7cd16137012c0a31c92cb",
       "source_program_sha256": "9ef32ba77c45f84e5e9bc0d99d136d276984fa100a2e199e09ea08580664d28b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "live-source guarding is only verified for an untargeted self Might trigger moving from a battlefield"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_before_observers"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:fallen-feline",
@@ -4631,12 +4625,12 @@
       "slot": "rules",
       "revision": "17073037761fbce08bf1f83b735c864cb441b338ab1a51bb6945f479ecc239c7",
       "source_program_sha256": "e5702513f0fe423c8044e080ded298e690c451e151854ceeb21a8654e7109adb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.battlefield_target_filter",
-        "detail": "battlefield_target_filter"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:first-mate",
@@ -4714,12 +4708,12 @@
       "slot": "rules",
       "revision": "eafc980aa5ea489e61f82f97eca49ed5af565a21086e1a6665fc8e7f04bb7445",
       "source_program_sha256": "4a0081eb81c88c124086ae394754fc50d336da73509cab1ef8feb374ccd0c0e0",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.battlefield_target_filter",
-        "detail": "battlefield_target_filter"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:forbidden-technique",
@@ -8277,12 +8271,11 @@
       "slot": "rules",
       "revision": "837735887e56ba2edf0f2cf7611648e40412d57167873d2ec8b3dca9698a0677",
       "source_program_sha256": "bcfde40f2f9ea65155f9ce1a382a8977418e933c09474125312f1085cc00dee8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_result_followup_profile",
-        "detail": "gear_result_followup_profile, gear_result_followup_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-conquer"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:noxian-drummer",
@@ -8759,12 +8752,11 @@
       "slot": "rules",
       "revision": "0e7946f986a3ae519631b248a662acb7acf063db0e0d8d4a0c1362ef88c2d742",
       "source_program_sha256": "c7ac29d6bf624a9575d0329147ee14e1ae3eeab2688f94be4692bca252f125bb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_exit_choices",
-        "detail": "gear_exit_choices, gear_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_before_observers"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:piercing-light",
@@ -10295,12 +10287,12 @@
       "slot": "rules",
       "revision": "dc88d877d1ba3708e954f224b9f677370e26d2d6f9a06269dfd80ac87815d3f4",
       "source_program_sha256": "cfa122339a8e5e14a87ae5dbdee47fda7d160a712ff42b13c980cea00522d0c8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_exit_choices",
-        "detail": "gear_exit_choices"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sanction",
@@ -11074,12 +11066,12 @@
       "slot": "rules",
       "revision": "693e4be8b59b04ddc47881ffc29970daf6b6bab5b4aaf0fe0231afcba1a49bd0",
       "source_program_sha256": "3a499cfb30cd4973f594425f8037250bee70ca0973838662e5b6c87f454fa478",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.battlefield_target_filter",
-        "detail": "battlefield_target_filter"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:siphoning-strike",
@@ -11645,12 +11637,11 @@
       "slot": "rules",
       "revision": "8ee232f693dbe6069e7276c856b7d8c36f2bec0c557e2d952c4ec7e9f21cf900",
       "source_program_sha256": "aea6b0cc110f09a1341825d97e06b5dffc22aefd842992493786e7ddf0c370ed",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_exit_choices",
-        "detail": "gear_exit_choices"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_before_observers"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:stalwart-poro",
@@ -12439,12 +12430,12 @@
       "slot": "rules",
       "revision": "fe3d8009ff6f1dade4d2edb679ee43bef7ff74f98a2c746bc57584d542ce5122",
       "source_program_sha256": "b7c5a61cb163018e6d33cb45864e73603437ede64dcdf1a41357e976101eed33",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_target_declaration",
-        "detail": "gear_target_declaration"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:thousand-tailed-watcher",
@@ -13244,12 +13235,11 @@
       "slot": "rules",
       "revision": "91ca1a0717863b20c3d942268f83e95768dd9a3b2f770e8c913f14cbcecd2212",
       "source_program_sha256": "9fee77bbbc945c7e1465cb58cc2ba4ebdab7ca3281d9f708a68f9e97e5eb3ba1",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-completed_play_before_observers"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:viktor-leader",
@@ -13800,12 +13790,11 @@
       "slot": "rules",
       "revision": "0cf5ae95814e3bec110d9b71ee9ce6de865f63c421a90d63a53a8fd36f74c155",
       "source_program_sha256": "93894804964e03e2a4a59921f73d96e47a9db4ea06f7d8d50ad47099a47e9bd3",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/attack",
-        "detail": "unsupported field \"combat_target\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-attack"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:yasuo-windrider",

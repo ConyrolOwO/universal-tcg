@@ -534,6 +534,18 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 let entity = this.entity(node.child("entity")?)?;
                 this.derived_stat(entity, stat)
             }
+            tag::PRINTED_STAT => {
+                let stat = this.symbol(node, "stat", "stat")?;
+                let entity = this.entity(node.child("entity")?)?;
+                let definition = this
+                    .context
+                    .host
+                    .card_definition(entity)
+                    .and_then(|card| this.context.pack.cards.get(card.0 as usize))
+                    .ok_or(EvalError::Unavailable("printed definition"))?;
+                crate::card_payload::printed_stat(definition, stat)
+                    .ok_or(EvalError::Unavailable("printed stat"))
+            }
             tag::PLAYER_RESOURCE => {
                 let resource = this.symbol(node, "resource", "resource")?;
                 let player = this.player(node.child("player")?)?;
@@ -1061,7 +1073,8 @@ mod tag {
         OUTCOME_LKI_OWNER = "outcome_lki_owner", OUTCOME_LKI_CONTROLLER = "outcome_lki_controller",
         OUTCOME_LKI_ZONE = "outcome_lki_zone", OUTCOME_LKI_STAT = "outcome_lki_stat",
         OUTCOME_ACTUAL_COUNT = "outcome_actual_count", OUTCOME_EXCESS = "outcome_excess",
-        CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat", COUNTER = "counter",
+        CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat", PRINTED_STAT = "printed_stat",
+        COUNTER = "counter",
         MAX_STAT = "max_stat", IF = "if",
         PLAYER_RESOURCE = "player_resource", PLAYER_METRIC = "player_metric", ADD = "add",
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",

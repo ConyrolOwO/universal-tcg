@@ -55,6 +55,7 @@ mod resource_gear;
 mod resource_permanents;
 mod reviewed_bashful;
 mod reviewed_board_effects;
+mod reviewed_board_operations;
 mod reviewed_burn;
 mod reviewed_play_phase;
 mod reviewed_score_and_entry;
@@ -670,6 +671,12 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if reviewed_board_effects::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if reviewed_board_operations::lower(slot, gameplay, card)? {
+        if let Some(token) = reviewed_board_operations::token(slot) {
+            require_token_template(token_templates, token)?;
+        }
         return Ok(SlotState::GenericIr);
     }
     if reviewed_burn::lower(slot, gameplay, card)? {

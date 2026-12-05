@@ -3,10 +3,7 @@
 use std::{collections::BTreeSet, fmt};
 
 use tcg_core::{EntityRef, SeatId};
-use tcg_pack::{
-    CardDefId,
-    game_pack::{ArchivedBaseStatValue, symbol_tag},
-};
+use tcg_pack::{CardDefId, game_pack::symbol_tag};
 
 use super::{
     ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TargetSpecRef, TextRef, invalid, unique,
@@ -283,18 +280,8 @@ fn printed_stat<H: ExprHost + ?Sized>(
         .cards
         .get(card.0 as usize)
         .ok_or(EvalError::Unavailable("chain item card definition"))?;
-    let amount = card
-        .base_stats
-        .iter()
-        .find(|amount| amount.stat_id.to_native() == stat);
-    match amount.map(|amount| &amount.value) {
-        None => Ok(0),
-        Some(ArchivedBaseStatValue::Int(value)) => i32::try_from(value.to_native())
-            .map_err(|_| EvalError::Unavailable("chain item printed stat")),
-        Some(ArchivedBaseStatValue::Unsigned(value)) => i32::try_from(value.to_native())
-            .map_err(|_| EvalError::Unavailable("chain item printed stat")),
-        _ => Err(EvalError::Unavailable("chain item printed stat")),
-    }
+    crate::card_payload::printed_stat(card, stat)
+        .ok_or(EvalError::Unavailable("chain item printed stat"))
 }
 
 pub(super) fn read_chain_target<'a>(

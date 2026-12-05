@@ -3094,6 +3094,28 @@
           ]
         },
         {
+          "description": "Read the definition's numeric value, with omitted values treated as zero.",
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "printed_stat"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity",
+            "stat"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "counter": {

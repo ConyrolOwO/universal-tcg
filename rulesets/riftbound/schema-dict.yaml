@@ -63,6 +63,13 @@ pack_projection:
     item_pointer: /name
     exclude:
       - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:for-demacia']
+        names: [Shield]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "2", parameters: {kind: amount, value: 2}}]
+      - payload_pointer: /card_types
         equals: [unit]
         card_ids: ['riftbound:forecaster']
         names: [Vision]

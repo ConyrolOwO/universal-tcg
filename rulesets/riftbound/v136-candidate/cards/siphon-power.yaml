@@ -1,0 +1,136 @@
+card: riftbound:siphon-power
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: battlefield
+      - kind: zone_kind
+        zone: battlefields
+    group_constraint: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: bind
+    bind: reduced
+    value:
+      kind: entity_set
+      value:
+        kind: zone_members
+        zone:
+          kind: associated
+          entity:
+            kind: target
+            bind: target
+          relation: site
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: all
+            filters:
+            - kind: not
+              filter:
+                kind: controlled_by
+                player:
+                  kind: actor
+            - kind: compare
+              comparison:
+                kind: greater
+              left:
+                kind: derived_stat
+                entity:
+                  kind: current_target
+                stat: might
+              right:
+                kind: constant
+                value: 1
+  - op: for_each
+    entities:
+      kind: zone_members
+      zone:
+        kind: associated
+        entity:
+          kind: target
+          bind: target
+        relation: site
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: controlled_by
+          player:
+            kind: actor
+    bind: member
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: member
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 1
+        duration:
+          kind: until_end_of_turn
+      bind: null
+  - op: for_each
+    entities:
+      kind: register
+      name: reduced
+    bind: member
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: member
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: -1
+        duration:
+          kind: until_end_of_turn
+      bind: null

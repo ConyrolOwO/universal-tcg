@@ -90,6 +90,7 @@ pub(super) fn check(
                 || super::hidden_receipt::verified_mentions(slot, payload).contains(&name)
                 || super::empower::verified_mentions(slot, payload).contains(&name)
                 || super::reviewed_board_effects::mentions(slot, payload).contains(&name)
+                || super::reviewed_board_operations::mentions(slot, payload).contains(&name)
                 || super::reviewed_bashful::mentions(slot, payload).contains(&name)
                 || super::reviewed_burn::mentions(slot, payload).contains(&name)
                 || super::reviewed_play_phase::mentions(slot, payload).contains(&name)

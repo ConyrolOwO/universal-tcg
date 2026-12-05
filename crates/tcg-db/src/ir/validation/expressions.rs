@@ -159,7 +159,7 @@ pub(super) fn check_int(ctx: &Context<'_>, scope: &Scope, expr: &IntExpr) -> Che
             check_int(ctx, scope, then)?;
             check_int(ctx, scope, otherwise)
         }
-        IntExpr::DerivedStat { entity, stat } => {
+        IntExpr::DerivedStat { entity, stat } | IntExpr::PrintedStat { entity, stat } => {
             ctx.require("stat", stat)?;
             check_entity(ctx, scope, entity)
         }

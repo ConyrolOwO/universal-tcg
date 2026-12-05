@@ -1,0 +1,108 @@
+card: riftbound:adaptatron
+effects:
+- kind: triggered
+  id: rules-conquer
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: conquer
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: gear
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: target
+        bind: target
+    bind: exit
+  - op: branch
+    condition:
+      kind: all
+      conditions:
+      - kind: outcome_status
+        outcome: exit
+        status:
+          kind: applied
+      - kind: has_outcome_destination
+        outcome: exit
+      - kind: zone_has_kind
+        zone:
+          kind: outcome_destination
+          outcome: exit
+        zone_kind: trash
+    then:
+    - op: branch
+      condition:
+        kind: matches
+        entity:
+          kind: self
+        filter:
+          kind: all
+          filters:
+          - kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: any_of
+              filters:
+              - kind: zone_kind
+                zone: base
+              - kind: zone_kind
+                zone: battlefield
+          - kind: compare
+            comparison:
+              kind: equal
+            left:
+              kind: counter
+              entity:
+                kind: current_target
+              counter: buff
+            right:
+              kind: constant
+              value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: entities
+            entities:
+            - kind: self
+          counter: buff
+          amount:
+            kind: constant
+            value: 1
+        bind: null
+      else: []
+    else: []
