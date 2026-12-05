@@ -14,6 +14,7 @@ use crate::{
     payload::{PayloadError, validate_payload},
 };
 
+pub(super) use self::cards::LegacySources;
 pub use self::cards::{LegacyCardSource, read_legacy_card_source};
 
 const COPY_GAMES: &str = include_str!("../schema/migrate_legacy_games.sql");

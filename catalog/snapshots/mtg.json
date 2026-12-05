@@ -1,0 +1,227 @@
+{
+  "game_id": "mtg",
+  "as_of": "2026-11-28",
+  "region": "global-paper",
+  "format_id": "standard",
+  "sources": [
+    {
+      "kind": "registry",
+      "source_key": "archive-comprehensive-20261106",
+      "revision_sha256": "14f5d37e9dfcad7363375c2b645bf727396d10f1fb0edee4f84e223639571021"
+    },
+    {
+      "kind": "registry",
+      "source_key": "scryfall-rulings",
+      "revision_sha256": "faf4628d2875af8c5dba7f9d69aeccf28b9e6dfedfb2c88a80ece321b10d3083"
+    },
+    {
+      "kind": "document",
+      "source_key": "scryfall-oracle-cards-20261128",
+      "source_kind": "card_data",
+      "title": "Scryfall Oracle Cards, November 28 2026 UTC",
+      "url": "https://data.scryfall.io/oracle-cards/oracle-cards-20261128220156.jsonl.gz",
+      "effective_on": "2026-11-28"
+    },
+    {
+      "kind": "document",
+      "source_key": "wizards-banned-restricted-20261012",
+      "source_kind": "format_ruling",
+      "title": "Banned and Restricted Announcement – October 12, 2026",
+      "url": "https://magic.wizards.com/en/news/announcements/banned-and-restricted-october-12-2026",
+      "effective_on": "2026-10-12",
+      "file": {
+        "sha256": "a0e6d17a52feca53de71b958d6753bfd0b79853ef8f2e0cd47362ed2504c0dec",
+        "byte_count": 281009,
+        "media_type": "text/html"
+      }
+    },
+    {
+      "kind": "document",
+      "source_key": "wizards-paper-standard-bans",
+      "source_kind": "format_ruling",
+      "title": "Wizards Standard banned and restricted list",
+      "url": "https://magic.wizards.com/en/banned-restricted-list",
+      "effective_on": "2026-11-28",
+      "file": {
+        "sha256": "58daa39e416a569651d1c889483381d8290afaaf08e46aa42a08d1d879d66df0",
+        "byte_count": 225321,
+        "media_type": "text/html"
+      }
+    }
+  ],
+  "selection": {
+    "kind": "catalog"
+  },
+  "rules": [
+    {
+      "evidence": "Scryfall Oracle 2026-11-28T22:01:56.962Z paper Standard legality and Comprehensive Rules 100.2a",
+      "all": [
+        {
+          "kind": "provider",
+          "pointer": "/details/legalities/standard",
+          "values": [
+            "legal"
+          ]
+        },
+        {
+          "kind": "provider",
+          "pointer": "/details/paper",
+          "values": [
+            true
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "legal",
+        "copy_limit": 4
+      }
+    },
+    {
+      "evidence": "Scryfall frozen Oracle Standard not_legal",
+      "all": [
+        {
+          "kind": "provider",
+          "pointer": "/details/legalities/standard",
+          "values": [
+            "not_legal"
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "not_legal",
+        "copy_limit": 0
+      }
+    },
+    {
+      "evidence": "Wizards Paper Standard banned list, corroborated by the October 12 no-change announcement",
+      "all": [
+        {
+          "kind": "cards",
+          "ids": [
+            "mtg:00c1788d-c52f-4839-9cd8-11fb86c418b6",
+            "mtg:0259a9ed-0558-4183-b737-871ed5573c32",
+            "mtg:0452be2a-e97a-4269-a9e3-b616265ecb2e",
+            "mtg:050f5733-7c0b-4991-9a6c-7ea12ccf0ca9",
+            "mtg:2550c2ae-834d-46e7-9ab4-d7bf7bfa6a78",
+            "mtg:2b0afb89-0944-4861-b9c3-e909e2ac215e",
+            "mtg:2b22cf44-7b03-4919-9812-6796bf193484",
+            "mtg:46b1a169-bc32-47bf-b379-fa0c3d13878f",
+            "mtg:49e1e202-37bf-46ed-93d1-1adb13726039",
+            "mtg:5e63b69c-d901-4a01-8dfa-88e044856239",
+            "mtg:646a2371-54c0-4492-ac2f-20f109d6108c",
+            "mtg:b749e9e4-0f2a-4157-8cca-facd6b48157f",
+            "mtg:fcb7c93c-46ab-49b5-a6e0-35d73f3be8f0"
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "banned",
+        "copy_limit": 0
+      }
+    },
+    {
+      "evidence": "Frozen Scryfall Oracle not_legal and representative first printing dated after November 28",
+      "all": [
+        {
+          "kind": "current",
+          "status": "not_legal"
+        },
+        {
+          "kind": "cards",
+          "ids": [
+            "mtg:029f91b8-f5da-4ebb-835d-b6e42cffceaa",
+            "mtg:155ee70b-898c-472f-a5e7-71f14da94894",
+            "mtg:1a0d84f7-d7fd-4794-b6ca-565fc111d701",
+            "mtg:203f6f4a-1cf5-4ddc-b60f-676832eeff6b",
+            "mtg:22be49fa-33a6-47fa-9bfc-f06e044d3cdc",
+            "mtg:24e3d781-88a2-485f-b86a-3078594ba331",
+            "mtg:27833a39-7a80-4cb4-9c57-88c4b323709a",
+            "mtg:2b77b14d-7c85-4eb5-87b4-542a88957242",
+            "mtg:2ffc69c3-04bf-4f28-8739-fffd13350300",
+            "mtg:3424cd7f-4fe8-4ab5-8e24-fb2eb2478d1b",
+            "mtg:34916c4b-fc1b-4864-bb3f-968977fd533d",
+            "mtg:3981970f-b332-49b7-9698-3296830ac399",
+            "mtg:4332a59b-f4b5-45c9-8a59-5baa59b46153",
+            "mtg:61a6317a-6abb-4899-a7e4-36035042f8e4",
+            "mtg:6d920b96-eb3e-447a-b6c1-34c3d9cb1403",
+            "mtg:71112e61-a9af-47a9-9798-5bace5b2886c",
+            "mtg:72d85d61-6bc3-4028-97c0-d5c34204a1df",
+            "mtg:759e7e44-a082-419f-abd3-aabc45c47334",
+            "mtg:763382f5-146b-45aa-a306-03406dd6abd6",
+            "mtg:85f20d9d-588a-4b18-8cc3-3796150630ba",
+            "mtg:9726cf0e-5fd2-4699-8192-2fafa2b36963",
+            "mtg:9c3c0e04-b222-4bc9-adbe-a3b37cc8c44e",
+            "mtg:9d256142-cae2-45d2-ab8f-5b390b403481",
+            "mtg:b08dc5e4-04fc-48ae-a5f8-7d6cbad00a74",
+            "mtg:c23ecf92-eda4-43b3-a5e7-7235b936b02b",
+            "mtg:cc8c0234-a355-435d-b3de-8a6fc024c628",
+            "mtg:e21a1ad5-bf31-425f-92c2-7818bdb1cef8",
+            "mtg:e6a4df4b-9670-4b20-b7df-120ded6206e3",
+            "mtg:e6b60a42-2bd0-412d-b7d0-fb7d92697c47",
+            "mtg:eb947d87-fa06-438c-93d2-7d681468b2f1",
+            "mtg:eebefab5-1a8f-40d1-989f-0267a101d39d"
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "unreleased",
+        "copy_limit": 0
+      }
+    },
+    {
+      "evidence": "Comprehensive Rules 100.2a basic land construction exception",
+      "all": [
+        {
+          "kind": "current",
+          "status": "legal"
+        },
+        {
+          "kind": "provider",
+          "pointer": "/details/is_basic_land",
+          "values": [
+            true
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "legal",
+        "copy_limit": null
+      }
+    },
+    {
+      "evidence": "Frozen Oracle card text overrides the default deck-building limit",
+      "all": [
+        {
+          "kind": "current",
+          "status": "legal"
+        },
+        {
+          "kind": "cards",
+          "ids": [
+            "mtg:3c1619bd-db5e-4df6-a196-0a9d62374f6d",
+            "mtg:48b1ac27-430f-4fd9-a71b-6ad125c57fe3",
+            "mtg:7423b3b9-56eb-4cf2-8ada-135918219c4b",
+            "mtg:87050537-99c9-4993-a770-4329b2e749e4",
+            "mtg:b53597f4-1a0f-4fa8-9c17-29178cdc4d2b"
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "legal",
+        "copy_limit": null
+      }
+    }
+  ],
+  "deck_constraints": {
+    "main_deck_minimum": 60,
+    "sideboard_maximum": 15,
+    "default_copy_limit": 4,
+    "copy_scope": "english_or_interchangeable_name_across_main_and_sideboard",
+    "copy_exceptions": [
+      "basic_lands",
+      "oracle_any_number"
+    ],
+    "provider_data_as_of": "2026-11-28T22:01:56.962Z",
+    "provider_data_sha256": "b1b3075ac18ef7bd9dbb404117fdd25ce1bb4e5ab5cd37f231087a4f5a403504"
+  }
+}

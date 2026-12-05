@@ -8,3 +8,4 @@ mod legacy;
 pub mod migration;
 mod payload;
 pub mod rule_blobs;
+pub mod snapshots;

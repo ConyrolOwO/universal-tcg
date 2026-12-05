@@ -28,58 +28,91 @@ pub fn read_legacy_card_source(
     database: &Connection,
     card_id: &str,
 ) -> Result<Option<LegacyCardSource>, MigrationError> {
-    let archived = database
-        .query_row(
-            "SELECT c.legacy_source_block_id, c.legacy_source_offset, c.legacy_source_size,
-                    b.byte_count, b.content_zlib
-             FROM cards AS c
-             LEFT JOIN legacy_card_source_blocks AS b ON b.block_id = c.legacy_source_block_id
-             WHERE c.card_id = ?1",
-            [card_id],
-            |row| {
+    LegacySources::new(database).read(card_id)
+}
+
+pub(crate) struct LegacySources<'a> {
+    database: &'a Connection,
+    cached_block: Option<(i64, Vec<u8>)>,
+}
+
+impl<'a> LegacySources<'a> {
+    pub(crate) fn new(database: &'a Connection) -> Self {
+        Self {
+            database,
+            cached_block: None,
+        }
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        card_id: &str,
+    ) -> Result<Option<LegacyCardSource>, MigrationError> {
+        let archived = self
+            .database
+            .prepare_cached(
+                "SELECT legacy_source_block_id, legacy_source_offset, legacy_source_size
+             FROM cards WHERE card_id = ?1",
+            )?
+            .query_row([card_id], |row| {
                 Ok((
                     row.get::<_, Option<i64>>(0)?,
                     row.get::<_, Option<i64>>(1)?,
                     row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                    row.get::<_, Option<Vec<u8>>>(4)?,
                 ))
-            },
-        )
-        .optional()?;
-    let (block_id, offset, size, byte_count, compressed) = match archived {
-        None | Some((None, None, None, None, None)) => return Ok(None),
-        Some((Some(block_id), Some(offset), Some(size), Some(byte_count), Some(compressed))) => {
-            (block_id, offset, size, byte_count, compressed)
-        }
-        Some(_) => {
+            })
+            .optional()?;
+        let (block_id, offset, size) = match archived {
+            None | Some((None, None, None)) => return Ok(None),
+            Some((Some(block_id), Some(offset), Some(size))) => (block_id, offset, size),
+            _ => {
+                return Err(MigrationError::Compression(format!(
+                    "卡牌 {card_id} 的原始资料索引不完整"
+                )));
+            }
+        };
+        let decoded = self.block(block_id)?;
+        let (Ok(offset), Ok(size)) = (usize::try_from(offset), usize::try_from(size)) else {
             return Err(MigrationError::Compression(format!(
-                "卡牌 {card_id} 的原始资料索引不完整"
+                "卡牌 {card_id} 的分块 {block_id} 存在无效的偏移或长度"
             )));
-        }
-    };
-    let (Ok(offset), Ok(size), Ok(byte_count)) = (
-        usize::try_from(offset),
-        usize::try_from(size),
-        usize::try_from(byte_count),
-    ) else {
-        return Err(MigrationError::Compression(format!(
-            "卡牌 {card_id} 的分块 {block_id} 存在无效的偏移或长度"
-        )));
-    };
-    let end = offset.checked_add(size).filter(|&end| size > 0 && end <= byte_count)
-        .ok_or_else(|| MigrationError::Compression(format!(
-            "卡牌 {card_id} 的资料范围（偏移 {offset}，长度 {size}）超出分块 {block_id} 的 {byte_count} 字节"
-        )))?;
-    let decoded = decompress_to_vec_zlib_with_limit(&compressed, byte_count)
-        .map_err(|error| MigrationError::Compression(format!("分块 {block_id}：{error}")))?;
-    if decoded.len() != byte_count {
-        return Err(MigrationError::Compression(format!(
-            "分块 {block_id} 预期 {byte_count} 字节，实际 {} 字节",
-            decoded.len()
-        )));
+        };
+        let end = offset
+            .checked_add(size)
+            .filter(|&end| size > 0 && end <= decoded.len())
+            .ok_or_else(|| {
+                MigrationError::Compression(format!(
+                    "卡牌 {card_id} 的资料偏移 {offset} 和长度 {size} 超出分块 {block_id}"
+                ))
+            })?;
+        Ok(Some(serde_json::from_slice(&decoded[offset..end])?))
     }
-    Ok(Some(serde_json::from_slice(&decoded[offset..end])?))
+
+    fn block(&mut self, block_id: i64) -> Result<&[u8], MigrationError> {
+        if self
+            .cached_block
+            .as_ref()
+            .is_none_or(|(id, _)| *id != block_id)
+        {
+            let (byte_count, compressed): (i64, Vec<u8>) = self.database.prepare_cached(
+                "SELECT byte_count, content_zlib FROM legacy_card_source_blocks WHERE block_id = ?1",
+            )?.query_row([block_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let byte_count = usize::try_from(byte_count)
+                .map_err(|_| MigrationError::Compression(format!("分块 {block_id} 长度无效")))?;
+            let decoded =
+                decompress_to_vec_zlib_with_limit(&compressed, byte_count).map_err(|error| {
+                    MigrationError::Compression(format!("分块 {block_id}：{error}"))
+                })?;
+            if decoded.len() != byte_count {
+                return Err(MigrationError::Compression(format!(
+                    "分块 {block_id} 预期 {byte_count} 字节，实际 {} 字节",
+                    decoded.len()
+                )));
+            }
+            self.cached_block = Some((block_id, decoded));
+        }
+        Ok(&self.cached_block.as_ref().expect("block was loaded").1)
+    }
 }
 
 struct LegacyCard {

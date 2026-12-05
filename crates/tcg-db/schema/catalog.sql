@@ -577,7 +577,7 @@ CREATE TABLE snapshot_cards (
     gameplay_sha256 TEXT NOT NULL,
     editorial_sha256 TEXT NOT NULL,
     legality_status TEXT NOT NULL CHECK (
-        legality_status IN ('legal', 'limited_1', 'limited_2', 'banned', 'unreleased', 'unknown')
+        legality_status IN ('legal', 'limited_1', 'limited_2', 'banned', 'unreleased', 'not_legal', 'unknown')
     ),
     copy_limit INTEGER CHECK (copy_limit >= 0),
     legacy_ban_status TEXT CHECK (legacy_ban_status IN ('banned', 'not_listed', 'unknown')),
@@ -592,7 +592,7 @@ CREATE TABLE snapshot_cards (
     FOREIGN KEY (editorial_sha256, card_id)
         REFERENCES card_editorial_revisions(editorial_sha256, card_id),
     CHECK (
-        (legality_status IN ('banned', 'unreleased') AND copy_limit IS 0) OR
+        (legality_status IN ('banned', 'unreleased', 'not_legal') AND copy_limit IS 0) OR
         (legality_status = 'limited_1' AND copy_limit IS 1) OR
         (legality_status = 'limited_2' AND copy_limit IS 2) OR
         (legality_status IN ('legal', 'unknown') AND (copy_limit IS NULL OR copy_limit > 0))

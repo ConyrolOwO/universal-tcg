@@ -1,0 +1,587 @@
+{
+  "game_id": "ygo",
+  "as_of": "2026-11-29",
+  "region": "tcg-north-america",
+  "format_id": "advanced",
+  "sources": [
+    {
+      "kind": "registry",
+      "source_key": "archive-2021-rules-update",
+      "revision_sha256": "622e194e8cd3339b2f324f9752dad710b6bcbdb45401fdfafd90a94c12fc26c3"
+    },
+    {
+      "kind": "registry",
+      "source_key": "archive-fast-effect-timing",
+      "revision_sha256": "e5ad58e61acf69588c68613ca5642f7d070144ffe4b00ad67c913a1cb3f5dec9"
+    },
+    {
+      "kind": "registry",
+      "source_key": "archive-rulebook-v10",
+      "revision_sha256": "e3bfd59ec2ab6f7b2ff42063e543e0916417359ef4f9f84b906700cb5ee7657a"
+    },
+    {
+      "kind": "document",
+      "source_key": "publisher-tcg-advanced-2026-10-19",
+      "source_kind": "forbidden_limited_list",
+      "title": "Konami TCG Forbidden & Limited Lists, October 19, 2026",
+      "url": "https://www.yugioh-card.com/en/limited/list_2026-10-19/",
+      "effective_on": "2026-10-19",
+      "file": {
+        "sha256": "e21c0291ddc5959f3365c3361228f299850374c64cf49c9deef6ed6e4f68e777",
+        "byte_count": 69012,
+        "media_type": "text/html"
+      }
+    },
+    {
+      "kind": "document",
+      "source_key": "publisher-kde-us-tournament-policy-2-5",
+      "source_kind": "tournament_policy",
+      "title": "Konami KDE-US Yu-Gi-Oh! TCG Tournament Policy v2.5",
+      "url": "https://img.yugioh-card.com/en/downloads/penalty_guide/YGOTCG_Tournament_Policy_v_2_5.pdf",
+      "effective_on": "2026-11-29",
+      "file": {
+        "sha256": "6b356e28dd9903c82985a9ca024028eded951f14316d71b0d6ffa6d1911dbd7d",
+        "byte_count": 531702,
+        "media_type": "application/pdf"
+      }
+    },
+    {
+      "kind": "document",
+      "source_key": "provider-project-ignis-babelcdb-guidelines",
+      "source_kind": "provider_guidelines",
+      "title": "Project Ignis BabelCDB official and prerelease CDB guidelines",
+      "url": "https://raw.githubusercontent.com/ProjectIgnis/BabelCDB/master/README.md",
+      "effective_on": "2026-11-29",
+      "file": {
+        "sha256": "dcb692eb565ce970f21ff4fb424f9370b52d8dd72edf107437a69289a5fb2b4a",
+        "byte_count": 4248,
+        "media_type": "text/plain"
+      }
+    }
+  ],
+  "selection": {
+    "kind": "catalog"
+  },
+  "rules": [
+    {
+      "evidence": "Project Ignis 发布 CDB 随 V1 于 2026-11-29 固定。普通 TCG 市场卡同名跨主卡组、额外卡组与备牌合计最多 3 张。",
+      "all": [
+        {
+          "kind": "provider",
+          "pointer": "/details/tcg",
+          "values": [
+            true
+          ]
+        },
+        {
+          "kind": "provider",
+          "pointer": "/details/is_token",
+          "values": [
+            false
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "legal",
+        "copy_limit": 3
+      }
+    },
+    {
+      "evidence": "Konami 官方规则书区分 Token 标记与可加入构筑牌组的游戏卡。",
+      "all": [
+        {
+          "kind": "provider",
+          "pointer": "/details/is_token",
+          "values": [
+            true
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "not_legal",
+        "copy_limit": 0
+      }
+    },
+    {
+      "evidence": "Konami 2026-10-19 北美 Advanced 禁止名单，包含 V1 中的同名异画 ID。",
+      "all": [
+        {
+          "kind": "cards",
+          "ids": [
+            "ygo:10389142",
+            "ygo:1041278",
+            "ygo:10963799",
+            "ygo:11398059",
+            "ygo:13332685",
+            "ygo:1357146",
+            "ygo:15341821",
+            "ygo:16923472",
+            "ygo:17209452",
+            "ygo:17375316",
+            "ygo:19613556",
+            "ygo:19740112",
+            "ygo:20292186",
+            "ygo:21044178",
+            "ygo:22593417",
+            "ygo:23002292",
+            "ygo:23099524",
+            "ygo:23434538",
+            "ygo:23516703",
+            "ygo:23557835",
+            "ygo:23558733",
+            "ygo:24094258",
+            "ygo:24207889",
+            "ygo:24224830",
+            "ygo:24224831",
+            "ygo:25311006",
+            "ygo:25725326",
+            "ygo:25926710",
+            "ygo:27174286",
+            "ygo:27381364",
+            "ygo:27519978",
+            "ygo:27548199",
+            "ygo:27552504",
+            "ygo:28143384",
+            "ygo:28566710",
+            "ygo:30342076",
+            "ygo:3040496",
+            "ygo:31603289",
+            "ygo:32687071",
+            "ygo:3280747",
+            "ygo:33158448",
+            "ygo:33198837",
+            "ygo:33918636",
+            "ygo:34086406",
+            "ygo:34206604",
+            "ygo:34408491",
+            "ygo:34906152",
+            "ygo:34945480",
+            "ygo:34989413",
+            "ygo:35059553",
+            "ygo:35772782",
+            "ygo:3679218",
+            "ygo:3685372",
+            "ygo:37818794",
+            "ygo:37818795",
+            "ygo:38273745",
+            "ygo:39064822",
+            "ygo:41855169",
+            "ygo:42009836",
+            "ygo:42703248",
+            "ygo:4280258",
+            "ygo:4280259",
+            "ygo:42829885",
+            "ygo:43262273",
+            "ygo:43387895",
+            "ygo:440556",
+            "ygo:44097050",
+            "ygo:44763025",
+            "ygo:44910027",
+            "ygo:46396218",
+            "ygo:47960073",
+            "ygo:47961808",
+            "ygo:48626373",
+            "ygo:50277355",
+            "ygo:50588353",
+            "ygo:50954680",
+            "ygo:51858306",
+            "ygo:52352005",
+            "ygo:52653092",
+            "ygo:52687916",
+            "ygo:53334471",
+            "ygo:54447022",
+            "ygo:54719828",
+            "ygo:55144522",
+            "ygo:55204071",
+            "ygo:57421866",
+            "ygo:57585212",
+            "ygo:57953380",
+            "ygo:58036229",
+            "ygo:5851097",
+            "ygo:58820923",
+            "ygo:58921041",
+            "ygo:59509952",
+            "ygo:59537380",
+            "ygo:59581480",
+            "ygo:59859086",
+            "ygo:59934749",
+            "ygo:60682203",
+            "ygo:61049315",
+            "ygo:61740673",
+            "ygo:62242678",
+            "ygo:62320425",
+            "ygo:63101919",
+            "ygo:63504681",
+            "ygo:63789924",
+            "ygo:64697231",
+            "ygo:65330383",
+            "ygo:65681983",
+            "ygo:66011101",
+            "ygo:6728559",
+            "ygo:68462976",
+            "ygo:69015963",
+            "ygo:69072185",
+            "ygo:69243953",
+            "ygo:70369116",
+            "ygo:70636044",
+            "ygo:71818935",
+            "ygo:72330894",
+            "ygo:73356503",
+            "ygo:74191942",
+            "ygo:74586817",
+            "ygo:74997493",
+            "ygo:75732622",
+            "ygo:7594154",
+            "ygo:76375976",
+            "ygo:78706415",
+            "ygo:79559912",
+            "ygo:79571449",
+            "ygo:79606837",
+            "ygo:80237445",
+            "ygo:80604091",
+            "ygo:80604092",
+            "ygo:83152482",
+            "ygo:83326048",
+            "ygo:84636823",
+            "ygo:84815190",
+            "ygo:85115440",
+            "ygo:85243784",
+            "ygo:85602018",
+            "ygo:86148577",
+            "ygo:87639778",
+            "ygo:87746184",
+            "ygo:88071625",
+            "ygo:88581108",
+            "ygo:89023486",
+            "ygo:8903700",
+            "ygo:90590303",
+            "ygo:90590304",
+            "ygo:90846359",
+            "ygo:90884403",
+            "ygo:91258852",
+            "ygo:91800273",
+            "ygo:92731385",
+            "ygo:93016201",
+            "ygo:93369354",
+            "ygo:94689206",
+            "ygo:95454996",
+            "ygo:95474755",
+            "ygo:97631303",
+            "ygo:98095162",
+            "ygo:9929398"
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "banned",
+        "copy_limit": 0
+      }
+    },
+    {
+      "evidence": "Konami 2026-10-19 北美 Advanced 限 1 名单。Perfectron Hydradrive Dragon 于 2026-11-11 首发后生效，以官方资料覆盖供应商 TCG 标记。",
+      "all": [
+        {
+          "kind": "cards",
+          "ids": [
+            "ygo:11110587",
+            "ygo:13203964",
+            "ygo:15854426",
+            "ygo:18144506",
+            "ygo:18144507",
+            "ygo:18144508",
+            "ygo:1845204",
+            "ygo:20663556",
+            "ygo:2295440",
+            "ygo:2295441",
+            "ygo:24940422",
+            "ygo:25661743",
+            "ygo:27970830",
+            "ygo:28642461",
+            "ygo:29948294",
+            "ygo:30336082",
+            "ygo:30581601",
+            "ygo:30581602",
+            "ygo:31425736",
+            "ygo:32061192",
+            "ygo:32548318",
+            "ygo:32723153",
+            "ygo:32807846",
+            "ygo:32807847",
+            "ygo:32807848",
+            "ygo:33396948",
+            "ygo:33396949",
+            "ygo:33396950",
+            "ygo:33396951",
+            "ygo:33782437",
+            "ygo:33854624",
+            "ygo:34022970",
+            "ygo:34909328",
+            "ygo:36521307",
+            "ygo:36637374",
+            "ygo:3734202",
+            "ygo:37961969",
+            "ygo:38572779",
+            "ygo:38814750",
+            "ygo:39512984",
+            "ygo:41420027",
+            "ygo:41999284",
+            "ygo:43040603",
+            "ygo:44362883",
+            "ygo:44519536",
+            "ygo:46640168",
+            "ygo:52340444",
+            "ygo:55623480",
+            "ygo:56910167",
+            "ygo:572850",
+            "ygo:581014",
+            "ygo:58577036",
+            "ygo:59750328",
+            "ygo:6153210",
+            "ygo:61665245",
+            "ygo:63542003",
+            "ygo:65563871",
+            "ygo:6637331",
+            "ygo:66730191",
+            "ygo:66957584",
+            "ygo:67115133",
+            "ygo:67616300",
+            "ygo:69170557",
+            "ygo:69272449",
+            "ygo:70903634",
+            "ygo:71344451",
+            "ygo:71650854",
+            "ygo:72537897",
+            "ygo:72892473",
+            "ygo:73468603",
+            "ygo:73539069",
+            "ygo:73628505",
+            "ygo:7375867",
+            "ygo:7394770",
+            "ygo:74078255",
+            "ygo:75433814",
+            "ygo:75500286",
+            "ygo:76794549",
+            "ygo:78872731",
+            "ygo:7902349",
+            "ygo:80181649",
+            "ygo:80453041",
+            "ygo:8124921",
+            "ygo:81439173",
+            "ygo:81439174",
+            "ygo:82732705",
+            "ygo:83764718",
+            "ygo:83764719",
+            "ygo:83764720",
+            "ygo:84211599",
+            "ygo:85106525",
+            "ygo:89997728",
+            "ygo:90953320",
+            "ygo:91500017",
+            "ygo:91623717",
+            "ygo:91810826",
+            "ygo:93156774",
+            "ygo:93896655",
+            "ygo:93946239",
+            "ygo:94145021",
+            "ygo:94145022",
+            "ygo:95308449",
+            "ygo:97462632",
+            "ygo:99243014",
+            "ygo:99266988",
+            "ygo:99937011"
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "limited_1",
+        "copy_limit": 1
+      }
+    },
+    {
+      "evidence": "Konami 2026-10-19 北美 Advanced 限 2 名单，包含 V1 中的同名异画 ID。",
+      "all": [
+        {
+          "kind": "cards",
+          "ids": [
+            "ygo:21347668",
+            "ygo:33760966",
+            "ygo:35844557",
+            "ygo:63166095",
+            "ygo:63166096",
+            "ygo:63166097",
+            "ygo:68337209",
+            "ygo:68337210",
+            "ygo:75003700",
+            "ygo:8633261"
+          ]
+        }
+      ],
+      "outcome": {
+        "status": "limited_2",
+        "copy_limit": 2
+      }
+    }
+  ],
+  "deck_constraints": {
+    "main": {
+      "min_count": 40,
+      "max_count": 60
+    },
+    "extra": {
+      "max_count": 15
+    },
+    "sideboard": {
+      "max_count": 15
+    },
+    "ordinary_copy_limit": 3,
+    "copy_limit_counting": "同一规则名称跨主卡组、额外卡组和备牌合计。官方禁限同时约束同名异画和视为同名的卡。",
+    "restriction_alias_groups": [
+      {
+        "published_name": "HARPIE'S FEATHER DUSTER",
+        "canonical_card_id": "ygo:18144506",
+        "card_ids": [
+          "ygo:18144506",
+          "ygo:18144507",
+          "ygo:18144508"
+        ]
+      },
+      {
+        "published_name": "ONE FOR ONE",
+        "canonical_card_id": "ygo:2295440",
+        "card_ids": [
+          "ygo:2295440",
+          "ygo:2295441"
+        ]
+      },
+      {
+        "published_name": "CALLED BY THE GRAVE",
+        "canonical_card_id": "ygo:24224830",
+        "card_ids": [
+          "ygo:24224830",
+          "ygo:24224831"
+        ]
+      },
+      {
+        "published_name": "YUMMY★SNATCHY",
+        "canonical_card_id": "ygo:30581601",
+        "card_ids": [
+          "ygo:30581601",
+          "ygo:30581602"
+        ]
+      },
+      {
+        "published_name": "REINFORCEMENT OF THE ARMY",
+        "canonical_card_id": "ygo:32807846",
+        "card_ids": [
+          "ygo:32807846",
+          "ygo:32807847",
+          "ygo:32807848"
+        ]
+      },
+      {
+        "published_name": "EXODIA THE FORBIDDEN ONE",
+        "canonical_card_id": "ygo:33396948",
+        "card_ids": [
+          "ygo:33396948",
+          "ygo:33396949",
+          "ygo:33396950",
+          "ygo:33396951"
+        ]
+      },
+      {
+        "published_name": "RED-EYES DARK DRAGOON",
+        "canonical_card_id": "ygo:37818794",
+        "card_ids": [
+          "ygo:37818794",
+          "ygo:37818795"
+        ]
+      },
+      {
+        "published_name": "APOLLOUSA, BOW OF THE GODDESS",
+        "canonical_card_id": "ygo:4280258",
+        "card_ids": [
+          "ygo:4280258",
+          "ygo:4280259"
+        ]
+      },
+      {
+        "published_name": "SKY STRIKER MOBILIZE - ENGAGE!",
+        "canonical_card_id": "ygo:63166095",
+        "card_ids": [
+          "ygo:63166095",
+          "ygo:63166096",
+          "ygo:63166097"
+        ]
+      },
+      {
+        "published_name": "MALISS IN UNDERGROUND",
+        "canonical_card_id": "ygo:68337209",
+        "card_ids": [
+          "ygo:68337209",
+          "ygo:68337210"
+        ]
+      },
+      {
+        "published_name": "ULTIMATE OFFERING",
+        "canonical_card_id": "ygo:80604091",
+        "card_ids": [
+          "ygo:80604091",
+          "ygo:80604092"
+        ]
+      },
+      {
+        "published_name": "FOOLISH BURIAL",
+        "canonical_card_id": "ygo:81439173",
+        "card_ids": [
+          "ygo:81439173",
+          "ygo:81439174"
+        ]
+      },
+      {
+        "published_name": "MONSTER REBORN",
+        "canonical_card_id": "ygo:83764718",
+        "card_ids": [
+          "ygo:83764718",
+          "ygo:83764719",
+          "ygo:83764720"
+        ]
+      },
+      {
+        "published_name": "NUMBER 41: BAGOOSKA THE TERRIBLY TIRED TAPIR",
+        "canonical_card_id": "ygo:90590303",
+        "card_ids": [
+          "ygo:90590303",
+          "ygo:90590304"
+        ]
+      },
+      {
+        "published_name": "DROLL & LOCK BIRD",
+        "canonical_card_id": "ygo:94145021",
+        "card_ids": [
+          "ygo:94145021",
+          "ygo:94145022"
+        ]
+      }
+    ],
+    "release_evidence": {
+      "frozen_catalog_built_at": "2026-11-29T09:38:38+00:00",
+      "provider_url": "https://raw.githubusercontent.com/ProjectIgnis/BabelCDB/master/cards.cdb",
+      "provider_sha256": "3aab211ae722881dad79fe25fb5d5c9636d3e5d03e8e3ca3e52078ca79666fa7",
+      "provider_bytes": 7987200,
+      "provider_rule": "原始 cards.cdb 的 ot 只出现 0/1/2/3，没有预发行标志 0x100。按官方发行与预发行分别维护的供应商 CDB 中 TCG 位识别已发行市场。",
+      "regional_coverage": "未逐张核对北美地区首发日、奖品或地区特殊例外。没有供应商 TCG 市场资格且没有官方明确状态的卡保留 unknown。"
+    },
+    "restriction_counts": {
+      "publisher_names": {
+        "banned": 156,
+        "limited_1": 93,
+        "limited_2": 7
+      },
+      "catalog_ids": {
+        "banned": 161,
+        "limited_1": 106,
+        "limited_2": 10
+      }
+    }
+  }
+}

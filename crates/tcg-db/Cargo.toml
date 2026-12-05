@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 miniz_oxide = "0.8.9"
-rusqlite = { version = "0.43", features = ["blob", "bundled"] }
+rusqlite = { version = "0.43", features = ["backup", "blob", "bundled"] }
 safetensors = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

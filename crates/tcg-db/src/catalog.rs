@@ -1,6 +1,6 @@
 use std::{io, path::Path};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, backup::Backup};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
@@ -28,16 +28,7 @@ pub fn create_catalog(path: &Path) -> Result<(), CatalogError> {
 }
 
 pub(super) fn stage_catalog(path: &Path) -> Result<(Connection, NamedTempFile), CatalogError> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let staged = NamedTempFile::new_in(parent)?;
-    let mut database = Connection::open_with_flags(
-        staged.path(),
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI,
-    )?;
-    database.pragma_update(None, "foreign_keys", true)?;
+    let (mut database, staged) = staging_connection(path)?;
     database.pragma_update(None, "page_size", 16384)?;
 
     let tx = database.transaction()?;
@@ -45,6 +36,40 @@ pub(super) fn stage_catalog(path: &Path) -> Result<(Connection, NamedTempFile), 
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
+    Ok((database, staged))
+}
+
+pub(super) fn clone_catalog(
+    source: &Path,
+    destination: &Path,
+) -> Result<(Connection, NamedTempFile), CatalogError> {
+    if destination.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            destination.display().to_string(),
+        )
+        .into());
+    }
+    let source = open_catalog_read_only(source)?;
+    let (mut staged, file) = staging_connection(destination)?;
+    {
+        let backup = Backup::new(&source, &mut staged)?;
+        backup.run_to_completion(128, std::time::Duration::from_millis(10), None)?;
+    }
+    Ok((staged, file))
+}
+
+fn staging_connection(path: &Path) -> Result<(Connection, NamedTempFile), CatalogError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let staged = NamedTempFile::new_in(parent)?;
+    let database = Connection::open_with_flags(
+        staged.path(),
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    database.pragma_update(None, "foreign_keys", true)?;
     Ok((database, staged))
 }
 

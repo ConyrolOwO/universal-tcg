@@ -1,0 +1,103 @@
+{
+  "game_id": "riftbound",
+  "as_of": "2026-11-29",
+  "region": "riot-global",
+  "format_id": "standard",
+  "event": null,
+  "sources": [],
+  "selection": { "kind": "legacy_current" },
+  "rules": [
+    {
+      "evidence": "全球核心规则 2026-10-09 §103.3 与赛事规则 §601.1.c.3。主牌及备牌合计，同名上限三张，主牌内含自选英雄。",
+      "all": [
+        { "kind": "current", "status": "legal" },
+        { "kind": "payload", "pointer": "/card_types/0", "values": ["unit", "gear", "spell"] }
+      ],
+      "outcome": { "status": "legal", "copy_limit": 3 }
+    },
+    {
+      "evidence": "全球核心规则 2026-10-09 §103.2 与 §103.5。开局登记一名传奇，登记的战场名称不得重复。Neeko 的额外传奇也按名称去重，并排除起始传奇。",
+      "all": [
+        { "kind": "current", "status": "legal" },
+        { "kind": "payload", "pointer": "/card_types/0", "values": ["legend", "battlefield"] }
+      ],
+      "outcome": { "status": "legal", "copy_limit": 1 }
+    },
+    {
+      "evidence": "全球核心规则 2026-10-09 §103.4。符文组成独立的十二张牌堆，主牌同名上限不适用。",
+      "all": [
+        { "kind": "current", "status": "legal" },
+        { "kind": "payload", "pointer": "/card_types/0", "values": ["rune"] }
+      ],
+      "outcome": { "status": "legal", "copy_limit": null }
+    },
+    {
+      "evidence": "Spiderling 生效牌文明示可在构筑中放入任意数量的同名卡。旧快照的 max_copies_override=0 表示不限同名张数。",
+      "all": [
+        { "kind": "current", "status": "legal" },
+        { "kind": "payload", "pointer": "/deckbuilding/max_copies_override", "values": [0] }
+      ],
+      "outcome": { "status": "legal", "copy_limit": null }
+    },
+    {
+      "evidence": "三个卡牌的生效 [Unique] 牌文均明示同名限一张。全球核心规则 2026-10-09 §825。",
+      "all": [
+        { "kind": "current", "status": "legal" },
+        {
+          "kind": "cards",
+          "ids": [
+            "riftbound:forgefire-cape",
+            "riftbound:rabadon-s-deathcrown",
+            "riftbound:shurelya-s-requiem"
+          ]
+        }
+      ],
+      "outcome": { "status": "limited_1", "copy_limit": 1 }
+    },
+    {
+      "evidence": "牌组构筑只使用规定分区内的可登记卡。衍生物用于对局，Baron Pit 的印刷文字也明示衍生物战场不可用于开局。",
+      "all": [
+        { "kind": "current", "status": "legal" },
+        { "kind": "payload", "pointer": "/super_types/0", "values": ["token"] }
+      ],
+      "outcome": { "status": "not_legal", "copy_limit": 0 }
+    },
+    {
+      "evidence": "计数与状态标记不属于全球核心规则 §103 定义的任何构筑分区。",
+      "all": [
+        { "kind": "current", "status": "legal" },
+        { "kind": "payload", "pointer": "/card_types/0", "values": ["other"] }
+      ],
+      "outcome": { "status": "not_legal", "copy_limit": 0 }
+    }
+  ],
+  "deck_constraints": {
+    "main_deck_size_including_champion": 40,
+    "chosen_champion_count": 1,
+    "chosen_champion_must_match_legend_tag": true,
+    "same_name_copy_limit": 3,
+    "same_name_copy_limit_scope": ["main_deck", "sideboard"],
+    "signature_card_total_limit": 3,
+    "signature_must_match_legend_tag": true,
+    "sideboard_max_size_when_allowed": 10,
+    "rune_deck_size": 12,
+    "rune_deck_separate": true,
+    "starting_legend_count": 1,
+    "battlefield_names_unique": true,
+    "starting_token_battlefields_allowed": false,
+    "extra_legends": {
+      "source_note": "Neeko, Blending In 的生效构筑约束",
+      "min_count": 0,
+      "max_count": 3,
+      "exclude_starting_legend": true,
+      "unique_by_name": true,
+      "enabled_if_card_in": ["main_deck", "sideboard"],
+      "shared_pool": true
+    },
+    "preconstructed_ban_exception": {
+      "organized_play_level": "low",
+      "requires_exact_preconstructed_product": true,
+      "adding_sideboard_disqualifies": true
+    }
+  }
+}
