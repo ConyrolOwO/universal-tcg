@@ -9,22 +9,103 @@ use super::{
 use crate::ir::{
     CardBehaviorIR,
     declarations::{Effect, EventFilter, Modifier, StatOperation, StaticAbility, TargetSpec},
-    expr::{EntityExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
+    expr::{Comparison, EntityExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
 };
 
 type Object = Map<String, Value>;
+
+/// The old targeting host fell back to the card's selector when the ability
+/// supplied none. Admit only an unambiguous one-target entering-unit ability.
+pub(super) fn legacy_metadata_target(
+    metadata: &Value,
+    registrations: &[Value],
+) -> Result<Option<TargetSpec>, Unsupported> {
+    let count = metadata.get("target_count");
+    let Some(target) = metadata.get("target_filter") else {
+        return if count.is_some() {
+            Err(Unsupported::new(
+                "metadata.target_count",
+                "registration count has no metadata selector",
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    let mechanism = "metadata.target_filter";
+    let [registration] = registrations else {
+        return Err(Unsupported::new(
+            mechanism,
+            "registration selector must have a single consumer",
+        ));
+    };
+    let ability = &registration["args"];
+    let event = object(&ability["event"], mechanism)?;
+    if registration["op"] != "RegisterAbility"
+        || ability["kind"] != "triggered"
+        || metadata["kind"] != "unit"
+        || event.get("kind").and_then(Value::as_str) != Some("play_card")
+        || event.get("object").and_then(Value::as_str) != Some("source")
+    {
+        return Err(Unsupported::new(
+            mechanism,
+            "registration selector requires the source unit's own play trigger",
+        ));
+    }
+    fields(event, &["kind", "object"], &[], mechanism)?;
+    let used = ability["then"].as_array().is_some_and(|body| {
+        body.iter().any(|instruction| {
+            let args = &instruction["args"];
+            match instruction["op"].as_str() {
+                Some("ModifyStat") => args["targets"] == "$target",
+                Some("CallRule") => match args["rule"].as_str() {
+                    Some("riftbound.kill" | "riftbound.deal_damage") => args["target"] == "$target",
+                    _ => false,
+                },
+                _ => false,
+            }
+        })
+    });
+    if !used {
+        return Err(Unsupported::new(
+            mechanism,
+            "the trigger body does not consume the declared target",
+        ));
+    }
+    fields(
+        object(target, mechanism)?,
+        &["target_kind"],
+        &["location", "controller"],
+        mechanism,
+    )?;
+    let target = lower_trigger_target(target, count, false, mechanism)?;
+    if target.count != [1, 1] {
+        return Err(Unsupported::new(
+            "metadata.target_count",
+            "the legacy registration selects exactly one target",
+        ));
+    }
+    Ok(Some(target))
+}
 
 pub(super) fn lower_registration(
     metadata: &Value,
     gameplay_payload: &Value,
     instruction: &Value,
+    metadata_target: Option<TargetSpec>,
     id: String,
     card: &mut CardBehaviorIR,
 ) -> Result<(), Unsupported> {
     let node = object(instruction, "registration")?;
     fields(node, &["op", "args"], &[], "registration")?;
     match text(node, "op", "registration")? {
-        "RegisterAbility" => lower_ability(metadata, gameplay_payload, &node["args"], id, card),
+        "RegisterAbility" => lower_ability(
+            metadata,
+            gameplay_payload,
+            &node["args"],
+            metadata_target,
+            id,
+            card,
+        ),
         "RegisterInterceptor" => lower_interceptor(gameplay_payload, &node["args"], id, card),
         other => Err(Unsupported::new(
             "registration",
@@ -37,6 +118,7 @@ fn lower_ability(
     metadata: &Value,
     gameplay_payload: &Value,
     value: &Value,
+    metadata_target: Option<TargetSpec>,
     id: String,
     card: &mut CardBehaviorIR,
 ) -> Result<(), Unsupported> {
@@ -81,6 +163,7 @@ fn lower_ability(
             "target_count",
             "origin_kind",
             "destination_kind",
+            "track_source_since",
         ],
         &mechanism,
     )?;
@@ -119,10 +202,53 @@ fn lower_ability(
     let body = args["then"]
         .as_array()
         .ok_or_else(|| Unsupported::new(&mechanism, "the registered body is not a list"))?;
-    let targets = if let Some(target) = event.get("effect_target") {
+    let self_unit_play = kind == "unit" && event_name == "play_card";
+    let self_unit_move = kind == "unit" && event_name == "move";
+    let selector = event.get("effect_target");
+    let exclude_source = selector.is_some_and(|target| target["exclude_source"] == true);
+    if let Some(track) = event.get("track_source_since") {
+        // These bodies use the captured source only for target exclusion.
+        // An exact EntityRef excludes that incarnation even if the physical
+        // card subsequently leaves and returns as a new object.
+        let tracked_ready = self_unit_play
+            && matches!(body.as_slice(), [instruction]
+                if instruction["op"] == "CallRule"
+                && instruction["args"]["rule"] == "riftbound.ready"
+                && instruction["args"]["objects"] == "$target");
+        let tracked_move_bonus = self_unit_move
+            && event
+                .get("destination_kind")
+                .is_some_and(|zone| zone == "battlefield")
+            && event.get("origin_kind").is_none()
+            && selector.is_some_and(|target| {
+                target["controller"] == "actor" && target["location"] == "board"
+            })
+            && matches!(body.as_slice(), [instruction]
+                if instruction["op"] == "ModifyStat"
+                && instruction["args"]["targets"] == "$target"
+                && instruction["args"]["duration"] == "end_of_turn"
+                && instruction["args"]["stat"] == "might");
+        if track != true || !exclude_source || !(tracked_ready || tracked_move_bonus) {
+            return Err(Unsupported::new(
+                &mechanism,
+                "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield",
+            ));
+        }
+    }
+    if (self_unit_play || self_unit_move)
+        && exclude_source
+        && event.get("track_source_since") != Some(&Value::Bool(true))
+    {
+        return Err(Unsupported::new(
+            &mechanism,
+            "source exclusion requires the original Board object captured by the trigger",
+        ));
+    }
+    let targets = if let Some(target) = selector {
         vec![lower_trigger_target(
             target,
             event.get("target_count"),
+            self_unit_play,
             &mechanism,
         )?]
     } else if event.contains_key("target_count") {
@@ -131,7 +257,7 @@ fn lower_ability(
             "target bounds have no target selector",
         ));
     } else {
-        Vec::new()
+        metadata_target.into_iter().collect()
     };
     let body = if targets.is_empty() {
         lower_body(body)?
@@ -163,15 +289,15 @@ fn lower_ability(
 fn lower_trigger_target(
     value: &Value,
     count: Option<&Value>,
+    allow_might_limit: bool,
     mechanism: &str,
 ) -> Result<TargetSpec, Unsupported> {
     let target = object(value, mechanism)?;
-    fields(
-        target,
-        &["target_kind"],
-        &["controller", "location", "exclude_source", "tag"],
-        mechanism,
-    )?;
+    let mut optional = vec!["controller", "location", "exclude_source", "tag"];
+    if allow_might_limit {
+        optional.push("max_might");
+    }
+    fields(target, &["target_kind"], &optional, mechanism)?;
     if text(target, "target_kind", mechanism)? != "unit" {
         return Err(Unsupported::new(
             mechanism,
@@ -231,6 +357,23 @@ fn lower_trigger_target(
     if let Some(tag) = optional_text(target, "tag", mechanism)? {
         filters.push(FilterExpr::Trait {
             trait_name: tag.into(),
+        });
+    }
+    if let Some(limit) = target.get("max_might") {
+        let value = integer(limit, mechanism)?;
+        if value < 0 {
+            return Err(Unsupported::new(
+                mechanism,
+                "maximum target Might must be nonnegative",
+            ));
+        }
+        filters.push(FilterExpr::Compare {
+            comparison: Comparison::LessOrEqual {},
+            left: IntExpr::DerivedStat {
+                entity: EntityExpr::CurrentTarget {},
+                stat: "might".into(),
+            },
+            right: IntExpr::Constant { value },
         });
     }
     Ok(TargetSpec {
@@ -628,4 +771,177 @@ fn integer(value: &Value, mechanism: &str) -> Result<i32, Unsupported> {
         .as_i64()
         .and_then(|value| i32::try_from(value).ok())
         .ok_or_else(|| Unsupported::new(mechanism, "expected a signed 32-bit integer"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::{lower_slot, source::LegacySlot};
+    use super::*;
+
+    fn triggered(event: Value, body: Value) -> Value {
+        json!({"op": "RegisterAbility", "args": {"kind": "triggered", "event": event, "then": body}})
+    }
+
+    fn entering_unit() -> Value {
+        json!({"kind": "play_card", "object": "source"})
+    }
+
+    fn metadata() -> Value {
+        json!({"kind": "unit", "hidden": false, "timing": "normal"})
+    }
+
+    fn lower(metadata: Value, instructions: Vec<Value>) -> Result<CardBehaviorIR, Unsupported> {
+        let slot = LegacySlot {
+            card_id: "riftbound:probe".into(),
+            instructions,
+            metadata,
+            program_sha256: None,
+            revision_id: String::new(),
+            slot: "rules".into(),
+            source_text: String::new(),
+            status: "executable".into(),
+        };
+        let mut card = CardBehaviorIR {
+            card: slot.card_id.clone(),
+            play: None,
+            static_abilities: Vec::new(),
+            replacements: Vec::new(),
+            effects: Vec::new(),
+            subroutines: Vec::new(),
+        };
+        lower_slot(&slot, &json!({}), &mut card)?;
+        Ok(card)
+    }
+
+    #[test]
+    fn one_target_entering_ability_consumes_legacy_selector_from_metadata() {
+        let mut metadata = metadata();
+        metadata["target_filter"] =
+            json!({"target_kind": "unit", "location": "battlefield", "controller": "enemy"});
+        let registration = triggered(
+            entering_unit(),
+            json!([{
+                "op": "CallRule", "args": {"rule": "riftbound.deal_damage", "target": "$target", "amount": 6}
+            }]),
+        );
+        let card = lower(metadata.clone(), vec![registration.clone()]).unwrap();
+        assert!(card.play.is_none());
+        let effect = serde_json::to_value(&card.effects[0]).unwrap();
+        assert_eq!(effect["event"]["subject"]["entity"]["kind"], "self");
+        assert_eq!(effect["targets"][0]["count"], json!([1, 1]));
+        let filters = &effect["targets"][0]["item_filter"]["filters"];
+        assert_eq!(filters[0]["zone"], "battlefield");
+        assert_eq!(filters[2]["player"]["kind"], "opponent");
+        assert_eq!(effect["body"][0]["entities"]["bind"], "target");
+        assert_eq!(effect["body"][0]["body"][0]["intent"]["amount"]["value"], 6);
+
+        let ambiguous = lower(
+            metadata.clone(),
+            vec![registration.clone(), registration.clone()],
+        )
+        .unwrap_err();
+        assert_eq!(ambiguous.mechanism, "metadata.target_filter");
+        let mut conflict = registration.clone();
+        conflict["args"]["event"]["effect_target"] = json!({"target_kind": "unit"});
+        assert_eq!(
+            lower(metadata.clone(), vec![conflict])
+                .unwrap_err()
+                .mechanism,
+            "metadata.target_filter"
+        );
+        let unconsumed = triggered(
+            entering_unit(),
+            json!([{"op": "Draw", "args": {"count": 1}}]),
+        );
+        assert!(
+            lower(metadata.clone(), vec![unconsumed])
+                .unwrap_err()
+                .detail
+                .contains("does not consume")
+        );
+        metadata["target_count"] = json!([0, 1]);
+        assert_eq!(
+            lower(metadata, vec![registration]).unwrap_err().mechanism,
+            "metadata.target_count"
+        );
+    }
+
+    #[test]
+    fn inline_might_limit_uses_the_current_target_and_original_source_exclusion_is_scoped() {
+        let mut event = entering_unit();
+        event["effect_target"] = json!({"target_kind": "unit", "location": "board", "controller": "enemy", "max_might": 3});
+        let kill =
+            json!([{"op": "CallRule", "args": {"rule": "riftbound.kill", "target": "$target"}}]);
+        let card = lower(metadata(), vec![triggered(event.clone(), kill.clone())]).unwrap();
+        let effect = serde_json::to_value(&card.effects[0]).unwrap();
+        let filters = effect["targets"][0]["item_filter"]["filters"]
+            .as_array()
+            .unwrap();
+        let limit = filters.last().unwrap();
+        assert_eq!(limit["comparison"]["kind"], "less_or_equal");
+        assert_eq!(limit["left"]["entity"]["kind"], "current_target");
+        assert_eq!(limit["left"]["stat"], "might");
+        assert_eq!(limit["right"]["value"], 3);
+        event["effect_target"]["max_might"] = json!(-1);
+        assert!(lower(metadata(), vec![triggered(event, kill.clone())]).is_err());
+
+        let mut event = entering_unit();
+        event["effect_target"] = json!({"target_kind": "unit", "location": "board", "controller": "actor", "tag": "Mech", "exclude_source": true});
+        let ready =
+            json!([{"op": "CallRule", "args": {"rule": "riftbound.ready", "objects": "$target"}}]);
+        assert!(lower(metadata(), vec![triggered(event.clone(), ready.clone())]).is_err());
+        event["track_source_since"] = json!(true);
+        let card = lower(metadata(), vec![triggered(event.clone(), ready)]).unwrap();
+        let effect = serde_json::to_value(&card.effects[0]).unwrap();
+        let filters = &effect["targets"][0]["item_filter"]["filters"];
+        assert_eq!(filters[3]["filter"]["entity"]["kind"], "self");
+        assert_eq!(filters[4]["trait_name"], "Mech");
+        assert_eq!(
+            effect["body"][0]["body"][0]["intent"]["orientation"],
+            "ready"
+        );
+        assert!(
+            lower(metadata(), vec![triggered(event, kill)])
+                .unwrap_err()
+                .detail
+                .contains("source tracking")
+        );
+    }
+
+    #[test]
+    fn captured_move_bonus_retains_destination_kind_and_original_object_exclusion() {
+        let mut event = json!({
+            "kind": "move", "unit": "source", "destination_kind": "battlefield",
+            "track_source_since": true,
+            "effect_target": {"target_kind": "unit", "location": "board", "controller": "actor", "exclude_source": true}
+        });
+        let body = json!([{"op": "ModifyStat", "args": {"delta": 1, "duration": "end_of_turn", "stat": "might", "targets": "$target"}}]);
+        let card = lower(metadata(), vec![triggered(event.clone(), body.clone())]).unwrap();
+        let effect = serde_json::to_value(&card.effects[0]).unwrap();
+        assert_eq!(effect["active_zones"], json!(["base", "battlefield"]));
+        assert_eq!(effect["event"]["event"], "move");
+        assert_eq!(effect["event"]["subject"]["entity"]["kind"], "self");
+        assert!(effect["event"]["from"].is_null());
+        assert_eq!(
+            effect["event"]["to"],
+            json!({"kind": "zone_kind", "zone": "battlefield"})
+        );
+        let filters = &effect["targets"][0]["item_filter"]["filters"];
+        assert_eq!(filters[2]["player"]["kind"], "actor");
+        assert_eq!(filters[3]["filter"]["entity"]["kind"], "self");
+        assert_eq!(
+            effect["body"][0]["body"][0]["intent"]["duration"]["kind"],
+            "until_end_of_turn"
+        );
+
+        event["effect_target"]["controller"] = json!("enemy");
+        assert!(
+            lower(metadata(), vec![triggered(event, body)])
+                .unwrap_err()
+                .detail
+                .contains("source tracking")
+        );
+    }
 }

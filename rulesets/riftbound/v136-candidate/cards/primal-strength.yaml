@@ -1,0 +1,69 @@
+card: riftbound:primal-strength
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: action
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: v136_member
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 7
+        duration:
+          kind: until_end_of_turn
+      bind: null

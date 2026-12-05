@@ -1,0 +1,78 @@
+card: riftbound:sandshifter
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+      - kind: controlled_by
+        player:
+          kind: opponent
+          player:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: less_or_equal
+        left:
+          kind: derived_stat
+          entity:
+            kind: current_target
+          stat: might
+        right:
+          kind: constant
+          value: 3
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: target
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: emit_intent
+      intent:
+        kind: destroy
+        cards:
+          kind: target
+          bind: target
+      bind: null
+    else: []

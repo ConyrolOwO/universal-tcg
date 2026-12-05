@@ -220,6 +220,10 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_set(ctx, scope, cards)?;
             check_zone(ctx, scope, to)
         }
+        Intent::ReturnToOwner { cards, zone } => {
+            check_set(ctx, scope, cards)?;
+            ctx.require("zone", zone)
+        }
         Intent::Destroy { cards } => check_set(ctx, scope, cards),
         Intent::AddResource {
             player,
@@ -247,6 +251,17 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             duration,
         } => {
             check_entity(ctx, scope, target)?;
+            ctx.require("layer", layer)?;
+            check_modifier(ctx, scope, modifier)?;
+            check_duration(ctx, scope, duration)
+        }
+        Intent::AddGroupModifier {
+            targets,
+            layer,
+            modifier,
+            duration,
+        } => {
+            check_set(ctx, scope, targets)?;
             ctx.require("layer", layer)?;
             check_modifier(ctx, scope, modifier)?;
             check_duration(ctx, scope, duration)

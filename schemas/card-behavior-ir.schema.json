@@ -2669,6 +2669,28 @@
           ]
         },
         {
+          "description": "同批返回至各实体所有者的对应区域，应用返回事件及对象离区政策。",
+          "type": "object",
+          "properties": {
+            "cards": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "return_to_owner"
+            },
+            "zone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cards",
+            "zone"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "cards": {
@@ -2763,6 +2785,36 @@
           "required": [
             "kind",
             "target",
+            "layer",
+            "modifier",
+            "duration"
+          ]
+        },
+        {
+          "description": "将同一修正应用于整组实体，只提交一次事件。",
+          "type": "object",
+          "properties": {
+            "duration": {
+              "$ref": "#/$defs/GrantDuration"
+            },
+            "kind": {
+              "type": "string",
+              "const": "add_group_modifier"
+            },
+            "layer": {
+              "type": "string"
+            },
+            "modifier": {
+              "$ref": "#/$defs/Modifier"
+            },
+            "targets": {
+              "$ref": "#/$defs/EntitySetExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "targets",
             "layer",
             "modifier",
             "duration"

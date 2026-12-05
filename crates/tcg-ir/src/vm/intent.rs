@@ -88,6 +88,12 @@ pub enum VmIntent {
         reason: Option<MoveReason>,
         preserve_orientation: bool,
     },
+    /// One owner-directed return, with the host's return replacement and
+    /// exit rules applied to the entire group before committing.
+    ReturnToOwner {
+        cards: Vec<EntityRef>,
+        zone_kind: u32,
+    },
     Destroy {
         cards: Vec<EntityRef>,
     },
@@ -104,6 +110,13 @@ pub enum VmIntent {
     },
     AddModifier {
         target: EntityRef,
+        layer: u32,
+        modifier: VmModifier,
+        duration: Duration,
+    },
+    /// Apply a common modifier to this selection in one host transaction.
+    AddGroupModifier {
+        targets: Vec<EntityRef>,
         layer: u32,
         modifier: VmModifier,
         duration: Duration,
@@ -186,6 +199,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 reason: optional_enum(args, "reason", reason)?,
                 preserve_orientation: args.bool("preserve_orientation")?,
             },
+            t if t == symbol_tag("return_to_owner") => VmIntent::ReturnToOwner {
+                cards: self.context.set(args.node_id("cards")?)?,
+                zone_kind: self.symbol(args, "zone", "zone")?,
+            },
             t if t == symbol_tag("destroy") => VmIntent::Destroy {
                 cards: self.context.set(args.node_id("cards")?)?,
             },
@@ -202,6 +219,12 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             },
             t if t == symbol_tag("add_modifier") => VmIntent::AddModifier {
                 target: self.context.entity(args.node_id("target")?)?,
+                layer: self.symbol(args, "layer", "layer")?,
+                modifier: self.modifier(args.node_id("modifier")?)?,
+                duration: self.duration(args.node_id("duration")?)?,
+            },
+            t if t == symbol_tag("add_group_modifier") => VmIntent::AddGroupModifier {
+                targets: self.context.set(args.node_id("targets")?)?,
                 layer: self.symbol(args, "layer", "layer")?,
                 modifier: self.modifier(args.node_id("modifier")?)?,
                 duration: self.duration(args.node_id("duration")?)?,

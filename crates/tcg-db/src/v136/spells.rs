@@ -7,7 +7,7 @@ use crate::ir::{
     declarations::{
         CostOverride, Effect, GrantDuration, PlayGrant, PlaySpec, TargetSpec, TimingOverride,
     },
-    expr::{EntityExpr, FilterExpr, PlayerExpr},
+    expr::{Comparison, EntityExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr},
 };
 
 use super::{Unsupported, instructions::lower_body_with_targets};
@@ -27,7 +27,7 @@ pub(super) fn lower_resolution(
             "explicit entry is required for non-spell instructions",
         ));
     }
-    check_metadata(metadata, true)?;
+    check_metadata_fields(metadata, true, true)?;
     if card.play.is_some() {
         return Err(Unsupported::new(
             "multiple_spell_entries",
@@ -69,6 +69,14 @@ pub(super) fn lower_resolution(
 }
 
 pub(super) fn check_metadata(metadata: &Value, targets_allowed: bool) -> Result<(), Unsupported> {
+    check_metadata_fields(metadata, targets_allowed, false)
+}
+
+fn check_metadata_fields(
+    metadata: &Value,
+    targets_allowed: bool,
+    group_constraint_allowed: bool,
+) -> Result<(), Unsupported> {
     let Some(metadata) = metadata.as_object() else {
         return Err(Unsupported::new("slot_metadata", "expected an object"));
     };
@@ -86,6 +94,9 @@ pub(super) fn check_metadata(metadata: &Value, targets_allowed: bool) -> Result<
                 // The effective gameplay revision supplies these base values.
                 "domains" | "energy" | "hidden" | "keywords" | "kind" | "might" | "might_bonus"
                 | "power" | "timing" => true,
+                // V136 defaults this flag to false. An enabled Accelerate route
+                // still needs its own payment and arrival policy.
+                "accelerate" => value.as_bool() == Some(false),
                 // Source compiler provenance. Legacy opcode and metadata fields carry the behavior.
                 "compiler"
                 | "shared_declaration"
@@ -95,6 +106,7 @@ pub(super) fn check_metadata(metadata: &Value, targets_allowed: bool) -> Result<
                 | "permanent_runtime_version" => true,
                 "reviewed_effect_requirements" => value.as_array().is_some_and(Vec::is_empty),
                 "target_count" | "target_filter" => targets_allowed,
+                "target_constraint" => targets_allowed && group_constraint_allowed,
                 _ => false,
             };
             (!covered).then_some(key.as_str())
@@ -110,26 +122,87 @@ pub(super) fn check_metadata(metadata: &Value, targets_allowed: bool) -> Result<
 }
 
 fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
-    let (filter, count) = match (metadata.get("target_filter"), metadata.get("target_count")) {
-        (None, None) => return Ok(Vec::new()),
-        (Some(filter), Some(count)) => (filter, count),
-        _ => {
+    let explicit_count = metadata.get("target_count");
+    let constraint = metadata.get("target_constraint");
+    let filter = match (metadata.get("target_filter"), explicit_count) {
+        (None, None) if constraint.is_none() => return Ok(Vec::new()),
+        (Some(filter), _) => filter,
+        (None, _) => {
             return Err(Unsupported::new(
                 "spell_target",
-                "filter and cardinality must both be explicit",
+                "a target cardinality or constraint needs a target filter",
             ));
         }
     };
-    // The current equivalent templates require an ordinary single-target announcement.
-    if count != &serde_json::json!([1, 1]) {
-        return Err(Unsupported::new(
-            "spell_target.cardinality",
-            count.to_string(),
-        ));
-    }
     let Some(shape) = filter.as_object() else {
         return Err(Unsupported::new("spell_target.filter", filter.to_string()));
     };
+    let runtime = (
+        metadata.get("compiler").and_then(Value::as_str),
+        metadata
+            .get("spell_runtime_version")
+            .and_then(Value::as_u64),
+    );
+    // These signed V136 layouts use ordinary unit targeting. Shared
+    // declarations can select a different announcement handler.
+    let ordinary_unit = shape.get("target_kind").and_then(Value::as_str) == Some("unit")
+        && metadata.get("shared_declaration").is_none()
+        && metadata.get("shared_declaration_version").is_none()
+        && shape
+            .keys()
+            .all(|key| matches!(key.as_str(), "controller" | "location" | "target_kind"));
+    let targeted_spell = matches!(runtime, (Some("catalog" | "phase1"), Some(3)));
+    let reviewed_unit_pair = ordinary_unit
+        && matches!(runtime, (Some("reviewed_effects"), Some(24)))
+        && metadata
+            .get("reviewed_effect_introduced")
+            .and_then(Value::as_u64)
+            == Some(48)
+        && shape.len() == 2
+        && shape.get("controller").and_then(Value::as_str) == Some("actor");
+    let count = match explicit_count {
+        Some(count) if count == &serde_json::json!([1, 1]) => [1, 1],
+        Some(count) if reviewed_unit_pair && count == &serde_json::json!([2, 2]) => [2, 2],
+        Some(count) => {
+            return Err(Unsupported::new(
+                "spell_target.cardinality",
+                count.to_string(),
+            ));
+        }
+        // The V136 loader assigns (1, 1) to this targeted-spell handler.
+        None if ordinary_unit && targeted_spell => [1, 1],
+        None => {
+            return Err(Unsupported::new(
+                "spell_target",
+                "this legacy target handler requires explicit cardinality",
+            ));
+        }
+    };
+    let group_constraint = constraint
+        .map(|constraint| {
+            // Gust uses a single battlefield unit, so V136's member-wise
+            // nonnegative clamp cannot change the result of the comparison.
+            if matches!(runtime, (Some("composable"), Some(10)))
+                && count == [1, 1]
+                && ordinary_unit
+                && shape.len() == 2
+                && shape.get("location").and_then(Value::as_str) == Some("battlefield")
+                && constraint == &serde_json::json!({"max_total_might": 3})
+            {
+                Ok(GroupExpr::SumStat {
+                    stat: "might".into(),
+                    comparison: Comparison::LessOrEqual {},
+                    right: IntExpr::Constant { value: 3 },
+                })
+            } else {
+                Err(Unsupported::new(
+                    "spell_target.group_constraint",
+                    constraint.to_string(),
+                ))
+            }
+        })
+        .transpose()?;
+
     let mut terms = Vec::new();
     for (key, value) in shape {
         match (key.as_str(), value.as_str(), value.as_bool()) {
@@ -142,9 +215,7 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
                     card_type: kind.into(),
                 })
             }
-            ("location", Some("board"), _) => terms.push(FilterExpr::AnyOf {
-                filters: vec![in_zone("base"), in_zone("battlefield")],
-            }),
+            ("location", Some("board"), _) => terms.push(on_board()),
             ("location", Some("battlefield"), _) => terms.push(in_zone("battlefield")),
             ("tag", Some(trait_name), _) => terms.push(FilterExpr::Trait {
                 trait_name: trait_name.into(),
@@ -163,22 +234,245 @@ fn lower_targets(metadata: &Value) -> Result<Vec<TargetSpec>, Unsupported> {
             }
         }
     }
-    // Legacy target enumeration provides defaults for omissions. Require both
-    // a kind and an explicit location until those defaults have V2 equivalents.
-    if !shape.contains_key("target_kind") || !shape.contains_key("location") {
+    if !shape.contains_key("target_kind") {
         return Err(Unsupported::new(
             "spell_target.filter",
-            "implicit kind or location",
+            "target kind must be explicit",
         ));
     }
+    if !shape.contains_key("location") {
+        let known_board_default = targeted_spell
+            || matches!(
+                runtime,
+                (Some("catalog"), Some(4))
+                    | (Some("composable"), Some(10))
+                    | (Some("reviewed_effects"), Some(24))
+            );
+        if !ordinary_unit || !known_board_default {
+            return Err(Unsupported::new(
+                "spell_target.filter",
+                "implicit location for this legacy handler",
+            ));
+        }
+        terms.push(on_board());
+    }
+    if let Some(GroupExpr::SumStat {
+        stat,
+        comparison,
+        right,
+    }) = &group_constraint
+    {
+        // V136 filters out individually invalid members before checking the
+        // group. A single over-limit object leaves no reselection ballot.
+        terms.push(FilterExpr::Compare {
+            left: IntExpr::DerivedStat {
+                entity: EntityExpr::CurrentTarget {},
+                stat: stat.clone(),
+            },
+            comparison: *comparison,
+            right: right.clone(),
+        });
+    }
+
     Ok(vec![TargetSpec {
         bind: "target".into(),
-        count: [1, 1],
+        count,
         item_filter: FilterExpr::All { filters: terms },
-        group_constraint: None,
+        group_constraint,
     }])
+}
+
+fn on_board() -> FilterExpr {
+    FilterExpr::AnyOf {
+        filters: vec![in_zone("base"), in_zone("battlefield")],
+    }
 }
 
 fn in_zone(zone: &str) -> FilterExpr {
     FilterExpr::ZoneKind { zone: zone.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn inactive_accelerate_flag_matches_the_default() {
+        let mut metadata = json!({"hidden": false, "accelerate": false});
+        assert!(check_metadata(&metadata, false).is_ok());
+        metadata["accelerate"] = json!(true);
+        assert_eq!(
+            check_metadata(&metadata, false).unwrap_err().mechanism,
+            "metadata.accelerate"
+        );
+    }
+
+    #[test]
+    fn signed_single_target_handlers_use_the_legacy_defaults() {
+        for (compiler, version, count, location) in [
+            ("catalog", 3, false, Some("battlefield")),
+            ("phase1", 3, false, Some("battlefield")),
+            ("catalog", 3, false, None),
+            ("catalog", 4, true, None),
+            ("composable", 10, true, None),
+            ("reviewed_effects", 24, true, None),
+        ] {
+            let mut metadata = json!({
+                "compiler": compiler,
+                "spell_runtime_version": version,
+                "target_filter": {"target_kind": "unit"},
+            });
+            if count {
+                metadata["target_count"] = json!([1, 1]);
+            }
+            if let Some(location) = location {
+                metadata["target_filter"]["location"] = json!(location);
+            }
+
+            let targets = lower_targets(&metadata).unwrap();
+            let [target] = targets.as_slice() else {
+                panic!("the handler should declare one target binding");
+            };
+            let board = location.map_or_else(on_board, in_zone);
+            let unit = FilterExpr::CardType {
+                card_type: "unit".into(),
+            };
+            assert_eq!(target.bind, "target");
+            assert_eq!(target.count, [1, 1]);
+            assert!(target.group_constraint.is_none());
+            let FilterExpr::All { filters } = &target.item_filter else {
+                panic!("the default filter should combine card type and location");
+            };
+            assert_eq!(filters.len(), 2);
+            assert!(filters.contains(&board) && filters.contains(&unit));
+        }
+    }
+
+    #[test]
+    fn defaults_do_not_accept_ambiguous_or_multitarget_declarations() {
+        for (metadata, mechanism) in [
+            (
+                json!({"compiler":"phase1","spell_runtime_version":4,"target_filter":{"target_kind":"unit"}}),
+                "spell_target",
+            ),
+            (
+                json!({"compiler":"catalog","spell_runtime_version":3,"target_filter":{"target_kind":"unit"},"target_count":null}),
+                "spell_target.cardinality",
+            ),
+            (
+                json!({"compiler":"catalog","spell_runtime_version":3,"target_filter":{"target_kind":"unit"},"shared_declaration":{}}),
+                "spell_target",
+            ),
+            (
+                json!({"compiler":"catalog","spell_runtime_version":3,"target_filter":{"target_kind":"unit"},"target_count":[0,2]}),
+                "spell_target.cardinality",
+            ),
+            (
+                json!({"compiler":"composable","spell_runtime_version":10,"target_filter":{"location":"board"},"target_count":[1,1]}),
+                "spell_target.filter",
+            ),
+            (
+                json!({"compiler":"catalog","spell_runtime_version":3,"target_count":[1,1],"target_filter":{"target_kind":"unit","zone":"actor.trash"}}),
+                "spell_target.filter",
+            ),
+            (
+                json!({"compiler":"catalog","spell_runtime_version":10,"target_filter":{"target_kind":"unit"},"target_count":[1,1]}),
+                "spell_target.filter",
+            ),
+        ] {
+            assert_eq!(lower_targets(&metadata).unwrap_err().mechanism, mechanism);
+        }
+    }
+
+    #[test]
+    fn the_signed_back_to_back_shape_declares_two_friendly_board_units() {
+        let metadata = json!({
+            "compiler": "reviewed_effects",
+            "spell_runtime_version": 24,
+            "reviewed_effect_introduced": 48,
+            "target_count": [2, 2],
+            "target_filter": {"controller": "actor", "target_kind": "unit"}
+        });
+        let mut targets = lower_targets(&metadata).unwrap();
+        let target = targets.pop().unwrap();
+        assert!(targets.is_empty());
+        assert_eq!(target.count, [2, 2]);
+        assert!(target.group_constraint.is_none());
+        let FilterExpr::All { filters } = target.item_filter else {
+            panic!("the target filter should combine type, controller and location");
+        };
+        assert_eq!(filters.len(), 3);
+        assert!(filters.contains(&on_board()));
+        assert!(filters.contains(&FilterExpr::ControlledBy {
+            player: PlayerExpr::Actor {}
+        }));
+
+        let mut other_handler = metadata;
+        other_handler["reviewed_effect_introduced"] = json!(49);
+        assert_eq!(
+            lower_targets(&other_handler).unwrap_err().mechanism,
+            "spell_target.cardinality"
+        );
+    }
+
+    #[test]
+    fn gust_preserves_its_single_battlefield_target_and_exact_group_comparison() {
+        let metadata = json!({
+            "kind": "spell",
+            "compiler": "composable",
+            "spell_runtime_version": 10,
+            "hidden": false,
+            "target_count": [1, 1],
+            "target_filter": {"target_kind": "unit", "location": "battlefield"},
+            "target_constraint": {"max_total_might": 3}
+        });
+        let targets = lower_targets(&metadata).unwrap();
+        assert_eq!(targets[0].count, [1, 1]);
+        let FilterExpr::All { filters } = &targets[0].item_filter else {
+            panic!("the spell must check each member before the group");
+        };
+        assert!(filters.contains(&FilterExpr::Compare {
+            left: IntExpr::DerivedStat {
+                entity: EntityExpr::CurrentTarget {},
+                stat: "might".into()
+            },
+            comparison: Comparison::LessOrEqual {},
+            right: IntExpr::Constant { value: 3 },
+        }));
+        assert_eq!(
+            targets[0].group_constraint,
+            Some(GroupExpr::SumStat {
+                stat: "might".into(),
+                comparison: Comparison::LessOrEqual {},
+                right: IntExpr::Constant { value: 3 }
+            })
+        );
+        assert!(check_metadata_fields(&metadata, true, true).is_ok());
+        assert_eq!(
+            check_metadata(&metadata, true).unwrap_err().mechanism,
+            "metadata.target_constraint"
+        );
+
+        let mut other_filter = metadata.clone();
+        other_filter["target_filter"]["controller"] = json!("actor");
+        let mut mixed_constraint = metadata.clone();
+        mixed_constraint["target_constraint"]["same_location"] = json!(true);
+        let mut different_bound = metadata.clone();
+        different_bound["target_constraint"]["max_total_might"] = json!(4);
+        for unsupported in [other_filter, mixed_constraint, different_bound] {
+            assert_eq!(
+                lower_targets(&unsupported).unwrap_err().mechanism,
+                "spell_target.group_constraint"
+            );
+        }
+        let mut orphan = metadata;
+        orphan.as_object_mut().unwrap().remove("target_filter");
+        orphan.as_object_mut().unwrap().remove("target_count");
+        assert_eq!(
+            lower_targets(&orphan).unwrap_err().mechanism,
+            "spell_target"
+        );
+    }
 }

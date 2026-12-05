@@ -1,6 +1,7 @@
 //! 从冻结的旧发行提取可验证的强类型牌效，并报告未转译的槽位。
 
 mod abilities;
+mod hand;
 mod instructions;
 mod intrinsics;
 mod source;
@@ -83,6 +84,7 @@ pub struct MigrationReport {
     pub legacy_executable_slots: usize,
     pub lowered_slots: usize,
     pub exported_slots: usize,
+    pub exported_executable_slots: usize,
     pub exported_cards: usize,
     pub exported_base_only_cards: usize,
     pub exported_executable_cards: usize,
@@ -180,6 +182,7 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         legacy_executable_slots: 0,
         lowered_slots: 0,
         exported_slots: 0,
+        exported_executable_slots: 0,
         exported_cards: 0,
         exported_base_only_cards: 0,
         exported_executable_cards: 0,
@@ -252,6 +255,10 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         }
         report.exported_cards += 1;
         report.exported_slots += report.slot_results.len() - start;
+        report.exported_executable_slots += report.slot_results[start..]
+            .iter()
+            .filter(|result| matches!(result.state, SlotState::GenericIr))
+            .count();
         if executable {
             report.exported_executable_cards += 1;
         } else {
@@ -271,6 +278,7 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
     }
     report.meets_coverage_gate = report.exported_cards * 100 >= report.cards * 80
         && report.exported_slots * 100 >= report.slots * 80
+        && report.exported_executable_slots * 100 >= report.legacy_executable_slots * 80
         && report.exported_dialect_ops <= 40;
     let mut coverage = serde_json::to_vec_pretty(&report)?;
     coverage.push(b'\n');
@@ -312,12 +320,15 @@ fn lower_slot(
         ));
     }
     if !registrations.is_empty() {
-        spells::check_metadata(&slot.metadata, false)?;
+        let mut registration_target =
+            abilities::legacy_metadata_target(&slot.metadata, &registrations)?;
+        spells::check_metadata(&slot.metadata, registration_target.is_some())?;
         for (index, instruction) in registrations.iter().enumerate() {
             abilities::lower_registration(
                 &slot.metadata,
                 gameplay,
                 instruction,
+                registration_target.take(),
                 format!("{}-{index}", slot.slot),
                 card,
             )?;

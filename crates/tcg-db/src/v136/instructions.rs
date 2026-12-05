@@ -63,22 +63,40 @@ fn lower_instruction(
                 ));
             }
             let delta = integer(args, "delta", op)?;
-            let selector = text(args, "targets", op)?;
-            let apply = |target| Intent::AddModifier {
+            let modifier = Box::new(Modifier::Stat {
+                stat: "might".into(),
+                operation: StatOperation::Add {},
+                amount: constant(delta),
+            });
+            let duration = Box::new(GrantDuration::UntilEndOfTurn {});
+            let single = |target| Intent::AddModifier {
                 target,
                 layer: MIGHT_LAYER.into(),
-                modifier: Box::new(Modifier::Stat {
-                    stat: "might".into(),
-                    operation: StatOperation::Add {},
-                    amount: constant(delta),
-                }),
-                duration: Box::new(GrantDuration::UntilEndOfTurn {}),
+                modifier: modifier.clone(),
+                duration: duration.clone(),
             };
-            if selector == "source" {
-                Ok(emit(apply(EntityExpr::SelfEntity {})))
-            } else {
-                single_target(selector, targets, op, apply)
+            let group = |targets| Intent::AddGroupModifier {
+                targets,
+                layer: MIGHT_LAYER.into(),
+                modifier: modifier.clone(),
+                duration: duration.clone(),
+            };
+            if args["targets"] == serde_json::json!({"type":"unit", "controller":"actor"}) {
+                return Ok(emit(group(friendly_units())));
             }
+            let selector = text(args, "targets", op)?;
+            if selector == "source" {
+                return Ok(emit(single(EntityExpr::SelfEntity {})));
+            }
+            let (spec, entities) = declared_target(selector, targets, op)?;
+            if spec.count[1] > 1 {
+                return Ok(branch(
+                    count_at_least(entities.clone(), 1),
+                    vec![emit(group(entities))],
+                    Vec::new(),
+                ));
+            }
+            Ok(for_each(entities, single))
         }
         "CallRule" => lower_rule(args, targets),
         "IfPredicate" => lower_predicate(args, targets),
@@ -153,10 +171,20 @@ fn lower_rule(
                 Vec::new(),
             ))
         }
-        "riftbound.return_units_to_owner_hand" => Err(Unsupported::new(
-            rule,
-            "returning units requires the dedicated return event, replacement window, and Board object reset",
-        )),
+        "riftbound.return_units_to_owner_hand" => {
+            shape(args, &["rule", "targets"], &[], rule)?;
+            require_target_operand(args, "targets", rule)?;
+            let cards = declared_target("$target", targets, rule)?.1;
+            Ok(branch(
+                count_at_least(cards.clone(), 1),
+                vec![emit(Intent::ReturnToOwner {
+                    cards,
+                    zone: "hand".into(),
+                })],
+                Vec::new(),
+            ))
+        }
+        "riftbound.discard_from_hand" => super::hand::lower_discard_from_hand(args),
         "riftbound.gain_experience" => {
             shape(args, &["rule", "count", "player"], &[], rule)?;
             require_actor(args, rule)?;
@@ -312,6 +340,27 @@ fn for_each(entities: EntitySetExpr, apply: impl FnOnce(EntityExpr) -> Intent) -
         body: vec![emit(apply(EntityExpr::Register {
             name: MEMBER.into(),
         }))],
+    }
+}
+
+fn friendly_units() -> EntitySetExpr {
+    EntitySetExpr::Matching {
+        filter: Box::new(FilterExpr::All {
+            filters: vec![
+                FilterExpr::ControlledBy {
+                    player: PlayerExpr::Actor {},
+                },
+                FilterExpr::CardType {
+                    card_type: "unit".into(),
+                },
+                FilterExpr::AnyOf {
+                    filters: ["base", "battlefield"]
+                        .into_iter()
+                        .map(|zone| FilterExpr::ZoneKind { zone: zone.into() })
+                        .collect(),
+                },
+            ],
+        }),
     }
 }
 
@@ -513,7 +562,34 @@ mod tests {
     }
 
     #[test]
-    fn returning_units_requires_its_own_transition_policy() {
+    fn grouped_stat_modifier_produces_one_intent_for_declared_and_current_groups() {
+        let mut instruction = json!({"op":"ModifyStat", "args":{
+            "delta":2,"duration":"end_of_turn","stat":"might","targets":"$target"
+        }});
+        let target = TargetSpec {
+            bind: "target".into(),
+            count: [2, 2],
+            item_filter: FilterExpr::CardType {
+                card_type: "unit".into(),
+            },
+            group_constraint: None,
+        };
+        let body = lower_body_with_targets(std::slice::from_ref(&instruction), &[target]).unwrap();
+        let body = serde_json::to_value(body).unwrap();
+        assert_eq!(body[0]["then"].as_array().unwrap().len(), 1);
+        assert_eq!(body[0]["then"][0]["intent"]["kind"], "add_group_modifier");
+        assert_eq!(body[0]["then"][0]["intent"]["targets"]["bind"], "target");
+        instruction["args"]["targets"] = json!({"controller":"actor", "type":"unit"});
+        let body = serde_json::to_value(lower_body(&[instruction]).unwrap()).unwrap();
+        assert_eq!(body[0]["intent"]["kind"], "add_group_modifier");
+        assert_eq!(
+            body[0]["intent"]["targets"]["filter"]["filters"][0]["kind"],
+            "controlled_by"
+        );
+    }
+
+    #[test]
+    fn returning_units_stays_one_owner_directed_intent() {
         let instruction = json!({
             "op": "CallRule",
             "args": {"rule": "riftbound.return_units_to_owner_hand", "targets": "$target"}
@@ -526,8 +602,10 @@ mod tests {
             },
             group_constraint: None,
         };
-        let error = lower_body_with_targets(&[instruction], &[target]).unwrap_err();
-        assert_eq!(error.mechanism, "riftbound.return_units_to_owner_hand");
-        assert!(error.detail.contains("dedicated return event"));
+        let lowered = lower_body_with_targets(&[instruction], &[target]).unwrap();
+        let body = serde_json::to_value(lowered).unwrap();
+        assert_eq!(body[0]["then"][0]["intent"]["kind"], "return_to_owner");
+        assert_eq!(body[0]["then"][0]["intent"]["cards"]["bind"], "target");
+        assert_eq!(body[0]["then"][0]["intent"]["zone"], "hand");
     }
 }

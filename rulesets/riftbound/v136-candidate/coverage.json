@@ -6,11 +6,12 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 33,
-  "exported_slots": 33,
-  "exported_cards": 33,
+  "lowered_slots": 61,
+  "exported_slots": 61,
+  "exported_executable_slots": 45,
+  "exported_cards": 61,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 17,
+  "exported_executable_cards": 45,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -304,16 +305,17 @@
     "riftbound.xp_source_might_damage": 1
   },
   "blocked_by": {
-    "ModifyStat": 2,
-    "ability/attack": 4,
+    "ability/attack": 12,
     "ability/cards_discarded": 3,
+    "ability/combat_win": 1,
     "ability/conquer": 4,
     "ability/hold": 10,
-    "ability/move": 4,
-    "ability/play_card": 24,
+    "ability/move": 3,
+    "ability/play_card": 23,
     "ability/riftbound.activated": 9,
+    "ability/unit_buffed": 1,
     "ability/unit_dies": 12,
-    "interceptor/riftbound.continuous_query": 12,
+    "interceptor/riftbound.continuous_query": 15,
     "interceptor/riftbound.damage_query": 1,
     "interceptor/riftbound.deflect_query": 1,
     "interceptor/riftbound.entry_readiness": 7,
@@ -322,8 +324,7 @@
     "interceptor/riftbound.move_restriction": 3,
     "interceptor/riftbound.play_cost_query": 1,
     "interceptor/riftbound.standard_move_destinations": 3,
-    "interceptor/riftbound.unit_entering_board": 4,
-    "metadata.accelerate": 40,
+    "interceptor/riftbound.unit_entering_board": 5,
     "metadata.activation_entry": 65,
     "metadata.applied_move_cost_version": 2,
     "metadata.area": 1,
@@ -415,7 +416,7 @@
     "metadata.hand_discard_cost": 3,
     "metadata.hidden_scope_capacity": 2,
     "metadata.hidden_scope_recovery": 1,
-    "metadata.hunt": 1,
+    "metadata.hunt": 12,
     "metadata.immediate_object_cost_version": 2,
     "metadata.immediate_resource_source": 2,
     "metadata.immediate_resource_trigger": 2,
@@ -462,7 +463,7 @@
     "metadata.paid_unit_group_profile": 2,
     "metadata.pair_location": 1,
     "metadata.pair_targets": 10,
-    "metadata.permanent_definition": 29,
+    "metadata.permanent_definition": 43,
     "metadata.permanent_schema_version": 1,
     "metadata.physical_play_profile": 2,
     "metadata.play_cost_aura": 4,
@@ -504,8 +505,7 @@
     "metadata.status_transition_orientation": 2,
     "metadata.stun_transition_observer": 3,
     "metadata.target_choice_observer": 3,
-    "metadata.target_constraint": 3,
-    "metadata.target_filter": 9,
+    "metadata.target_filter": 6,
     "metadata.target_protection_version": 3,
     "metadata.temporary_might_action_profile": 1,
     "metadata.temporary_printed": 1,
@@ -522,7 +522,7 @@
     "metadata.unit_token_templates": 5,
     "metadata.weaponmaster_damage_profile": 2,
     "mixed_registration_and_resolution": 74,
-    "play_permission.ambush": 1,
+    "play_permission.ambush": 2,
     "play_permission.hidden": 44,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 22,
@@ -533,32 +533,33 @@
     "riftbound.deal_area_damage": 3,
     "riftbound.deal_damage": 1,
     "riftbound.deck_prefix": 1,
-    "riftbound.discard_from_hand": 4,
     "riftbound.discard_then_damage_by_printed_energy": 1,
     "riftbound.draw_for_each": 2,
     "riftbound.each_player_discard_hand_then_draw": 1,
     "riftbound.each_player_kill_controlled_units": 1,
     "riftbound.kill_all_units": 1,
     "riftbound.linked_kill": 1,
-    "riftbound.modify_might_from_count": 1,
+    "riftbound.modify_might_from_count": 3,
+    "riftbound.modify_might_with_floor": 2,
     "riftbound.play_from_trash": 4,
     "riftbound.play_token": 1,
     "riftbound.play_trash_spell": 2,
+    "riftbound.predict": 1,
     "riftbound.predict_many": 1,
     "riftbound.queue_extra_turn": 1,
     "riftbound.ready": 2,
     "riftbound.reflexive_damage": 1,
     "riftbound.register_damage_kill": 2,
     "riftbound.register_damage_prevention": 1,
-    "riftbound.return_units_to_owner_hand": 3,
+    "riftbound.return_unit_and_channel_owner": 1,
+    "riftbound.return_units_to_owner_hand": 1,
     "riftbound.smite": 1,
     "riftbound.snapshot_double_target_might": 1,
     "riftbound.spend_buffs_to_channel": 1,
     "riftbound.spend_buffs_to_ready_and_buff": 1,
     "snapshot_keyword.no_intrinsic_header": 3,
-    "spell_target": 9,
     "spell_target.cardinality": 4,
-    "spell_target.filter": 17,
+    "spell_target.filter": 8,
     "typed_ir_validation": 1
   },
   "slot_results": [
@@ -679,8 +680,8 @@
       "source_program_sha256": "7caf06aa865508c0d1c9b7adc1118d958dcc31753d385910e3f88a262c8ae301",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/attack",
+        "detail": "unsupported field \"combat_target\""
       }
     },
     {
@@ -896,7 +897,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "riftbound.return_units_to_owner_hand",
-        "detail": "returning units requires the dedicated return event, replacement window, and Board object reset"
+        "detail": "unsupported parameter \"max_might\""
       }
     },
     {
@@ -917,8 +918,8 @@
       "source_program_sha256": "817b9088973722b55aab0c4dc648184458ccf4591e6d3ec7983bbb2b7d1bc360",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/attack",
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {
@@ -940,7 +941,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
+        "detail": "the trigger body does not consume the declared target"
       }
     },
     {
@@ -950,8 +951,8 @@
       "source_program_sha256": "5e0aa81239dac8a84204835d5d07184dfd005a324b6e33952ec9e5c4b2e9e968",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -1105,7 +1106,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
+        "detail": "the trigger body does not consume the declared target"
       }
     },
     {
@@ -1267,11 +1268,7 @@
       "slot": "rules",
       "revision": "186460390eca587ef3387b535d1ac27fd5894e9cb1df45d1ff524dde294614aa",
       "source_program_sha256": "e374a5709e8e9bf1c693919a5f5c9dfedddff243ad84927b95ae5ae95b994b10",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.cardinality",
-        "detail": "[2,2]"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:baited-hook",
@@ -1446,7 +1443,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.repeat_cost",
-        "detail": "repeat_cost, target_constraint"
+        "detail": "repeat_cost"
       }
     },
     {
@@ -1467,8 +1464,8 @@
       "source_program_sha256": "e1f0e26d3c7bfd9e680fd342d3ab8627a06ac0df72cc2194ba77704bdaeeb0b6",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "interceptor/riftbound.continuous_query",
+        "detail": "unsupported field \"buffed\""
       }
     },
     {
@@ -1630,11 +1627,7 @@
       "slot": "rules",
       "revision": "7dbb97f9502a41a83d65dd9a12ee8c831bc461a1e731e40db03534ac51e70ab9",
       "source_program_sha256": "94e879ea6da9c268bef54437190c8a1ce917e415d4b8ace7c9ff3b37a34950c7",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:blastcone-fae",
@@ -2022,11 +2015,7 @@
       "slot": "rules",
       "revision": "a22d8e4b36b12cc8ef91ce93c3f0b6530c7f02e65f1e007d3292e0b7557d2c52",
       "source_program_sha256": "b7a3bc973a24e43a187272adda99f6e48143edc865aea8bdf92b9cbbe7d44558",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "unsupported field \"track_source_since\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:buff",
@@ -2193,7 +2182,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/play_card",
-        "detail": "unsupported field \"track_source_since\""
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {
@@ -2203,8 +2192,8 @@
       "source_program_sha256": "0bd1535a5c1c9c8ba40874e555d421aaa1992c92ea3d6c2d15e31e07f75ed6d9",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -2248,7 +2237,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
+        "detail": "the trigger body does not consume the declared target"
       }
     },
     {
@@ -2259,7 +2248,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/play_card",
-        "detail": "unsupported field \"track_source_since\""
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {
@@ -2342,8 +2331,8 @@
       "source_program_sha256": "d6484dc8f76271e4717842602712eb7c1ce04dbafb22921d1121ef5e383f6fd4",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/play_card",
+        "detail": "missing field \"object\""
       }
     },
     {
@@ -2387,7 +2376,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "detail": "implicit location for this legacy handler"
       }
     },
     {
@@ -2548,7 +2537,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "detail": "implicit location for this legacy handler"
       }
     },
     {
@@ -2602,8 +2591,8 @@
       "source_program_sha256": "3730c2e2069a9fd0dd6fc1c83c9c69290c1cc564df04f0776501e1180ac8f985",
       "state": "blocked",
       "reason": {
-        "mechanism": "riftbound.discard_from_hand",
-        "detail": "no verified typed resolution for these legacy rules"
+        "mechanism": "ability/combat_win",
+        "detail": "unsupported self trigger for card kind \"unit\""
       }
     },
     {
@@ -2657,8 +2646,8 @@
       "source_program_sha256": "4709c26213bda27a75a58ba0fc05b2715f893f6ae641545da8899b6833550cfc",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/attack",
+        "detail": "unsupported field \"combat_target\""
       }
     },
     {
@@ -2992,11 +2981,7 @@
       "slot": "rules",
       "revision": "78f230ab217882a39792129510ee6a3fc31839fe48b333ac4eec913ab50c5bc4",
       "source_program_sha256": "1146b7e42a6527d49daad1101e41c0f5b126566f252707a4a79b2890646df1cc",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ModifyStat",
-        "detail": "\"targets\" must be a string"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:decree-of-discord",
@@ -3005,8 +2990,8 @@
       "source_program_sha256": "646e700e0c5a6b5e54f46e537ae133b01af974e44df821eeb1369afcb1d58860",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.target_constraint",
-        "detail": "target_constraint"
+        "mechanism": "spell_target.cardinality",
+        "detail": "[0,null]"
       }
     },
     {
@@ -3104,8 +3089,8 @@
       "source_program_sha256": "ba192f57cca820350aa7ad1e00f8e07b089816c2f676142bd921886848d89961",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level, permanent_schema_version, permanent_sha256"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level, permanent_schema_version, permanent_sha256"
       }
     },
     {
@@ -3245,11 +3230,7 @@
       "slot": "rules",
       "revision": "02281936a131521b057862034298259bab1935a1a4200075e14407d9f62c6369",
       "source_program_sha256": "075b7bf5dfbf5bc85a958ecd1deee744332c62d14574a0adbd2c89cb825c9be9",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:disintegrate",
@@ -3555,8 +3536,8 @@
       "source_program_sha256": "a772922460b2c7854ecaffbd6f96f27d6a64534f8ca9296205e89f3348a151c4",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256"
       }
     },
     {
@@ -3577,8 +3558,8 @@
       "source_program_sha256": "2b7ab5fbd773ad07dca1dca240045889c2200fa274421cdb3f4000cb916f0ca1",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/attack",
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {
@@ -3654,8 +3635,8 @@
       "source_program_sha256": "be47d2d7dc83cbc0fb561cbe88c33e5346a5c4665f582b4239c112252dd3c1fa",
       "state": "blocked",
       "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "mechanism": "riftbound.predict",
+        "detail": "no verified typed resolution for these legacy rules"
       }
     },
     {
@@ -3819,8 +3800,8 @@
       "source_program_sha256": "650edae1493b4cd4861a42718bc62fb0d6b57ba65f80c85c618d92c7f55b8f51",
       "state": "blocked",
       "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "mechanism": "riftbound.modify_might_from_count",
+        "detail": "no verified typed resolution for these legacy rules"
       }
     },
     {
@@ -3875,7 +3856,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/hold",
-        "detail": "unsupported field \"track_source_since\""
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {
@@ -3960,11 +3941,7 @@
       "slot": "rules",
       "revision": "efb2cef6ebcab18c3eec3b280edc9f013ff0eda51a1db6c12541fe43c9ae9580",
       "source_program_sha256": "5ba19ca740a2cba3c764a87ab036855a2a5ef41c3c9bf6912bd9c9c2847aa8be",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.discard_from_hand",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:exemplar-of-demacia",
@@ -4158,11 +4135,7 @@
       "slot": "rules",
       "revision": "309556cb04e63bd5d90f852e86c1ad5c1690742963267c00f8179f36c84e3963",
       "source_program_sha256": "cb3405667442c5fb6ee893df278aa456328a1ae66adfc54cbcf8fc8bfcba9770",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:falling-star",
@@ -4215,8 +4188,8 @@
       "source_program_sha256": "3c0c36e67a24f64d199f2f7a3aac6927c7f6fef69819736a7e7a417827bcba2b",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -4242,11 +4215,7 @@
       "slot": "rules",
       "revision": "d87b4633e281dbc649723fc58756675199ab765afa440a20bd14471354f6c222",
       "source_program_sha256": "6ae1153348be22b218b2e1e596c11071aba101564ba68c0f7635cf183d6b1acf",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:find-your-center",
@@ -4341,11 +4310,7 @@
       "slot": "rules",
       "revision": "c54c815f9a43c9de6294498d33c127ade054fa7294f77f10225ee54984fdc79e",
       "source_program_sha256": "c020459f600a449c29484b078aecfb533a8f2c9ed2f56eaf14e3b498063a7bb6",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "unsupported field \"track_source_since\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:fizz-trickster",
@@ -4629,8 +4594,8 @@
       "source_program_sha256": "e6bd4724525b07a70a87e8ebf562cdecdbb44d3fceb52754f1d8d5414a8cc00c",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -4754,7 +4719,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
+        "detail": "the trigger body does not consume the declared target"
       }
     },
     {
@@ -4775,8 +4740,8 @@
       "source_program_sha256": "d68eed8c014a51cd74af941a4e89ae8ef1022f7aba259bae8a1388e083157606",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level"
       }
     },
     {
@@ -4883,11 +4848,7 @@
       "slot": "rules",
       "revision": "5081bb71e68db89ca3f21150595ba757e340c0754e53ed4f78ab8a87b60ec947",
       "source_program_sha256": "246a425f2ecb02888621fa2d53a7a7c3cb75b0dad3c3495af8353e90428dfd22",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ModifyStat",
-        "detail": "\"targets\" must be a string"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:grandmaster-at-arms",
@@ -4940,8 +4901,8 @@
       "source_program_sha256": "7d9e4488d7d62eb77b1e032549ba4f238d2153d8055156b392adf315b03cd1b0",
       "state": "blocked",
       "reason": {
-        "mechanism": "riftbound.return_units_to_owner_hand",
-        "detail": "returning units requires the dedicated return event, replacement window, and Board object reset"
+        "mechanism": "play_permission.ambush",
+        "detail": "Ambush requires a reactive play route limited to battlefields containing your units"
       }
     },
     {
@@ -5037,11 +4998,7 @@
       "slot": "rules",
       "revision": "9dac01072870c580c16a8741b37d4bd1174ae78643fef04b4c8c00672f1a5182",
       "source_program_sha256": "646e700e0c5a6b5e54f46e537ae133b01af974e44df821eeb1369afcb1d58860",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_constraint",
-        "detail": "target_constraint"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:gust-monk",
@@ -5061,8 +5018,8 @@
       "source_program_sha256": "cc4ee93f71156e725c8b7fae755d765136adb77b086819ef834bf9f3adbd0993",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level"
       }
     },
     {
@@ -5169,11 +5126,7 @@
       "slot": "rules",
       "revision": "2f165a3fbf43ce0e84acb33a7c5c85087ceb84c4700c55624f2021353056b883",
       "source_program_sha256": "51fe46d372d4348f73b529b09b19cb02f94245201721b5af553b1d70f21f8a4e",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:harpoon-squad",
@@ -5292,8 +5245,8 @@
       "source_program_sha256": "20bd40d24ca5a406a07fdffeb5d3a93198b0b5f8446b5e77857f0ed53777897e",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level, permanent_schema_version, permanent_sha256"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level, permanent_schema_version, permanent_sha256"
       }
     },
     {
@@ -5444,11 +5397,7 @@
       "slot": "rules",
       "revision": "972f978f44c8cd43bff6308f1e9fd1e7f8478f5f9c4035312268fd422674e9f6",
       "source_program_sha256": "aea01946d515f390aa653b4cbb5a0ac6ffca66b37a7d7d5e0c880431beaf9b40",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hidden-blade",
@@ -5468,8 +5417,8 @@
       "source_program_sha256": "6157adc4c02002541fa89e5ab8f0cea81b46523fd6f2c31dfb5cc3c50eb8c56c",
       "state": "blocked",
       "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "mechanism": "riftbound.modify_might_from_count",
+        "detail": "no verified typed resolution for these legacy rules"
       }
     },
     {
@@ -5607,8 +5556,8 @@
       "source_program_sha256": "0bd1535a5c1c9c8ba40874e555d421aaa1992c92ea3d6c2d15e31e07f75ed6d9",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -5726,11 +5675,7 @@
       "slot": "rules",
       "revision": "5c1941f7f01e6860843f00307173990f482506379b13b7ec70f824acae27aad3",
       "source_program_sha256": "21a7239fae9c68f9c49157f9656a7749cfd82368a0467cf07c21337859f0ad4e",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:incorrigible-construct",
@@ -5750,8 +5695,8 @@
       "source_program_sha256": "af2b09c843014b3e51adfff3169a624fee5ea1ac37ab0960c31586e133e8d0aa",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -6318,8 +6263,8 @@
       "source_program_sha256": "251ba9e9f6a78a0cce21a071c2e8c148ebea111330844a078eb07b678e345e78",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/attack",
+        "detail": "unsupported field \"combat_condition\""
       }
     },
     {
@@ -6373,8 +6318,8 @@
       "source_program_sha256": "ce12372164904b91e44eafdfd46df7d35e1bc5544750f1074a46c06a8f17563f",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256"
       }
     },
     {
@@ -6755,7 +6700,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/play_card",
-        "detail": "unsupported field \"track_source_since\""
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {
@@ -6809,8 +6754,8 @@
       "source_program_sha256": "f76673e7fd61c3c3b618bda0f26850a7c6ea30dbaf3deb564a88f00e4dc4859e",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/attack",
+        "detail": "unsupported field \"combat_target\""
       }
     },
     {
@@ -6840,11 +6785,7 @@
       "slot": "rules",
       "revision": "9d345f3dac1bcc2124556daa8b4ec5d096743e1ef07ac458207ff98552a8e6e5",
       "source_program_sha256": "7546d29ae6c50cc096ac6a34c4d2ecd2e18af48b376b5e8571633c82c8429810",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.discard_from_hand",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:lux-crownguard",
@@ -6875,8 +6816,8 @@
       "source_program_sha256": "e0fab94455c64c86e81a63beb96dd00e7970a3cbb7b8003a01b7f25b3781f374",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -7051,8 +6992,8 @@
       "source_program_sha256": "90e6aa41b8ccdaf5d4c26a3c8aac4c0f8bdac9a28ec5c213eaae5d053d00711c",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level"
       }
     },
     {
@@ -7378,11 +7319,7 @@
       "slot": "rules",
       "revision": "2e82c1f393ed3ee73dbb065c6fc5be804e154a469be72ec48e69b0e22b072b1e",
       "source_program_sha256": "0a6fb131130d170991a8c85c1475c12fa861e75297468ec354133f368ef06502",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:morbid-return",
@@ -7435,8 +7372,8 @@
       "source_program_sha256": "89e7d3581ae32986309057a795b8d316d365f0ae47e4ec28609921e5881be76b",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level"
       }
     },
     {
@@ -8046,8 +7983,8 @@
       "source_program_sha256": "f19c37283b57ed920d6e96ac764804326dbf99b68bff5f5e687dc3b3758d188e",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/play_card",
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {
@@ -8219,7 +8156,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/play_card",
-        "detail": "unsupported field \"track_source_since\""
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {
@@ -8291,8 +8228,8 @@
       "source_program_sha256": "7989a68703d9e6e89d02b2511739147eb1a623f405b841cdcc4ba14ee9630507",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256"
       }
     },
     {
@@ -8413,11 +8350,7 @@
       "slot": "rules",
       "revision": "9e9f486d79e197d1efd88c1475913b13ad913a8c53d1be29138fa2291ae4407a",
       "source_program_sha256": "be2ef50e5d97967f4e934c69487c29da0eadbc03f217aa912f2ada50872670fe",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:primordial-roar",
@@ -8541,11 +8474,7 @@
       "slot": "rules",
       "revision": "c4d6505a3974b59341f55d887cb6b11ec6bab52e376f71b1c88f450976d33ddb",
       "source_program_sha256": "5f4770a00c1929062445d1a02693105a097931d137863f4f7a9eed590abca111",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:punching-poro",
@@ -8816,11 +8745,7 @@
       "slot": "rules",
       "revision": "7da5c8f33a7efd878b26f054321bccf5964073862193ec17b5e4b57b5033991d",
       "source_program_sha256": "646e700e0c5a6b5e54f46e537ae133b01af974e44df821eeb1369afcb1d58860",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.return_units_to_owner_hand",
-        "detail": "returning units requires the dedicated return event, replacement window, and Board object reset"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rebuttal",
@@ -9144,8 +9069,8 @@
       "source_program_sha256": "5c4681e4716e47244edc1cdb842f1178caedf57a5acc7574b1affaa65c367ac6",
       "state": "blocked",
       "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "mechanism": "riftbound.return_unit_and_channel_owner",
+        "detail": "no verified typed resolution for these legacy rules"
       }
     },
     {
@@ -9175,11 +9100,7 @@
       "slot": "rules",
       "revision": "8ef6685645388adc3eb7bf68a8b87640b37d284800d1889fdd9d0060148e98de",
       "source_program_sha256": "ab8a34a17fe80b24cf27592d48cce3a3e12b2ab7c18ed7f68bb6caa1ea540ad3",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/move",
-        "detail": "unsupported field \"track_source_since\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ride-the-wind",
@@ -9252,11 +9173,7 @@
       "slot": "rules",
       "revision": "282fc6f9ee6132c6d99e601fc6ce3f855b77da402dd8b369ebe5774a19069391",
       "source_program_sha256": "983a4335362836b6907b6d86792c8064af8334ac84b764a58635a4b2297727b1",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:risen-altar",
@@ -9364,8 +9281,8 @@
       "source_program_sha256": "d31c907b7f8e8a88f7c616181ee139ce9b6ce96454210b786ca3656a6b4f2b3d",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -9398,7 +9315,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
+        "detail": "registration selector requires the source unit's own play trigger"
       }
     },
     {
@@ -9431,7 +9348,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "detail": "implicit location for this legacy handler"
       }
     },
     {
@@ -9578,11 +9495,7 @@
       "slot": "rules",
       "revision": "2f085abba6dfd77f8e3556b3c776a36bd9f8704a573d35cdcd3198ab1774c168",
       "source_program_sha256": "b0dabae71081b1f37aa8a5addf0c1e9830a14027dfece2670e4bb8bec1acc7dc",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "unsupported field \"max_might\""
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sandstone-chimera",
@@ -9624,8 +9537,8 @@
       "source_program_sha256": "e82c8b588efd0999a7879a648145ca0be1a3bf83e11800b7281b27d23999c255",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level"
       }
     },
     {
@@ -9636,7 +9549,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.split_damage",
-        "detail": "split_damage, target_constraint"
+        "detail": "split_damage"
       }
     },
     {
@@ -9690,8 +9603,8 @@
       "source_program_sha256": "30876f7f1e141c7500d0f5dfcf8ae50d5ba834f4e19bcadd621bdd6bef729291",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level, permanent_schema_version, permanent_sha256"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level, permanent_schema_version, permanent_sha256"
       }
     },
     {
@@ -9899,8 +9812,8 @@
       "source_program_sha256": "0f87c27dbacf1522d6849a4f5f7e78c2ac10416d6fea710bd3a86fbe608d64ae",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "interceptor/riftbound.continuous_query",
+        "detail": "unsupported continuous effect descriptor"
       }
     },
     {
@@ -10225,8 +10138,8 @@
       "source_program_sha256": "7e6e262a6ab35ab5a596538f7c04107c3835fe363fbd16054e4050ca25fbfdcb",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/unit_buffed",
+        "detail": "unsupported self trigger for card kind \"unit\""
       }
     },
     {
@@ -10412,8 +10325,8 @@
       "source_program_sha256": "92d9059a81d7dfb41bb68da9e49c0d90b92aa7bdc1b945807636dd8d619c650d",
       "state": "blocked",
       "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "mechanism": "riftbound.modify_might_with_floor",
+        "detail": "no verified typed resolution for these legacy rules"
       }
     },
     {
@@ -10468,7 +10381,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
+        "detail": "the trigger body does not consume the declared target"
       }
     },
     {
@@ -10520,11 +10433,7 @@
       "slot": "rules",
       "revision": "c4457d1f919128546094a926cac442beb4b004b0f7d920bd9b20913d56d6db37",
       "source_program_sha256": "94e879ea6da9c268bef54437190c8a1ce917e415d4b8ace7c9ff3b37a34950c7",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_constraint",
-        "detail": "target_constraint"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:soul-s-reflection",
@@ -10731,8 +10640,8 @@
       "source_program_sha256": "063b03d2ac2bf6bcfb7c729e302a21c0bd751f1be89a2686d066f086090436f1",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -10742,8 +10651,8 @@
       "source_program_sha256": "d56a3249a124b81b34ce31be3dddc0f67648c10c7d648d5207253ad329ee208c",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -11028,8 +10937,8 @@
       "source_program_sha256": "697657fe3345249e02e01d600b96028c8ee6d539c47ee6d66708352b89468b9d",
       "state": "blocked",
       "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "mechanism": "riftbound.modify_might_with_floor",
+        "detail": "no verified typed resolution for these legacy rules"
       }
     },
     {
@@ -11114,11 +11023,7 @@
       "slot": "rules",
       "revision": "2a931ebee50b6610a66094bf6af183dca1be76f1d488e08118ee33696a93d5ce",
       "source_program_sha256": "1a9cca98e8d217b4bbc4baac524016e3c731eff5668f488ebeb345ff398d5c54",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:svellsongur",
@@ -11226,8 +11131,8 @@
       "source_program_sha256": "8efba70a40d8c9d06062c642ab10ba75a9f15efcf1ef5bd2c5bfd8a2bd3cf1a9",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level"
       }
     },
     {
@@ -11696,11 +11601,7 @@
       "slot": "rules",
       "revision": "c50ad0af9c1a9e7d5e2af848bc30ac1833248d42837297ef21100393b190ab6f",
       "source_program_sha256": "c41efea453c73d768c92ffe1ecee007f16ef1b094164f5979723d0b4fdc1d0f1",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.discard_from_hand",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:treasure-hoard",
@@ -11742,8 +11643,8 @@
       "source_program_sha256": "a2c2a1d9050c606d7a6700796b054b10c33ebc8f44eaa421f1c785ac7582a9b5",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
+        "mechanism": "metadata.permanent_definition",
+        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, unit_token_templates"
       }
     },
     {
@@ -11860,7 +11761,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "detail": "implicit location for this legacy handler"
       }
     },
     {
@@ -11870,8 +11771,8 @@
       "source_program_sha256": "ac24c733d6d2ab6656136254785fe282b92cc4809ebe15356256f4f1ca529f00",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/attack",
+        "detail": "unsupported field \"combat_target\""
       }
     },
     {
@@ -12120,7 +12021,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "spell_target.filter",
-        "detail": "implicit kind or location"
+        "detail": "implicit location for this legacy handler"
       }
     },
     {
@@ -12161,11 +12062,7 @@
       "slot": "rules",
       "revision": "e44322fad6c98ad0d998e9b16e325a8aa99d5eceee496aaf490aa95565443a1d",
       "source_program_sha256": "94e879ea6da9c268bef54437190c8a1ce917e415d4b8ace7c9ff3b37a34950c7",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:veteran-poro",
@@ -12381,11 +12278,7 @@
       "slot": "rules",
       "revision": "2965f67f3d9a918eb85896c57c0ea27bfa1317a514ea7bc9a5bc4550a20b1ee8",
       "source_program_sha256": "7cb90d893f256ce81eaaf2390b9d36fb788ffe7fa377624442f33b66f0280417",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target",
-        "detail": "filter and cardinality must both be explicit"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:voidreaver",
@@ -12427,8 +12320,8 @@
       "source_program_sha256": "102cdbfdce678564c983214700c7deeb0b078607893c727c778ea5a0f62999b4",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level"
       }
     },
     {
@@ -12504,8 +12397,8 @@
       "source_program_sha256": "216320711e411304328cf73df5b2d3c17ce0aab314d9c2906b7e76c7db670ab7",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "interceptor/riftbound.unit_entering_board",
+        "detail": "the interceptor has no verified generic projection"
       }
     },
     {
@@ -12557,11 +12450,7 @@
       "slot": "rules",
       "revision": "d801cfd4708083c929c0e2c03700db08e549a3906daec6536402bfef99e6ddb3",
       "source_program_sha256": "38a03da889907a0d92c43f4c4132ff8ce64a55bb01278f7dec458127f9ac74d0",
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_filter",
-        "detail": "target_filter"
-      }
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:wielder-of-water",
@@ -12658,8 +12547,8 @@
       "source_program_sha256": "51f286063af06641fdfeac46a3397bc6d0bc4f151642e0c9ffce8157ebb82903",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "interceptor/riftbound.continuous_query",
+        "detail": "unsupported field \"buffed\""
       }
     },
     {
@@ -12713,8 +12602,8 @@
       "source_program_sha256": "ffb5773282956167033b3d362304596f2489aba25bc154823d66b31a5ae3d453",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate, hunt, level, permanent_schema_version, permanent_sha256"
+        "mechanism": "metadata.hunt",
+        "detail": "hunt, level, permanent_schema_version, permanent_sha256"
       }
     },
     {
@@ -12779,8 +12668,8 @@
       "source_program_sha256": "93894804964e03e2a4a59921f73d96e47a9db4ea06f7d8d50ad47099a47e9bd3",
       "state": "blocked",
       "reason": {
-        "mechanism": "metadata.accelerate",
-        "detail": "accelerate"
+        "mechanism": "ability/attack",
+        "detail": "unsupported field \"combat_target\""
       }
     },
     {
@@ -12868,7 +12757,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "ability/play_card",
-        "detail": "unsupported field \"track_source_since\""
+        "detail": "source tracking is only verified for target exclusion on entering-unit ready triggers or friendly Might triggers moving to a battlefield"
       }
     },
     {

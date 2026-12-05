@@ -144,6 +144,11 @@ pub enum Intent {
         #[serde(default)]
         preserve_orientation: bool,
     },
+    /// 同批返回至各实体所有者的对应区域，应用返回事件及对象离区政策。
+    ReturnToOwner {
+        cards: EntitySetExpr,
+        zone: String,
+    },
     Destroy {
         cards: EntitySetExpr,
     },
@@ -160,6 +165,13 @@ pub enum Intent {
     },
     AddModifier {
         target: EntityExpr,
+        layer: String,
+        modifier: Box<Modifier>,
+        duration: Box<GrantDuration>,
+    },
+    /// 将同一修正应用于整组实体，只提交一次事件。
+    AddGroupModifier {
+        targets: EntitySetExpr,
         layer: String,
         modifier: Box<Modifier>,
         duration: Box<GrantDuration>,
