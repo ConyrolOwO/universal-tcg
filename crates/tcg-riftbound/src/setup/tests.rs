@@ -388,3 +388,102 @@ fn record(
         }
     }
 }
+
+#[test]
+#[ignore = "requires the real V136 Constructed archive in TCG_RIFTBOUND_SETUP_PACK"]
+fn v136_oracle_first_three_main_steps() {
+    use std::num::NonZeroU32;
+
+    use tcg_core::play::{ResourceId, ResourcePools};
+
+    use crate::{
+        pack_symbol,
+        priority::Window,
+        turn::{TurnFlow, TurnPhase},
+    };
+
+    let archive = archive();
+    let pack = read_pack(&archive).unwrap();
+    let deck = deck();
+    let script = tape(include_str!("tests/v136-seed-1.txt"));
+    let mut setup =
+        Opening::new(&pack, [&deck, &deck], Some(A), ScriptedRng::new(&script)).unwrap();
+    for (actor, indexes) in [(A, &[3usize, 0][..]), (B, &[2usize][..])] {
+        let OpeningProgress::Mulligan { request_id, .. } = setup.advance() else {
+            panic!("expected mulligan request");
+        };
+        let view = setup.observe(actor).unwrap();
+        let options = view.candidates().unwrap();
+        let handles: Vec<_> = indexes
+            .iter()
+            .map(|&index| options[index].subject.unwrap())
+            .collect();
+        setup.submit_mulligan(actor, request_id, &handles).unwrap();
+    }
+    let mut entry = setup.into_beginning().unwrap();
+    let mut turn = TurnFlow::<()>::from_opening(pack.body, &entry).unwrap();
+    let mut pools = ResourcePools::default();
+    let resource = |name| ResourceId(pack_symbol(pack.body, "resource", name).unwrap() as u8);
+    let threshold = NonZeroU32::new(8).unwrap();
+    let expected = [
+        (A, 2, &[44u16, 48][..], &[5u16, 40, 4, 35, 38][..]),
+        (B, 3, &[101u16, 106, 104][..], &[91u16, 97, 63, 61, 94][..]),
+        (
+            A,
+            2,
+            &[44u16, 48, 53, 47][..],
+            &[5u16, 40, 4, 35, 38, 20][..],
+        ),
+    ];
+    let cursor = entry.rng.cursor();
+    for (offset, (actor, expected_channel, runes, hand)) in expected.into_iter().enumerate() {
+        assert_eq!(turn.turn(), offset as u32 + 1);
+        assert_eq!(turn.active(), actor);
+        if offset > 0 {
+            assert!(
+                turn.awaken(pack.body, &mut entry.world, false)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(turn.phase(), TurnPhase::Beginning);
+        turn.finish_beginning(threshold).unwrap();
+        assert_eq!(turn.base_channel_limit(), expected_channel);
+        let channel = turn.channel(&mut entry.world, expected_channel, 0).unwrap();
+        assert_eq!(channel.ready.len(), usize::from(expected_channel));
+        assert!(channel.exhausted.is_empty());
+        let drawn = turn
+            .draw(&mut entry.world, &mut entry.rng, threshold, false)
+            .unwrap();
+        assert_eq!(drawn.count, 1);
+        turn.finish_draw().unwrap();
+        assert_eq!(turn.priority().window(), Window::Main(actor));
+        assert_eq!(turn.scores().points(A).unwrap(), 0);
+        assert_eq!(turn.scores().points(B).unwrap(), 0);
+        for (role, expected) in [(SeatZone::Runes, runes), (SeatZone::Hand, hand)] {
+            let zone = entry.zones.owned(actor, role).unwrap();
+            let physical = entry
+                .world
+                .members(zone)
+                .unwrap()
+                .iter()
+                .map(|entity| entity.0 + 1)
+                .collect::<Vec<_>>();
+            assert_eq!(physical, expected);
+        }
+        if offset < 2 {
+            pools.set(A, resource("energy"), 2).unwrap();
+            pools.set(B, resource("power_mind"), 1).unwrap();
+            pools.set(A, resource("experience"), 3).unwrap();
+            turn.begin_ending(actor).unwrap();
+            let started = turn.finish_ending(&mut pools).unwrap();
+            assert_eq!(started.seat, other(actor));
+            assert!(!started.is_extra);
+            assert_eq!(pools.amount(A, resource("energy")), Some(0));
+            assert_eq!(pools.amount(B, resource("power_mind")), Some(0));
+            assert_eq!(pools.amount(A, resource("experience")), Some(3));
+        }
+    }
+    assert_eq!(turn.turns_started(), [2, 1]);
+    assert_eq!(entry.rng.cursor(), cursor);
+}

@@ -11,6 +11,7 @@ pub mod points;
 pub mod priority;
 pub mod scoring;
 pub mod setup;
+pub mod turn;
 
 fn pack_symbol(pack: &tcg_pack::ArchivedGamePack, namespace: &str, name: &str) -> Option<u32> {
     pack.schema.symbols.iter().find_map(|symbol| {
