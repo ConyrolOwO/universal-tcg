@@ -5,6 +5,7 @@ mod accelerate;
 mod area_damage;
 mod attachments;
 mod battlefield_static;
+mod board_activations;
 mod combat_keywords;
 mod completed_play;
 mod continuous;
@@ -22,6 +23,7 @@ mod instructions;
 mod intrinsics;
 mod keywords;
 mod linked_exits;
+mod modal_spells;
 mod permanents;
 mod predict;
 mod prefix;
@@ -29,6 +31,7 @@ mod ready_entry;
 mod repeat;
 mod resource_gear;
 mod source;
+mod spell_observers;
 mod spells;
 mod tokens;
 
@@ -549,10 +552,23 @@ fn lower_slot(
     if extra_turn::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
+    if modal_spells::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
     if repeat::lower_verified(slot, gameplay, token_templates, card)? {
         return Ok(SlotState::GenericIr);
     }
     if experience::level::lower_slot(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effects) = experience::activations::lower(slot, gameplay)? {
+        card.effects.extend(effects);
+        return Ok(SlotState::GenericIr);
+    }
+    if board_activations::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if spell_observers::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if linked_exits::lower(slot, gameplay, card)? {

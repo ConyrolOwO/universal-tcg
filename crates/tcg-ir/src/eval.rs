@@ -22,6 +22,12 @@ pub trait ExprHost {
         self.entity_zone(entity).is_some()
     }
 
+    /// Match a live candidate with an earlier reference to the same allocation.
+    /// Hosts tracking incarnation changes can use `WorldState::same_object`.
+    fn same_allocation(&self, candidate: EntityRef, earlier: EntityRef) -> bool {
+        candidate == earlier && self.is_live(candidate)
+    }
+
     fn entity_zone(&self, _entity: EntityRef) -> Option<ZoneId> {
         None
     }
@@ -565,6 +571,9 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             match node.tag {
                 tag::ANY => Ok(true),
                 tag::ENTITY => Ok(entity == this.entity(node.child("entity")?)?),
+                tag::SAME_ALLOCATION => {
+                    Ok(host.same_allocation(entity, this.entity(node.child("entity")?)?))
+                }
                 tag::IN_SET => Ok(this.set(node.child("entities")?)?.contains(&entity)),
                 tag::IN_ZONE => match this.zone(node.child("zone")?) {
                     Ok(zone) => Ok(this.entity_zone(entity)? == zone),
@@ -877,7 +886,8 @@ mod tag {
         COMPARE = "compare", ZONE_EQUALS = "zone_equals", MATCHES = "matches",
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
-        HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", IN_SET = "in_set", IN_ZONE = "in_zone",
+        HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",
+        IN_SET = "in_set", IN_ZONE = "in_zone",
         CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
         CONTROLLED_BY = "controlled_by",
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",
@@ -1022,6 +1032,91 @@ mod tests {
             targets: &targets,
             actor: SeatId::default(),
             source: FIRST,
+        });
+    }
+
+    #[test]
+    fn same_allocation_filter_crosses_incarnations_but_rejects_reused_ids() {
+        use tcg_core::{EntityState, IncarnationChange, Location, WorldState, ZoneSpec};
+
+        struct AllocationHost(WorldState);
+
+        impl ExprHost for AllocationHost {
+            fn entities(&self) -> Vec<EntityRef> {
+                self.0
+                    .entities()
+                    .map(|(entity, state)| EntityRef {
+                        entity,
+                        incarnation: state.incarnation,
+                    })
+                    .collect()
+            }
+
+            fn is_live(&self, entity: EntityRef) -> bool {
+                self.0.resolve_entity(entity).is_some()
+            }
+
+            fn same_allocation(&self, candidate: EntityRef, earlier: EntityRef) -> bool {
+                self.0.same_object(candidate, earlier)
+            }
+        }
+
+        let mut pack = GamePack {
+            strings: vec!["entry".into()],
+            ..GamePack::default()
+        };
+        let source = node(&mut pack, "self", &[]);
+        let filter = node(
+            &mut pack,
+            "same_allocation",
+            &[("entity", CellValue::Node(source))],
+        );
+        evaluate(&mut pack, |fixture| {
+            assert!(fixture.filter(filter, FIRST).unwrap());
+            assert!(!fixture.filter(filter, SECOND).unwrap());
+
+            let mut world = WorldState::new(2).unwrap();
+            let first_zone = world.add_zone(ZoneSpec::default()).unwrap();
+            let second_zone = world.add_zone(ZoneSpec::default()).unwrap();
+            let location = Location {
+                zone: first_zone,
+                slot: 0,
+            };
+            let original = world.add_entity(EntityState::default(), location).unwrap();
+            let captured = world.bind_entity(original).unwrap();
+            world
+                .move_entity(
+                    original,
+                    Location {
+                        zone: second_zone,
+                        slot: 0,
+                    },
+                    IncarnationChange::Advance,
+                )
+                .unwrap();
+            let current = world.bind_entity(original).unwrap();
+            let matches = |host: &AllocationHost, candidate| {
+                EvalContext {
+                    program: fixture.program,
+                    pack: fixture.pack,
+                    host,
+                    registers: fixture.registers,
+                    inputs: fixture.inputs,
+                    targets: fixture.targets,
+                    actor: fixture.actor,
+                    source: captured,
+                }
+                .filter(filter, candidate)
+                .unwrap()
+            };
+            let mut host = AllocationHost(world);
+            assert_ne!(captured, current);
+            assert!(matches(&host, current));
+            assert!(!matches(&host, captured));
+            host.0.retire_entity(current).unwrap();
+            let reused = host.0.add_entity(EntityState::default(), location).unwrap();
+            assert_eq!(reused, original);
+            assert!(!matches(&host, host.0.bind_entity(reused).unwrap()));
         });
     }
 

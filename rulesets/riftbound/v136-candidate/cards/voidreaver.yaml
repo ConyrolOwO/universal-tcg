@@ -1,0 +1,244 @@
+card: riftbound:voidreaver
+effects:
+- kind: triggered
+  id: rules-combat-win
+  active_zones:
+  - legend
+  event:
+    event: combat_win
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: legend
+          owner:
+            kind: actor
+      - kind: card_type
+        card_type: legend
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_resource
+      player:
+        kind: actor
+      resource: experience
+      count:
+        kind: constant
+        value: 1
+    bind: null
+- kind: activated
+  id: rules-buff
+  active_zones:
+  - legend
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: experience
+        amount:
+          kind: constant
+          value: 1
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+    group_constraint: null
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: legend
+          owner:
+            kind: actor
+      - kind: card_type
+        card_type: legend
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: target
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_counters
+        targets:
+          kind: target
+          bind: target
+        counter: buff
+        amount:
+          kind: constant
+          value: 1
+      bind: null
+    else: []
+- kind: activated
+  id: rules-battlefield-to-base
+  active_zones:
+  - legend
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: experience
+        amount:
+          kind: constant
+          value: 2
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: zone_kind
+        zone: battlefield
+      - kind: card_type
+        card_type: unit
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: orientation
+        orientation: exhausted
+    group_constraint: null
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: legend
+          owner:
+            kind: actor
+      - kind: card_type
+        card_type: legend
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: target
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: target
+          bind: target
+        to:
+          kind: owned
+          zone: base
+          owner:
+            kind: controller
+            entity:
+              kind: target
+              bind: target
+        position: null
+        reason: relocate
+        preserve_orientation: true
+      bind: null
+    else: []

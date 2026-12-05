@@ -1,0 +1,166 @@
+card: riftbound:arena-kingpin
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition:
+      kind: any
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: champion
+          owner:
+            kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  entry_orientation: ready
+  targets: []
+  modes: null
+effects:
+- kind: activated
+  id: rules-1
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+    group_constraint: null
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: base
+            owner:
+              kind: actor
+        - kind: zone_kind
+          zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: all
+      conditions:
+      - kind: compare
+        comparison:
+          kind: equal
+        left:
+          kind: count
+          entities:
+            kind: target
+            bind: target
+        right:
+          kind: constant
+          value: 1
+      - kind: matches
+        entity:
+          kind: target
+          bind: target
+        filter:
+          kind: all
+          filters:
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+          - kind: card_type
+            card_type: unit
+    then:
+    - op: for_each
+      entities:
+        kind: target
+        bind: target
+      bind: v136_member
+      body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target:
+            kind: register
+            name: v136_member
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation:
+              kind: add
+            amount:
+              kind: constant
+              value: 3
+          duration:
+            kind: until_end_of_turn
+        bind: null
+    else: []

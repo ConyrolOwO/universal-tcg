@@ -82,7 +82,9 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
 
     match expr {
         FilterExpr::Any {} | FilterExpr::Orientation { .. } => Ok(()),
-        FilterExpr::Entity { entity } => check_entity(ctx, scope, entity),
+        FilterExpr::Entity { entity } | FilterExpr::SameAllocation { entity } => {
+            check_entity(ctx, scope, entity)
+        }
         FilterExpr::InSet { entities } => check_set(ctx, scope, entities),
         FilterExpr::InZone { zone } => check_zone(ctx, scope, zone),
         FilterExpr::ZoneKind { zone } => ctx.require("zone", zone),

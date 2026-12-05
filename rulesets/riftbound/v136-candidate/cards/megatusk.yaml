@@ -1,0 +1,89 @@
+card: riftbound:megatusk
+effects:
+- kind: activated
+  id: rules-ganking
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: experience
+        amount:
+          kind: constant
+          value: 3
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: base
+            owner:
+              kind: actor
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: unit
+    then:
+    - op: emit_intent
+      intent:
+        kind: grant_keywords
+        targets:
+          kind: zone_members
+          zone:
+            kind: entity_zone
+            entity:
+              kind: self
+          filter:
+            kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: controlled_by
+              player:
+                kind: actor
+        grants:
+        - keyword: Ganking
+          argument: null
+        active_zones:
+        - base
+        - battlefield
+        card_type: unit
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []

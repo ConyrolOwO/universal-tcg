@@ -40,7 +40,8 @@ keywords:
 traits: [Mech, champion]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
-events: [attack, battlefield_conquer, battlefield_hold, beginning_phase_start, conquer, defend, hold, move, play_card, unit_dies, completed_play]
+# These two completion passes share the same paid-play receipt and ordering ballot.
+events: [attack, battlefield_conquer, battlefield_hold, beginning_phase_start, combat_win, conquer, defend, hold, move, play_card, unit_dies, completed_play, completed_play_before_observers]
 intents: [destroy]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
@@ -139,6 +140,34 @@ pack_projection:
         equals: [legend]
         card_ids: ['riftbound:bloodharbor-ripper']
         names: [Add, Reaction]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:megatusk']
+        names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [legend]
+        card_ids: ['riftbound:voidreaver']
+        names: [Buff]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:divining-shells']
+        names: [Action, Vision]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:invigorating-bloom']
+        names: [Mighty]
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]

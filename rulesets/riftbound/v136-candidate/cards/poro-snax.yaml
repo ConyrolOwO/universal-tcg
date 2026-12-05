@@ -1,0 +1,115 @@
+card: riftbound:poro-snax
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null
+- kind: activated
+  id: rules-1
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  allow_consumed_source: true
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 1
+      - kind: resource
+        payer: null
+        resource: power_calm
+        amount:
+          kind: constant
+          value: 1
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+      - kind: object
+        action:
+          kind: destroy
+        candidates:
+          kind: entity
+          entity:
+            kind: self
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: base
+            owner:
+              kind: actor
+        - kind: zone_kind
+          zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

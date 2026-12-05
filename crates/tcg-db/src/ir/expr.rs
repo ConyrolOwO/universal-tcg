@@ -104,6 +104,10 @@ pub enum FilterExpr {
     Entity {
         entity: EntityExpr,
     },
+    /// Match a live candidate from the same allocation, across incarnation changes.
+    SameAllocation {
+        entity: EntityExpr,
+    },
     InSet {
         entities: EntitySetExpr,
     },

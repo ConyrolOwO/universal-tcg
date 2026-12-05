@@ -1389,6 +1389,24 @@
           ]
         },
         {
+          "description": "Match a live candidate from the same allocation, across incarnation changes.",
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "same_allocation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "entities": {

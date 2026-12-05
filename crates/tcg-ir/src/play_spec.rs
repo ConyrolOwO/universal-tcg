@@ -185,6 +185,84 @@ impl<'a> PlaySpecRef<'a> {
         }))
     }
 
+    /// Check a paid (or quoted) set of mode fees against the options currently
+    /// eligible for announcement. The host supplies mode and target legality.
+    pub fn mode_count(
+        &self,
+        receipt: &PaymentReceipt,
+        mut eligible: impl FnMut(&PlayModeRef<'a>) -> bool,
+    ) -> Result<[u16; 2], PlaySpecError> {
+        let modes = self
+            .modes
+            .as_ref()
+            .ok_or(PlaySpecError::MissingField("modes"))?;
+        let extra = self.repeat_costs.iter().try_fold(0_u16, |count, cost| {
+            let paid = receipt.component_count(cost.id.index);
+            if paid > usize::from(cost.max_repetitions) {
+                return Err(invalid("repeat_costs.paid_count"));
+            }
+            (paid as u16)
+                .checked_mul(cost.extra_mode_selections)
+                .and_then(|extra| count.checked_add(extra))
+                .ok_or_else(|| invalid("modes.count"))
+        })?;
+        let [min, max] = modes.count;
+        let min = min
+            .checked_add(extra)
+            .ok_or_else(|| invalid("modes.count"))?;
+        let max = max
+            .checked_add(extra)
+            .ok_or_else(|| invalid("modes.count"))?;
+        let available = modes.options.iter().filter(|mode| eligible(mode)).count();
+        if available == 0 {
+            return if min == 0 {
+                Ok([0, 0])
+            } else {
+                Err(invalid("modes.available"))
+            };
+        }
+        if modes.distinct && available < usize::from(min) {
+            return Err(invalid("modes.available"));
+        }
+        let max = if modes.distinct {
+            usize::from(max).min(available) as u16
+        } else {
+            max
+        };
+        Ok([min, max])
+    }
+
+    /// Return announced modes in their locked order after checking count,
+    /// identity and uniqueness. The host validates each mode's target group.
+    pub fn resolution_modes(
+        &self,
+        receipt: &PaymentReceipt,
+        selected: &[u32],
+    ) -> Result<Vec<&PlayModeRef<'a>>, PlaySpecError> {
+        let [min, max] = self.mode_count(receipt, |_| true)?;
+        if !(usize::from(min)..=usize::from(max)).contains(&selected.len()) {
+            return Err(invalid("modes.count"));
+        }
+        let modes = self
+            .modes
+            .as_ref()
+            .ok_or(PlaySpecError::MissingField("modes"))?;
+        let mut seen = BTreeSet::new();
+        selected
+            .iter()
+            .map(|id| {
+                if modes.distinct && !seen.insert(*id) {
+                    return Err(invalid("modes.duplicate"));
+                }
+                modes
+                    .options
+                    .iter()
+                    .find(|mode| mode.id.index == *id)
+                    .ok_or_else(|| invalid("modes.id"))
+            })
+            .collect()
+    }
+
     /// Bridge a static default route with no additional decisions into the core
     /// play pipeline. The caller supplies its delivery, inherited timing and base
     /// payment from the selected card definition.
@@ -884,7 +962,12 @@ impl<'a> Reader<'a> {
         let event = fields.symbol("event", "event")?;
         let completed_play =
             fields.optional_extension("completed_play", |value| self.completed_play(value))?;
-        if completed_play.is_some() && event.name != "completed_play" {
+        if completed_play.is_some()
+            && !matches!(
+                event.name,
+                "completed_play" | "completed_play_before_observers"
+            )
+        {
             return Err(invalid("event.completed_play"));
         }
         Ok(EventFilterRef {
@@ -1288,12 +1371,14 @@ impl ExprKind {
             Self::Filter => &[
                 "any",
                 "entity",
+                "same_allocation",
                 "in_set",
                 "in_zone",
                 "zone_kind",
                 "card_type",
                 "trait",
                 "keyword",
+                "orientation",
                 "controlled_by",
                 "owned_by",
                 "related_to",

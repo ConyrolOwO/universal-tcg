@@ -421,7 +421,11 @@ fn check_replacement(ctx: &Context<'_>, replacement: &Replacement) -> Check {
 pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter) -> Check {
     ctx.require("event", &event.event)?;
     if let Some(completed) = &event.completed_play {
-        if event.event != "completed_play" || completed.ordinal == Some(0) {
+        if !matches!(
+            event.event.as_str(),
+            "completed_play" | "completed_play_before_observers"
+        ) || completed.ordinal == Some(0)
+        {
             return Err(invalid("invalid completed-play event or ordinal"));
         }
         if let Some(card_type) = &completed.card_type {

@@ -1,5 +1,6 @@
 //! Direct V136 experience awards backed by their complete frozen declarations.
 
+pub(super) mod activations;
 pub(super) mod level;
 
 use serde_json::{Value, json};

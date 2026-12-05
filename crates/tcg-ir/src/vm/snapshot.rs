@@ -106,6 +106,18 @@ impl<'p> Vm<'p> {
         let result = input.option(|input| input.value(pack))?;
         let frames = input.sequence(13, FRAME_LIMIT, |input| input.frame(pack, &card_slots))?;
         validate_frames(pack, &frames)?;
+        if let Some(entry) = frames.first()
+            && matches!(entry.program.slot().kind, ArchivedSlotKind::Play)
+            && pack.cards[card.0 as usize]
+                .play_slot
+                .as_ref()
+                .map(|slot| slot.to_native())
+                != Some(entry.slot)
+        {
+            return Err(invalid(
+                "mode frame does not use the card's linked play slot",
+            ));
+        }
 
         let pending = input.option(|input| {
             if faulted || ticket == 0 {
@@ -746,14 +758,21 @@ impl Reader<'_> {
             return Err(invalid("root block carries iteration state"));
         }
 
-        let arguments = frame_arguments(program, &inputs)?;
-        let mut frame = Frame::open(
-            pack,
-            slot,
-            first.scope.targets.clone(),
-            arguments,
-            return_bind,
-        )?;
+        let targets = first.scope.targets.clone();
+        let mut frame = if matches!(program.slot().kind, ArchivedSlotKind::Play) {
+            if return_bind.is_some() {
+                return Err(invalid("play mode frame has a caller binding"));
+            }
+            Frame::open_play_mode(
+                pack,
+                slot,
+                |_, body| std::ptr::eq(body, first.body),
+                targets,
+            )?
+        } else {
+            let arguments = frame_arguments(program, &inputs)?;
+            Frame::open(pack, slot, targets, arguments, return_bind)?
+        };
         if frame.inputs != inputs || !std::ptr::eq(frame.blocks[0].body, first.body) {
             return Err(invalid("frame inputs or root body do not match the slot"));
         }

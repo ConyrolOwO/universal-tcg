@@ -1,0 +1,109 @@
+card: riftbound:keeper-of-the-hammer
+effects:
+- kind: triggered
+  id: rules-hold
+  active_zones:
+  - legend
+  event:
+    event: battlefield_hold
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: legend
+          owner:
+            kind: actor
+      - kind: card_type
+        card_type: legend
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_resource
+      player:
+        kind: actor
+      resource: experience
+      count:
+        kind: constant
+        value: 1
+    bind: null
+- kind: activated
+  id: rules-draw
+  active_zones:
+  - legend
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: experience
+        amount:
+          kind: constant
+          value: 3
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: legend
+          owner:
+            kind: actor
+      - kind: card_type
+        card_type: legend
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

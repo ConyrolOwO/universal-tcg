@@ -405,6 +405,46 @@ struct Frame<'p> {
 }
 
 impl<'p> Frame<'p> {
+    fn open_play_mode(
+        pack: &'p ArchivedGamePack,
+        slot: u32,
+        matches_mode: impl Fn(u32, &'p [ArchivedOperandCell]) -> bool,
+        targets: TargetBindings,
+    ) -> Result<Self, VmError> {
+        let program = RuleProgram::new(pack, slot)?;
+        if !matches!(program.slot().kind, ArchivedSlotKind::Play)
+            || !matches!(program.slot().status, ArchivedSlotStatus::Executable)
+        {
+            return Err(VmError::InvalidSlot(slot));
+        }
+        let root = program.root().ok_or(VmError::InvalidSlot(slot))?;
+        let play = Fields::new(program, program.operands_in(&root.fields)?);
+        let modes = Fields::node(program, play.node_id("modes")?)?;
+        for option in modes.list("options")? {
+            let mode = Fields::node(program, cell_node(&option.value)?)?;
+            let body = mode.list("body")?;
+            let id = string_id(pack, mode.string("id")?)?;
+            if matches_mode(id, body) {
+                return Ok(Self {
+                    slot,
+                    program,
+                    inputs: Bindings::new(),
+                    blocks: vec![Block::new(
+                        body,
+                        Scope {
+                            targets,
+                            ..Scope::default()
+                        },
+                    )],
+                    subroutine: false,
+                    return_kind: None,
+                    return_bind: None,
+                });
+            }
+        }
+        Err(VmError::InvalidArguments(slot))
+    }
+
     fn open(
         pack: &'p ArchivedGamePack,
         slot: u32,
@@ -582,21 +622,39 @@ impl<'p> Vm<'p> {
         targets: TargetBindings,
         arguments: Vec<VmValue>,
     ) -> Result<Self, VmError> {
-        let definition = pack
+        let card_slots = entry_slots(pack, card, slot)?;
+        let frame = Frame::open(pack, slot, targets, arguments, None)?;
+        Ok(Self::from_frame(pack, card, card_slots, origin, frame))
+    }
+
+    /// Start one already chosen mode of this play after revalidating its own
+    /// target bindings. Run successive modes in the locked announcement order.
+    pub fn new_play_mode(
+        pack: &'p ArchivedGamePack,
+        card: CardDefId,
+        mode: u32,
+        origin: Origin,
+        targets: TargetBindings,
+    ) -> Result<Self, VmError> {
+        let slot = pack
             .cards
             .get(card.0 as usize)
-            .ok_or(VmError::InvalidSlot(slot))?;
-        let start = definition.slots.start.to_native();
-        let end = start
-            .checked_add(definition.slots.len.to_native())
-            .filter(|end| *end as usize <= pack.bytecode.slots.len())
-            .ok_or(VmError::InvalidSlot(slot))?;
-        let card_slots = start..end;
-        if !card_slots.contains(&slot) {
-            return Err(VmError::InvalidSlot(slot));
-        }
-        let frame = Frame::open(pack, slot, targets, arguments, None)?;
-        Ok(Self {
+            .and_then(|definition| definition.play_slot.as_ref())
+            .map(|slot| slot.to_native())
+            .ok_or(VmError::Malformed("card has no play definition"))?;
+        let slots = entry_slots(pack, card, slot)?;
+        let frame = Frame::open_play_mode(pack, slot, |id, _| id == mode, targets)?;
+        Ok(Self::from_frame(pack, card, slots, origin, frame))
+    }
+
+    fn from_frame(
+        pack: &'p ArchivedGamePack,
+        card: CardDefId,
+        card_slots: std::ops::Range<u32>,
+        origin: Origin,
+        frame: Frame<'p>,
+    ) -> Self {
+        Self {
             pack,
             card,
             card_slots,
@@ -606,7 +664,7 @@ impl<'p> Vm<'p> {
             result: None,
             ticket: 0,
             faulted: false,
-        })
+        }
     }
 
     pub fn step(&mut self, host: &mut impl VmHost) -> Result<Progress, VmError> {
@@ -1414,6 +1472,27 @@ fn choice_range(fields: Fields<'_>) -> Result<(u16, u16), VmError> {
         return Err(VmError::Malformed("choice count bounds are reversed"));
     }
     Ok((min, max))
+}
+
+fn entry_slots(
+    pack: &ArchivedGamePack,
+    card: CardDefId,
+    slot: u32,
+) -> Result<std::ops::Range<u32>, VmError> {
+    let definition = pack
+        .cards
+        .get(card.0 as usize)
+        .ok_or(VmError::InvalidSlot(slot))?;
+    let start = definition.slots.start.to_native();
+    let end = start
+        .checked_add(definition.slots.len.to_native())
+        .filter(|end| *end as usize <= pack.bytecode.slots.len())
+        .ok_or(VmError::InvalidSlot(slot))?;
+    let slots = start..end;
+    if !slots.contains(&slot) {
+        return Err(VmError::InvalidSlot(slot));
+    }
+    Ok(slots)
 }
 
 fn read_binding(

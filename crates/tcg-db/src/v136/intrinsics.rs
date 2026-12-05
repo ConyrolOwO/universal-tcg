@@ -54,9 +54,12 @@ pub(super) fn check(
                     || super::resource_gear::verifies_intrinsic(slot, payload, name)
                     || super::repeat::verifies_intrinsic(slot, payload, name)
                     || super::experience::level::verifies_intrinsic(slot, payload, name)
+                    || super::modal_spells::verifies_intrinsic(slot, payload, name)
             });
         let scoped_reference = slots.iter().any(|slot| {
             super::battlefield_static::verified_mentions(slot, payload).contains(&name)
+                || super::experience::activations::verified_mentions(slot, payload).contains(&name)
+                || super::board_activations::verified_mentions(slot, payload).contains(&name)
         });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));
