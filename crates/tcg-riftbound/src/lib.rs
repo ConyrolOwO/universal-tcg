@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ballots;
 pub mod board_view;
 pub mod combat;
 pub mod combat_apply;

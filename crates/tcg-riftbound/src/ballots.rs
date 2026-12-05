@@ -1,0 +1,366 @@
+//! Authoritative priority choices and their seat-local observation projection.
+
+#[cfg(test)]
+mod tests;
+
+use std::{fmt, num::NonZeroU32};
+
+use tcg_core::{
+    EntityRef, SeatId, WorldState, ZoneId,
+    choice::ChoiceSchema,
+    observation::{ActionSpec, Ballot, CandidateAction, ObservationCache, OpaqueHandle},
+};
+
+use crate::{
+    deployment::{
+        DeploymentContext, DeploymentKind, DeploymentOption, DeploymentState, Deployments,
+    },
+    movement::{BattlefieldControl, MoveCommand, MoveError, MoveRoute, Movement, RouteRule},
+    priority::Window,
+    resources::{RuneAction, RuneActionKind},
+    turn::{TurnFlow, TurnPhase},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum PriorityActionKind {
+    PlayUnit = 0x200,
+    PlayGear,
+    Move,
+    EndTurn,
+    Pass,
+    Deferred,
+}
+
+pub const ACCELERATE: u16 = 1;
+pub const NO_ZONE: u16 = u16::MAX;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum DeferredRule {
+    Spell = 1,
+    Activation,
+    AlternateDeployment,
+    ExtendedMovement,
+}
+
+/// A host-verified legal declaration from a rule whose continuation is handled
+/// elsewhere. Unknown playability belongs to discovery, outside the ballot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeferredAction {
+    pub rule: DeferredRule,
+    pub source: Option<EntityRef>,
+    pub target: Option<EntityRef>,
+    pub destination: Option<ZoneId>,
+    /// Host-owned selector, retained only by the authoritative ballot.
+    pub ticket: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PriorityAction {
+    Deploy(DeploymentOption),
+    Move(MoveCommand),
+    Rune(RuneAction),
+    EndTurn,
+    Pass,
+    Unsupported(DeferredAction),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActionCost {
+    pub energy: u32,
+    pub power: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PriorityResponse {
+    pub request: NonZeroU32,
+    pub option: u16,
+}
+
+pub enum PriorityBallotState {
+    Wait(Window),
+    Choice(PriorityBallot),
+}
+
+pub struct PriorityBallot {
+    request: NonZeroU32,
+    actor: SeatId,
+    window: Window,
+    actions: Vec<PriorityAction>,
+    projected: Vec<ActionSpec>,
+    costs: Vec<ActionCost>,
+}
+
+impl PriorityBallot {
+    fn new(request: NonZeroU32, actor: SeatId, window: Window) -> Self {
+        Self {
+            request,
+            actor,
+            window,
+            actions: Vec::new(),
+            projected: Vec::new(),
+            costs: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, action: PriorityAction) -> Result<(), BallotError> {
+        u16::try_from(self.actions.len()).map_err(|_| BallotError::TooManyChoices)?;
+        let mut projected = action.spec();
+        if let PriorityAction::Deploy(deployment) = action {
+            projected.cost_ref =
+                u16::try_from(self.costs.len() + 1).map_err(|_| BallotError::TooManyChoices)?;
+            self.costs.push(ActionCost {
+                energy: deployment.energy,
+                power: deployment.power,
+            });
+        }
+        self.actions.push(action);
+        self.projected.push(projected);
+        Ok(())
+    }
+
+    pub const fn request(&self) -> NonZeroU32 {
+        self.request
+    }
+
+    pub const fn actor(&self) -> SeatId {
+        self.actor
+    }
+
+    pub const fn window(&self) -> Window {
+        self.window
+    }
+
+    pub fn projection(&self) -> Ballot<'_> {
+        Ballot {
+            active: self.actor,
+            schema: ChoiceSchema::Option,
+            actions: &self.projected,
+        }
+    }
+
+    /// A projected cost ID is local to this ballot.
+    pub fn cost(&self, cost: u16) -> Option<ActionCost> {
+        self.costs.get(usize::from(cost.checked_sub(1)?)).copied()
+    }
+
+    /// Bind an authenticated seat's indexed answer to its trusted action. The
+    /// caller installs a new request ID for each new decision, even when the
+    /// priority window did not change.
+    pub fn bind(
+        &self,
+        world: &WorldState,
+        current_window: Window,
+        cache: &ObservationCache,
+        seat: SeatId,
+        response: PriorityResponse,
+    ) -> Result<PriorityAction, BallotError> {
+        if response.request != self.request || current_window != self.window {
+            return Err(BallotError::StaleRequest);
+        }
+        let view = cache.observe_view();
+        if seat != self.actor || view.viewer != seat {
+            return Err(BallotError::WrongSeat);
+        }
+        let index = usize::from(response.option);
+        let spec = self
+            .projected
+            .get(index)
+            .ok_or(BallotError::InvalidOption)?;
+        if view
+            .cards
+            .first()
+            .is_some_and(|card| cache.resolve_handle(world, card.handle).is_none())
+        {
+            return Err(BallotError::StaleProjection);
+        }
+        let candidate = view
+            .candidates
+            .filter(|options| {
+                options.len() == self.actions.len()
+                    && view.choice_schema == Some(ChoiceSchema::Option)
+            })
+            .and_then(|options| options.get(index))
+            .ok_or(BallotError::StaleProjection)?;
+        if !matches_projection(world, cache, candidate, spec) {
+            return Err(BallotError::StaleProjection);
+        }
+        Ok(self.actions[index])
+    }
+
+    /// Logical actions for deterministic transcripts and authoritative hosts.
+    pub fn trusted_actions(&self) -> &[PriorityAction] {
+        &self.actions
+    }
+}
+
+impl PriorityAction {
+    pub const fn rule_gap(self) -> Option<DeferredRule> {
+        match self {
+            Self::Unsupported(known) => Some(known.rule),
+            _ => None,
+        }
+    }
+
+    fn spec(self) -> ActionSpec {
+        match self {
+            Self::Deploy(option) => ActionSpec {
+                kind: match option.kind {
+                    DeploymentKind::Unit => PriorityActionKind::PlayUnit,
+                    DeploymentKind::Gear => PriorityActionKind::PlayGear,
+                } as u16,
+                subject: Some(option.choice.source),
+                aux: u16::from(option.choice.destination.0),
+                flags: if option.choice.accelerate {
+                    ACCELERATE
+                } else {
+                    0
+                },
+                ..ActionSpec::default()
+            },
+            Self::Move(command) => ActionSpec {
+                kind: PriorityActionKind::Move as u16,
+                aux: u16::from(command.destination.0),
+                ..ActionSpec::default()
+            },
+            Self::Rune(rune) => ActionSpec {
+                kind: rune.kind as u16,
+                subject: Some(rune.source),
+                ..ActionSpec::default()
+            },
+            Self::EndTurn => ActionSpec {
+                kind: PriorityActionKind::EndTurn as u16,
+                ..ActionSpec::default()
+            },
+            Self::Pass => ActionSpec {
+                kind: PriorityActionKind::Pass as u16,
+                ..ActionSpec::default()
+            },
+            Self::Unsupported(action) => ActionSpec {
+                kind: PriorityActionKind::Deferred as u16,
+                subject: action.source,
+                target: action.target,
+                aux: action.destination.map_or(NO_ZONE, |zone| u16::from(zone.0)),
+                flags: action.rule as u16,
+                cost_ref: 0,
+            },
+        }
+    }
+}
+
+fn matches_projection(
+    world: &WorldState,
+    cache: &ObservationCache,
+    candidate: &CandidateAction,
+    spec: &ActionSpec,
+) -> bool {
+    let matches =
+        |handle: Option<OpaqueHandle>, reference: Option<EntityRef>| match (handle, reference) {
+            (None, None) => true,
+            (Some(handle), Some(reference)) => {
+                cache.resolve_handle(world, handle) == Some(reference)
+            }
+            _ => false,
+        };
+    candidate.kind == spec.kind
+        && candidate.aux == spec.aux
+        && candidate.flags == spec.flags
+        && candidate.cost_ref == spec.cost_ref
+        && matches(candidate.subject, spec.subject)
+        && matches(candidate.target, spec.target)
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum BallotError {
+    WrongWindow(Window),
+    WrongSeat,
+    StaleRequest,
+    StaleProjection,
+    InvalidOption,
+    InvalidRune,
+    TooManyChoices,
+    Move(MoveError),
+}
+
+impl fmt::Display for BallotError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongWindow(window) => write!(f, "priority ballot unavailable in {window:?}"),
+            Self::WrongSeat => f.write_str("priority ballot belongs to another seat"),
+            Self::StaleRequest => f.write_str("priority ballot is no longer active"),
+            Self::StaleProjection => f.write_str("priority ballot projection is stale"),
+            Self::InvalidOption => f.write_str("the option is outside the offered ballot"),
+            Self::InvalidRune => f.write_str("invalid native rune action"),
+            Self::TooManyChoices => f.write_str("priority ballot capacity exceeded"),
+            Self::Move(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for BallotError {}
+
+pub struct PriorityChoices<'a, 'p> {
+    pub deployments: &'a Deployments<'p>,
+    pub movement: &'a Movement<'p>,
+    pub fields: &'a [BattlefieldControl],
+}
+
+impl PriorityChoices<'_, '_> {
+    pub fn build<T>(
+        &self,
+        deployment: &DeploymentContext<'_, impl DeploymentState>,
+        flow: &TurnFlow<T>,
+        request: NonZeroU32,
+        route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+        deferred: &[DeferredAction],
+    ) -> Result<PriorityBallotState, BallotError> {
+        let priority = flow.priority();
+        let window = priority.window();
+        let Some(actor) = window.seat() else {
+            return Ok(PriorityBallotState::Wait(window));
+        };
+        let mut ballot = PriorityBallot::new(request, actor, window);
+        let main = matches!(window, Window::Main(_));
+        if main {
+            if flow.phase() != TurnPhase::Main || flow.active() != actor {
+                return Err(BallotError::WrongWindow(window));
+            }
+            for choice in self.deployments.options(deployment, priority, actor) {
+                ballot.push(PriorityAction::Deploy(choice))?;
+            }
+            let destinations = self
+                .movement
+                .destinations(deployment.world, flow, self.fields, actor, route_rules)
+                .map_err(BallotError::Move)?;
+            for destination in destinations {
+                ballot.push(PriorityAction::Move(MoveCommand { actor, destination }))?;
+            }
+        }
+        if !main {
+            for &action in deferred {
+                ballot.push(PriorityAction::Unsupported(action))?;
+            }
+        }
+        let mut runes = Vec::new();
+        deployment
+            .runes
+            .actions(deployment.world, priority, actor, &mut runes);
+        for rune in runes {
+            let action = RuneAction {
+                source: rune.subject.ok_or(BallotError::InvalidRune)?,
+                kind: RuneActionKind::from_code(rune.kind).ok_or(BallotError::InvalidRune)?,
+            };
+            ballot.push(PriorityAction::Rune(action))?;
+        }
+        if main {
+            for &action in deferred {
+                ballot.push(PriorityAction::Unsupported(action))?;
+            }
+            ballot.push(PriorityAction::EndTurn)?;
+        } else {
+            ballot.push(PriorityAction::Pass)?;
+        }
+        Ok(PriorityBallotState::Choice(ballot))
+    }
+}
