@@ -3,9 +3,12 @@ use std::collections::HashMap;
 use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-use crate::{migration::LegacySources, payload::validate_payload};
+use crate::{
+    migration::LegacySources,
+    payload::validate_payload,
+    revisions::{GameplayContent, editorial_fingerprint, gameplay_fingerprint},
+};
 
 use super::{
     SnapshotError,
@@ -84,9 +87,19 @@ pub(super) fn build_catalog_cards(
             .map_err(|error| SnapshotError::Invalid(format!("{}: {error}", card.id)))?;
         let payload: Value = serde_json::from_str(&card.payload)?;
         let provider = facts.provider(&mut source, &card.id)?;
-        let gameplay_sha256 = gameplay_hash(&card, &payload)?;
+        let gameplay_sha256 = gameplay_fingerprint(&GameplayContent {
+            name: &card.name,
+            name_key: &card.name_key,
+            layout: &card.layout,
+            language: card.language.as_deref(),
+            rules_text: &card.rules,
+            effect_text: &card.effect,
+            schema: &card.schema,
+            payload: &payload,
+        })?;
         let rulings = rulings.remove(&card.key).unwrap_or_default();
-        let editorial_sha256 = editorial_hash(&rulings, &card.rules)?;
+        let rulings_json = serde_json::to_string(&rulings)?;
+        let editorial_sha256 = editorial_fingerprint(&rulings_json, "[]", "{}", &card.rules)?;
         let outcome = facts.evaluate(spec, &card, &payload, &provider, Outcome::UNKNOWN);
 
         insert_gameplay.execute(params![
@@ -101,12 +114,7 @@ pub(super) fn build_catalog_cards(
             card.schema,
             card.payload,
         ])?;
-        insert_editorial.execute(params![
-            editorial_sha256,
-            card.id,
-            serde_json::to_string(&rulings)?,
-            card.rules,
-        ])?;
+        insert_editorial.execute(params![editorial_sha256, card.id, rulings_json, card.rules,])?;
         assignments.push(Assignment {
             card_id: card.id,
             gameplay_sha256,
@@ -334,34 +342,6 @@ fn card_rulings(
         result.entry(key).or_default().push(ruling);
     }
     Ok(result)
-}
-
-fn gameplay_hash(card: &Card, payload: &Value) -> Result<String, serde_json::Error> {
-    fingerprint(&(
-        "tcg.gameplay.v2",
-        &card.name,
-        &card.name_key,
-        &card.layout,
-        &card.language,
-        &card.rules,
-        &card.effect,
-        &card.schema,
-        payload,
-    ))
-}
-
-fn editorial_hash(rulings: &[Ruling], embedding_text: &str) -> Result<String, serde_json::Error> {
-    fingerprint(&(
-        "tcg.editorial.v2",
-        rulings,
-        Vec::<Value>::new(),
-        Value::Object(Default::default()),
-        embedding_text,
-    ))
-}
-
-fn fingerprint(input: &impl Serialize) -> Result<String, serde_json::Error> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(input)?)))
 }
 
 #[cfg(test)]

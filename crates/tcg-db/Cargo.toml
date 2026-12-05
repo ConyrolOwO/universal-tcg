@@ -13,3 +13,6 @@ sha2 = "0.10.9"
 tcg-pack = { path = "../tcg-pack" }
 tempfile = "3.27"
 thiserror = "2"
+
+[dev-dependencies]
+rkyv = "0.8"

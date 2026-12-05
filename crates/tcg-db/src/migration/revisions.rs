@@ -1,10 +1,11 @@
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use rusqlite::{Connection, Row, params};
-use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-use crate::payload::migrate_riftbound_revision;
+use crate::{
+    payload::migrate_riftbound_revision,
+    revisions::{GameplayContent, editorial_fingerprint, gameplay_fingerprint},
+};
 
 use super::MigrationError;
 
@@ -94,24 +95,22 @@ pub(super) fn copy_revisions(database: &Connection) -> Result<(), MigrationError
 
         // V1 applied-errata objects describe provenance; the resulting rules and payload
         // already include the applied changes.
-        let gameplay = fingerprint(&(
-            "tcg.gameplay.v2",
-            &revision.name,
-            &revision.name_key,
-            &revision.layout,
-            &revision.rules_language,
-            &revision.rules_text,
-            &revision.effect_text,
-            &schema,
-            serde_json::from_str::<Value>(&payload)?,
-        ))?;
-        let editorial = fingerprint(&(
-            "tcg.editorial.v2",
-            serde_json::from_str::<Value>(&revision.rulings_json)?,
-            serde_json::from_str::<Value>(&revision.pending_errata_json)?,
-            serde_json::from_str::<Value>(&revision.analysis_json)?,
+        let gameplay = gameplay_fingerprint(&GameplayContent {
+            name: &revision.name,
+            name_key: &revision.name_key,
+            layout: &revision.layout,
+            language: revision.rules_language.as_deref(),
+            rules_text: &revision.rules_text,
+            effect_text: &revision.effect_text,
+            schema: &schema,
+            payload: &serde_json::from_str::<Value>(&payload)?,
+        })?;
+        let editorial = editorial_fingerprint(
+            &revision.rulings_json,
+            &revision.pending_errata_json,
+            &revision.analysis_json,
             &revision.embedding_text,
-        ))?;
+        )?;
 
         insert_gameplay.execute(params![
             gameplay,
@@ -145,11 +144,4 @@ pub(super) fn copy_revisions(database: &Connection) -> Result<(), MigrationError
         ])?;
     }
     Ok(())
-}
-
-fn fingerprint(content: &impl Serialize) -> Result<String, serde_json::Error> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(content)?)
-    ))
 }
