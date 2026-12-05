@@ -33,10 +33,17 @@ pub(super) fn check(
                 "play_permission.ambush",
                 "Ambush requires a reactive play route limited to battlefields containing your units",
             )),
-            "Hidden" if !has_hidden_route => Some((
-                "play_permission.hidden",
-                "Hidden requires a distinct play route",
-            )),
+            "Hidden"
+                if !has_hidden_route
+                    && !slots.iter().any(|slot| {
+                        super::reviewed_play_phase::mentions(slot, payload).contains(&name)
+                    }) =>
+            {
+                Some((
+                    "play_permission.hidden",
+                    "Hidden requires a distinct play route",
+                ))
+            }
             "Flow" if !has_flow_route => Some((
                 "play_permission.flow",
                 "Flow requires its printed alternative cost and owner-directed exit",
@@ -82,6 +89,8 @@ pub(super) fn check(
                 || super::hidden_receipt::verified_mentions(slot, payload).contains(&name)
                 || super::empower::verified_mentions(slot, payload).contains(&name)
                 || super::reviewed_board_effects::mentions(slot, payload).contains(&name)
+                || super::reviewed_burn::mentions(slot, payload).contains(&name)
+                || super::reviewed_play_phase::mentions(slot, payload).contains(&name)
         });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));

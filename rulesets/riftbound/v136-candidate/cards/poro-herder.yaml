@@ -1,0 +1,103 @@
+card: riftbound:poro-herder
+effects:
+- kind: triggered
+  id: rules-poro
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: any_of
+              filters:
+              - kind: zone_kind
+                zone: base
+              - kind: zone_kind
+                zone: battlefield
+            - kind: controlled_by
+              player:
+                kind: actor
+            - kind: any_of
+              filters:
+              - kind: printed_list_contains
+                field: tags
+                item_field: name
+                value: Poro
+              - kind: trait
+                trait_name: Poro
+      right:
+        kind: constant
+        value: 0
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_counters
+        targets:
+          kind: entities
+          entities:
+          - kind: self
+        counter: buff
+        amount:
+          kind: constant
+          value: 1
+      bind: null
+    else: []
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

@@ -359,6 +359,7 @@ fn lower_spell(slot: &LegacySlot, card: &mut CardBehaviorIR) -> Result<(), Unsup
                 },
                 FilterExpr::PrintedListContains {
                     field: "domains".into(),
+                    item_field: None,
                     value: "chaos".into(),
                 },
             ]),

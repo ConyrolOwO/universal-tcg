@@ -57,7 +57,7 @@ impl PrintedCardFilter {
                     .is_some_and(|word| word.to_native() & (1 << (kind % 64)) != 0)
             })
             || (self.exclude_tokens
-                && printed_list_contains(pack, card, "super_types", "token")
+                && printed_list_contains(pack, card, "super_types", None, "token")
                     .map_err(VmError::Malformed)?)
         {
             return Ok(false);

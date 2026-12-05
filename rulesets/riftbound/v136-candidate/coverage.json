@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 433,
-  "exported_slots": 433,
-  "exported_executable_slots": 401,
+  "lowered_slots": 446,
+  "exported_slots": 446,
+  "exported_executable_slots": 414,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 668,
-  "exported_cards": 411,
+  "archived_candidate_slots": 683,
+  "exported_cards": 424,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 395,
+  "exported_executable_cards": 408,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -309,11 +309,11 @@
   },
   "blocked_by": {
     "ability/attack": 7,
-    "ability/battlefield_score": 8,
+    "ability/battlefield_score": 7,
     "ability/cards_discarded": 3,
     "ability/hold": 5,
     "ability/move": 1,
-    "ability/play_card": 10,
+    "ability/play_card": 9,
     "ability/riftbound.activated": 1,
     "ability/unit_buffed": 1,
     "ability/unit_dies": 8,
@@ -342,7 +342,7 @@
     "metadata.beginning_conditional_death": 1,
     "metadata.beginning_death_watch": 1,
     "metadata.beginning_gear_death": 1,
-    "metadata.beginning_step_battlefield": 3,
+    "metadata.beginning_step_battlefield": 2,
     "metadata.beginning_step_observer": 1,
     "metadata.board_cost_runtime_version": 5,
     "metadata.board_restriction": 3,
@@ -372,7 +372,7 @@
     "metadata.combat_support_profile": 4,
     "metadata.completed_activation_profile": 2,
     "metadata.completed_play_battlefield": 5,
-    "metadata.completed_play_observer": 9,
+    "metadata.completed_play_observer": 4,
     "metadata.component_quote_profile": 3,
     "metadata.conditional_card_declaration": 4,
     "metadata.conditional_keyword_aura_version": 2,
@@ -410,7 +410,7 @@
     "metadata.gear_keyword_grant_version": 2,
     "metadata.gear_result_followup_profile": 2,
     "metadata.gear_target_declaration": 3,
-    "metadata.gear_token_templates": 6,
+    "metadata.gear_token_templates": 5,
     "metadata.granted_board_activation_version": 3,
     "metadata.hand_discard_cost": 2,
     "metadata.hidden_scope_capacity": 2,
@@ -456,7 +456,7 @@
     "metadata.ordered_spell": 3,
     "metadata.ordered_spell_mode_version": 1,
     "metadata.orientation_choice_version": 1,
-    "metadata.orientation_observer": 6,
+    "metadata.orientation_observer": 4,
     "metadata.paid_token_followup_profile": 1,
     "metadata.paid_unit_group_profile": 2,
     "metadata.pair_location": 1,
@@ -480,7 +480,7 @@
     "metadata.resource_alternate_unit_cost": 1,
     "metadata.resource_spend_reader": 1,
     "metadata.restriction_effect_version": 3,
-    "metadata.reviewed_effect_requirements": 13,
+    "metadata.reviewed_effect_requirements": 12,
     "metadata.rulings_completion_version": 20,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -508,7 +508,7 @@
     "metadata.token_weaponmaster_version": 1,
     "metadata.trash_recovery_event": 3,
     "metadata.turn_policy_profile": 7,
-    "metadata.typed_board_spell": 4,
+    "metadata.typed_board_spell": 3,
     "metadata.unique_turn_mode_plans": 2,
     "metadata.unit_deployment": 2,
     "metadata.unit_play_cost": 4,
@@ -634,12 +634,12 @@
       "slot": "rules",
       "revision": "2cc667e0687cbe087e3daab790a0aba146fa86eaf63fb31d2c139b890a0be7ac",
       "source_program_sha256": "d5b9775edb46e1a35b0098ddd94c5dfddc633315ae524389f654fc26a06882ca",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.completed_play_observer",
-        "detail": "completed_play_observer"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-hidden-opposing-turn",
+        "effect:rules-hidden-own-turn"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ahri-alluring",
@@ -1579,12 +1579,11 @@
       "slot": "rules",
       "revision": "ad043d05753114f0230c126c512054ee94f9b175e1f2c166d5728e88dc6d077c",
       "source_program_sha256": "a0b4d6adb05c6a2d5fc8a5dcdea27de60f8af6a4665f1e3d04dce34ebcd576a9",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_token_templates",
-        "detail": "gear_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-hidden-gold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:black-rose-dignitary",
@@ -2168,12 +2167,12 @@
       "slot": "rules",
       "revision": "b9efc881fb247fcaef40d00842de2fa0054ff6a3a422dd24e50e4985f7986b69",
       "source_program_sha256": "ac03662c02d44d04026e78f6c6688197f5329e317df38f2d2cfe118370113303",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.typed_board_spell",
-        "detail": "typed_board_spell, typed_board_spell_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:bushwhack",
@@ -2439,12 +2438,11 @@
       "slot": "rules",
       "revision": "6d7be7db85e50e06e906b1ba2ad3a02317c78a0c9ce6279887e0c84c40f3e8e1",
       "source_program_sha256": "ec3a320abea5091ebc02a24862b0747b4d7ae63c7173df8557fece09aadda91c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.completed_play_observer",
-        "detail": "completed_play_observer, gear_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-opposing-turn"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:chemtech-enforcer",
@@ -4010,12 +4008,11 @@
       "slot": "rules",
       "revision": "b2d0d06384cc53014048cab6d1ebfe81c2b6f083259bb5d3c3e8cb582271551a",
       "source_program_sha256": "0dece97689c78fa3c6efc2271173ad3e7d97321d90aeb295e029050e222d0ad7",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-hidden-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:eminent-benefactor",
@@ -4898,24 +4895,22 @@
       "slot": "rules",
       "revision": "987e846f051b44c9e8254046f5e4576b15cea7eb96f1b3c719050a90a0d5e728",
       "source_program_sha256": "2db309b64ae382da17081bd803c621b58c3c1c1b5e78994897ebf75c51061660",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.completed_play_observer",
-        "detail": "completed_play_observer"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-showdown"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:fretful-feline",
       "slot": "rules",
       "revision": "c2855ac15a5f05bec729dfc6f3e1a1d609e6cac0c36e7b1c88e9ed4ca90bbc39",
       "source_program_sha256": "be292e8d750e2c6f8065bbc338589709f49aba72303c3ed6bf07aed40db4c603",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.orientation_observer",
-        "detail": "orientation_observer"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-become-ready"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:friendship",
@@ -4993,12 +4988,11 @@
       "slot": "rules",
       "revision": "84755435f52d188b7389635ec51fffdfa8a30bfeebccf1d5c1b617af42d11b6b",
       "source_program_sha256": "2428d4c2de275ad0f32c4f44f5dd7acd887cce63aa725cbccac0dfcf8f9143e8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.beginning_step_battlefield",
-        "detail": "beginning_step_battlefield"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-beginning"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:fury-rune",
@@ -5131,12 +5125,11 @@
       "slot": "rules",
       "revision": "f75483521599f4805ba72a0d822dbefca50d4294c0636f78171721f6652beea9",
       "source_program_sha256": "ed5118f6008560d1c2b9724a3a5489899e6e03abf09bc8fe03bcb6e3065d1947",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.completed_play_observer",
-        "detail": "completed_play_observer"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-dragon"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:gentlemen-s-duel",
@@ -7782,12 +7775,11 @@
       "slot": "rules",
       "revision": "c4eeaa8826da1f6d66b541266897aedda6161b9bc90a95ef9384268f3dcb91b9",
       "source_program_sha256": "d48b06c5b91cb1ab3952011c479a827350644bf84c11601d0461aad4b38eed78",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/battlefield_score",
-        "detail": "expected the verified optional battlefield trigger"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:minotaur-reckoner",
@@ -8959,12 +8951,11 @@
       "slot": "rules",
       "revision": "1a9739883941ee485d86de2ca71091e1d02592afd0547a6aa1313f59e43b1ca3",
       "source_program_sha256": "680578c05860f1e0f744c5cdf92f6e577d374979fd97eb703c8dbf808463af1d",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.completed_play_observer",
-        "detail": "completed_play_observer"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-poro"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:poro-snax",
@@ -10796,12 +10787,11 @@
       "slot": "rules",
       "revision": "3aaf43f45497fb3fe98499b802a767536db2857cee8c02ece0f9f4c757aef690",
       "source_program_sha256": "bec6c50a9b09a099e6c38820b0e75773854fb4039c66fd7af2725bc7bbc45702",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-battlefield"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:shadow-watcher",
@@ -11898,12 +11888,11 @@
       "slot": "rules",
       "revision": "c3945638febc669efe38da45410c7e9da5d7a70d79b68ee18a58e6d182f87b30",
       "source_program_sha256": "751d4b1d8ad8036848f9f3af46e924868c3aec0a17bf1f7b7acc89faed563622",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.orientation_observer",
-        "detail": "orientation_observer"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-become-exhausted"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:strike-down",

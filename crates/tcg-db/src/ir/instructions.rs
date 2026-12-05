@@ -222,6 +222,12 @@ pub enum Intent {
         player: PlayerExpr,
         count: IntExpr,
     },
+    /// Discard this many cards from the top of the player's draw pile through
+    /// the game's deck-exhaustion policy.
+    DiscardDeckTop {
+        player: PlayerExpr,
+        count: IntExpr,
+    },
     /// Award match points through the game's scoring policy.
     AwardPoints {
         player: PlayerExpr,

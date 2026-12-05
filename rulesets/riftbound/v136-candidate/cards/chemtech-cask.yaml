@@ -1,0 +1,105 @@
+card: riftbound:chemtech-cask
+effects:
+- kind: triggered
+  id: rules-opposing-turn
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition:
+      kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: related_from
+            relation: attached
+            entity:
+              kind: self
+      right:
+        kind: constant
+        value: 0
+    require_last_timing: false
+    completed_play:
+      card_type: spell
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+      turn_player: other
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: card_type
+            card_type: gear
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+          - kind: orientation
+            orientation: ready
+          - kind: compare
+            comparison:
+              kind: equal
+            left:
+              kind: count
+              entities:
+                kind: matching
+                filter:
+                  kind: related_from
+                  relation: attached
+                  entity:
+                    kind: self
+            right:
+              kind: constant
+              value: 0
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: queue_token_plays
+      player:
+        kind: actor
+      token_card: riftbound:gold
+      count:
+        kind: constant
+        value: 1
+      destination:
+        kind: owned
+        zone: base
+        owner:
+          kind: actor
+    bind: null

@@ -168,6 +168,7 @@ impl Spell {
                     },
                     FilterExpr::PrintedListContains {
                         field: "domains".into(),
+                        item_field: None,
                         value: "order".into(),
                     },
                 ]);

@@ -704,10 +704,16 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                         .ok_or(EvalError::Unavailable("printed definition"))?;
                     let field = &pack.strings[this.name(node, "field")? as usize];
                     let value = &pack.strings[this.name(node, "value")? as usize];
+                    let item_field = node
+                        .optional_field("item_field")
+                        .map(|cell| this.name_cell(node, "item_field", cell))
+                        .transpose()?
+                        .map(|index| pack.strings[index as usize].as_str());
                     crate::card_payload::printed_list_contains(
                         pack,
                         card,
                         field.as_str(),
+                        item_field,
                         value.as_str(),
                     )
                     .map_err(EvalError::PrintedPayload)
@@ -894,7 +900,16 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
     }
 
     fn name(&self, node: Node<'p>, field: &'static str) -> Result<u32> {
-        let ArchivedCellValue::String(index) = node.field(field)? else {
+        self.name_cell(node, field, node.field(field)?)
+    }
+
+    fn name_cell(
+        &self,
+        node: Node<'p>,
+        field: &'static str,
+        cell: &ArchivedCellValue,
+    ) -> Result<u32> {
+        let ArchivedCellValue::String(index) = cell else {
             return Err(node.wrong_field(field));
         };
         let index = index.to_native();
@@ -978,15 +993,18 @@ struct Node<'a> {
 
 impl<'a> Node<'a> {
     fn field(self, name: &'static str) -> Result<&'a ArchivedCellValue> {
+        self.optional_field(name).ok_or(EvalError::MissingField {
+            node: self.index,
+            field: name,
+        })
+    }
+
+    fn optional_field(self, name: &'static str) -> Option<&'a ArchivedCellValue> {
         let key = symbol_tag(name);
         self.fields
             .iter()
             .find(|field| field.key.to_native() == key)
             .map(|field| &field.value)
-            .ok_or(EvalError::MissingField {
-                node: self.index,
-                field: name,
-            })
     }
 
     fn child(self, name: &'static str) -> Result<u32> {

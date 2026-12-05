@@ -251,6 +251,15 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_source(ctx, scope, source.as_ref())
         }
         Intent::QueueExtraTurn { player } => check_player(ctx, scope, player),
+        Intent::DiscardDeckTop { player, count } => {
+            if matches!(count, super::super::expr::IntExpr::Constant { value } if *value <= 0) {
+                return Err(invalid(
+                    "discarding from the deck requires a positive count",
+                ));
+            }
+            check_player(ctx, scope, player)?;
+            check_int(ctx, scope, count)
+        }
         Intent::Draw { player, count }
         | Intent::AwardPoints { player, count }
         | Intent::GainLife {

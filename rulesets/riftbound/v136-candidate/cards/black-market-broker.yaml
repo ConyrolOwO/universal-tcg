@@ -1,0 +1,45 @@
+card: riftbound:black-market-broker
+effects:
+- kind: triggered
+  id: rules-hidden-gold
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: null
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+      origin_zone: concealed
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: queue_token_plays
+      player:
+        kind: actor
+      token_card: riftbound:gold
+      count:
+        kind: constant
+        value: 1
+      destination:
+        kind: owned
+        zone: base
+        owner:
+          kind: actor
+    bind: null

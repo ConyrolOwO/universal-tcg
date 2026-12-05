@@ -1,0 +1,33 @@
+card: riftbound:shadow-temple
+effects:
+- kind: triggered
+  id: rules-battlefield
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_hold
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: discard_deck_top
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 3
+    bind: null

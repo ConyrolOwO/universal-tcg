@@ -90,8 +90,15 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
         | FilterExpr::SameAllocation { entity }
         | FilterExpr::SameDefinition { entity }
         | FilterExpr::SamePrintedName { entity } => check_entity(ctx, scope, entity),
-        FilterExpr::PrintedListContains { field, value } => {
+        FilterExpr::PrintedListContains {
+            field,
+            item_field,
+            value,
+        } => {
             require_name(field, "printed list field")?;
+            if let Some(item_field) = item_field {
+                require_name(item_field, "printed list item field")?;
+            }
             require_name(value, "printed list value")
         }
         FilterExpr::InSet { entities } => check_set(ctx, scope, entities),

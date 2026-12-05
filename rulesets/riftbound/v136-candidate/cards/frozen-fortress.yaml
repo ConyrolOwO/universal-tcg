@@ -1,0 +1,40 @@
+card: riftbound:frozen-fortress
+effects:
+- kind: triggered
+  id: rules-beginning
+  active_zones:
+  - battlefields
+  event:
+    event: beginning_phase_start
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: deal_group_damage
+      targets:
+        kind: zone_members
+        zone:
+          kind: associated
+          entity:
+            kind: self
+          relation: site
+        filter:
+          kind: card_type
+          card_type: unit
+      amount:
+        kind: constant
+        value: 1
+      source:
+        kind: self
+    bind: null

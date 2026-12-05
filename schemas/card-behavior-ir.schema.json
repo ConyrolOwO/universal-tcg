@@ -1767,11 +1767,17 @@
           ]
         },
         {
-          "description": "Check a printed string list of the live object's current definition.",
+          "description": "Match a printed list entry, optionally by a text field within the entry.",
           "type": "object",
           "properties": {
             "field": {
               "type": "string"
+            },
+            "item_field": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "kind": {
               "type": "string",
@@ -3497,6 +3503,28 @@
             "kind": {
               "type": "string",
               "const": "draw"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "count"
+          ]
+        },
+        {
+          "description": "Discard this many cards from the top of the player's draw pile through\nthe game's deck-exhaustion policy.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "discard_deck_top"
             },
             "player": {
               "$ref": "#/$defs/PlayerExpr"

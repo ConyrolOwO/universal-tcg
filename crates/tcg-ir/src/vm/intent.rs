@@ -135,6 +135,10 @@ pub enum VmIntent {
         player: SeatId,
         count: i32,
     },
+    DiscardDeckTop {
+        player: SeatId,
+        count: std::num::NonZeroU32,
+    },
     AwardPoints {
         player: SeatId,
         count: u32,
@@ -410,6 +414,18 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 player: self.context.player(args.node_id("player")?)?,
                 count: self.context.int(args.node_id("count")?)?,
             },
+            t if t == symbol_tag("discard_deck_top") => {
+                let count = self.context.int(args.node_id("count")?)?;
+                VmIntent::DiscardDeckTop {
+                    player: self.context.player(args.node_id("player")?)?,
+                    count: u32::try_from(count)
+                        .ok()
+                        .and_then(std::num::NonZeroU32::new)
+                        .ok_or(VmError::Malformed(
+                            "discarding from the deck requires a positive count",
+                        ))?,
+                }
+            }
             t if t == symbol_tag("inspect_top") => VmIntent::InspectTop {
                 player: self.context.player(args.node_id("player")?)?,
                 zone: self.context.zone(args.node_id("zone")?)?,

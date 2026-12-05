@@ -1,0 +1,136 @@
+card: riftbound:agony-s-embrace
+effects:
+- kind: triggered
+  id: rules-hidden-own-turn
+  active_zones:
+  - legend
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: null
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+      origin_zone: concealed
+      turn_player: own
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit:
+    kind: per_entity
+    count: 1
+    reset:
+      kind: per_turn
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null
+- kind: triggered
+  id: rules-hidden-opposing-turn
+  active_zones:
+  - legend
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: null
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+      origin_zone: concealed
+      turn_player: other
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit:
+    kind: per_entity
+    count: 1
+    reset:
+      kind: per_turn
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: in_zone
+            zone:
+              kind: owned
+              zone: hand
+              owner:
+                kind: actor
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: select_cards
+      player:
+        kind: actor
+      filter:
+        kind: in_zone
+        zone:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      count:
+      - 1
+      - 1
+      group_constraint: null
+      visibility: private_search
+      bind: discarded_card
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: register
+          name: discarded_card
+        to:
+          kind: owned
+          zone: trash
+          owner:
+            kind: actor
+        position: bottom
+        reason: discard
+        preserve_orientation: true
+      bind: null
+    else: []

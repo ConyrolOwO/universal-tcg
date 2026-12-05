@@ -54,6 +54,8 @@ mod repeat_extra;
 mod resource_gear;
 mod resource_permanents;
 mod reviewed_board_effects;
+mod reviewed_burn;
+mod reviewed_play_phase;
 mod reviewed_trigger_composition;
 mod score_observers;
 mod source;
@@ -666,6 +668,16 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if reviewed_board_effects::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if reviewed_burn::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effects) = reviewed_play_phase::lower(slot, gameplay)? {
+        if reviewed_play_phase::requires_gold(slot) {
+            require_token_template(token_templates, resource_gear::GOLD)?;
+        }
+        card.effects.extend(effects);
         return Ok(SlotState::GenericIr);
     }
     if counter_targets::lower(slot, gameplay, card)? {

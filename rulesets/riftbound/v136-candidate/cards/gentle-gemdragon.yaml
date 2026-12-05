@@ -1,0 +1,67 @@
+card: riftbound:gentle-gemdragon
+effects:
+- kind: triggered
+  id: rules-dragon
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject:
+      kind: any_of
+      filters:
+      - kind: entity
+        entity:
+          kind: self
+      - kind: any_of
+        filters:
+        - kind: printed_list_contains
+          field: tags
+          item_field: name
+          value: Dragon
+        - kind: trait
+          trait_name: Dragon
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: null
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 0
+    - 2
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: rune
+      - kind: zone_kind
+        zone: runes
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: set_group_orientation
+      targets:
+        kind: filtered
+        entities:
+          kind: target
+          bind: target
+        filter:
+          kind: orientation
+          orientation: exhausted
+      orientation: ready
+    bind: null

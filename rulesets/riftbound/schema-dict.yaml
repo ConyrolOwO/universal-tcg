@@ -37,11 +37,11 @@ keywords:
   - Unique
   - Vision
   - Weaponmaster
-traits: [Mech, champion]
+traits: [Mech, champion, Dragon, Poro]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # These two completion passes share the same play receipt and ordering ballot.
-events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers]
+events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed]
 intents: [destroy]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
@@ -55,13 +55,41 @@ layers: [add_might, keywords, traits]
 counters: [buff, damage, empowered]
 metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash, turn_hold_points, turn_finalized_non_token_spells]
 histories: [turn_finalized_physical_plays]
-play_facts: [another_card_played_this_turn]
+play_facts: [another_card_played_this_turn, during_showdown]
 relations: [attached, site]
 pack_projection:
   keyword_mask:
     payload_pointer: /keywords
     item_pointer: /name
     exclude:
+      - payload_pointer: /card_types
+        equals: [battlefield]
+        card_ids: ['riftbound:shadow-temple']
+        names: [Burn]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "3", parameters: {kind: amount, value: 3}}]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:burn-away']
+        names: [Burn]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "2", parameters: {kind: amount, value: 2}}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:ember-monk']
+        names: [Hidden]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:strigian-oracle']
+        names: [Predict]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [gear]
         card_ids: ['riftbound:shurelya-s-requiem']

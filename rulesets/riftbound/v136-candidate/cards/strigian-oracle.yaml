@@ -1,0 +1,41 @@
+card: riftbound:strigian-oracle
+effects:
+- kind: triggered
+  id: rules-become-exhausted
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: orientation_changed
+    player: null
+    subject:
+      kind: all
+      filters:
+      - kind: entity
+        entity:
+          kind: self
+      - kind: card_type
+        card_type: unit
+      - kind: orientation
+        orientation: exhausted
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: inspect_top
+      player:
+        kind: actor
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+    bind: null

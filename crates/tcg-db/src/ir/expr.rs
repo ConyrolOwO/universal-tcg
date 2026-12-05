@@ -121,9 +121,11 @@ pub enum FilterExpr {
     SamePrintedName {
         entity: EntityExpr,
     },
-    /// Check a printed string list of the live object's current definition.
+    /// Match a printed list entry, optionally by a text field within the entry.
     PrintedListContains {
         field: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_field: Option<String>,
         value: String,
     },
     InSet {

@@ -6,6 +6,7 @@ use tcg_core::{
     CardDefId, EntityRef, IncarnationChange, Location, SeatId, WorldError, WorldState, ZoneId,
     random::{RngError, RngSource, shuffle},
 };
+use tcg_ir::vm::VmIntent;
 
 use crate::{
     points::{PointAward, PointOutcome, PointReason, ScoreError, ScoreTrack},
@@ -26,6 +27,43 @@ pub struct DeckRequest {
     pub check_victory_after: bool,
     pub victory_threshold: NonZeroU32,
     pub prevent_burn_out_points: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeckResolution {
+    pub check_victory_after: bool,
+    pub victory_threshold: NonZeroU32,
+    pub prevent_burn_out_points: bool,
+}
+
+/// Execute the archived discard-from-deck intent as a native Burn. The match
+/// host still decides which score replacements and victory boundary apply.
+pub fn burn_intent(
+    world: &mut WorldState,
+    scores: &mut ScoreTrack,
+    rng: &mut (impl RngSource + Clone),
+    zones: Zones,
+    intent: &VmIntent,
+    resolution: DeckResolution,
+) -> Result<Option<DeckOutcome>, DeckActionError> {
+    let VmIntent::DiscardDeckTop { player, count } = *intent else {
+        return Ok(None);
+    };
+    take(
+        world,
+        scores,
+        rng,
+        zones,
+        DeckRequest {
+            player,
+            action: DeckAction::Burn,
+            count: count.get(),
+            check_victory_after: resolution.check_victory_after,
+            victory_threshold: resolution.victory_threshold,
+            prevent_burn_out_points: resolution.prevent_burn_out_points,
+        },
+    )
+    .map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
