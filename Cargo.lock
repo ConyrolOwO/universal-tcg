@@ -835,6 +835,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tcg-ptcg"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "tcg-core",
+ "tcg-pack",
+]
+
+[[package]]
 name = "tcg-riftbound"
 version = "0.1.0"
 dependencies = [
