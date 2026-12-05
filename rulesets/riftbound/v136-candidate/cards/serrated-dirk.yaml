@@ -1,0 +1,143 @@
+card: riftbound:serrated-dirk
+static_abilities:
+- id: effect-assault
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: related_from
+      relation: attached
+      entity:
+        kind: self
+    - kind: in_zone
+      zone:
+        kind: entity_zone
+        entity:
+          kind: self
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Assault
+    argument:
+      kind: constant
+      value: 2
+effects:
+- kind: activated
+  id: rules-equip
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer:
+          kind: actor
+        resource: power_fury
+        amount:
+          kind: constant
+          value: 1
+  targets:
+  - bind: host
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+      - kind: controlled_by
+        player:
+          kind: actor
+    group_constraint: null
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+        - kind: controlled_by
+          player:
+            kind: actor
+    - kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: related_from
+            relation: attached
+            entity:
+              kind: self
+      right:
+        kind: constant
+        value: 0
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: attach
+      relation: attached
+      attachment:
+        kind: self
+      host:
+        kind: target
+        bind: host
+      attachment_filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+        - kind: not
+          filter:
+            kind: card_type
+            card_type: unit
+      host_filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: unit
+        - kind: controlled_by
+          player:
+            kind: actor
+    bind: null

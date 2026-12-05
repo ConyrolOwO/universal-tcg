@@ -749,7 +749,7 @@ fn reason(tag: u64) -> Result<MoveReason, VmError> {
     }
 }
 
-fn orientation(tag: u64) -> Result<Orientation, VmError> {
+pub(crate) fn orientation(tag: u64) -> Result<Orientation, VmError> {
     match tag {
         t if t == u64::from(symbol_tag("ready")) => Ok(Orientation::Ready),
         t if t == u64::from(symbol_tag("exhausted")) => Ok(Orientation::Exhausted),

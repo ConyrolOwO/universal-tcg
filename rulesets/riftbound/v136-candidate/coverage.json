@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 107,
-  "exported_slots": 107,
-  "exported_executable_slots": 83,
+  "lowered_slots": 122,
+  "exported_slots": 122,
+  "exported_executable_slots": 98,
   "exported_intrinsic_slots": 8,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 150,
-  "exported_cards": 106,
+  "archived_candidate_slots": 172,
+  "exported_cards": 117,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 90,
+  "exported_executable_cards": 101,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -317,7 +317,7 @@
     "ability/play_card": 23,
     "ability/riftbound.activated": 9,
     "ability/unit_buffed": 1,
-    "ability/unit_dies": 10,
+    "ability/unit_dies": 9,
     "archive_lowering": 1,
     "interceptor/riftbound.continuous_query": 15,
     "interceptor/riftbound.damage_query": 1,
@@ -329,11 +329,12 @@
     "interceptor/riftbound.play_cost_query": 1,
     "interceptor/riftbound.standard_move_destinations": 3,
     "interceptor/riftbound.unit_entering_board": 5,
+    "metadata.accelerate": 25,
     "metadata.activation_entry": 64,
     "metadata.applied_move_cost_version": 2,
     "metadata.area": 1,
     "metadata.astral_quote_version": 1,
-    "metadata.attachment_definition": 39,
+    "metadata.attachment_definition": 35,
     "metadata.banish_permission_activation": 1,
     "metadata.banish_permission_version": 1,
     "metadata.banish_play_trigger_version": 1,
@@ -524,11 +525,11 @@
     "metadata.unit_token_profile": 2,
     "metadata.unit_token_templates": 13,
     "metadata.weaponmaster_damage_profile": 2,
-    "mixed_registration_and_resolution": 73,
+    "mixed_registration_and_resolution": 41,
     "play_permission.ambush": 2,
     "play_permission.hidden": 42,
     "play_permission.reaction_unit": 1,
-    "resolution_entry": 22,
+    "resolution_entry": 19,
     "riftbound.banish_and_play_unit": 2,
     "riftbound.damage_with_death_watch": 1,
     "riftbound.deal_area_damage": 4,
@@ -903,8 +904,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -1105,8 +1106,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -1248,8 +1249,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -1747,12 +1748,11 @@
       "slot": "rules",
       "revision": "a7a4111762b6fc334f223b9f5336c4ffef1440c8406557dc4a38efe9c7dc5ba0",
       "source_program_sha256": "214eafd55d6929a8b71d9839754a5b926d8fb8540d424175e2326e8d7de4b05b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "resolution_entry",
-        "detail": "explicit entry is required for non-spell instructions"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:blighted-battleaxe",
@@ -1986,24 +1986,23 @@
       "slot": "effect",
       "revision": "1e2c7f8a8d51d56bbfb4578ba1c98973407adc4251d0de1a9709a79dc12843df",
       "source_program_sha256": "6aff294616e49e3579cb34e0095f251d33b1ce44e68c20b0e5d78236cb3edd14",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-ganking",
+        "static:effect-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:boots-of-swiftness",
       "slot": "rules",
       "revision": "1e2c7f8a8d51d56bbfb4578ba1c98973407adc4251d0de1a9709a79dc12843df",
       "source_program_sha256": "4b6a8ba932cc81b9157628d86b5bb13410f9b20d0ade144553d4973aaffb85a7",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:bottled-constellation",
@@ -2787,8 +2786,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -3635,24 +3634,23 @@
       "slot": "effect",
       "revision": "b33894f98a92b83200c1b611144e8e8a4bb59afe308faf335ff6f60a4b326f96",
       "source_program_sha256": "6172d1e16c91d6d5dbe4426bb42df2b692d7f9a62f0d46e1826a8d18a18287e5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-might",
+        "static:effect-tank"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:doran-s-shield",
       "slot": "rules",
       "revision": "b33894f98a92b83200c1b611144e8e8a4bb59afe308faf335ff6f60a4b326f96",
       "source_program_sha256": "797d6d3b5fbb24bd97526471eb550e172a2cfbc2e60876fc9693726c1cdb2345",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:double-trouble",
@@ -3962,8 +3960,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -4010,8 +4008,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -5143,8 +5141,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -5797,24 +5795,23 @@
       "slot": "effect",
       "revision": "01e5b68f4e8acad5990f98e972f2f098c64649fa3f86296873b5834b2f61407a",
       "source_program_sha256": "4138ab09bef64595400daff95f19a1c7eedec8c45ab8eab767aeec5a1d84eeb7",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-deflect",
+        "static:effect-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hexdrinker",
       "slot": "rules",
       "revision": "01e5b68f4e8acad5990f98e972f2f098c64649fa3f86296873b5834b2f61407a",
       "source_program_sha256": "9d43f0da878bf54f1928aecd57b0cafae85124ed0b3c23929ee9de1f9b490d33",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hexplosive-minefield",
@@ -6506,8 +6503,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "resolution_entry",
-        "detail": "explicit entry is required for non-spell instructions"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -6614,8 +6611,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -6638,8 +6635,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -6695,12 +6692,12 @@
       "slot": "rules",
       "revision": "f19623b5b71eab9dca3b82a00d16161bc9f1abfd27023440fe421604f194ec77",
       "source_program_sha256": "aca0e9e3c72c913c3b3715c2fbffbc1e6888b7ca03057535e65972b9d73d8acb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:karma-channeler",
@@ -6986,8 +6983,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -7165,8 +7162,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -7198,12 +7195,11 @@
       "slot": "rules",
       "revision": "2d9b2bffabcc18057021c80d44af1c01f139858c9cea4ab6367e532d31e88de1",
       "source_program_sha256": "214eafd55d6929a8b71d9839754a5b926d8fb8540d424175e2326e8d7de4b05b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "resolution_entry",
-        "detail": "explicit entry is required for non-spell instructions"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:leona-determined",
@@ -7261,8 +7257,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -7928,8 +7924,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -7940,8 +7936,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -8072,8 +8068,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -8331,8 +8327,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -9657,8 +9653,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -9728,8 +9724,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -9764,8 +9760,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -9884,8 +9880,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -9920,8 +9916,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -10096,12 +10092,12 @@
       "slot": "rules",
       "revision": "674708e48fc7ffea967f9dc50657ee92ae530b1fcbb813421c43b5572896a43a",
       "source_program_sha256": "ea968fd38c8f401a5fe8e8c3c64ed29ab6d4c09ef127fdf4dee1f5a5e0761f6c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:riptide-rex",
@@ -10775,24 +10771,22 @@
       "slot": "effect",
       "revision": "40ad6a0adff7404e6ca7b0234e35f93c2c6eadc70cbf3f8be372a8b4f9e9fb8f",
       "source_program_sha256": "a162690735073021aebf65d8dc39cd64c30f1d757db1b76ce5d6e30ced683b65",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.attachment_definition",
-        "detail": "attachment_definition, attachment_effect_slot, attachment_schema_version, attachment_sha256, gear_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:effect-assault"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:serrated-dirk",
       "slot": "rules",
       "revision": "40ad6a0adff7404e6ca7b0234e35f93c2c6eadc70cbf3f8be372a8b4f9e9fb8f",
       "source_program_sha256": "541d0c5494a51c05b80fa7ce6fa893d4ce586d2e8bbf77333f22022bdc8e7c32",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-equip"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sett-brawler",
@@ -11006,8 +11000,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -11269,8 +11263,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the single printed cost domain is outside the verified family"
       }
     },
     {
@@ -12281,12 +12275,12 @@
       "slot": "rules",
       "revision": "ddf5a1e76e8bf9bf0b5ed33d67db33a43a476b0c9afafc822449adf28a935c80",
       "source_program_sha256": "f5773cf04b78b274871bbb2e31aab1d3d65f43806d591f90c4a311acf47e05ca",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:teemo-scout",
@@ -12595,8 +12589,8 @@
       "exported": false,
       "state": "blocked",
       "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
+        "mechanism": "metadata.accelerate",
+        "detail": "the other printed clauses require an independent verified program"
       }
     },
     {
@@ -13056,12 +13050,11 @@
       "slot": "rules",
       "revision": "82a51cfd083f8393d146e5971a6b469609878b48ef3bdf43ed7f1de283810885",
       "source_program_sha256": "aea55d23a7ae9a26830880423048095a88aa4cf8f11fb58dd1ada60866664070",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/unit_dies",
-        "detail": "the Deathknell body needs a supported capture, targeting or resolution policy"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:undertitan",
@@ -13631,12 +13624,12 @@
       "slot": "rules",
       "revision": "938730b71cf9656b86c0077664d8e22906f6536a81965ae5142e29642d19ba36",
       "source_program_sha256": "079a907d602d23c553ab7f46813fd0b0a49a0400d49542f2c3ba2065a3386733",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:warmog-s-armor",

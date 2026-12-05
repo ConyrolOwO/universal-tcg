@@ -7,12 +7,16 @@ pub mod trigger_spec;
 
 use std::{collections::BTreeSet, fmt};
 
-use tcg_core::play::{Delivery, PlayGrant, TargetSpec};
+use tcg_core::{
+    WorldState,
+    play::{Delivery, PaidPlay, PlayGrant, TargetSpec},
+};
 use tcg_pack::{ArchivedCardDef, ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
 
 use crate::{
     ArchivedCellValue, ArchivedExprNode, ArchivedGamePack, ArchivedOperandCell, ProgramError,
     RuleProgram,
+    vm::{Orientation, decode_orientation},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,6 +103,7 @@ pub struct PlaySpecRef<'a> {
     pub alt_routes: Vec<PlayGrantRef<'a>>,
     pub additional_cost: Option<CostBundleRef<'a>>,
     pub repeat_costs: Vec<RepeatCostRef<'a>>,
+    pub entry_after_cost: Option<EntryAfterCostRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
@@ -122,6 +127,14 @@ impl<'a> PlaySpecRef<'a> {
     /// The snapshot's effective card definition remains the source of the base cost.
     pub fn card_definition(&self) -> &'a ArchivedCardDef {
         self.definition
+    }
+
+    /// For this card's paid play, use this orientation before emitting entry.
+    pub fn entry_orientation(&self, world: &WorldState, play: &PaidPlay) -> Option<Orientation> {
+        let entry = self.entry_after_cost?;
+        let source = world.resolve_entity(play.source)?;
+        (source.definition == self.card && play.receipt.paid_component(entry.cost.index))
+            .then_some(entry.orientation)
     }
 
     /// Bridge a static default route with no additional decisions into the core
@@ -174,6 +187,12 @@ impl<'a> PlaySpecRef<'a> {
             delivery,
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EntryAfterCostRef<'a> {
+    pub cost: TextRef<'a>,
+    pub orientation: Orientation,
 }
 
 #[derive(Debug)]
@@ -350,6 +369,7 @@ pub fn read_play_spec(
         "alt_routes",
         "additional_cost",
         "repeat_costs",
+        "entry_after_cost",
         "targets",
         "modes",
     ])?;
@@ -373,6 +393,16 @@ pub fn read_play_spec(
         repeat_costs.iter().map(|repeat| repeat.id),
         "repeat_costs.id",
     )?;
+    let entry_after_cost = match fields.value("entry_after_cost") {
+        Err(PlaySpecError::MissingField(_)) | Ok(ArchivedCellValue::Null) => None,
+        Ok(value) => Some(reader.entry_after_cost(value)?),
+        Err(error) => return Err(error),
+    };
+    if let Some(entry) = entry_after_cost
+        && !repeat_costs.iter().any(|repeat| repeat.id == entry.cost)
+    {
+        return Err(invalid("entry_after_cost.cost"));
+    }
     let modes = fields.optional("modes", |value| reader.modes(value))?;
     if modes.is_none()
         && repeat_costs
@@ -390,6 +420,7 @@ pub fn read_play_spec(
             reader.cost(value, "additional_cost")
         })?,
         repeat_costs,
+        entry_after_cost,
         targets: fields.targets()?,
         modes,
         definition,
@@ -721,6 +752,24 @@ impl<'a> Reader<'a> {
         })
     }
 
+    fn entry_after_cost(
+        self,
+        value: &ArchivedCellValue,
+    ) -> Result<EntryAfterCostRef<'a>, PlaySpecError> {
+        let fields = self
+            .node(value, "entry_after_cost")?
+            .expect_tag("entry_after_cost")?
+            .shape(&["cost", "orientation"])?;
+        let ArchivedCellValue::Unsigned(tag) = fields.value("orientation")? else {
+            return Err(invalid("entry_after_cost.orientation"));
+        };
+        Ok(EntryAfterCostRef {
+            cost: fields.text("cost")?,
+            orientation: decode_orientation(tag.to_native())
+                .map_err(|_| invalid("entry_after_cost.orientation"))?,
+        })
+    }
+
     fn modes(self, value: &ArchivedCellValue) -> Result<ModeSelectionRef<'a>, PlaySpecError> {
         let fields = self
             .node(value, "modes")?
@@ -1040,6 +1089,10 @@ fn invalid(field: &'static str) -> PlaySpecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tcg_core::{
+        EntityState, Location, SeatId, ZoneSpec,
+        play::{PaymentFact, PaymentReceipt},
+    };
     use tcg_pack::{
         BytecodePool, CardDef, CellValue, ExprNode, ExprNodePool, GamePack, InstructionWord,
         Opcode, OperandCell, PackBytes, PackIdentity, PackSchemaDict, SchemaSymbol, SlotDef,
@@ -1229,7 +1282,7 @@ mod tests {
             ],
         );
         let empty = fixture.list(&[]);
-        let mut fields = [
+        let mut fields = vec![
             ("default", default),
             ("alt_routes", empty),
             ("additional_cost", Null),
@@ -1341,6 +1394,14 @@ mod tests {
                     ("options", options),
                 ],
             );
+            let entry = fixture.node(
+                "entry_after_cost",
+                &[
+                    ("cost", String(10)),
+                    ("orientation", Unsigned(u64::from(symbol_tag("ready")))),
+                ],
+            );
+            fields.push(("entry_after_cost", entry));
         }
         let root = fixture.node("play_spec", &fields);
         fixture.pack(root)
@@ -1365,6 +1426,7 @@ mod tests {
         let view = read_pack(&bytes).unwrap();
         let spec = read_play_spec(view.body, CardDefId(0)).unwrap().unwrap();
         assert_eq!(spec.slot_index, 1);
+        assert!(spec.entry_after_cost.is_none());
         assert_eq!(
             spec.card_definition()
                 .play_slot
@@ -1448,6 +1510,13 @@ mod tests {
             (2, 1)
         );
         assert!(repeat.condition.is_some());
+        assert_eq!(
+            spec.entry_after_cost,
+            Some(EntryAfterCostRef {
+                cost: repeat.id,
+                orientation: Orientation::Ready
+            })
+        );
         let target = &spec.targets[0];
         assert_eq!(target.bind.value, "target");
         assert_eq!(
@@ -1465,6 +1534,65 @@ mod tests {
             spec.simple_default_grant(0, Delivery::Immediate { zone: None }),
             Err(PlaySpecError::UnsupportedSimplePlay("alt_routes"))
         );
+    }
+
+    #[test]
+    fn entry_orientation_requires_the_live_card_and_the_named_committed_cost() {
+        let bytes = archive(&fixture(true));
+        let view = read_pack(&bytes).unwrap();
+        let spec = read_play_spec(view.body, CardDefId(0)).unwrap().unwrap();
+        let mut world = WorldState::new(2).unwrap();
+        let zone = world.add_zone(ZoneSpec::default()).unwrap();
+        let card = world
+            .add_entity(EntityState::default(), Location { zone, slot: 0 })
+            .unwrap();
+        let other = world
+            .add_entity(
+                EntityState {
+                    definition: CardDefId(1),
+                    ..EntityState::default()
+                },
+                Location { zone, slot: 1 },
+            )
+            .unwrap();
+        let component = spec.repeat_costs[0].id.index;
+        let mut paid = PaidPlay {
+            actor: SeatId::new(0).unwrap(),
+            source: world.bind_entity(card).unwrap(),
+            modes: Vec::new(),
+            targets: Vec::new(),
+            delivery: Delivery::Immediate { zone: None },
+            receipt: PaymentReceipt::default(),
+        };
+        assert_eq!(spec.entry_orientation(&world, &paid), None);
+        paid.receipt.stages = vec![vec![PaymentFact::Component {
+            id: component,
+            receipt: PaymentReceipt::default(),
+        }]];
+        assert_eq!(
+            spec.entry_orientation(&world, &paid),
+            Some(Orientation::Ready)
+        );
+        paid.source = world.bind_entity(other).unwrap();
+        assert_eq!(spec.entry_orientation(&world, &paid), None);
+    }
+
+    #[test]
+    fn rejects_an_entry_override_that_references_an_undeclared_cost() {
+        let mut pack = fixture(true);
+        let node = pack
+            .expressions
+            .nodes
+            .iter()
+            .find(|node| node.tag == symbol_tag("entry_after_cost"))
+            .unwrap();
+        let field = node.fields.start as usize + 1;
+        pack.expressions.operands[field].value = CellValue::String(12);
+        let bytes = archive(&pack);
+        assert!(matches!(
+            read_play_spec(read_pack(&bytes).unwrap().body, CardDefId(0)),
+            Err(PlaySpecError::InvalidField("entry_after_cost.cost"))
+        ));
     }
 
     #[test]

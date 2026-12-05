@@ -101,6 +101,17 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         // A repeat payment is optional, so its bindings do not escape.
         check_cost(ctx, &mut scope.clone(), &repeat.cost)?;
     }
+    if let Some(entry) = &play.entry_after_cost
+        && !play
+            .repeat_costs
+            .iter()
+            .any(|repeat| repeat.id == entry.cost)
+    {
+        return Err(invalid(format!(
+            "entry orientation requires a declared repeat cost, found {:?}",
+            entry.cost
+        )));
+    }
 
     if let Some(modes) = &play.modes {
         check_count(modes.count, "mode selection")?;

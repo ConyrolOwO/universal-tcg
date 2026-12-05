@@ -1,6 +1,7 @@
 //! 从冻结的旧发行提取可验证的强类型牌效，并报告未转译的槽位。
 
 mod abilities;
+mod accelerate;
 mod attachments;
 mod counters;
 mod flow;
@@ -28,7 +29,9 @@ use thiserror::Error;
 use crate::{
     catalog::{CatalogError, open_catalog_read_only},
     ir::{
-        CardBehaviorIR, parse_card_behavior,
+        CardBehaviorIR,
+        declarations::Modifier,
+        parse_card_behavior,
         validation::{parse_schema_dict, validate_card_with_dictionary, validate_schema_dict},
     },
     legacy::LegacyError,
@@ -235,7 +238,17 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
     for (id, slots) in by_card {
         let payload = serde_json::from_str(&gameplay[id].gameplay_payload_json)?;
         let attachment = attachments::lower_pair(&slots, &payload);
-        let verified_attachment = matches!(&attachment, Ok(Some(_)));
+        let attachment_keywords = match &attachment {
+            Ok(Some((_, abilities))) => abilities
+                .iter()
+                .flat_map(|ability| &ability.modifiers)
+                .filter_map(|modifier| match modifier {
+                    Modifier::AddKeyword { keyword, .. } => Some(keyword.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
         let mut card = CardBehaviorIR {
             card: id.to_owned(),
             play: None,
@@ -265,8 +278,8 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
                     card.effects.push(equip.clone());
                     Ok(SlotState::GenericIr)
                 }
-                Ok(Some((_, shield))) if slot.slot == "effect" => {
-                    card.static_abilities.push(shield.clone());
+                Ok(Some((_, abilities))) if slot.slot == "effect" => {
+                    card.static_abilities.extend(abilities.iter().cloned());
                     Ok(SlotState::GenericIr)
                 }
                 Ok(Some(_)) => Err(Unsupported::new(
@@ -332,7 +345,7 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             &slots,
             has_flow_route,
             keyword_projection,
-            verified_attachment,
+            &attachment_keywords,
         )
         .and_then(|()| {
             validate_card_with_dictionary(&dict, &parsed)
@@ -459,8 +472,25 @@ fn lower_slot(
     if slot.status != "executable" {
         return Err(Unsupported::new("source_status", &slot.status));
     }
+    let accelerated = accelerate::lower_accelerate(slot)?;
+    let (metadata, instructions) = match accelerated {
+        Some(accelerated) => {
+            if card.play.is_some() {
+                return Err(Unsupported::new(
+                    "play_spec",
+                    "a preceding source slot already declared play",
+                ));
+            }
+            card.play = Some(accelerated.play);
+            if accelerated.instructions.is_empty() {
+                return Ok(SlotState::GenericIr);
+            }
+            (Some(accelerated.metadata), accelerated.instructions)
+        }
+        None => (None, slot.instructions.clone()),
+    };
     let (registrations, resolution): (Vec<_>, Vec<_>) =
-        slot.instructions.iter().cloned().partition(|instruction| {
+        instructions.into_iter().partition(|instruction| {
             matches!(
                 instruction.get("op").and_then(Value::as_str),
                 Some("RegisterAbility" | "RegisterInterceptor")
@@ -473,7 +503,9 @@ fn lower_slot(
         ));
     }
     if !registrations.is_empty() {
-        let verified_metadata = if prefix::check_prefix_slot(slot)? {
+        let verified_metadata = if metadata.is_some() {
+            metadata
+        } else if prefix::check_prefix_slot(slot)? {
             Some(without_metadata(slot, "reviewed_effect_requirements"))
         } else {
             permanents::verified_metadata(slot)?

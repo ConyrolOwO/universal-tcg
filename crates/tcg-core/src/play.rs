@@ -77,6 +77,12 @@ pub enum Payment {
         ability: u16,
         source: EntityRef,
     },
+    /// Record a named component only when its complete payment plan succeeds.
+    /// Rules may quote base and optional payments together inside this bundle.
+    Component {
+        id: u32,
+        bundle: CostBundle,
+    },
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -147,11 +153,24 @@ pub enum PaymentFact {
         ability: u16,
         source: EntityRef,
     },
+    Component {
+        id: u32,
+        receipt: PaymentReceipt,
+    },
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PaymentReceipt {
     pub stages: Vec<Vec<PaymentFact>>,
+}
+
+impl PaymentReceipt {
+    pub fn paid_component(&self, id: u32) -> bool {
+        self.stages
+            .iter()
+            .flatten()
+            .any(|fact| matches!(fact, PaymentFact::Component { id: paid, .. } if *paid == id))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -181,6 +200,7 @@ pub enum PlayError {
         resource: ResourceId,
     },
     UnsupportedPayment(u16),
+    NestedComponent(u32),
 }
 
 impl From<WorldError> for PlayError {
@@ -225,6 +245,10 @@ impl fmt::Display for PlayError {
                 seat.index()
             ),
             Self::UnsupportedPayment(action) => write!(f, "unsupported payment action {action}"),
+            Self::NestedComponent(id) => write!(
+                f,
+                "payment component {id} must belong to the top-level plan"
+            ),
         }
     }
 }
@@ -356,41 +380,14 @@ fn attempt(
             selection,
         )?;
     }
-    let mut receipt = PaymentReceipt::default();
-    for stage in &request.costs.stages {
-        for payment in stage {
-            match payment {
-                Payment::Spend {
-                    payer,
-                    resource,
-                    amount,
-                } => context.spend(*payer, *resource, *amount)?,
-                Payment::Objects { action, selection } => {
-                    validate_selection(
-                        context.world,
-                        policy,
-                        request.actor,
-                        request.source,
-                        selection,
-                    )?;
-                    policy.pay_objects(context, request.actor, *action, &selection.objects)?;
-                    context.facts.push(PaymentFact::Objects {
-                        action: *action,
-                        selected: selection.objects.clone(),
-                    });
-                }
-                Payment::Produce { ability, source } => {
-                    require_live(context.world, *source)?;
-                    policy.produce(context, request.actor, *ability, *source)?;
-                    context.facts.push(PaymentFact::Activated {
-                        ability: *ability,
-                        source: *source,
-                    });
-                }
-            }
-        }
-        receipt.stages.push(std::mem::take(&mut context.facts));
-    }
+    let receipt = pay_bundle(
+        context,
+        policy,
+        request.actor,
+        request.source,
+        &request.costs,
+        false,
+    )?;
     require_live(context.world, request.source)?;
     let source = match request.grant.delivery.zone() {
         Some(zone) => context.move_to_end(request.source, zone)?,
@@ -404,6 +401,58 @@ fn attempt(
         delivery: request.grant.delivery,
         receipt,
     })
+}
+
+fn pay_bundle(
+    context: &mut PaymentContext<'_>,
+    policy: &impl PlayPolicy,
+    actor: SeatId,
+    source: EntityRef,
+    bundle: &CostBundle,
+    inside_component: bool,
+) -> Result<PaymentReceipt, PlayError> {
+    let mut receipt = PaymentReceipt::default();
+    for stage in &bundle.stages {
+        for payment in stage {
+            match payment {
+                Payment::Spend {
+                    payer,
+                    resource,
+                    amount,
+                } => context.spend(*payer, *resource, *amount)?,
+                Payment::Objects { action, selection } => {
+                    validate_selection(context.world, policy, actor, source, selection)?;
+                    policy.pay_objects(context, actor, *action, &selection.objects)?;
+                    context.facts.push(PaymentFact::Objects {
+                        action: *action,
+                        selected: selection.objects.clone(),
+                    });
+                }
+                Payment::Produce { ability, source } => {
+                    require_live(context.world, *source)?;
+                    policy.produce(context, actor, *ability, *source)?;
+                    context.facts.push(PaymentFact::Activated {
+                        ability: *ability,
+                        source: *source,
+                    });
+                }
+                Payment::Component { id, bundle } => {
+                    if inside_component {
+                        return Err(PlayError::NestedComponent(*id));
+                    }
+                    let preceding_facts = std::mem::take(&mut context.facts);
+                    let component = pay_bundle(context, policy, actor, source, bundle, true);
+                    context.facts = preceding_facts;
+                    context.facts.push(PaymentFact::Component {
+                        id: *id,
+                        receipt: component?,
+                    });
+                }
+            }
+        }
+        receipt.stages.push(std::mem::take(&mut context.facts));
+    }
+    Ok(receipt)
 }
 
 fn require_live(world: &WorldState, entity: EntityRef) -> Result<(), PlayError> {

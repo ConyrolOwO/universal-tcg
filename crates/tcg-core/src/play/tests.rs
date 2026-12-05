@@ -275,6 +275,105 @@ fn quote_and_commit_share_ordered_payments_and_receipts() {
 }
 
 #[test]
+fn committed_components_preserve_the_joint_payment_and_the_zero_cost_selection() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let request = fixture.request(CostBundle {
+        stages: vec![vec![
+            fixture.spend(2),
+            Payment::Component {
+                id: 4,
+                bundle: CostBundle {
+                    stages: vec![vec![
+                        Payment::Produce {
+                            ability: 9,
+                            source: fixture.first,
+                        },
+                        fixture.spend(3),
+                    ]],
+                },
+            },
+            Payment::Component {
+                id: 5,
+                bundle: CostBundle::default(),
+            },
+        ]],
+    });
+    let quote = quote_play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+    assert!(fixture.world.members(fixture.queue).unwrap().is_empty());
+
+    let paid = play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(paid.receipt, quote);
+    assert!(paid.receipt.paid_component(4) && paid.receipt.paid_component(5));
+    assert!(!paid.receipt.paid_component(6));
+    let [
+        PaymentFact::Spent { amount: 2, .. },
+        PaymentFact::Component { id: 4, receipt },
+        PaymentFact::Component { id: 5, .. },
+    ] = paid.receipt.stages[0].as_slice()
+    else {
+        panic!("expected both selected components after the base spend");
+    };
+    assert!(matches!(
+        receipt.stages[0].as_slice(),
+        [
+            PaymentFact::Produced { amount: 3, .. },
+            PaymentFact::Activated { .. },
+            PaymentFact::Spent { amount: 3, .. },
+        ]
+    ));
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(0));
+    assert_eq!(
+        fixture
+            .world
+            .resolve_entity(fixture.first)
+            .unwrap()
+            .orientation,
+        1
+    );
+}
+
+#[test]
+fn failed_payment_in_a_component_reverts_the_entire_play() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let request = fixture.request(CostBundle {
+        stages: vec![
+            vec![fixture.spend(2)],
+            vec![Payment::Component {
+                id: 4,
+                bundle: CostBundle {
+                    stages: vec![
+                        vec![Payment::Produce {
+                            ability: 8,
+                            source: fixture.first,
+                        }],
+                        vec![fixture.spend(4)],
+                    ],
+                },
+            }],
+        ],
+    });
+    assert!(matches!(
+        play(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::InsufficientResource {
+            required: 4,
+            available: 3,
+            ..
+        })
+    ));
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+    assert!(fixture.world.resolve_entity(fixture.first).is_some());
+    assert!(fixture.world.members(fixture.spent).unwrap().is_empty());
+    assert!(fixture.world.members(fixture.queue).unwrap().is_empty());
+}
+
+#[test]
 fn a_failed_late_stage_restores_resources_and_all_earlier_object_moves() {
     let mut fixture = Fixture::new();
     let policy = Rules {

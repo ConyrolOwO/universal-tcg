@@ -1,0 +1,128 @@
+card: riftbound:war-scout
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition:
+      kind: any
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: champion
+          owner:
+            kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs:
+  - id: accelerate
+    cost:
+      stages:
+      - payments:
+        - kind: resource
+          payer: null
+          resource: energy
+          amount:
+            kind: constant
+            value: 1
+        - kind: resource
+          payer: null
+          resource: power_fury
+          amount:
+            kind: constant
+            value: 1
+    max_repetitions: 1
+    condition: null
+    extra_mode_selections: 0
+  entry_after_cost:
+    cost: accelerate
+    orientation: ready
+  targets: []
+  modes: null
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: v136_member
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 2
+        duration:
+          kind: until_end_of_turn
+      bind: null

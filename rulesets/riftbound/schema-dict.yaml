@@ -1,7 +1,7 @@
 game_id: riftbound
 ir_abi_version: 1
 dialect_abi_version: 1
-zones: [banish, base, battlefield, battlefields, deck, hand, legend, rune_deck, runes, trash]
+zones: [banish, base, battlefield, battlefields, deck, hand, legend, rune_deck, runes, trash, champion]
 keywords:
   - Accelerate
   - Action
@@ -62,8 +62,14 @@ pack_projection:
         names: [Assault, Ganking, Mighty, Shield]
       - payload_pointer: /card_types
         equals: [gear]
-        names: [Shield]
+        names: [Assault, Shield]
         item_matches:
           pointer: /occurrences
           equals: [{slot: effect, argument: "2", parameters: {kind: amount, value: 2}}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        names: [Deflect, Ganking, Tank]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: effect, argument: "", parameters: null}]
   card_type_mask: {payload_pointer: /card_types}

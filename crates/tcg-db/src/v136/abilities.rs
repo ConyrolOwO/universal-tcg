@@ -315,7 +315,7 @@ fn lower_ability(
     let body = args["then"]
         .as_array()
         .ok_or_else(|| Unsupported::new(&mechanism, "the registered body is not a list"))?;
-    if deathknell && !verified_deathknell_body(body, metadata_target.is_some()) {
+    if deathknell && !verified_deathknell_body(metadata, body, metadata_target.is_some()) {
         return Err(Unsupported::new(
             &mechanism,
             "the Deathknell body needs a supported capture, targeting or resolution policy",
@@ -454,7 +454,7 @@ fn lower_ability(
     Ok(())
 }
 
-fn verified_deathknell_body(body: &[Value], targeted: bool) -> bool {
+fn verified_deathknell_body(metadata: &Value, body: &[Value], targeted: bool) -> bool {
     let channel = |step: &Value| {
         step["op"] == "CallRule"
             && step["args"]["rule"] == "riftbound.channel_runes"
@@ -463,7 +463,20 @@ fn verified_deathknell_body(body: &[Value], targeted: bool) -> bool {
     let draw = |step: &Value| step["op"] == "Draw";
     match (body, targeted) {
         ([step], false) => channel(step) || draw(step),
-        ([first, second], false) => channel(first) && draw(second),
+        ([first, second], false) => {
+            (channel(first) && draw(second))
+                || (metadata["compiler"] == "shared_declaration"
+                    && metadata["shared_declaration_version"] == 1
+                    && metadata["shared_declaration"]["card_id"] == "riftbound:undercover-agent"
+                    && metadata["shared_declaration"]["source_sha256"]
+                        == "53f6059c6a0aeca775c9b51a8b73c5e82a68873f130c25e9d7eacfa1cf5f35b9"
+                    && *first
+                        == serde_json::json!({
+                            "op":"CallRule", "args":{"rule":"riftbound.discard_from_hand", "player":"actor", "count":2}
+                        })
+                    && *second
+                        == serde_json::json!({"op":"Draw", "args":{"player":"actor", "count":2}}))
+        }
         ([step], true) => {
             step["op"] == "CallRule"
                 && step["args"]["rule"] == "riftbound.deal_damage"
@@ -1317,5 +1330,37 @@ mod tests {
             lower(metadata, vec![registration]).unwrap_err().mechanism,
             "metadata.target_filter"
         );
+    }
+
+    #[test]
+    fn signed_deathknell_discards_privately_then_draws_even_for_an_empty_hand() {
+        let mut metadata = metadata();
+        metadata["compiler"] = json!("shared_declaration");
+        metadata["shared_declaration_version"] = json!(1);
+        metadata["keywords"] = json!(["Deathknell"]);
+        metadata["shared_declaration"] = json!({
+            "card_id":"riftbound:undercover-agent",
+            "source_sha256":"53f6059c6a0aeca775c9b51a8b73c5e82a68873f130c25e9d7eacfa1cf5f35b9"
+        });
+        let registration = triggered(
+            json!({"kind":"unit_dies", "unit":"source", "keyword":"Deathknell"}),
+            json!([
+                {"op":"CallRule", "args":{"rule":"riftbound.discard_from_hand", "player":"actor", "count":2}},
+                {"op":"Draw", "args":{"player":"actor", "count":2}}
+            ]),
+        );
+        let card = lower(metadata.clone(), vec![registration.clone()]).unwrap();
+        let effect = serde_json::to_value(&card.effects[0]).unwrap();
+        assert_eq!(effect["capture"], "source_last_known");
+        assert_eq!(effect["event"]["event"], "unit_dies");
+        assert_eq!(effect["body"][0]["else"][0]["else"], json!([]));
+        assert_eq!(effect["body"][1]["intent"]["kind"], "draw");
+        assert_eq!(effect["body"][1]["intent"]["count"]["value"], 2);
+
+        let mut altered = registration.clone();
+        altered["args"]["then"][1]["args"]["count"] = json!(1);
+        assert!(lower(metadata.clone(), vec![altered]).is_err());
+        metadata["shared_declaration"]["card_id"] = json!("riftbound:other");
+        assert!(lower(metadata, vec![registration]).is_err());
     }
 }

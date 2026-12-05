@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::expr::{BoolExpr, EntityExpr, FilterExpr, GroupExpr, IntExpr, PlayerExpr, ZoneExpr};
-use super::instructions::{Instruction, RegisterType};
+use super::instructions::{Instruction, Orientation, RegisterType};
 
 /// 一张卡的打出路径、声明目标和可选模式。
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -18,10 +18,20 @@ pub struct PlaySpec {
     pub additional_cost: Option<CostBundle>,
     #[serde(default)]
     pub repeat_costs: Vec<RepeatCost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_after_cost: Option<EntryAfterCost>,
     #[serde(default)]
     pub targets: Vec<TargetSpec>,
     #[serde(default)]
     pub modes: Option<ModeSelection>,
+}
+
+/// Override the entry orientation after the named optional cost commits.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntryAfterCost {
+    pub cost: String,
+    pub orientation: Orientation,
 }
 
 /// 允许适用实体从指定区域走同一打出流程。

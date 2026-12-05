@@ -1089,6 +1089,23 @@
         }
       ]
     },
+    "EntryAfterCost": {
+      "description": "Override the entry orientation after the named optional cost commits.",
+      "type": "object",
+      "properties": {
+        "cost": {
+          "type": "string"
+        },
+        "orientation": {
+          "$ref": "#/$defs/Orientation"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cost",
+        "orientation"
+      ]
+    },
     "EventFilter": {
       "type": "object",
       "properties": {
@@ -4158,6 +4175,16 @@
             }
           ],
           "default": null
+        },
+        "entry_after_cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntryAfterCost"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "modes": {
           "anyOf": [
