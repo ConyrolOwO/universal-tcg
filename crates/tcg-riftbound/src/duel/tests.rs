@@ -69,20 +69,13 @@ fn place(
     duel.entry.world.bind_entity(id).unwrap()
 }
 
-#[test]
-#[ignore = "requires the real frozen V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
-fn v136_native_showdown_runs_deathknell_before_conquer() {
-    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
-    let pack = read_pack(&bytes).unwrap();
-    let source: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../decks/reference/tournament/budapest-ornn.json"
-    ))
-    .unwrap();
+fn setup_duel<'p>(pack: &PackView<'p>, fixture: &str) -> Duel<'p, Xoshiro256PlusPlus> {
+    let source: serde_json::Value = serde_json::from_str(fixture).unwrap();
     let deck: DeckSpec = serde_json::from_value(source["deck"].clone()).unwrap();
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
     let mut setup = Opening::new(
-        &pack,
+        pack,
         [&deck, &deck],
         Some(a),
         Xoshiro256PlusPlus::from_seed(1),
@@ -96,7 +89,20 @@ fn v136_native_showdown_runs_deathknell_before_conquer() {
         setup.submit_mulligan(seat, request_id, &[]).unwrap();
     }
     setup.finish_empty_beginning().unwrap();
-    let mut duel = Duel::from_opening(&pack, setup.into_first_main().unwrap()).unwrap();
+    Duel::from_opening(pack, setup.into_first_main().unwrap()).unwrap()
+}
+
+#[test]
+#[ignore = "requires the real frozen V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_native_showdown_runs_deathknell_before_conquer() {
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
     let zones = duel.zones();
     let battlefield = zones.fields[0];
     let base = zones.owned(a, SeatZone::Base).unwrap();
@@ -241,4 +247,149 @@ fn v136_native_showdown_runs_deathknell_before_conquer() {
     duel.finish_showdown().unwrap();
     assert_eq!(duel.turn().scores().points(a).unwrap(), 1);
     assert_eq!(duel.turn().priority().window(), Window::Main(a));
+}
+
+#[test]
+#[ignore = "requires the real frozen V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_gust_uses_private_target_ballot_and_returns_the_declared_unit() {
+    use crate::spells::{SPELL_TARGET_ACTION, SpellTargetResponse};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let hand = zones.owned(a, SeatZone::Hand).unwrap();
+    let opponent_hand = zones.owned(b, SeatZone::Hand).unwrap();
+    let gust_id = duel
+        .world()
+        .entities()
+        .find(|(_, state)| {
+            state.owner == a
+                && pack.body.strings[pack.body.cards[state.definition.0 as usize]
+                    .card_id
+                    .to_native() as usize]
+                    .as_str()
+                    == "riftbound:gust"
+        })
+        .unwrap()
+        .0;
+    if duel.world().locate(gust_id).unwrap().zone != hand {
+        let slot = duel.world().members(hand).unwrap().len() as u16;
+        duel.entry
+            .world
+            .move_entity(
+                gust_id,
+                Location { zone: hand, slot },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+    }
+    let first = place(&mut duel, "riftbound:watchful-sentry", b, zones.fields[0]);
+    let second = place(&mut duel, "riftbound:apprentice-smith", a, zones.fields[1]);
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let PriorityPrompt::Choice { request, actor } = duel.open_priority(routes, &[]).unwrap() else {
+        panic!("expected Main");
+    };
+    assert_eq!(actor, a);
+    let choices = duel.observe(a).unwrap();
+    let option = choices
+        .candidates()
+        .unwrap()
+        .iter()
+        .position(|action| {
+            action.kind == PriorityActionKind::PlaySpell as u16
+                && action
+                    .subject
+                    .and_then(|handle| duel.entry.observers[0].resolve_handle(duel.world(), handle))
+                    == duel.world().bind_entity(gust_id)
+        })
+        .unwrap();
+    let option = option as u16;
+    let cost = choices.priority_cost(choices.candidates().unwrap()[usize::from(option)].cost_ref);
+    assert_eq!(
+        cost,
+        Some(ActionCost {
+            energy: 1,
+            power: 0
+        })
+    );
+    let response = PriorityResponse { request, option };
+    let PrioritySubmission::SpellTarget(request) =
+        duel.submit_priority(a, response, routes).unwrap()
+    else {
+        panic!("Gust asks for the announced target before payment");
+    };
+    let view = duel.observe(a).unwrap();
+    assert_eq!(view.spell_target_request(), Some(request));
+    assert_eq!(
+        view.choice_schema(),
+        Some(ChoiceSchema::Set { min: 1, max: 1 })
+    );
+    assert_eq!(duel.observe(b).unwrap().spell_target_request(), None);
+    assert!(duel.observe(b).unwrap().candidates().is_none());
+    assert!(duel.turn.priority().chain().is_empty());
+    assert_eq!(duel.world().locate(gust_id).unwrap().zone, hand);
+    let actual: Vec<_> = view
+        .candidates()
+        .unwrap()
+        .iter()
+        .map(|option| {
+            assert_eq!(option.kind, SPELL_TARGET_ACTION);
+            duel.entry.observers[0]
+                .resolve_handle(duel.world(), option.subject.unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(actual, [first, second]);
+    assert!(
+        duel.submit_spell_target(
+            b,
+            SpellTargetResponse {
+                request,
+                options: &[0]
+            }
+        )
+        .is_err()
+    );
+    assert!(duel.turn.priority().chain().is_empty());
+    let id = duel
+        .submit_spell_target(
+            a,
+            SpellTargetResponse {
+                request,
+                options: &[0],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        duel.world().locate(gust_id).unwrap().zone,
+        zones.owned(a, SeatZone::Chain).unwrap()
+    );
+    submit_pass(&mut duel, a);
+    submit_pass(&mut duel, b);
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    assert_eq!(
+        duel.advance_effect(16).unwrap(),
+        ChainProgress::CleaningUp { id, entered: None }
+    );
+    assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+    assert_eq!(
+        duel.world().locate(first.entity).unwrap().zone,
+        opponent_hand
+    );
+    assert!(duel.world().resolve_entity(first).is_none());
+    assert_eq!(
+        duel.world().locate(second.entity).unwrap().zone,
+        zones.fields[1]
+    );
+    assert_eq!(
+        duel.world().locate(gust_id).unwrap().zone,
+        zones.owned(a, SeatZone::Trash).unwrap()
+    );
 }

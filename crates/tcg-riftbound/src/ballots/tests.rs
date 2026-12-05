@@ -57,9 +57,19 @@ const MAIN2: &[&str] = &[
     "end_turn",
 ];
 
-// These declarations are legal in V1, but their V2 effect slots are still
-// unimplemented in the 446-slot package used for this test.
-const SEED2_GAPS: &[u16] = &[65, 62, 76];
+const SEED2_COHORT: &[(u16, &str)] = &[
+    (65, "forecaster"),
+    (62, "clockwork-keeper"),
+    (76, "mournful-witness"),
+];
+const ARCHIVE_446: [u8; 32] = [
+    0x94, 0x4b, 0x4b, 0x69, 0x05, 0x86, 0xe3, 0xfa, 0x3a, 0x42, 0xa7, 0x4a, 0x47, 0x86, 0x4e, 0x25,
+    0x5f, 0x31, 0xc3, 0x5d, 0xcf, 0x2b, 0x3a, 0x0a, 0xe8, 0x03, 0xf5, 0x53, 0x1a, 0x09, 0x47, 0xeb,
+];
+const ARCHIVE_458: [u8; 32] = [
+    0x31, 0xc8, 0xb1, 0x79, 0xd1, 0xec, 0xf4, 0x76, 0x4b, 0x4f, 0xd9, 0x7a, 0xac, 0xe8, 0xe6, 0xa5,
+    0x45, 0x9f, 0xa6, 0x30, 0x25, 0x1c, 0x8d, 0xba, 0x7b, 0x5b, 0x59, 0xeb, 0xff, 0xae, 0xf8, 0x93,
+];
 
 fn pack() -> PackView<'static> {
     static BYTES: OnceLock<PackBytes> = OnceLock::new();
@@ -258,7 +268,7 @@ fn act<'p>(
     fixed: Option<SeatId>,
     picks: [&[usize]; 2],
     expected: &[&str],
-    gaps: &[u16],
+    cohort: &[(u16, &str)],
 ) {
     let mut entry = open(pack, tape, fixed, picks);
     let player = entry.first;
@@ -313,7 +323,7 @@ fn act<'p>(
     };
     assert_eq!(entry.world.snapshot(identity).unwrap(), before);
     assert_eq!(pools, ResourcePools::default());
-    let expected = without_unimplemented(pack, &entry.world, player, zones, expected, gaps);
+    let expected = without_unimplemented(pack, &entry.world, player, zones, expected, cohort);
     check_main(pack, &entry.world, &ballot, &expected);
     assert_eq!(ballot.projection().schema, ChoiceSchema::Option);
 
@@ -462,26 +472,38 @@ fn without_unimplemented<'a>(
     actor: SeatId,
     zones: crate::setup::Zones,
     expected: &[&'a str],
-    gaps: &[u16],
+    cohort: &[(u16, &str)],
 ) -> Vec<&'a str> {
-    let unsupported = gaps
+    let unsupported = cohort
         .iter()
-        .map(|&id| {
+        .filter_map(|&(id, slug)| {
             let entity = tcg_core::EntityId(id - 1);
             let hand = zones.owned(actor, SeatZone::Hand).unwrap();
             assert_eq!(world.locate(entity).unwrap().zone, hand);
             let reference = world.bind_entity(entity).unwrap();
             let name = key(pack, world, reference);
+            assert_eq!(name, format!("{id}/{slug}"));
             let definition = world.resolve_entity(reference).unwrap().definition;
             let span = &pack.body.cards[definition.0 as usize].slots;
             let start = span.start.to_native() as usize;
             let end = start + span.len.to_native() as usize;
-            assert!(
-                pack.body.bytecode.slots[start..end]
-                    .iter()
-                    .any(|slot| matches!(slot.status, ArchivedSlotStatus::Unimplemented)),
-                "{name}"
-            );
+            let slots = &pack.body.bytecode.slots[start..end];
+            let unavailable = slots
+                .iter()
+                .any(|slot| matches!(slot.status, ArchivedSlotStatus::Unimplemented));
+            match pack.header.content_sha256 {
+                ARCHIVE_446 => assert!(unavailable, "{name}"),
+                ARCHIVE_458 => {
+                    assert!(!unavailable, "{name}");
+                    assert!(
+                        slots
+                            .iter()
+                            .any(|slot| matches!(slot.status, ArchivedSlotStatus::Executable)),
+                        "{name}"
+                    );
+                }
+                _ => (),
+            }
             let prefix = format!("unit/{name}/");
             assert_eq!(
                 expected
@@ -490,7 +512,7 @@ fn without_unimplemented<'a>(
                     .count(),
                 1
             );
-            prefix
+            unavailable.then_some(prefix)
         })
         .collect::<Vec<_>>();
     expected
@@ -509,9 +531,16 @@ fn v136_priority_ballot_matches_seed_1_and_hides_opponent_permutations() {
 
 #[test]
 #[ignore = "requires the real V136 Constructed archive at TCG_RIFTBOUND_V136_PACK"]
-fn v136_priority_ballot_identifies_seed_2_unimplemented_deployments() {
+fn v136_priority_ballot_matches_seed_2_signed_declaration_coverage() {
     let pack = pack();
-    act(&pack, &tape(SEED2), None, [&[3, 1], &[]], MAIN2, SEED2_GAPS);
+    act(
+        &pack,
+        &tape(SEED2),
+        None,
+        [&[3, 1], &[]],
+        MAIN2,
+        SEED2_COHORT,
+    );
 }
 
 #[test]

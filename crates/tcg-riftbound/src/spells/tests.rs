@@ -1,7 +1,7 @@
 use std::{fs, num::NonZeroU32};
 
 use tcg_core::{
-    EntityState, KeywordBitset, SeatId, ZoneId,
+    EntityState, KeywordBitset, SeatId, SnapshotIdentity, ZoneId,
     play::{FizzlePolicy, ResourceId, ResourcePools},
     random::Xoshiro256PlusPlus,
 };
@@ -10,11 +10,15 @@ use tcg_pack::{DeckSpec, read_pack};
 
 use super::*;
 use crate::{
+    board_view::{BoardFacts, BoardModel, BoardServices},
+    history::TurnHistory,
     main_deck::{self, DeckAction, DeckRequest},
     points::ScoreTrack,
     priority::Window,
     setup::{DuelEntry, Opening, OpeningProgress, READY},
 };
+
+const DECLARATION: NonZeroU32 = NonZeroU32::new(9).unwrap();
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
@@ -194,6 +198,254 @@ fn funded(pack: &ArchivedGamePack) -> ResourcePools {
         }
     }
     pools
+}
+
+#[test]
+#[ignore = "requires the actual V136 candidate at TCG_RIFTBOUND_SPELL_PACK"]
+fn v136_native_spell_declaration_replays_main_targets_then_spell_priority() {
+    let bytes = pack_bytes();
+    let pack = read_pack(&bytes).unwrap();
+    let mut entry = match_entry(&pack);
+    let zones = entry.zones;
+    let a_hand = zones.owned(A, SeatZone::Hand).unwrap();
+    let b_hand = zones.owned(B, SeatZone::Hand).unwrap();
+    let a_base = zones.owned(A, SeatZone::Base).unwrap();
+    let b_base = zones.owned(B, SeatZone::Base).unwrap();
+    let a_chain = zones.owned(A, SeatZone::Chain).unwrap();
+    let mut place_at = |slug, seat, zone| place(pack.body, &mut entry.world, slug, seat, zone);
+    let gust = place_at("gust", A, a_hand);
+    let discipline = place_at("discipline", A, a_hand);
+    let progress = place_at("progress-day", A, a_hand);
+    let other_gust = place_at("gust", B, b_hand);
+    let smith = place_at("apprentice-smith", B, zones.fields[1]);
+    let dragon = place_at("harnessed-dragon", B, zones.fields[0]);
+    let sentry = place_at("watchful-sentry", A, zones.fields[0]);
+    let b_poro = place_at("veteran-poro", B, b_base);
+    let a_poro = place_at("veteran-poro", A, a_base);
+    let mut pools = funded(pack.body);
+    let before_pools = pools.clone();
+    let model = BoardModel::from_archive(pack.body).unwrap();
+    let facts = BoardFacts::default();
+    let history = TurnHistory::from_pack(pack.body, 2).unwrap();
+    let board = model.spells(BoardServices {
+        history: &history,
+        resources: None,
+        facts: &facts,
+    });
+    let mut priority = Priority::<CastSpell>::new(A).unwrap();
+    let runes = RuneRules::read(&pack, zones).unwrap();
+    let rules = Spells::from_pack(pack.body, zones).unwrap();
+    let identity = SnapshotIdentity {
+        pack_sha256: pack.header.content_sha256,
+        ir_abi_version: pack.header.ir_abi_version,
+        dialect_abi_version: pack.header.dialect_abi_version,
+    };
+    let before = entry.world.snapshot(identity).unwrap();
+    let mut context = SpellContext {
+        world: &mut entry.world,
+        pools: &mut pools,
+        rune_rules: &runes,
+        board: &board,
+    };
+
+    // Frozen V136 independently replays the ordinary Gust, Discipline and
+    // Progress Day declarations. Always-normal payment has no extra ballot.
+    let discovery = rules.discover(&context, &priority, A).unwrap();
+    let physical = [gust, discipline, progress];
+    let rows: Vec<_> = discovery
+        .options
+        .into_iter()
+        .filter(|o| physical.contains(&o.source))
+        .collect();
+    assert_eq!(
+        rows.iter()
+            .map(|o| (o.source, o.timing, o.energy, o.power))
+            .collect::<Vec<_>>(),
+        [
+            (gust, Timing::Reaction, 1, 0),
+            (discipline, Timing::Reaction, 2, 0),
+            (progress, Timing::Main, 6, 1)
+        ]
+    );
+    assert!(
+        rules
+            .discover(&context, &priority, B)
+            .unwrap()
+            .options
+            .is_empty()
+    );
+    let SpellDeclaration::Target(gust_bill) = rules
+        .begin_declaration(&context, &priority, rows[0], DECLARATION)
+        .unwrap()
+    else {
+        panic!("Gust must declare a target before paying");
+    };
+    let SpellDeclaration::Target(discipline_bill) = rules
+        .begin_declaration(&context, &priority, rows[1], DECLARATION)
+        .unwrap()
+    else {
+        panic!("Discipline must declare a target before paying");
+    };
+    let SpellDeclaration::Ready(progress_ready) = rules
+        .begin_declaration(&context, &priority, rows[2], DECLARATION)
+        .unwrap()
+    else {
+        panic!("Progress Day proceeds straight to the native chain");
+    };
+    assert!(progress_ready.choice().targets.is_empty());
+    assert_eq!(context.world.snapshot(identity).unwrap(), before);
+    assert_eq!(*context.pools, before_pools);
+    assert!(priority.chain().is_empty());
+
+    let expected = [
+        (
+            &discipline_bill,
+            &[a_poro, b_poro, dragon, sentry, smith][..],
+        ),
+        (&gust_bill, &[sentry, smith][..]),
+    ];
+    for (bill, values) in expected {
+        assert_eq!(
+            bill.projection().schema,
+            ChoiceSchema::Set { min: 1, max: 1 }
+        );
+        for cache in &mut entry.observers {
+            cache
+                .rebuild(context.world, Some(bill.projection()), |_, _, _, _| None)
+                .unwrap();
+        }
+        let actor = &entry.observers[0];
+        assert!(entry.observers[1].observe_view().candidates.is_none());
+        let objects: Vec<_> = actor
+            .observe_view()
+            .candidates
+            .unwrap()
+            .iter()
+            .map(|action| {
+                assert_eq!(action.kind, SPELL_TARGET_ACTION);
+                actor
+                    .resolve_handle(context.world, action.subject.unwrap())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(objects, values);
+    }
+    let one = || SpellTargetResponse {
+        request: DECLARATION,
+        options: &[1],
+    };
+    let wrong_seat = rules.declare_target(
+        &context,
+        &priority,
+        &gust_bill,
+        &entry.observers[1],
+        B,
+        one(),
+    );
+    assert!(matches!(wrong_seat, Err(SpellError::WrongTargetSeat)));
+    let wrong_count = SpellTargetResponse {
+        request: DECLARATION,
+        options: &[0, 1],
+    };
+    let invalid = rules.declare_target(
+        &context,
+        &priority,
+        &gust_bill,
+        &entry.observers[0],
+        A,
+        wrong_count,
+    );
+    assert!(matches!(invalid, Err(SpellError::WrongTargetShape)));
+    assert_eq!(context.world.snapshot(identity).unwrap(), before);
+    assert_eq!(*context.pools, before_pools);
+
+    context
+        .world
+        .set_orientation(sentry.entity, crate::turn::EXHAUSTED)
+        .unwrap();
+    let rejected = rules.declare_target(
+        &context,
+        &priority,
+        &gust_bill,
+        &entry.observers[0],
+        A,
+        one(),
+    );
+    assert!(matches!(rejected, Err(SpellError::StaleDeclaration)));
+    // A ready Energy Conduit raises resource_payment (Activate or Continue)
+    // before declare_targets in the signed V136 reproduction.
+    let conduit = place(pack.body, context.world, "energy-conduit", A, a_base);
+    let choice_gap = rules.discover(&context, &priority, A).unwrap();
+    assert!(
+        !choice_gap
+            .options
+            .iter()
+            .any(|option| option.source == gust)
+    );
+    assert!(choice_gap.gaps.contains(&SpellGap {
+        source: gust,
+        reason: SpellGapReason::PaymentChoice,
+    }));
+    assert!(matches!(
+        rules.begin_declaration(&context, &priority, rows[0], DECLARATION),
+        Err(SpellError::NeedsRule(SpellGapReason::PaymentChoice))
+    ));
+    assert!(priority.chain().is_empty());
+    assert_eq!(*context.pools, before_pools);
+    context
+        .world
+        .set_orientation(conduit.entity, crate::turn::EXHAUSTED)
+        .unwrap();
+    entry.observers[0]
+        .rebuild(context.world, Some(gust_bill.projection()), |_, _, _, _| {
+            None
+        })
+        .unwrap();
+    let chosen = rules
+        .declare_target(
+            &context,
+            &priority,
+            &gust_bill,
+            &entry.observers[0],
+            A,
+            one(),
+        )
+        .unwrap();
+    assert_eq!(chosen.choice().targets, &[vec![smith]]);
+    let quoted = rules
+        .quote(&mut context, &priority, chosen.choice())
+        .unwrap();
+    assert_eq!(quoted.spent_amount(A, runes.energy()), 1);
+    assert_eq!(*context.pools, before_pools);
+    assert_eq!(context.world.locate(gust.entity).unwrap().zone, a_hand);
+    let id = rules
+        .cast(&mut context, &mut priority, chosen.choice())
+        .unwrap();
+    assert_eq!(priority.window(), Window::SpellPriority(A));
+    assert_eq!(priority.chain()[0].id, id);
+    assert_eq!(context.world.locate(gust.entity).unwrap().zone, a_chain);
+    assert_eq!(priority.chain()[0].payload.paid.targets[0].objects, [smith]);
+    let reactions = rules.discover(&context, &priority, A).unwrap();
+    assert!(
+        reactions
+            .options
+            .iter()
+            .any(|option| option.source == discipline)
+    );
+    assert!(
+        !reactions
+            .options
+            .iter()
+            .any(|option| option.source == progress || option.source == other_gust)
+    );
+    assert_eq!(priority.pass(A).unwrap(), Window::SpellPriority(B));
+    let opposing = rules.discover(&context, &priority, B).unwrap();
+    assert!(
+        opposing
+            .options
+            .iter()
+            .any(|option| option.source == other_gust)
+    );
 }
 
 #[test]

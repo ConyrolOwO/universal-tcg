@@ -16,8 +16,9 @@ use crate::{
         DeploymentContext, DeploymentKind, DeploymentOption, DeploymentState, Deployments,
     },
     movement::{BattlefieldControl, MoveCommand, MoveError, MoveRoute, Movement, RouteRule},
-    priority::Window,
+    priority::{Timing, Window},
     resources::{RuneAction, RuneActionKind},
+    spells::SpellOption,
     turn::{TurnFlow, TurnPhase},
 };
 
@@ -30,6 +31,7 @@ pub enum PriorityActionKind {
     EndTurn,
     Pass,
     Deferred,
+    PlaySpell,
 }
 
 pub const ACCELERATE: u16 = 1;
@@ -59,6 +61,7 @@ pub struct DeferredAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PriorityAction {
     Deploy(DeploymentOption),
+    Spell(SpellOption),
     Move(MoveCommand),
     Rune(RuneAction),
     EndTurn,
@@ -107,13 +110,15 @@ impl PriorityBallot {
     fn push(&mut self, action: PriorityAction) -> Result<(), BallotError> {
         u16::try_from(self.actions.len()).map_err(|_| BallotError::TooManyChoices)?;
         let mut projected = action.spec();
-        if let PriorityAction::Deploy(deployment) = action {
+        let priced = match action {
+            PriorityAction::Deploy(deployment) => Some((deployment.energy, deployment.power)),
+            PriorityAction::Spell(spell) => Some((spell.energy, spell.power)),
+            _ => None,
+        };
+        if let Some((energy, power)) = priced {
             projected.cost_ref =
                 u16::try_from(self.costs.len() + 1).map_err(|_| BallotError::TooManyChoices)?;
-            self.costs.push(ActionCost {
-                energy: deployment.energy,
-                power: deployment.power,
-            });
+            self.costs.push(ActionCost { energy, power });
         }
         self.actions.push(action);
         self.projected.push(projected);
@@ -219,6 +224,17 @@ impl PriorityAction {
                 },
                 ..ActionSpec::default()
             },
+            Self::Spell(option) => ActionSpec {
+                kind: PriorityActionKind::PlaySpell as u16,
+                subject: Some(option.source),
+                flags: match option.timing {
+                    Timing::Main => 0,
+                    Timing::Action => 1,
+                    Timing::Reaction => 2,
+                    Timing::Resource => 3,
+                },
+                ..ActionSpec::default()
+            },
             Self::Move(command) => ActionSpec {
                 kind: PriorityActionKind::Move as u16,
                 aux: u16::from(command.destination.0),
@@ -315,6 +331,18 @@ impl PriorityChoices<'_, '_> {
         route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         deferred: &[DeferredAction],
     ) -> Result<PriorityBallotState, BallotError> {
+        self.build_with_spells(deployment, flow, request, route_rules, &[], deferred)
+    }
+
+    pub fn build_with_spells<T>(
+        &self,
+        deployment: &DeploymentContext<'_, impl DeploymentState>,
+        flow: &TurnFlow<T>,
+        request: NonZeroU32,
+        route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+        spells: &[SpellOption],
+        deferred: &[DeferredAction],
+    ) -> Result<PriorityBallotState, BallotError> {
         let priority = flow.priority();
         let window = priority.window();
         let Some(actor) = window.seat() else {
@@ -338,6 +366,7 @@ impl PriorityChoices<'_, '_> {
             }
         }
         if !main {
+            push_spells(&mut ballot, spells)?;
             for &action in deferred {
                 ballot.push(PriorityAction::Unsupported(action))?;
             }
@@ -357,10 +386,21 @@ impl PriorityChoices<'_, '_> {
             for &action in deferred {
                 ballot.push(PriorityAction::Unsupported(action))?;
             }
+            push_spells(&mut ballot, spells)?;
             ballot.push(PriorityAction::EndTurn)?;
         } else {
             ballot.push(PriorityAction::Pass)?;
         }
         Ok(PriorityBallotState::Choice(ballot))
     }
+}
+
+fn push_spells(ballot: &mut PriorityBallot, spells: &[SpellOption]) -> Result<(), BallotError> {
+    for &spell in spells {
+        if spell.actor != ballot.actor() {
+            return Err(BallotError::WrongSeat);
+        }
+        ballot.push(PriorityAction::Spell(spell))?;
+    }
+    Ok(())
 }

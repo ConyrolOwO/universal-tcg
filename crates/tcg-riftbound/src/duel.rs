@@ -3,6 +3,7 @@
 mod completed_play;
 #[cfg(test)]
 mod priority_tests;
+mod spell_choice;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +15,7 @@ use std::{
 
 use tcg_core::{
     CardDefId, EntityRef, IncarnationChange, Location, SeatId, WorldError, WorldState, ZoneId,
+    choice::ChoiceSchema,
     events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
     observation::{Ballot as ProjectionBallot, CandidateAction, ObservationView, ObservedCard},
     play::{FizzlePolicy, PaymentReceipt, ResourceId, ResourcePools},
@@ -37,6 +39,7 @@ use crate::{
         ActionCost, BallotError, DeferredAction, PriorityAction, PriorityBallot,
         PriorityBallotState, PriorityChoices, PriorityResponse,
     },
+    battlefield_effects::{BattlefieldEffects, OrdinaryBattlefieldEffects},
     board_view::{BoardFacts, BoardModel, BoardServices, BoardView},
     combat_apply::{
         CombatApplication, CombatControl, CombatInput, CombatPolicy, CombatReceipt, CombatState,
@@ -57,7 +60,10 @@ use crate::{
     resources::{RuneAction, RuneRules},
     scoring::UnitScoringKind,
     setup::{DuelEntry, SeatZone, Zones},
-    spells::{CastSpell, CounterResult, SpellChainItem, SpellChoice, SpellContext, Spells},
+    spells::{
+        CastSpell, CounterResult, SpellChainItem, SpellChoice, SpellContext, SpellGap,
+        SpellTargetBallot, Spells,
+    },
     triggers::{
         Announcement, CapturedTrigger, Committed, PreparedTrigger, TriggerSubject, Triggers,
         placement_options,
@@ -169,12 +175,15 @@ pub enum PriorityPrompt {
     Wait(Window),
     Choice { request: NonZeroU32, actor: SeatId },
     DeploymentPayment { request: NonZeroU32, actor: SeatId },
+    SpellTarget { request: NonZeroU32, actor: SeatId },
 }
 
 /// Completion or the next trusted continuation for a submitted priority option.
 pub enum PrioritySubmission {
     Deployment(ChainId),
     DeploymentPayment(NonZeroU32),
+    Spell(ChainId),
+    SpellTarget(NonZeroU32),
     Move(PreparedMove),
     Rune(PaymentReceipt),
     EndTurn,
@@ -188,10 +197,15 @@ enum ProjectedChoice {
     Priority {
         turn: u32,
         ballot: PriorityBallot,
+        spell_gaps: Vec<SpellGap>,
     },
     DeploymentPayment {
         request: NonZeroU32,
         pending: PendingDeploymentPayment,
+    },
+    SpellTarget {
+        window: Window,
+        ballot: SpellTargetBallot,
     },
 }
 
@@ -201,6 +215,7 @@ pub struct DuelObservation<'a> {
     candidates: Option<&'a [CandidateAction]>,
     ballot: Option<&'a PriorityBallot>,
     deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
+    spell_target: Option<NonZeroU32>,
     pub turn: u32,
     pub phase: TurnPhase,
     pub active: SeatId,
@@ -231,6 +246,12 @@ impl<'a> DuelObservation<'a> {
     pub fn deployment_payment(&self) -> Option<(NonZeroU32, &'a [OptionalDeploymentOption])> {
         self.deployment_payment
     }
+    pub fn spell_target_request(&self) -> Option<NonZeroU32> {
+        self.spell_target
+    }
+    pub fn choice_schema(&self) -> Option<ChoiceSchema> {
+        self.candidates.and(self.board.choice_schema)
+    }
 }
 
 /// Holds one frozen pack and the real physical and random state from opening.
@@ -248,6 +269,7 @@ pub struct Duel<'p, R> {
     spells: Spells<'p>,
     deployment: Deployments<'p>,
     combat: CombatApplication<'p>,
+    battlefield_effects: BattlefieldEffects<'p>,
     triggers: Triggers<'p>,
     pending_triggers: Vec<CapturedTrigger>,
     usage: UsageTracker,
@@ -292,6 +314,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             spells: Spells::from_pack(pack.body, zones)?,
             deployment: Deployments::from_pack(pack.body, zones)?,
             combat: CombatApplication::from_archive(pack.body, zones)?,
+            battlefield_effects: BattlefieldEffects::from_archive(pack.body, zones)?,
             triggers: Triggers::from_archive(pack.body)?,
             pending_triggers: Vec::new(),
             usage: UsageTracker::default(),
@@ -450,7 +473,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
-        if self.deployment_payment().is_some() {
+        if self.deployment_payment().is_some() || self.spell_target().is_some() {
             return Err(BallotError::StaleRequest.into());
         }
         self.rebuild_observers(ballot)?;
@@ -475,13 +498,20 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 actor: pending.actor(),
             });
         }
+        if let Some(ballot) = self.spell_target() {
+            return Ok(PriorityPrompt::SpellTarget {
+                request: ballot.request(),
+                actor: ballot.option().actor,
+            });
+        }
         let window = self.turn.priority().window();
-        if window.seat().is_none() {
+        let Some(actor) = window.seat() else {
             self.project(None)?;
             return Ok(PriorityPrompt::Wait(window));
-        }
+        };
         self.require_no_pending_triggers()?;
         let request = self.next_priority_request()?;
+        let spells = self.discover_spells(actor)?;
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields,
@@ -496,7 +526,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             movement: &self.movement,
             fields: &self.fields,
         };
-        let ballot = choices.build(
+        let ballot = choices.build_with_spells(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -506,6 +536,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             &self.turn,
             request,
             routes,
+            &spells.options,
             deferred,
         )?;
         let PriorityBallotState::Choice(ballot) = ballot else {
@@ -517,6 +548,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.projected_choice = ProjectedChoice::Priority {
             turn: self.turn.turn(),
             ballot,
+            spell_gaps: spells.gaps,
         };
         Ok(PriorityPrompt::Choice { request, actor })
     }
@@ -557,6 +589,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 PrioritySubmission::Move(self.prepare_move(command, routes)?)
             }
             PriorityAction::Rune(action) => PrioritySubmission::Rune(self.rune(actor, action)?),
+            PriorityAction::Spell(option) => return self.select_spell(option),
             PriorityAction::EndTurn => {
                 self.begin_ending(actor)?;
                 PrioritySubmission::EndTurn
@@ -580,7 +613,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                         .is_some()
                 })
         });
+        let spell_target = self
+            .spell_target()
+            .filter(|ballot| ballot.option().actor == seat)
+            .map(SpellTargetBallot::request);
         let candidates = (ballot.is_some()
+            || spell_target.is_some()
             || matches!(self.projected_choice, ProjectedChoice::External))
         .then_some(board.candidates)
         .flatten();
@@ -588,6 +626,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             board,
             ballot,
             candidates,
+            spell_target,
             deployment_payment: self
                 .deployment_payment()
                 .filter(|(_, pending)| pending.actor() == seat)
@@ -1306,7 +1345,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     fn priority_ballot(&self) -> Option<&PriorityBallot> {
         match &self.projected_choice {
-            ProjectedChoice::Priority { turn, ballot }
+            ProjectedChoice::Priority { turn, ballot, .. }
                 if *turn == self.turn.turn()
                     && ballot.window() == self.turn.priority().window()
                     && self.pending_triggers.is_empty() =>
@@ -1339,7 +1378,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     fn invalidate_priority_ballot(&mut self) {
         if matches!(
             self.projected_choice,
-            ProjectedChoice::Priority { .. } | ProjectedChoice::DeploymentPayment { .. }
+            ProjectedChoice::Priority { .. }
+                | ProjectedChoice::DeploymentPayment { .. }
+                | ProjectedChoice::SpellTarget { .. }
         ) {
             self.projected_choice = ProjectedChoice::None;
         }
@@ -1591,7 +1632,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
     fn emit(
         &mut self,
-        _: Origin,
+        origin: Origin,
         intent: VmIntent,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
         let outcome = (|| match intent {
@@ -1602,6 +1643,23 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 self.take_cards(player, DeckAction::Burn, count.get())
             }
             VmIntent::MoveToOwner { cards, zone_kind } => self.return_to_owners(&cards, zone_kind),
+            VmIntent::ReturnToOwner { .. } => {
+                // Owner returns are independent from the destroy replacement window.
+                let mut state = CombatState {
+                    world: &mut self.entry.world,
+                    facts: &mut self.facts,
+                    model: &self.board,
+                    history: self.turn.history(),
+                    pools: Some(&self.resources),
+                };
+                let receipt = self.battlefield_effects.apply(
+                    &mut state,
+                    origin.actor,
+                    &intent,
+                    &OrdinaryBattlefieldEffects,
+                )?;
+                Ok(receipt.vm_outcome())
+            }
             VmIntent::MovePrefix {
                 player,
                 from,
