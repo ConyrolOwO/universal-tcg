@@ -1,0 +1,28 @@
+game_id: ptcg
+ir_abi_version: 1
+dialect_abi_version: 1
+zones: [active, attached, bench, deck, discard, hand, prize, resolving]
+card_types: [energy, pokemon, trainer]
+timings: [own_main]
+relations: [energy]
+counters: [damage]
+stats:
+  hp:
+    payload_pointer: /stats/hp
+  retreat_cost:
+    payload_pointer: /stats/retreat_cost
+pack_projection:
+  card_type_mask:
+    payload_pointer: /supertype
+    scalar: true
+  deck_sections:
+    main:
+      min_pointer: /main_deck_size
+      max_pointer: /main_deck_size
+  default_copy_limit_pointer: /default_copy_limit
+  format_constraints:
+    main_deck_minimum_basic_pokemon: /main_deck_minimum_basic_pokemon
+    copy_exceptions: /copy_exceptions
+    copy_scope: /copy_scope
+    group_copy_limits: /group_copy_limits
+    v_union: /v_union

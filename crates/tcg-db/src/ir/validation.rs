@@ -76,6 +76,9 @@ pub struct PackProjection {
 #[serde(deny_unknown_fields)]
 pub struct SymbolListProjection {
     pub payload_pointer: String,
+    /// The payload pointer selects a single string symbol instead of an array.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scalar: bool,
     /// 数组成员为对象时，使用此指针从每项读取字典名称。
     #[serde(default)]
     pub item_pointer: Option<String>,
@@ -276,6 +279,9 @@ fn validate_pack_projection(projection: &PackProjection, dict: &SchemaDict) -> C
         };
         require_projection_pointer(&mask.payload_pointer)?;
         if let Some(pointer) = &mask.item_pointer {
+            if mask.scalar {
+                return Err(invalid("a scalar mask cannot use an array item pointer"));
+            }
             require_projection_pointer(pointer)?;
         }
         if let Some(exclusions) = &mask.exclude {

@@ -180,12 +180,16 @@ fn compile_mask(
     if items.is_null() {
         return Ok(mask);
     }
-    let items = items.as_array().ok_or_else(|| {
-        CompileError::Invalid(format!(
-            "mask pointer {:?} does not select an array",
-            projection.payload_pointer
-        ))
-    })?;
+    let items = if projection.scalar {
+        std::slice::from_ref(items)
+    } else {
+        items.as_array().map(Vec::as_slice).ok_or_else(|| {
+            CompileError::Invalid(format!(
+                "mask pointer {:?} does not select an array",
+                projection.payload_pointer
+            ))
+        })?
+    };
     let mut selected = BTreeSet::new();
     for item in items {
         let name = match &projection.item_pointer {
