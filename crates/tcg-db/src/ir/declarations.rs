@@ -465,6 +465,9 @@ pub enum Effect {
         optional: bool,
         #[serde(default)]
         chooser: Option<PlayerExpr>,
+        /// Pay these costs before announcing the captured trigger.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finalization_cost: Option<CostBundle>,
         #[serde(default)]
         targets: Vec<TargetSpec>,
         #[serde(default)]
@@ -479,6 +482,10 @@ pub enum Effect {
         timing: TimingOverride,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         allow_consumed_source: bool,
+        /// Lock object cost choices before declaring targets. Payment still
+        /// commits only once both sets of choices have been validated.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        objects_before_targets: bool,
         #[serde(default)]
         cost: CostBundle,
         #[serde(default)]

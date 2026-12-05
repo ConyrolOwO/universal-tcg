@@ -82,6 +82,7 @@ pub(super) fn lower(
     // The existing source-ready lowering separately checks the same original
     // incarnation on each Ready. Draw does not use the source at resolution.
     Ok(Some(Effect::Triggered {
+        finalization_cost: None,
         id: id.into(),
         active_zones: vec!["base".into(), "battlefield".into()],
         event: Box::new(EventFilter {

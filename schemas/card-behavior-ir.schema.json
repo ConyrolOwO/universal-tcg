@@ -925,6 +925,17 @@
             "event": {
               "$ref": "#/$defs/EventFilter"
             },
+            "finalization_cost": {
+              "description": "Pay these costs before announcing the captured trigger.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CostBundle"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -1012,6 +1023,10 @@
             "kind": {
               "type": "string",
               "const": "activated"
+            },
+            "objects_before_targets": {
+              "description": "Lock object cost choices before declaring targets. Payment still\ncommits only once both sets of choices have been validated.",
+              "type": "boolean"
             },
             "targets": {
               "type": "array",

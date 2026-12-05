@@ -267,6 +267,7 @@ impl Family {
 
 fn legend_award(id: &str, event: &str) -> Effect {
     Effect::Triggered {
+        finalization_cost: None,
         id: id.into(),
         active_zones: vec!["legend".into()],
         event: Box::new(EventFilter {
@@ -397,6 +398,7 @@ impl Activation {
             });
         }
         Effect::Activated {
+            objects_before_targets: false,
             id: id.into(),
             active_zones: zones,
             timing: TimingOverride::Named {

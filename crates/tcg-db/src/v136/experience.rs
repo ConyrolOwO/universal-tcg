@@ -240,6 +240,7 @@ impl Pin {
 
     fn effect(&self) -> Effect {
         Effect::Triggered {
+            finalization_cost: None,
             id: "rules-0".into(),
             active_zones: vec!["base".into(), "battlefield".into()],
             event: Box::new(self.trigger.event()),

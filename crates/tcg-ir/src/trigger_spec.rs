@@ -10,7 +10,8 @@ use tcg_core::{
 use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
 
 use super::{
-    EventFilterRef, ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TargetSpecRef, TextRef,
+    CostBundleRef, EventFilterRef, ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef,
+    TargetSpecRef, TextRef,
 };
 use crate::{
     ArchivedGamePack, RuleProgram,
@@ -85,6 +86,9 @@ pub struct TriggerSpecRef<'a> {
     pub keyword: Option<SymbolRef<'a>>,
     pub optional: bool,
     pub chooser: Option<ExprRef>,
+    /// The host quotes these costs before offering payment and commits them
+    /// before the trigger enters the queue. Passing priority cannot occur between them.
+    pub finalization_cost: Option<CostBundleRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub condition: Option<ExprRef>,
     pub usage_limit: Option<UsageLimit>,
@@ -228,6 +232,7 @@ pub fn read_trigger_spec(
         "keyword",
         "optional",
         "chooser",
+        "finalization_cost",
         "targets",
         "condition",
         "usage_limit",
@@ -255,6 +260,9 @@ pub fn read_trigger_spec(
         keyword,
         optional: fields.boolean("optional")?,
         chooser: fields.optional_expr("chooser", ExprKind::Player)?,
+        finalization_cost: fields.optional_extension("finalization_cost", |value| {
+            reader.cost(value, "finalization_cost")
+        })?,
         targets: fields.targets()?,
         condition: fields.optional_expr("condition", ExprKind::Boolean)?,
         usage_limit: read_usage_limit(pack, slot_index)?,

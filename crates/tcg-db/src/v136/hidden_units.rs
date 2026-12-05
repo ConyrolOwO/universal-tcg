@@ -190,6 +190,7 @@ impl PostPlay {
             body
         };
         Ok(Some(Effect::Triggered {
+            finalization_cost: None,
             id: id.into(),
             active_zones,
             event: Box::new(EventFilter {

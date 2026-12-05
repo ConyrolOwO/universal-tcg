@@ -307,6 +307,7 @@ pub(super) fn lower(
         ..PlaySpec::default()
     };
     let on_play = Effect::Triggered {
+        finalization_cost: None,
         id: "rules-quick-draw".into(),
         active_zones: vec!["base".into()],
         event: Box::new(EventFilter {

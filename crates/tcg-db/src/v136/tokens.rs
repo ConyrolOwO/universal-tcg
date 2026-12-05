@@ -322,6 +322,7 @@ pub(super) fn lower_fixed_deathknell(
     Ok(Some((
         token.card_id,
         Effect::Triggered {
+            finalization_cost: None,
             id,
             active_zones: vec!["base".into(), "battlefield".into()],
             event: Box::new(EventFilter {

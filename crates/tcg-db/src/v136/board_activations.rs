@@ -36,6 +36,13 @@ enum Profile {
     IronBallista,
     PoroSnax,
     SettBrawler,
+    SkyCruiser,
+}
+
+enum PaymentSequence {
+    Standard,
+    SourceMayBeConsumed,
+    SelectObjectsFirst,
 }
 
 // The release reader verifies the tape digest and catalog manifest. These
@@ -115,6 +122,15 @@ const PINS: &[Pin] = &[
         metadata: "a302cd47b5c9fbaa56d13487e57971699f6559e9e47a4bb1073cce5dc63242db",
         gameplay: "e3ddb991796c074308a2e0fbf5c09c9755f601317fa29a3aa0195d08c7ad5c69",
     },
+    Pin {
+        card: "riftbound:sky-cruiser",
+        profile: Profile::SkyCruiser,
+        revision: "a1e643bcdcdb4e832e505fe76b089a44e4d0eae00009e9f42ccc70af36e8bfc3",
+        source: "36344ea7d39c900d3dc6cbf7545e1e152bb7d65792abb4e75c70a1b81ec32408",
+        program: "142bbe6acddd550827e371583daae9f10820309a1c1e559f472c6779643ed556",
+        metadata: "db950471ac65ae35e06f118f383670571dbffd78300ecf71322f01a2722e0b84",
+        gameplay: "cddcc24208cbec4e984f067ea5c1a21d4cde61bf525eda394e2a06d6a5b32dd4",
+    },
 ];
 
 fn verified(slot: &LegacySlot, gameplay: &Value) -> Result<Option<Profile>, Unsupported> {
@@ -171,14 +187,28 @@ pub(super) fn lower(
         Profile::ArenaBar => {
             let target = unit_target(false, true, Some(Orientation::Exhausted));
             let body = guarded_target(&target, vec![buff(declared_targets())]);
-            activated(0, MAIN, false, vec![exhaust_self()], vec![target], body)
+            activated(
+                0,
+                MAIN,
+                PaymentSequence::Standard,
+                vec![exhaust_self()],
+                vec![target],
+                body,
+            )
         }
         Profile::ArenaKingpin | Profile::IronBallista => {
             let kingpin = matches!(profile, Profile::ArenaKingpin);
             let index = usize::from(kingpin);
             let target = unit_target(!kingpin, false, None);
             let body = targeted_registration(slot, index, &target)?;
-            activated(index, MAIN, false, vec![exhaust_self()], vec![target], body)
+            activated(
+                index,
+                MAIN,
+                PaymentSequence::Standard,
+                vec![exhaust_self()],
+                vec![target],
+                body,
+            )
         }
         Profile::PoroSnax => {
             effects.push(trigger(
@@ -190,7 +220,7 @@ pub(super) fn lower(
             activated(
                 1,
                 MAIN,
-                true,
+                PaymentSequence::SourceMayBeConsumed,
                 vec![
                     resource("energy"),
                     resource("power_calm"),
@@ -213,7 +243,7 @@ pub(super) fn lower(
             activated(
                 1,
                 "action",
-                true,
+                PaymentSequence::SourceMayBeConsumed,
                 vec![exhaust_self(), destroy_self()],
                 vec![target],
                 body,
@@ -242,7 +272,7 @@ pub(super) fn lower(
             activated(
                 1,
                 MAIN,
-                false,
+                PaymentSequence::Standard,
                 vec![
                     object_cost(ObjectCostAction::Exhaust {}, donor),
                     exhaust_self(),
@@ -282,10 +312,38 @@ pub(super) fn lower(
             activated(
                 2,
                 MAIN,
-                true,
+                PaymentSequence::SourceMayBeConsumed,
                 vec![payment],
                 Vec::new(),
                 vec![while_source_is_a_board_unit(boost)],
+            )
+        }
+        Profile::SkyCruiser => {
+            let target = unit_target(true, false, None);
+            let body = targeted_registration(slot, 0, &target)?;
+            let gear = FilterExpr::All {
+                filters: vec![
+                    FilterExpr::InZone {
+                        zone: actor_zone("hand"),
+                    },
+                    FilterExpr::CardType {
+                        card_type: "gear".into(),
+                    },
+                ],
+            };
+            activated(
+                0,
+                MAIN,
+                PaymentSequence::SelectObjectsFirst,
+                // The target and any Deflect fee are sealed before commit.
+                // Discard the reserved Gear before exhausting Sky Cruiser.
+                vec![
+                    resource("energy"),
+                    object_cost(ObjectCostAction::Discard {}, gear),
+                    exhaust_self(),
+                ],
+                vec![target],
+                body,
             )
         }
     };
@@ -413,7 +471,7 @@ fn while_source_is_a_board_unit(instruction: Instruction) -> Instruction {
 fn activated(
     index: usize,
     timing: &str,
-    allow_consumed_source: bool,
+    payment_sequence: PaymentSequence,
     payments: Vec<Cost>,
     targets: Vec<TargetSpec>,
     body: Vec<Instruction>,
@@ -432,7 +490,8 @@ fn activated(
         timing: TimingOverride::Named {
             timing: timing.into(),
         },
-        allow_consumed_source,
+        allow_consumed_source: matches!(payment_sequence, PaymentSequence::SourceMayBeConsumed),
+        objects_before_targets: matches!(payment_sequence, PaymentSequence::SelectObjectsFirst),
         cost: CostBundle {
             stages: vec![CostStage { payments }],
         },
@@ -450,6 +509,7 @@ fn activated(
 
 fn trigger(index: usize, event: &str, targets: Vec<TargetSpec>, body: Vec<Instruction>) -> Effect {
     Effect::Triggered {
+        finalization_cost: None,
         id: format!("rules-{index}"),
         active_zones: board_zones(),
         event: Box::new(EventFilter {

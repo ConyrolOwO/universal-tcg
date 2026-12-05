@@ -179,6 +179,7 @@ pub(super) fn lower_battlefield(
         return Err(reject());
     };
     Ok(Effect::Triggered {
+        finalization_cost: None,
         id,
         active_zones: vec![FIELD_ZONE.into()],
         event: Box::new(EventFilter {

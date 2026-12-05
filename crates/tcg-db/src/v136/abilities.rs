@@ -436,6 +436,7 @@ fn lower_ability(
         body
     };
     card.effects.push(Effect::Triggered {
+        finalization_cost: None,
         id,
         active_zones: zones,
         event: Box::new(EventFilter {

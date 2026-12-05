@@ -1,0 +1,71 @@
+card: riftbound:baccai-reaper
+effects:
+- kind: triggered
+  id: rules-optional-fee
+  active_zones:
+  - battlefield
+  event:
+    event: attack
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: power_fury
+        amount:
+          kind: constant
+          value: 1
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: unit
+    then:
+    - op: emit_intent
+      intent:
+        kind: grant_keywords
+        targets:
+          kind: entities
+          entities:
+          - kind: self
+        grants:
+        - keyword: Assault
+          argument:
+            kind: constant
+            value: 2
+        active_zones:
+        - base
+        - battlefield
+        card_type: unit
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []

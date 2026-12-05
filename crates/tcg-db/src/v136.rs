@@ -34,6 +34,7 @@ mod source;
 mod spell_observers;
 mod spells;
 mod tokens;
+mod trigger_fees;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -569,6 +570,13 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if spell_observers::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effects) = trigger_fees::lower(slot, gameplay)? {
+        if trigger_fees::requires_gold(slot) {
+            require_token_template(token_templates, resource_gear::GOLD)?;
+        }
+        card.effects.extend(effects);
         return Ok(SlotState::GenericIr);
     }
     if linked_exits::lower(slot, gameplay, card)? {

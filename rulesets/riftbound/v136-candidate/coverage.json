@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 233,
-  "exported_slots": 233,
-  "exported_executable_slots": 203,
+  "lowered_slots": 239,
+  "exported_slots": 239,
+  "exported_executable_slots": 209,
   "exported_intrinsic_slots": 14,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 341,
-  "exported_cards": 223,
+  "archived_candidate_slots": 348,
+  "exported_cards": 229,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 207,
+  "exported_executable_cards": 213,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -330,7 +330,7 @@
     "interceptor/riftbound.standard_move_destinations": 2,
     "interceptor/riftbound.unit_entering_board": 2,
     "metadata.accelerate": 23,
-    "metadata.activation_entry": 46,
+    "metadata.activation_entry": 44,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
     "metadata.attachment_definition": 26,
@@ -414,7 +414,7 @@
     "metadata.gear_result_followup_profile": 2,
     "metadata.gear_runtime_version": 7,
     "metadata.gear_target_declaration": 3,
-    "metadata.gear_token_templates": 7,
+    "metadata.gear_token_templates": 6,
     "metadata.granted_board_activation_version": 3,
     "metadata.hand_discard_cost": 2,
     "metadata.hidden_scope_capacity": 2,
@@ -466,7 +466,7 @@
     "metadata.paid_unit_group_profile": 2,
     "metadata.pair_location": 1,
     "metadata.pair_targets": 9,
-    "metadata.permanent_definition": 27,
+    "metadata.permanent_definition": 26,
     "metadata.permanent_schema_version": 1,
     "metadata.physical_play_profile": 2,
     "metadata.play_cost_aura": 4,
@@ -486,7 +486,7 @@
     "metadata.resource_alternate_unit_cost": 1,
     "metadata.resource_spend_reader": 1,
     "metadata.restriction_effect_version": 3,
-    "metadata.reviewed_effect_requirements": 30,
+    "metadata.reviewed_effect_requirements": 28,
     "metadata.rulings_completion_version": 20,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -1263,12 +1263,11 @@
       "slot": "rules",
       "revision": "6ca89263fb5dee36070ca81a02cc2a1ff45ac776ab48a95e9774e1ea8797d79c",
       "source_program_sha256": "75561c58f72258402c6aa1800e7f9ba0cf1d0622e299a03a230cd8472f739639",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-optional-fee"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:baccai-sandspinner",
@@ -1834,12 +1833,12 @@
       "slot": "rules",
       "revision": "164ae2bfd2d1b8400ab34b4fa8862f10d6d59b96c5a3cb350aead8ede7519816",
       "source_program_sha256": "795a495738f26304e55d2099c23294b82fb18b15000bdf6ce17abd87c0ab460b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, xp_activation"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-optional-fee",
+        "effect:rules-ready"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:blood-rush",
@@ -5212,12 +5211,11 @@
       "slot": "rules",
       "revision": "8c9cbb5e12500d28345aafa394e0c92a8e720be134d85d0427e1236d01ae3716",
       "source_program_sha256": "304da6d74297172d86aa538d05ff690c34d94cc15ce69f5b39b57b2e55e5caf0",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.permanent_definition",
-        "detail": "permanent_definition, permanent_schema_version, permanent_sha256, trigger_clause_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-optional-fee"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:glorious-executioner",
@@ -5511,12 +5509,11 @@
       "slot": "rules",
       "revision": "7f1b20e372b4ab43be5409161673f8a1efb53a22611302d1f91d224ebfbc5a5b",
       "source_program_sha256": "cbe55cc31f84ebe4e16cad928a212353cccad2e2b4387e509a02545f1360939f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-optional-fee"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hallowed-tomb",
@@ -11231,12 +11228,11 @@
       "slot": "rules",
       "revision": "a1e643bcdcdb4e832e505fe76b089a44e4d0eae00009e9f42ccc70af36e8bfc3",
       "source_program_sha256": "142bbe6acddd550827e371583daae9f10820309a1c1e559f472c6779643ed556",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sky-splitter",
@@ -12742,12 +12738,11 @@
       "slot": "rules",
       "revision": "e5562332e3db22b5c6e44f98d806e67d9d65ff4afaa3a439ed4de42c5e90bd35",
       "source_program_sha256": "68a66e61bd8f7d952299ad0fe313e851ff214e8fe15c4c8a9141ea917d19e3d5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_token_templates",
-        "detail": "gear_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-optional-fee"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:treasure-hunter",

@@ -1,0 +1,62 @@
+card: riftbound:hall-of-legends
+effects:
+- kind: triggered
+  id: rules-optional-fee
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_conquer
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 1
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: zone_members
+      zone:
+        kind: owned
+        zone: legend
+        owner:
+          kind: actor
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: legend
+        - kind: controlled_by
+          player:
+            kind: actor
+        - kind: orientation
+          orientation: exhausted
+    bind: legend-to-ready
+    body:
+    - op: emit_intent
+      intent:
+        kind: set_orientation
+        target:
+          kind: register
+          name: legend-to-ready
+        orientation: ready
+      bind: null

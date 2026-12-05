@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::{
-    CostBundleRef, ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TargetSpecRef, TextRef,
-    TimingRef,
+    CostBundleRef, ExprKind, ExprRef, PaymentRef, PlaySpecError, Reader, SymbolRef, TargetSpecRef,
+    TextRef, TimingRef,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +66,11 @@ pub struct ActivationSpecRef<'a> {
     pub active_zones: Vec<SymbolRef<'a>>,
     pub timing: TimingRef<'a>,
     pub allow_consumed_source: bool,
+    /// Select and reserve the objects needed for payment before declaring targets.
+    /// Reserve by original reference and quote each target with the fixed choices.
+    /// Commit the costs in their declared order only after the complete declaration
+    /// validates, including any target-dependent fees.
+    pub objects_before_targets: bool,
     pub cost: CostBundleRef<'a>,
     pub targets: Vec<TargetSpecRef<'a>>,
     /// Check on announcement before committing activation costs.
@@ -163,6 +168,7 @@ pub fn read_activation_spec(
         "active_zones",
         "timing",
         "allow_consumed_source",
+        "objects_before_targets",
         "cost",
         "targets",
         "condition",
@@ -172,10 +178,24 @@ pub fn read_activation_spec(
     let id = fields.text("id")?;
     let usage_limit = read_usage_limit(pack, slot_index)?;
     let active_zones = fields.list("active_zones", |value| reader.symbol(value, "zone"))?;
-    let allow_consumed_source = match fields.boolean("allow_consumed_source") {
-        Err(PlaySpecError::MissingField(_)) => false,
-        result => result?,
+    let default_false = |field| match fields.boolean(field) {
+        Err(PlaySpecError::MissingField(_)) => Ok(false),
+        result => result,
     };
+    let allow_consumed_source = default_false("allow_consumed_source")?;
+    let objects_before_targets = default_false("objects_before_targets")?;
+    let cost = reader.cost(fields.value("cost")?, "cost")?;
+    let targets = fields.targets()?;
+    if objects_before_targets
+        && (targets.is_empty()
+            || !cost
+                .stages
+                .iter()
+                .flat_map(|stage| &stage.payments)
+                .any(|payment| matches!(payment, PaymentRef::Object { .. })))
+    {
+        return Err(PlaySpecError::InvalidField("objects_before_targets").into());
+    }
     Ok(Some(ActivationSpecRef {
         card,
         slot_index,
@@ -183,8 +203,9 @@ pub fn read_activation_spec(
         active_zones,
         timing: reader.timing(fields.value("timing")?)?,
         allow_consumed_source,
-        cost: reader.cost(fields.value("cost")?, "cost")?,
-        targets: fields.targets()?,
+        objects_before_targets,
+        cost,
+        targets,
         condition: fields.optional_expr("condition", ExprKind::Boolean)?,
         usage_limit,
         body: fields.body()?,

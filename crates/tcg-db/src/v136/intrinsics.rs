@@ -60,6 +60,7 @@ pub(super) fn check(
             super::battlefield_static::verified_mentions(slot, payload).contains(&name)
                 || super::experience::activations::verified_mentions(slot, payload).contains(&name)
                 || super::board_activations::verified_mentions(slot, payload).contains(&name)
+                || super::trigger_fees::verified_mentions(slot, payload).contains(&name)
         });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));

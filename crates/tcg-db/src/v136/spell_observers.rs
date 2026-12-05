@@ -344,6 +344,7 @@ impl Observer {
             "completed_play"
         };
         Ok(Effect::Triggered {
+            finalization_cost: None,
             id: if matches!(self, Self::Ward) {
                 "rules-1"
             } else {

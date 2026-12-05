@@ -44,6 +44,7 @@ pub(super) fn lower_gold(
     };
 
     Ok(Some(Effect::Activated {
+        objects_before_targets: false,
         id: "rules-0".into(),
         active_zones: vec!["base".into(), "battlefield".into()],
         timing: TimingOverride::ImmediateNamed {

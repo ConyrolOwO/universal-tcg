@@ -149,6 +149,16 @@ pub struct PlayRequest {
     pub costs: CostBundle,
 }
 
+/// An already captured trigger's announced targets and selected payment plan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TriggerPaymentRequest<'a> {
+    pub actor: SeatId,
+    /// The captured origin may have left play before the trigger is announced.
+    pub source: EntityRef,
+    pub targets: &'a [TargetSelection],
+    pub costs: &'a CostBundle,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaidPlay {
     pub actor: SeatId,
@@ -392,6 +402,51 @@ pub fn play(
     Ok(paid)
 }
 
+/// Validate the announced targets and run the payment, rolling back world and balances.
+pub fn quote_trigger_payment(
+    world: &mut WorldState,
+    pools: &mut ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &TriggerPaymentRequest<'_>,
+) -> Result<PaymentReceipt, PlayError> {
+    let mut trial = PaymentContext::new(world, pools)?;
+    let result = attempt_trigger_payment(&mut trial, policy, request);
+    trial.rollback()?;
+    result
+}
+
+/// Commit selected trigger fees after target validation. The caller handles timing and delivery.
+pub fn pay_trigger_payment(
+    world: &mut WorldState,
+    pools: &mut ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &TriggerPaymentRequest<'_>,
+) -> Result<PaymentReceipt, PlayError> {
+    if world.has_savepoint() {
+        return Err(PlayError::OpenSavepoint);
+    }
+    let mut transaction = PaymentContext::new(world, pools)?;
+    let receipt = attempt_trigger_payment(&mut transaction, policy, request)?;
+    transaction.commit()?;
+    Ok(receipt)
+}
+
+fn attempt_trigger_payment(
+    context: &mut PaymentContext<'_>,
+    policy: &impl PlayPolicy,
+    request: &TriggerPaymentRequest<'_>,
+) -> Result<PaymentReceipt, PlayError> {
+    context.check_seat(request.actor)?;
+    pay_selected_costs(
+        context,
+        policy,
+        request.actor,
+        request.source,
+        request.targets,
+        request.costs,
+    )
+}
+
 fn attempt(
     context: &mut PaymentContext<'_>,
     policy: &impl PlayPolicy,
@@ -422,22 +477,13 @@ fn attempt(
     if !policy.modes_allow(context.world, request.actor, request.source, &request.modes) {
         return Err(PlayError::InvalidMode);
     }
-    for selection in &request.targets {
-        validate_selection(
-            context.world,
-            policy,
-            request.actor,
-            request.source,
-            selection,
-        )?;
-    }
-    let receipt = pay_bundle(
+    let receipt = pay_selected_costs(
         context,
         policy,
         request.actor,
         request.source,
+        &request.targets,
         &request.costs,
-        false,
     )?;
     let delivery = request.grant.delivery;
     if delivery.requires_live_source() {
@@ -455,6 +501,20 @@ fn attempt(
         delivery,
         receipt,
     })
+}
+
+fn pay_selected_costs(
+    context: &mut PaymentContext<'_>,
+    policy: &impl PlayPolicy,
+    actor: SeatId,
+    source: EntityRef,
+    targets: &[TargetSelection],
+    costs: &CostBundle,
+) -> Result<PaymentReceipt, PlayError> {
+    for selection in targets {
+        validate_selection(context.world, policy, actor, source, selection)?;
+    }
+    pay_bundle(context, policy, actor, source, costs, false)
 }
 
 fn pay_bundle(

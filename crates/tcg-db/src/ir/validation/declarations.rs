@@ -481,6 +481,7 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             keyword,
             optional,
             chooser,
+            finalization_cost,
             targets,
             condition,
             usage_limit,
@@ -493,12 +494,20 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             }
             scope.candidate = event.subject.is_some();
             check_choice(ctx, &scope, *optional, chooser.as_ref())?;
-            (active_zones, targets, condition, usage_limit, None, body)
+            (
+                active_zones,
+                targets,
+                condition,
+                usage_limit,
+                finalization_cost.as_ref(),
+                body,
+            )
         }
         Effect::Activated {
             active_zones,
             timing,
             cost,
+            objects_before_targets,
             targets,
             condition,
             usage_limit,
@@ -506,6 +515,18 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             ..
         } => {
             check_timing(ctx, timing)?;
+            if *objects_before_targets
+                && (targets.is_empty()
+                    || !cost
+                        .stages
+                        .iter()
+                        .flat_map(|stage| &stage.payments)
+                        .any(|payment| matches!(payment, Cost::Object { .. })))
+            {
+                return Err(invalid(
+                    "choosing objects before targets requires both object costs and targets",
+                ));
+            }
             (
                 active_zones,
                 targets,

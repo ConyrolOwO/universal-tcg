@@ -91,6 +91,7 @@ pub(super) fn lower_peak_registration(
         },
     );
     Ok(Some(Effect::Triggered {
+        finalization_cost: None,
         id,
         capture: TriggerCapture::Current,
         keyword: None,

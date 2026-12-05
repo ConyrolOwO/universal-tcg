@@ -340,6 +340,7 @@ fn zones() -> Vec<String> {
 pub(super) fn equip_activation(resource: String) -> Effect {
     Effect::Activated {
         allow_consumed_source: false,
+        objects_before_targets: false,
         id: "rules-equip".into(),
         active_zones: zones(),
         timing: TimingOverride::Named {

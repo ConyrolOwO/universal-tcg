@@ -423,6 +423,7 @@ impl Profile {
         let (active_zones, site) = self.source.site();
         Ok(Effect::Activated {
             allow_consumed_source: false,
+            objects_before_targets: false,
             id,
             active_zones,
             timing: TimingOverride::Named {
@@ -588,6 +589,7 @@ fn lower_verified_might_activation(
     let body = lower_body_with_targets(body, &targets)?;
     Ok(Some(Effect::Activated {
         allow_consumed_source: false,
+        objects_before_targets: false,
         id,
         active_zones: board_zones(),
         timing: TimingOverride::Inherit {},

@@ -137,6 +137,7 @@ pub(in crate::v136) fn lower(
     }];
     let body = lower_body_with_targets(&expected.body, &targets)?;
     Ok(Some(Effect::Triggered {
+        finalization_cost: None,
         id: id.into(),
         active_zones,
         event: Box::new(EventFilter {

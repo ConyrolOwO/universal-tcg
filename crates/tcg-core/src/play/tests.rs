@@ -186,6 +186,214 @@ impl PlayPolicy for Rules {
 }
 
 #[test]
+fn a_trigger_can_quote_and_pay_from_a_stale_origin() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    fixture.world.retire_entity(fixture.source).unwrap();
+    let targets = [TargetSelection {
+        spec: TargetSpec {
+            count: [1, 1],
+            filter: 1,
+            group_constraint: None,
+        },
+        objects: vec![fixture.first],
+    }];
+    let costs = CostBundle {
+        stages: vec![vec![fixture.spend(2)]],
+    };
+    let request = TriggerPaymentRequest {
+        actor: fixture.actor,
+        source: fixture.source,
+        targets: &targets,
+        costs: &costs,
+    };
+    let quote =
+        quote_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(quote.spent_amount(fixture.actor, RESOURCE), 2);
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+    let committed =
+        pay_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(committed, quote);
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(0));
+    assert_eq!(
+        pay_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::InsufficientResource {
+            payer: fixture.actor,
+            resource: RESOURCE,
+            required: 2,
+            available: 0,
+        })
+    );
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(0));
+    assert!(fixture.world.resolve_entity(fixture.first).is_some());
+    assert!(fixture.world.members(fixture.queue).unwrap().is_empty());
+}
+
+#[test]
+fn a_trigger_checks_the_actor_and_announced_targets_before_payment() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let unavailable_seat = SeatId::new(2).unwrap();
+    let targets = [TargetSelection {
+        spec: TargetSpec {
+            count: [1, 1],
+            filter: 1,
+            group_constraint: None,
+        },
+        objects: vec![fixture.source],
+    }];
+    let costs = CostBundle {
+        stages: vec![vec![fixture.spend(3)]],
+    };
+    let request = TriggerPaymentRequest {
+        actor: unavailable_seat,
+        source: fixture.source,
+        targets: &targets,
+        costs: &costs,
+    };
+    assert_eq!(
+        quote_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(WorldError::SeatUnavailable(unavailable_seat).into())
+    );
+    let request = TriggerPaymentRequest {
+        actor: fixture.actor,
+        ..request
+    };
+    assert_eq!(
+        pay_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::IllegalTarget(fixture.source))
+    );
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+}
+
+#[test]
+fn a_trigger_does_not_pay_an_object_cost_with_a_stale_incarnation() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    fixture
+        .world
+        .move_entity(
+            fixture.source.entity,
+            Location {
+                zone: fixture.spent,
+                slot: 0,
+            },
+            IncarnationChange::Advance,
+        )
+        .unwrap();
+    let current = fixture.world.bind_entity(fixture.source.entity).unwrap();
+    let costs = CostBundle {
+        stages: vec![
+            vec![fixture.spend(2)],
+            vec![Payment::Objects {
+                action: 8,
+                selection: TargetSelection {
+                    spec: TargetSpec {
+                        count: [1, 1],
+                        filter: 3,
+                        group_constraint: None,
+                    },
+                    objects: vec![fixture.source],
+                },
+            }],
+        ],
+    };
+    let request = TriggerPaymentRequest {
+        actor: fixture.actor,
+        source: fixture.source,
+        targets: &[],
+        costs: &costs,
+    };
+    for attempt in [
+        quote_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        pay_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request),
+    ] {
+        assert_eq!(attempt, Err(PlayError::StaleEntity(fixture.source)));
+    }
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+    assert_eq!(
+        fixture.world.resolve_entity(current).unwrap().orientation,
+        0
+    );
+}
+
+#[test]
+fn a_trigger_restores_earlier_object_costs_when_a_later_stage_fails() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    fixture.world.retire_entity(fixture.source).unwrap();
+    let costs = CostBundle {
+        stages: vec![
+            vec![
+                fixture.spend(1),
+                Payment::Objects {
+                    action: 7,
+                    selection: TargetSelection {
+                        spec: TargetSpec {
+                            count: [1, 1],
+                            filter: 1,
+                            group_constraint: None,
+                        },
+                        objects: vec![fixture.first],
+                    },
+                },
+            ],
+            vec![fixture.spend(2)],
+        ],
+    };
+    let request = TriggerPaymentRequest {
+        actor: fixture.actor,
+        source: fixture.source,
+        targets: &[],
+        costs: &costs,
+    };
+    assert_eq!(
+        pay_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::InsufficientResource {
+            payer: fixture.actor,
+            resource: RESOURCE,
+            required: 2,
+            available: 1,
+        })
+    );
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+    assert!(fixture.world.resolve_entity(fixture.first).is_some());
+    assert!(fixture.world.members(fixture.spent).unwrap().is_empty());
+
+    fixture.pools.set(fixture.actor, RESOURCE, 3).unwrap();
+    let outer = fixture.world.begin().unwrap();
+    let quote =
+        quote_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(3));
+    assert!(fixture.world.resolve_entity(fixture.first).is_some());
+    assert!(fixture.world.members(fixture.spent).unwrap().is_empty());
+    assert_eq!(
+        pay_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::OpenSavepoint)
+    );
+    fixture.world.commit(outer).unwrap();
+
+    let committed =
+        pay_trigger_payment(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(committed, quote);
+    assert_eq!(committed.spent_amount(fixture.actor, RESOURCE), 3);
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(0));
+    assert!(fixture.world.resolve_entity(fixture.first).is_none());
+    assert_eq!(
+        fixture.world.members(fixture.spent),
+        Some([fixture.first.entity].as_slice())
+    );
+}
+
+#[test]
 fn using_a_resource_ability_during_payment_restores_orientation_on_quote() {
     let mut fixture = Fixture::new();
     let policy = Rules {

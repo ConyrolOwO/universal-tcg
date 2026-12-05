@@ -196,6 +196,7 @@ impl Producer {
             vec!["base".into(), "battlefield".into()]
         };
         Effect::Triggered {
+            finalization_cost: None,
             id: "rules-0".into(),
             active_zones,
             event: Box::new(EventFilter {

@@ -1,0 +1,187 @@
+card: riftbound:blood-rose
+effects:
+- kind: triggered
+  id: rules-optional-fee
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 1
+  targets: []
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+        - kind: controlled_by
+          player:
+            kind: actor
+    - kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: related_from
+            relation: attached
+            entity:
+              kind: self
+      right:
+        kind: constant
+        value: 0
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_resource
+      player:
+        kind: actor
+      resource: experience
+      count:
+        kind: constant
+        value: 1
+    bind: null
+- kind: activated
+  id: rules-ready
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: experience
+        amount:
+          kind: constant
+          value: 3
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: all
+            filters:
+            - kind: any_of
+              filters:
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: base
+                  owner:
+                    kind: actor
+              - kind: zone_kind
+                zone: battlefield
+            - kind: card_type
+              card_type: gear
+            - kind: controlled_by
+              player:
+                kind: actor
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+    group_constraint: null
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: base
+            owner:
+              kind: actor
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: gear
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: set_orientation
+        target:
+          kind: register
+          name: v136_member
+        orientation: ready
+      bind: null
