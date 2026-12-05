@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod derived;
+pub mod events;
 mod identity;
 mod world;
 

@@ -43,6 +43,10 @@ pub(super) struct UndoTrail {
 }
 
 impl UndoTrail {
+    pub(super) fn is_open(&self) -> bool {
+        !self.marks.is_empty()
+    }
+
     pub(super) fn begin(&mut self) -> Option<Savepoint> {
         let id = NEXT_SAVEPOINT_ID
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))

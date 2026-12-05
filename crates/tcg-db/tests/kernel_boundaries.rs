@@ -53,7 +53,14 @@ struct Node {
 #[test]
 fn kernel_dependencies_exclude_catalog_parsers_and_dialects() {
     // Both commands resolve a graph without starting a nested Cargo build.
-    let output = cargo(&["metadata", "--format-version", "1", "--locked", "--offline"]);
+    let output = cargo(&[
+        "metadata",
+        "--format-version",
+        "1",
+        "--locked",
+        "--offline",
+        "--all-features",
+    ]);
     let violations = if output.status.success() {
         let metadata: Metadata =
             serde_json::from_slice(&output.stdout).expect("valid Cargo metadata");
@@ -109,6 +116,7 @@ fn dependencies_from_trees(metadata_error: &str) -> BTreeSet<(&'static str, Stri
             "tree",
             "--locked",
             "--offline",
+            "--all-features",
             "--target",
             "all",
             "--package",

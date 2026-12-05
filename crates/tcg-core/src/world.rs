@@ -3,7 +3,10 @@
 mod storage;
 mod undo;
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::{CardDefId, EntityId, EntityRef, Incarnation, SeatId, SeatMask, ZoneId};
 
@@ -15,6 +18,16 @@ use self::{
 
 pub const ENTITY_CAPACITY: usize = 512;
 pub const ZONE_CAPACITY: usize = 128;
+
+static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
+
+fn world_identity() -> u64 {
+    NEXT_WORLD
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |identity| {
+            identity.checked_add(1)
+        })
+        .expect("world identity space exhausted")
+}
 
 /// 可存储 128 个游戏字典关键词的位集。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -139,6 +152,8 @@ pub struct WorldState {
     storage: Box<Storage>,
     trail: UndoTrail,
     seats: u8,
+    identity: u64,
+    revision: u64,
 }
 
 impl Clone for WorldState {
@@ -148,6 +163,8 @@ impl Clone for WorldState {
             storage: self.storage.clone(),
             trail: UndoTrail::default(),
             seats: self.seats,
+            identity: world_identity(),
+            revision: 0,
         }
     }
 }
@@ -161,6 +178,8 @@ impl WorldState {
             storage: Box::default(),
             trail: UndoTrail::default(),
             seats,
+            identity: world_identity(),
+            revision: 0,
         })
     }
 
@@ -182,6 +201,22 @@ impl WorldState {
 
     pub fn entity(&self, id: EntityId) -> Option<&EntityState> {
         (id.0 < self.storage.entity_count).then(|| &self.storage.entities[usize::from(id.0)])
+    }
+
+    /// 以稠密实体下标顺序借用全部在用记录。
+    pub fn entities(&self) -> impl ExactSizeIterator<Item = (EntityId, &EntityState)> {
+        self.storage.entities[..usize::from(self.storage.entity_count)]
+            .iter()
+            .enumerate()
+            .map(|(index, entity)| (EntityId(index as u16), entity))
+    }
+
+    pub(crate) const fn cache_key(&self) -> (u64, u64) {
+        (self.identity, self.revision)
+    }
+
+    pub(crate) fn has_savepoint(&self) -> bool {
+        self.trail.is_open()
     }
 
     pub fn zone(&self, id: ZoneId) -> Option<ZoneSpec> {
@@ -223,6 +258,7 @@ impl WorldState {
         }
         let id = self.storage.add_zone(zone);
         self.trail.record(UndoEntry::AddZone);
+        self.changed();
         Ok(id)
     }
 
@@ -245,6 +281,7 @@ impl WorldState {
         self.storage.insert(id, to);
         self.storage.entity_count += 1;
         self.trail.record(UndoEntry::AddEntity { entity: id });
+        self.changed();
         Ok(id)
     }
 
@@ -283,6 +320,7 @@ impl WorldState {
             location: from,
             incarnation: prior,
         });
+        self.changed();
         Ok(())
     }
 
@@ -299,6 +337,7 @@ impl WorldState {
         if controller != prior {
             self.storage.entities[usize::from(entity.0)].controller = controller;
             self.trail.record(UndoEntry::Controller { entity, prior });
+            self.changed();
         }
         Ok(())
     }
@@ -315,6 +354,7 @@ impl WorldState {
         if keywords != prior {
             self.storage.entities[usize::from(entity.0)].keywords = keywords;
             self.trail.record(UndoEntry::Keywords { entity, prior });
+            self.changed();
         }
         Ok(())
     }
@@ -337,7 +377,9 @@ impl WorldState {
             .trail
             .rollback_entries(mark)
             .ok_or(WorldError::InvalidSavepoint)?;
+        let mut changed = false;
         for entry in entries {
+            changed = true;
             match entry {
                 UndoEntry::AddZone => self.storage.remove_last_zone(),
                 UndoEntry::AddEntity { entity } => {
@@ -360,7 +402,17 @@ impl WorldState {
                 }
             }
         }
+        if changed {
+            self.changed();
+        }
         Ok(())
+    }
+
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        if self.revision == 0 {
+            self.identity = world_identity();
+        }
     }
 
     fn zone_len(&self, zone: ZoneId) -> Result<usize, WorldError> {
