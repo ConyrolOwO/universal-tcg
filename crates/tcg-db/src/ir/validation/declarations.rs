@@ -552,6 +552,11 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             ..
         } => {
             check_event(ctx, &scope, event)?;
+            if matches!(capture, TriggerCapture::SubjectAsSource) && event.subject.is_none() {
+                return Err(invalid(
+                    "projecting the trigger source requires an event subject filter",
+                ));
+            }
             let captured_zone = match capture {
                 TriggerCapture::EventOrigin => Some("event_origin"),
                 TriggerCapture::EventDestination => Some("event_destination"),

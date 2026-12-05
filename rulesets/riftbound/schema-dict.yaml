@@ -63,6 +63,13 @@ pack_projection:
     item_pointer: /name
     exclude:
       - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:shurelya-s-requiem']
+        names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: effect, argument: "", parameters: null}]
+      - payload_pointer: /card_types
         equals: [unit]
         card_ids: ['riftbound:punching-poro', 'riftbound:escaped-grayback', 'riftbound:baccai-sandspinner', 'riftbound:frostcoat-mother', 'riftbound:grumpy-rockbear']
         names: [Empowered]

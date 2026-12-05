@@ -5884,6 +5884,11 @@
           "description": "Capture the committed event's selected destination as `event_destination`.",
           "type": "string",
           "const": "event_destination"
+        },
+        {
+          "description": "The declaration belongs to a donor, but the triggered ability comes from its event subject.",
+          "type": "string",
+          "const": "subject_as_source"
         }
       ]
     },

@@ -366,6 +366,7 @@ pub(super) fn lower(
         play: Some(play),
         activation: equip_activation(resource),
         on_play: Some(on_play),
+        granted_effects: Vec::new(),
         static_abilities,
         static_source_slot,
     }))

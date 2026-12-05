@@ -125,6 +125,7 @@ pub(in crate::v136) fn lower_attachment(
         play: None,
         activation: equip_activation("power_calm".into()),
         on_play: None,
+        granted_effects: Vec::new(),
         static_abilities: vec![printed_might, leveled_might],
         static_source_slot: "effect",
     }))

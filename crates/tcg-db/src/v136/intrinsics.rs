@@ -48,6 +48,7 @@ pub(super) fn check(
         }
         let printed_as_intrinsic = has_intrinsic_heading(keyword, name, slots)
             || (name == "Reaction" && super::attachments::verifies_quick_draw(slots, payload))
+            || super::attachments::verifies_static_composition(slots, payload, name)
             || slots.iter().any(|slot| {
                 super::ready_entry::verifies_intrinsic(slot, payload, name)
                     || super::combat_keywords::verifies_intrinsic(slot, payload, name)

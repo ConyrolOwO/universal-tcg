@@ -3,7 +3,7 @@
 use std::fmt;
 
 use tcg_core::{
-    EntityRef, ZoneId,
+    EntityRef, SeatId, ZoneId,
     events::{Event, LkiSnapshot, TimingFlag},
     usage::UsageLimit,
 };
@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     ArchivedGamePack, RuleProgram,
+    eval::{EvalContext, EvalError, ExprHost},
     usage_spec::{UsageSpecError, read_usage_limit},
     vm::{Origin, VmValue},
 };
@@ -76,6 +77,7 @@ pub enum TriggerCapture {
     SourceLastKnown,
     EventOrigin,
     EventDestination,
+    SubjectAsSource,
 }
 
 pub struct TriggerSpecRef<'a> {
@@ -134,6 +136,50 @@ impl<'a> TriggerSpecRef<'a> {
         self.capture_event_zone(TriggerCapture::EventDestination, event, destination)
     }
 
+    /// Check the active donor and project the committed subject into the origin.
+    /// Pass the subject's controller from the event boundary. The context's
+    /// source is still the donor when evaluating the subject filter.
+    pub fn capture_subject_origin<E, H: ExprHost + ?Sized>(
+        &self,
+        donor: &EvalContext<'_, 'a, H>,
+        event: &Event<E>,
+        subject: impl FnOnce(&E) -> Option<(EntityRef, SeatId)>,
+    ) -> Result<Option<Origin>, EvalError> {
+        if self.capture != TriggerCapture::SubjectAsSource || !self.matches_dispatch(event) {
+            return Ok(None);
+        }
+        let Some((source, actor)) = subject(&event.payload) else {
+            return Ok(None);
+        };
+        let host = donor.host;
+        if !host.is_live(donor.source)
+            || host.card_definition(donor.source) != Some(self.card)
+            || !self.active_zones.is_empty()
+                && host
+                    .entity_zone(donor.source)
+                    .and_then(|zone| host.zone_kind(zone))
+                    .is_none_or(|kind| !self.active_zones.iter().any(|zone| zone.id == kind))
+        {
+            return Ok(None);
+        }
+        let Some(filter) = self.event.subject else {
+            return Ok(None);
+        };
+        let context = EvalContext {
+            program: self.program,
+            actor,
+            ..*donor
+        };
+        if !context.filter(filter.index, source)? {
+            return Ok(None);
+        }
+        Ok(Some(Origin {
+            actor,
+            source,
+            chain_item: None,
+        }))
+    }
+
     /// The input name for target declaration as well as body evaluation.
     pub fn zone_binding(&self) -> Option<u32> {
         self.zone_binding
@@ -145,13 +191,15 @@ impl<'a> TriggerSpecRef<'a> {
         event: &Event<E>,
         zone: impl FnOnce(&E) -> Option<ZoneId>,
     ) -> Option<VmValue> {
-        if self.capture != capture
-            || u32::from(event.kind.0) != self.event.event.id
-            || (self.event.require_last_timing && event.timing != TimingFlag::Last)
-        {
+        if self.capture != capture || !self.matches_dispatch(event) {
             return None;
         }
         zone(&event.payload).map(VmValue::Zone)
+    }
+
+    fn matches_dispatch<E>(&self, event: &Event<E>) -> bool {
+        u32::from(event.kind.0) == self.event.event.id
+            && (!self.event.require_last_timing || event.timing == TimingFlag::Last)
     }
 
     /// Use the committed event's dictionary ID and the source snapshot.
@@ -164,10 +212,7 @@ impl<'a> TriggerSpecRef<'a> {
         zone_kind: impl FnOnce(ZoneId) -> Option<u32>,
         additional_instances: impl FnOnce(SymbolRef<'a>, &LkiSnapshot) -> u16,
     ) -> Result<Option<LastKnownTrigger>, TriggerSpecError> {
-        if self.capture != TriggerCapture::SourceLastKnown
-            || u32::from(event.kind.0) != self.event.event.id
-            || (self.event.require_last_timing && event.timing != TimingFlag::Last)
-        {
+        if self.capture != TriggerCapture::SourceLastKnown || !self.matches_dispatch(event) {
             return Ok(None);
         }
         let mut matches = event.lki.iter().filter(|entry| entry.entity == source);
@@ -287,6 +332,7 @@ pub fn read_trigger_spec(
         Ok(value) if value.value == "event_destination" => {
             (TriggerCapture::EventDestination, Some(value.index))
         }
+        Ok(value) if value.value == "subject_as_source" => (TriggerCapture::SubjectAsSource, None),
         Ok(value) if value.value == "current" => (TriggerCapture::Current, None),
         Err(PlaySpecError::MissingField("capture")) => (TriggerCapture::Current, None),
         Ok(_) => return Err(PlaySpecError::InvalidField("capture").into()),
@@ -297,12 +343,16 @@ pub fn read_trigger_spec(
         Err(PlaySpecError::MissingField("keyword")) => None,
         Err(error) => return Err(error.into()),
     };
+    let event = reader.event(fields.value("event")?)?;
+    if capture == TriggerCapture::SubjectAsSource && event.subject.is_none() {
+        return Err(PlaySpecError::InvalidField("event.subject").into());
+    }
     Ok(Some(TriggerSpecRef {
         card,
         slot_index,
         id: fields.text("id")?,
         active_zones: fields.list("active_zones", |value| reader.symbol(value, "zone"))?,
-        event: reader.event(fields.value("event")?)?,
+        event,
         capture,
         zone_binding,
         keyword,

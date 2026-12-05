@@ -1,7 +1,9 @@
 //! Convert signed V136 equipment activations and their full attached effects.
 
 mod basic;
+mod granted;
 mod quick_draw;
+mod static_composition;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -26,6 +28,7 @@ pub(super) struct LoweredAttachment {
     pub(super) play: Option<PlaySpec>,
     pub(super) activation: Effect,
     pub(super) on_play: Option<Effect>,
+    pub(super) granted_effects: Vec<Effect>,
     pub(super) static_abilities: Vec<StaticAbility>,
     pub(super) static_source_slot: &'static str,
 }
@@ -34,6 +37,12 @@ pub(super) fn lower(
     slots: &[&LegacySlot],
     gameplay: &Value,
 ) -> Result<Option<LoweredAttachment>, Unsupported> {
+    if let Some(equipment) = static_composition::lower(slots, gameplay)? {
+        return Ok(Some(equipment));
+    }
+    if let Some(equipment) = granted::lower(slots, gameplay)? {
+        return Ok(Some(equipment));
+    }
     if let Some(equipment) = super::experience::level::lower_attachment(slots, gameplay)? {
         return Ok(Some(equipment));
     }
@@ -42,6 +51,7 @@ pub(super) fn lower(
             play: None,
             activation,
             on_play: None,
+            granted_effects: Vec::new(),
             static_abilities,
             static_source_slot: "effect",
         }));
@@ -52,8 +62,20 @@ pub(super) fn lower(
     quick_draw::lower(slots, gameplay)
 }
 
+pub(super) fn dependencies(card: &str) -> &'static [&'static str] {
+    granted::dependencies(card)
+}
+
 pub(super) fn verifies_quick_draw(slots: &[&LegacySlot], gameplay: &Value) -> bool {
     quick_draw::verifies(slots, gameplay)
+}
+
+pub(super) fn verifies_static_composition(
+    slots: &[&LegacySlot],
+    gameplay: &Value,
+    name: &str,
+) -> bool {
+    static_composition::verifies_intrinsic(slots, gameplay, name)
 }
 
 enum EquipCost {

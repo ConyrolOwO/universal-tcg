@@ -337,7 +337,15 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         let attachment = match hunt_batch::lower_machete(&slots, &payload) {
             Ok(None) => attachments::lower(&slots, &payload),
             result => result,
-        };
+        }
+        .and_then(|attachment| {
+            if attachment.is_some() {
+                for dependency in attachments::dependencies(id) {
+                    require_token_template(&token_templates, dependency)?;
+                }
+            }
+            Ok(attachment)
+        });
         let attachment_keywords = match &attachment {
             Ok(Some(attachment)) => attachment
                 .static_abilities
@@ -386,6 +394,8 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
                     if slot.slot == attachment.static_source_slot {
                         card.static_abilities
                             .extend(attachment.static_abilities.iter().cloned());
+                        card.effects
+                            .extend(attachment.granted_effects.iter().cloned());
                     }
                     Ok(SlotState::GenericIr)
                 }

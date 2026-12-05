@@ -487,6 +487,8 @@ pub enum TriggerCapture {
     EventOrigin,
     /// Capture the committed event's selected destination as `event_destination`.
     EventDestination,
+    /// The declaration belongs to a donor, but the triggered ability comes from its event subject.
+    SubjectAsSource,
 }
 
 impl TriggerCapture {

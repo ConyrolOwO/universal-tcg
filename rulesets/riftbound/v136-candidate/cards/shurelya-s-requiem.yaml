@@ -1,0 +1,256 @@
+card: riftbound:shurelya-s-requiem
+static_abilities:
+- id: effect-might
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: related_from
+      relation: attached
+      entity:
+        kind: self
+    - kind: in_zone
+      zone:
+        kind: entity_zone
+        entity:
+          kind: self
+  condition: null
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation:
+      kind: add
+    amount:
+      kind: constant
+      value: 2
+- id: effect-local-ganking
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: in_zone
+      zone:
+        kind: entity_zone
+        entity:
+          kind: self
+    - kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: related_from
+              relation: attached
+              entity:
+                kind: self
+            - kind: in_zone
+              zone:
+                kind: entity_zone
+                entity:
+                  kind: self
+            - kind: controlled_by
+              player:
+                kind: controller
+                entity:
+                  kind: root_candidate
+      right:
+        kind: constant
+        value: 0
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Ganking
+    argument: null
+effects:
+- kind: activated
+  id: rules-equip
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: any_resource
+        payer:
+          kind: actor
+        resources:
+        - power_body
+        - power_calm
+        - power_chaos
+        - power_fury
+        - power_mind
+        - power_order
+        - power_wild
+        amount:
+          kind: constant
+          value: 1
+  targets:
+  - bind: host
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+      - kind: controlled_by
+        player:
+          kind: actor
+    group_constraint: null
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+        - kind: controlled_by
+          player:
+            kind: actor
+    - kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: related_from
+            relation: attached
+            entity:
+              kind: self
+      right:
+        kind: constant
+        value: 0
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: attach
+      relation: attached
+      attachment:
+        kind: self
+      host:
+        kind: target
+        bind: host
+      attachment_filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+        - kind: not
+          filter:
+            kind: card_type
+            card_type: unit
+      host_filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: unit
+        - kind: controlled_by
+          player:
+            kind: actor
+    bind: null
+- kind: triggered
+  id: rules-on-play
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: gear
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: set_group_orientation
+      targets:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: any_of
+            filters:
+            - kind: in_zone
+              zone:
+                kind: owned
+                zone: base
+                owner:
+                  kind: actor
+            - kind: zone_kind
+              zone: battlefield
+      orientation: ready
+    bind: null

@@ -296,6 +296,7 @@ pub(super) fn lower(
         play: None,
         activation: equip_activation(format!("power_{}", pin.domain)),
         on_play: None,
+        granted_effects: Vec::new(),
         static_abilities,
         static_source_slot: source_slot,
     }))

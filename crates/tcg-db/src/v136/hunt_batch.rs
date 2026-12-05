@@ -358,6 +358,7 @@ pub(super) fn lower_machete(
         play: None,
         activation: equip_activation("power_body".into()),
         on_play: None,
+        granted_effects: Vec::new(),
         static_abilities: vec![might, hunt],
         static_source_slot: "effect",
     }))
