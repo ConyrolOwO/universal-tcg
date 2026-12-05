@@ -1,0 +1,83 @@
+card: riftbound:wind-and-ghosts
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: action
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: zone_kind
+        zone: battlefield
+    group_constraint: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: member
+    body:
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: derived_stat
+          entity:
+            kind: register
+            name: member
+          stat: might
+        right:
+          kind: constant
+          value: 3
+      then:
+      - op: emit_intent
+        intent:
+          kind: return_to_owner
+          cards:
+            kind: entities
+            entities:
+            - kind: register
+              name: member
+          zone: hand
+        bind: null
+      else:
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          cards:
+            kind: entities
+            entities:
+            - kind: register
+              name: member
+          zone: banish
+        bind: null

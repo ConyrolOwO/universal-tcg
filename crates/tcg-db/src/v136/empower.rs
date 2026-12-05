@@ -1,5 +1,7 @@
 //! Signed V136 Empower activations and their board-local status modifiers.
 
+mod verified_extra;
+
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -118,6 +120,7 @@ const PINS: &[Pin] = &[
 fn verified(slot: &LegacySlot, gameplay: &Value) -> Result<Option<&'static Pin>, Unsupported> {
     let Some(pin) = PINS
         .iter()
+        .chain(verified_extra::PINS)
         .find(|pin| pin.card == slot.card_id && slot.slot == "rules")
     else {
         return Ok(None);
@@ -156,7 +159,8 @@ pub(super) fn verified_mentions(slot: &LegacySlot, gameplay: &Value) -> &'static
             PORO | GRAYBACK | MOTHER | TOOLS => &["Empowered"],
             SANDSPINNER => &["Empowered", "Deflect", "Assault"],
             ROCKBEAR => &["Empowered", "Deflect", "Shield"],
-            _ => &[],
+            FORMULA | TOME | DISC => &[],
+            other => verified_extra::mentions(other),
         },
         _ => &[],
     }
@@ -164,9 +168,7 @@ pub(super) fn verified_mentions(slot: &LegacySlot, gameplay: &Value) -> &'static
 
 pub(super) fn verifies_intrinsic(slot: &LegacySlot, gameplay: &Value, name: &str) -> bool {
     name == "Empower"
-        && matches!(verified(slot, gameplay), Ok(Some(pin)) if matches!(
-            pin.card, PORO | GRAYBACK | TOME | DISC | SANDSPINNER | MOTHER | ROCKBEAR
-        ))
+        && matches!(verified(slot, gameplay), Ok(Some(pin)) if !matches!(pin.card, FORMULA | TOOLS))
 }
 
 pub(super) fn lower(
@@ -194,6 +196,9 @@ pub(super) fn lower(
         if let Some(effect) = static_modifier(pin.card) {
             card.static_abilities.push(effect);
         }
+        card.static_abilities
+            .extend(verified_extra::continuous(pin.card));
+        card.effects.extend(verified_extra::trigger(pin.card));
     }
     Ok(true)
 }
@@ -246,7 +251,11 @@ fn empower_activation(card: &str) -> Effect {
         ),
         TOOLS => ("gear", false, vec![energy(constant(2))]),
         DISC | TOME => ("gear", true, vec![exhaust_cost()]),
-        _ => unreachable!("verified source for an Empower activation"),
+        _ => (
+            "unit",
+            false,
+            verified_extra::payments(card).expect("verified source for an Empower activation"),
+        ),
     };
     activate(
         "rules-0",

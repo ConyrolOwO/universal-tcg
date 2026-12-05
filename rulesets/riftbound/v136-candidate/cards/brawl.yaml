@@ -1,0 +1,94 @@
+card: riftbound:brawl
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: action
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: member
+    body:
+    - op: bind
+      bind: amount
+      value:
+        kind: int
+        value:
+          kind: derived_stat
+          entity:
+            kind: register
+            name: member
+          stat: might
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: register
+          name: amount
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets:
+            kind: entities
+            entities:
+            - kind: register
+              name: member
+          grants:
+          - keyword: Assault
+            argument:
+              kind: register
+              name: amount
+          active_zones:
+          - base
+          - battlefield
+          card_type: unit
+          duration:
+            kind: until_end_of_turn
+        bind: null
+      else: []

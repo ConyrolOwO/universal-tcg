@@ -71,7 +71,7 @@ pack_projection:
           equals: [{slot: effect, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:punching-poro', 'riftbound:escaped-grayback', 'riftbound:baccai-sandspinner', 'riftbound:frostcoat-mother', 'riftbound:grumpy-rockbear']
+        card_ids: ['riftbound:punching-poro', 'riftbound:escaped-grayback', 'riftbound:baccai-sandspinner', 'riftbound:frostcoat-mother', 'riftbound:grumpy-rockbear', 'riftbound:brutal-hunter', 'riftbound:covert-informant', 'riftbound:kinkou-lifeblade', 'riftbound:nasus-ascended', 'riftbound:serene-ascetic', 'riftbound:shadow-fiend', 'riftbound:solari-sunhawk', 'riftbound:steel-paws']
         names: [Empowered]
         item_matches:
           pointer: /occurrences
@@ -85,7 +85,7 @@ pack_projection:
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:baccai-sandspinner', 'riftbound:grumpy-rockbear']
+        card_ids: ['riftbound:baccai-sandspinner', 'riftbound:grumpy-rockbear', 'riftbound:serene-ascetic']
         names: [Deflect]
         item_matches:
           pointer: /occurrences
@@ -99,11 +99,46 @@ pack_projection:
           equals: [{slot: rules, argument: "2", parameters: {kind: amount, value: 2}}]
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:grumpy-rockbear']
+        card_ids: ['riftbound:grumpy-rockbear', 'riftbound:serene-ascetic']
         names: [Shield]
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "3", parameters: {kind: amount, value: 3}}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:brutal-hunter', 'riftbound:kinkou-lifeblade', 'riftbound:gem-jammer']
+        names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:yuumi-magical-cat']
+        names: [Tank]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:solari-sunhawk']
+        names: [Deflect]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "2", parameters: {kind: amount, value: 2}}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:shadow-fiend']
+        names: [Assault]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "3", parameters: {kind: amount, value: 3}}]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:brawl', 'riftbound:shock-blast']
+        names: [Assault, Empowered]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [gear]
         card_ids: ['riftbound:hunter-s-machete']

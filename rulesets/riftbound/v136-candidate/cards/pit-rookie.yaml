@@ -1,0 +1,61 @@
+card: riftbound:pit-rookie
+effects:
+- kind: triggered
+  id: rules-play_card
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: not
+        filter:
+          kind: entity
+          entity:
+            kind: self
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_counters
+      targets:
+        kind: target
+        bind: target
+      counter: buff
+      amount:
+        kind: constant
+        value: 1
+    bind: null

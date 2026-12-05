@@ -1,0 +1,100 @@
+card: riftbound:dune-drake
+effects:
+- kind: triggered
+  id: rules-attack
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: attack
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+    then:
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: all
+                filters:
+                - kind: card_type
+                  card_type: unit
+                - kind: any_of
+                  filters:
+                  - kind: zone_kind
+                    zone: base
+                  - kind: zone_kind
+                    zone: battlefield
+              - kind: not
+                filter:
+                  kind: controlled_by
+                  player:
+                    kind: actor
+              - kind: in_zone
+                zone:
+                  kind: entity_zone
+                  entity:
+                    kind: self
+              - kind: orientation
+                orientation: ready
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets:
+            kind: entities
+            entities:
+            - kind: self
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation:
+              kind: add
+            amount:
+              kind: constant
+              value: 2
+          duration:
+            kind: until_end_of_turn
+        bind: null
+      else: []
+    else: []

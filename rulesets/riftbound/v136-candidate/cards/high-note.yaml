@@ -1,0 +1,112 @@
+card: riftbound:high-note
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: reaction
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: member
+    body:
+    - op: bind
+      bind: amount
+      value:
+        kind: int
+        value:
+          kind: negate
+          value:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                - kind: all
+                  filters:
+                  - kind: card_type
+                    card_type: unit
+                  - kind: any_of
+                    filters:
+                    - kind: zone_kind
+                      zone: base
+                    - kind: zone_kind
+                      zone: battlefield
+                - kind: controlled_by
+                  player:
+                    kind: actor
+                - kind: orientation
+                  orientation: exhausted
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: not_equal
+        left:
+          kind: register
+          name: amount
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets:
+            kind: entities
+            entities:
+            - kind: register
+              name: member
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation:
+              kind: add
+            amount:
+              kind: register
+              name: amount
+          duration:
+            kind: until_end_of_turn
+        bind: null
+      else: []

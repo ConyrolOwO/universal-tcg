@@ -1,0 +1,218 @@
+card: riftbound:yuumi-magical-cat
+effects:
+- kind: triggered
+  id: rules-attack
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: attack
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: not
+        filter:
+          kind: entity
+          entity:
+            kind: self
+      - kind: in_zone
+        zone:
+          kind: entity_zone
+          entity:
+            kind: self
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: v136_member
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 3
+        duration:
+          kind: until_end_of_turn
+      bind: null
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: target
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: emit_intent
+      intent:
+        kind: grant_keywords
+        targets:
+          kind: target
+          bind: target
+        grants:
+        - keyword: Tank
+          argument: null
+        active_zones:
+        - base
+        - battlefield
+        card_type: unit
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []
+- kind: triggered
+  id: rules-defend
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: defend
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: not
+        filter:
+          kind: entity
+          entity:
+            kind: self
+      - kind: in_zone
+        zone:
+          kind: entity_zone
+          entity:
+            kind: self
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: v136_member
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 3
+        duration:
+          kind: until_end_of_turn
+      bind: null
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: target
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: emit_intent
+      intent:
+        kind: grant_keywords
+        targets:
+          kind: target
+          bind: target
+        grants:
+        - keyword: Tank
+          argument: null
+        active_zones:
+        - base
+        - battlefield
+        card_type: unit
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []

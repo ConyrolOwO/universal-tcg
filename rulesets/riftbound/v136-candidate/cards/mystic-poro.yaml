@@ -1,0 +1,36 @@
+card: riftbound:mystic-poro
+effects:
+- kind: triggered
+  id: rules-play_card
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: play_card
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  keyword: Vision
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: inspect_top
+      player:
+        kind: actor
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+    bind: null

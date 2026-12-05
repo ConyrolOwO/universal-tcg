@@ -52,6 +52,7 @@ mod repeat;
 mod repeat_extra;
 mod resource_gear;
 mod resource_permanents;
+mod reviewed_board_effects;
 mod reviewed_trigger_composition;
 mod score_observers;
 mod source;
@@ -661,6 +662,9 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if reviewed_trigger_composition::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if reviewed_board_effects::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if ordered_pairs::lower(slot, gameplay, card)? || mutual_damage::lower(slot, gameplay, card)? {
