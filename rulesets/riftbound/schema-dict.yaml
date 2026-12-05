@@ -37,13 +37,13 @@ keywords:
   - Unique
   - Vision
   - Weaponmaster
-traits: [Mech]
+traits: [Mech, champion]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
-timings: [action, own_main_priority, reaction]
+timings: [action, own_main_priority, reaction, resource_ability]
 events: [attack, battlefield_conquer, battlefield_hold, beginning_phase_start, conquer, defend, hold, move, play_card, unit_dies, completed_play]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
-resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order, power_wild]
 stats:
   energy: {payload_pointer: /cost/energy}
   power: {payload_pointer: /cost/power}
@@ -51,7 +51,7 @@ stats:
   might_bonus: {payload_pointer: /stats/might_bonus}
 layers: [add_might, keywords]
 counters: [buff]
-relations: [attached]
+relations: [attached, site]
 pack_projection:
   keyword_mask:
     payload_pointer: /keywords
@@ -103,6 +103,27 @@ pack_projection:
         equals: [spell]
         card_ids: ['riftbound:block']
         names: [Tank]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [battlefield]
+        card_ids: ['riftbound:kinkou-temple']
+        names: [Tank]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [battlefield]
+        card_ids: ['riftbound:windswept-hillock']
+        names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [battlefield]
+        card_ids: ['riftbound:black-flame-altar']
+        names: [Temporary, Shield]
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]

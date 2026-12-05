@@ -135,6 +135,15 @@ pub enum VmIntent {
         destination: VmTokenDestination,
         ready: bool,
     },
+    /// Queue individual plays owned and controlled by the player. Resolve them
+    /// in queue order, applying the token definition's regular entry rules.
+    QueueTokenPlays {
+        player: SeatId,
+        token_card: CardDefId,
+        count: u16,
+        destination: ZoneId,
+        ready: bool,
+    },
     Move {
         cards: Vec<EntityRef>,
         to: ZoneId,
@@ -337,18 +346,34 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 zone: self.context.zone(args.node_id("zone")?)?,
             },
             t if t == symbol_tag("inspect_prefix") => self.inspect_prefix(args)?,
-            t if t == symbol_tag("play_unit_tokens") => VmIntent::PlayUnitTokens {
-                player: self.context.player(args.node_id("player")?)?,
-                token_card: self.token_definition(args.value("token_card")?)?,
-                count: u16::try_from(self.context.int(args.node_id("count")?)?)
-                    .map_err(|_| VmError::Malformed("unit-token count must fit u16"))?,
-                destination: self.token_destination(args)?,
-                ready: args
+            t if t == symbol_tag("play_unit_tokens") || t == symbol_tag("queue_token_plays") => {
+                let player = self.context.player(args.node_id("player")?)?;
+                let token_card = self.token_definition(args.value("token_card")?)?;
+                let count = u16::try_from(self.context.int(args.node_id("count")?)?)
+                    .map_err(|_| VmError::Malformed("token count must fit u16"))?;
+                let ready = args
                     .optional("ready")
                     .map(|_| args.bool("ready"))
                     .transpose()?
-                    .unwrap_or_default(),
-            },
+                    .unwrap_or_default();
+                if t == symbol_tag("play_unit_tokens") {
+                    VmIntent::PlayUnitTokens {
+                        player,
+                        token_card,
+                        count,
+                        destination: self.token_destination(args)?,
+                        ready,
+                    }
+                } else {
+                    VmIntent::QueueTokenPlays {
+                        player,
+                        token_card,
+                        count,
+                        destination: self.context.zone(args.node_id("destination")?)?,
+                        ready,
+                    }
+                }
+            }
             t if t == symbol_tag("move") => VmIntent::Move {
                 cards: self.context.set(args.node_id("cards")?)?,
                 to: self.context.zone(args.node_id("to")?)?,

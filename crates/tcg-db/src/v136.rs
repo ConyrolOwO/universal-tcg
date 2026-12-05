@@ -4,11 +4,13 @@ mod abilities;
 mod accelerate;
 mod area_damage;
 mod attachments;
+mod battlefield_static;
 mod combat_keywords;
 mod completed_play;
 mod continuous;
 mod counters;
 mod flow;
+mod gear_tokens;
 mod hand;
 mod hidden;
 mod hidden_spells;
@@ -21,6 +23,7 @@ mod predict;
 mod prefix;
 mod ready_entry;
 mod repeat;
+mod resource_gear;
 mod source;
 mod spells;
 mod tokens;
@@ -183,7 +186,7 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
             "dictionary names a card outside the snapshot".into(),
         ));
     }
-    let token_templates = [tokens::RECRUIT, tokens::MECH, tokens::TENTACLE]
+    let mut token_templates = [tokens::RECRUIT, tokens::MECH, tokens::TENTACLE]
         .into_iter()
         .map(|id| {
             let proof = match (gameplay.get(id), by_card.get(id)) {
@@ -201,6 +204,18 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
     validate_schema_dict(&dict).map_err(|error| MigrationError::Invalid(error.to_string()))?;
     let inspector =
         SlotInspector::new(&dict).map_err(|error| MigrationError::Invalid(error.to_string()))?;
+    let gold = resource_gear::GOLD;
+    let gold_template = match (gameplay.get(gold), by_card.get(gold).map(Vec::as_slice)) {
+        (Some(source), Some([slot])) => {
+            let payload = serde_json::from_str(&source.gameplay_payload_json)?;
+            verify_gold_template(&dict, &inspector, slot, &payload)
+        }
+        _ => Err(Unsupported::new(
+            "gear_token_templates",
+            "the resource token requires one frozen source slot",
+        )),
+    };
+    token_templates.insert(gold, gold_template);
     let mut pin = catalog.prepare(
         "SELECT EXISTS (SELECT 1 FROM legacy_card_revision_map
          WHERE legacy_revision_id = ?1 AND card_id = ?2 AND gameplay_sha256 = ?3)",
@@ -486,6 +501,19 @@ fn lower_slot(
     if slot.status != "executable" {
         return Err(Unsupported::new("source_status", &slot.status));
     }
+    if let Some(ability) = battlefield_static::lower(slot, gameplay)? {
+        card.static_abilities.push(ability);
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effect) = resource_gear::lower_gold(slot, gameplay)? {
+        card.effects.push(effect);
+        return Ok(SlotState::GenericIr);
+    }
+    if let Some(effect) = gear_tokens::lower(slot, gameplay)? {
+        require_token_template(token_templates, resource_gear::GOLD)?;
+        card.effects.push(effect);
+        return Ok(SlotState::GenericIr);
+    }
     if hidden_spells::lower(slot, gameplay, card)? || hidden_units::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
@@ -644,6 +672,45 @@ fn require_token_template(
             format!("missing verified token definition {token:?}"),
         ))
     })
+}
+
+fn verify_gold_template(
+    dict: &crate::ir::validation::SchemaDict,
+    inspector: &SlotInspector<'_>,
+    slot: &LegacySlot,
+    payload: &Value,
+) -> Result<(), Unsupported> {
+    let effect = resource_gear::lower_gold(slot, payload)?.ok_or_else(|| {
+        Unsupported::new(
+            "gear_token_templates",
+            "missing the resource token activation",
+        )
+    })?;
+    let card = CardBehaviorIR {
+        card: slot.card_id.clone(),
+        play: None,
+        static_abilities: Vec::new(),
+        replacements: Vec::new(),
+        effects: vec![effect],
+        subroutines: Vec::new(),
+    };
+    let projection = dict
+        .pack_projection
+        .as_ref()
+        .and_then(|projection| projection.keyword_mask.as_ref());
+    intrinsics::check(payload, &[slot], false, false, projection, &[])?;
+    validate_card_with_dictionary(dict, &card)
+        .map_err(|error| Unsupported::new("gear_token_templates", error.to_string()))?;
+    let declarations = inspector
+        .executable(&card)
+        .map_err(|error| Unsupported::new("gear_token_templates", error.to_string()))?;
+    if declarations.len() != 1 {
+        return Err(Unsupported::new(
+            "gear_token_templates",
+            "expected one executable token declaration",
+        ));
+    }
+    Ok(())
 }
 
 fn inventory(value: &Value, opcodes: &mut BTreeSet<String>, rules: &mut BTreeSet<String>) {

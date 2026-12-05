@@ -192,7 +192,9 @@ fn check_cost_override(ctx: &Context<'_>, scope: &mut Scope, cost: &CostOverride
 
 fn check_timing(ctx: &Context<'_>, timing: &TimingOverride) -> Check {
     match timing {
-        TimingOverride::Named { timing } => ctx.require("timing", timing),
+        TimingOverride::Named { timing } | TimingOverride::ImmediateNamed { timing } => {
+            ctx.require("timing", timing)
+        }
         TimingOverride::Inherit {} | TimingOverride::Immediate {} => Ok(()),
     }
 }
@@ -228,6 +230,15 @@ fn check_cost(ctx: &Context<'_>, scope: &mut Scope, cost: &CostBundle) -> Check 
                         ctx.require("resource", resource)?;
                     }
                     check_optional_player(ctx, scope, payer.as_ref())?;
+                    check_int(ctx, scope, amount)?;
+                }
+                Cost::Credit {
+                    player,
+                    resource,
+                    amount,
+                } => {
+                    ctx.require("resource", resource)?;
+                    check_player(ctx, scope, player)?;
                     check_int(ctx, scope, amount)?;
                 }
                 Cost::Object {

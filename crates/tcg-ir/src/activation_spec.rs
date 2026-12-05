@@ -65,6 +65,7 @@ pub struct ActivationSpecRef<'a> {
     pub id: TextRef<'a>,
     pub active_zones: Vec<SymbolRef<'a>>,
     pub timing: TimingRef<'a>,
+    pub allow_consumed_source: bool,
     pub cost: CostBundleRef<'a>,
     pub targets: Vec<TargetSpecRef<'a>>,
     /// Check on announcement before committing activation costs.
@@ -92,13 +93,21 @@ impl<'a> ActivationSpecRef<'a> {
     /// The caller checks the condition and usage limit during announcement,
     /// then uses this grant to quote and commit the cost without moving the source.
     pub fn payment_grant(&self, inherited_timing: u16) -> Result<PlayGrant, PlaySpecError> {
-        let (timing, delivery) = match self.timing {
-            TimingRef::Inherit => (inherited_timing, Delivery::DeferredInPlace),
-            TimingRef::Named(symbol) => (
-                u16::try_from(symbol.id).map_err(|_| PlaySpecError::InvalidField("timing"))?,
-                Delivery::DeferredInPlace,
-            ),
-            TimingRef::Immediate => (inherited_timing, Delivery::Immediate { zone: None }),
+        let timing = match self.timing {
+            TimingRef::Inherit | TimingRef::Immediate => inherited_timing,
+            TimingRef::Named(symbol) | TimingRef::ImmediateNamed(symbol) => {
+                u16::try_from(symbol.id).map_err(|_| PlaySpecError::InvalidField("timing"))?
+            }
+        };
+        let immediate = matches!(
+            self.timing,
+            TimingRef::Immediate | TimingRef::ImmediateNamed(_)
+        );
+        let delivery = match (immediate, self.allow_consumed_source) {
+            (false, false) => Delivery::DeferredInPlace,
+            (false, true) => Delivery::DeferredFromLastKnown,
+            (true, false) => Delivery::Immediate { zone: None },
+            (true, true) => Delivery::ImmediateFromLastKnown,
         };
         let origin_kinds = self
             .active_zones
@@ -153,6 +162,7 @@ pub fn read_activation_spec(
         "id",
         "active_zones",
         "timing",
+        "allow_consumed_source",
         "cost",
         "targets",
         "condition",
@@ -162,12 +172,17 @@ pub fn read_activation_spec(
     let id = fields.text("id")?;
     let usage_limit = read_usage_limit(pack, slot_index)?;
     let active_zones = fields.list("active_zones", |value| reader.symbol(value, "zone"))?;
+    let allow_consumed_source = match fields.boolean("allow_consumed_source") {
+        Err(PlaySpecError::MissingField(_)) => false,
+        result => result?,
+    };
     Ok(Some(ActivationSpecRef {
         card,
         slot_index,
         id,
         active_zones,
         timing: reader.timing(fields.value("timing")?)?,
+        allow_consumed_source,
         cost: reader.cost(fields.value("cost")?, "cost")?,
         targets: fields.targets()?,
         condition: fields.optional_expr("condition", ExprKind::Boolean)?,

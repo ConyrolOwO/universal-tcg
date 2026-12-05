@@ -72,6 +72,7 @@ const EFFECT_FIELDS: &[&str] = &[
 const TRIGGERED_FIELDS: &[&str] = &["event", "optional", "chooser"];
 const TRIGGERED_OPTIONAL_FIELDS: &[&str] = &["capture", "keyword"];
 const ACTIVATED_FIELDS: &[&str] = &["timing", "cost"];
+const ACTIVATED_OPTIONAL_FIELDS: &[&str] = &["allow_consumed_source"];
 const EVENT_FIELDS: &[&str] = &[
     "event",
     "player",
@@ -100,7 +101,7 @@ pub fn read_usage_limit(
     let (variant_fields, optional_fields): (&[&str], &[&str]) = match tag {
         RESOLVE => (&[], &[]),
         TRIGGERED => (TRIGGERED_FIELDS, TRIGGERED_OPTIONAL_FIELDS),
-        ACTIVATED => (ACTIVATED_FIELDS, &[]),
+        ACTIVATED => (ACTIVATED_FIELDS, ACTIVATED_OPTIONAL_FIELDS),
         _ => {
             return Err(UsageSpecError::InvalidTag {
                 field: "effect",

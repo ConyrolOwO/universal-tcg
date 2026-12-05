@@ -1,5 +1,6 @@
 //! 通用牌效的实体、区域、数值与条件表达式。
 
+use super::instructions::Orientation;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -65,13 +66,32 @@ pub enum PlayerExpr {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ZoneExpr {
-    ZoneKind { zone: String },
-    Owned { zone: String, owner: PlayerExpr },
-    EntityZone { entity: EntityExpr },
-    Register { name: String },
-    Input { name: String },
-    OutcomeDestination { outcome: String },
-    OutcomeLkiZone { outcome: String },
+    ZoneKind {
+        zone: String,
+    },
+    Owned {
+        zone: String,
+        owner: PlayerExpr,
+    },
+    EntityZone {
+        entity: EntityExpr,
+    },
+    Associated {
+        entity: EntityExpr,
+        relation: String,
+    },
+    Register {
+        name: String,
+    },
+    Input {
+        name: String,
+    },
+    OutcomeDestination {
+        outcome: String,
+    },
+    OutcomeLkiZone {
+        outcome: String,
+    },
 }
 
 /// 匹配当前候选实体。RelatedTo 和 RelatedFrom 区分关系边的方向。
@@ -99,6 +119,9 @@ pub enum FilterExpr {
     },
     Keyword {
         keyword: String,
+    },
+    Orientation {
+        orientation: Orientation,
     },
     ControlledBy {
         player: PlayerExpr,

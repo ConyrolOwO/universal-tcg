@@ -57,6 +57,10 @@ pub(super) fn check_zone(ctx: &Context<'_>, scope: &Scope, expr: &ZoneExpr) -> C
             check_player(ctx, scope, owner)
         }
         ZoneExpr::EntityZone { entity } => check_entity(ctx, scope, entity),
+        ZoneExpr::Associated { entity, relation } => {
+            ctx.require("relation", relation)?;
+            check_entity(ctx, scope, entity)
+        }
         ZoneExpr::Register { name } => scope.register(name, RegisterType::Zone),
         ZoneExpr::Input { name } => scope.input(name, RegisterType::Zone),
         ZoneExpr::OutcomeDestination { outcome } | ZoneExpr::OutcomeLkiZone { outcome } => {
@@ -76,7 +80,7 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
     };
 
     match expr {
-        FilterExpr::Any {} => Ok(()),
+        FilterExpr::Any {} | FilterExpr::Orientation { .. } => Ok(()),
         FilterExpr::Entity { entity } => check_entity(ctx, scope, entity),
         FilterExpr::InSet { entities } => check_set(ctx, scope, entities),
         FilterExpr::InZone { zone } => check_zone(ctx, scope, zone),

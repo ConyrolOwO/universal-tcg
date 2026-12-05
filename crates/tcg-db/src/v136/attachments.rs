@@ -279,6 +279,7 @@ pub(super) fn lower_pair(
     };
     let zones = || vec!["base".into(), "battlefield".into()];
     let activation = Effect::Activated {
+        allow_consumed_source: false,
         id: "rules-equip".into(),
         active_zones: zones(),
         timing: TimingOverride::Named {

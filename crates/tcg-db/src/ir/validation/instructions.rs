@@ -266,6 +266,18 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             }
             Ok(())
         }
+        Intent::QueueTokenPlays {
+            player,
+            token_card,
+            count,
+            destination,
+            ..
+        } => {
+            check_player(ctx, scope, player)?;
+            ctx.require("card", token_card)?;
+            check_int(ctx, scope, count)?;
+            check_zone(ctx, scope, destination)
+        }
         Intent::Move { cards, to, .. } => {
             check_set(ctx, scope, cards)?;
             check_zone(ctx, scope, to)

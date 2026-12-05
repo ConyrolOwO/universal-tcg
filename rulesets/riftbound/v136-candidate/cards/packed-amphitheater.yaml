@@ -1,0 +1,28 @@
+card: riftbound:packed-amphitheater
+static_abilities:
+- id: rules-0
+  active_zones:
+  - battlefields
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: in_zone
+      zone:
+        kind: associated
+        entity:
+          kind: self
+        relation: site
+    - kind: trait
+      trait_name: champion
+  condition: null
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation:
+      kind: add
+    amount:
+      kind: constant
+      value: 1

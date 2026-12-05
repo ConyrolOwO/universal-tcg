@@ -1,0 +1,39 @@
+card: riftbound:treasure-hunter
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: move
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: queue_token_plays
+      player:
+        kind: actor
+      token_card: riftbound:gold
+      count:
+        kind: constant
+        value: 1
+      destination:
+        kind: owned
+        zone: base
+        owner:
+          kind: actor
+    bind: null

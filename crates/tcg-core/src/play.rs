@@ -69,6 +69,11 @@ pub enum Payment {
         resource: ResourceId,
         amount: u32,
     },
+    Credit {
+        seat: SeatId,
+        resource: ResourceId,
+        amount: u32,
+    },
     Objects {
         action: u16,
         selection: TargetSelection,
@@ -100,6 +105,10 @@ pub enum Delivery {
     },
     /// Assumes a deferred item that references the source without moving it.
     DeferredInPlace,
+    /// Resolves immediately with the original source reference, even if the cost consumed it.
+    ImmediateFromLastKnown,
+    /// Queues a resolution that retains the original source reference after a consuming cost.
+    DeferredFromLastKnown,
 }
 
 impl Delivery {
@@ -107,8 +116,17 @@ impl Delivery {
         match self {
             Self::Immediate { zone } => zone,
             Self::Queued { zone } => Some(zone),
-            Self::DeferredInPlace => None,
+            Self::DeferredInPlace | Self::ImmediateFromLastKnown | Self::DeferredFromLastKnown => {
+                None
+            }
         }
+    }
+
+    fn requires_live_source(self) -> bool {
+        !matches!(
+            self,
+            Self::ImmediateFromLastKnown | Self::DeferredFromLastKnown
+        )
     }
 }
 
@@ -420,8 +438,11 @@ fn attempt(
         &request.costs,
         false,
     )?;
-    require_live(context.world, request.source)?;
-    let source = match request.grant.delivery.zone() {
+    let delivery = request.grant.delivery;
+    if delivery.requires_live_source() {
+        require_live(context.world, request.source)?;
+    }
+    let source = match delivery.zone() {
         Some(zone) => context.move_to_end(request.source, zone)?,
         None => request.source,
     };
@@ -430,7 +451,7 @@ fn attempt(
         source,
         modes: request.modes.clone(),
         targets: request.targets.clone(),
-        delivery: request.grant.delivery,
+        delivery,
         receipt,
     })
 }
@@ -452,6 +473,13 @@ fn pay_bundle(
                     resource,
                     amount,
                 } => context.spend(*payer, *resource, *amount)?,
+                Payment::Credit {
+                    seat,
+                    resource,
+                    amount,
+                } => {
+                    context.credit(*seat, *resource, *amount)?;
+                }
                 Payment::Objects { action, selection } => {
                     validate_selection(context.world, policy, actor, source, selection)?;
                     policy.pay_objects(context, actor, *action, &selection.objects)?;

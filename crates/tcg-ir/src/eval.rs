@@ -5,7 +5,10 @@ use std::fmt;
 use tcg_core::{EntityRef, SeatId, ZoneId};
 use tcg_pack::game_pack::symbol_tag;
 
-use crate::vm::{Bindings, OutcomeLki, OutcomeStatus, TargetBindings, VmOutcome, VmValue};
+use crate::vm::{
+    Bindings, Orientation, OutcomeLki, OutcomeStatus, TargetBindings, VmOutcome, VmValue,
+    decode_orientation,
+};
 use crate::{ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell, ProgramError, RuleProgram};
 
 /// Queries use namespace-local symbol IDs. A missing answer is distinct from a
@@ -28,6 +31,14 @@ pub trait ExprHost {
     }
 
     fn zone_kind(&self, _zone: ZoneId) -> Option<u32> {
+        None
+    }
+
+    fn associated_zone(&self, _relation: u32, _entity: EntityRef) -> Option<ZoneId> {
+        None
+    }
+
+    fn orientation(&self, _entity: EntityRef) -> Option<Orientation> {
         None
     }
 
@@ -164,6 +175,10 @@ pub enum EvalError {
         actual: usize,
     },
     Unavailable(&'static str),
+    MissingAssociatedZone {
+        relation: u32,
+        entity: EntityRef,
+    },
     CyclicNode(u32),
     NestingLimit,
     Overflow,
@@ -201,6 +216,13 @@ impl fmt::Display for EvalError {
                 write!(f, "target {name} requires one entity, received {actual}")
             }
             Self::Unavailable(value) => write!(f, "{value} is unavailable"),
+            Self::MissingAssociatedZone { relation, entity } => {
+                write!(
+                    f,
+                    "entity {} has no zone for relation {relation}",
+                    entity.entity.0
+                )
+            }
             Self::CyclicNode(node) => write!(f, "expression revisits active node {node}"),
             Self::NestingLimit => write!(f, "expression nesting limit exceeded"),
             Self::Overflow => write!(f, "integer expression overflow"),
@@ -370,6 +392,14 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 let entity = this.entity(node.child("entity")?)?;
                 this.entity_zone(entity)
             }
+            tag::ASSOCIATED => {
+                let entity = this.entity(node.child("entity")?)?;
+                let relation = this.symbol(node, "relation", "relation")?;
+                this.context
+                    .host
+                    .associated_zone(relation, entity)
+                    .ok_or(EvalError::MissingAssociatedZone { relation, entity })
+            }
             tag::REGISTER | tag::INPUT => match this.bound(node)? {
                 (_, VmValue::Zone(value)) => Ok(*value),
                 (name, _) => Err(wrong_binding(name, "a zone")),
@@ -504,7 +534,11 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 tag::ANY => Ok(true),
                 tag::ENTITY => Ok(entity == this.entity(node.child("entity")?)?),
                 tag::IN_SET => Ok(this.set(node.child("entities")?)?.contains(&entity)),
-                tag::IN_ZONE => Ok(this.entity_zone(entity)? == this.zone(node.child("zone")?)?),
+                tag::IN_ZONE => match this.zone(node.child("zone")?) {
+                    Ok(zone) => Ok(this.entity_zone(entity)? == zone),
+                    Err(EvalError::MissingAssociatedZone { .. }) => Ok(false),
+                    Err(error) => Err(error),
+                },
                 tag::ZONE_KIND => {
                     let zone = this.entity_zone(entity)?;
                     let expected = this.symbol(node, "zone", "zone")?;
@@ -522,6 +556,16 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 tag::KEYWORD => host
                     .has_keyword(entity, this.symbol(node, "keyword", "keyword")?)
                     .ok_or(EvalError::Unavailable("keyword membership")),
+                tag::ORIENTATION => {
+                    let ArchivedCellValue::Unsigned(value) = node.field("orientation")? else {
+                        return Err(node.wrong_field("orientation"));
+                    };
+                    let expected = decode_orientation(value.to_native())
+                        .map_err(|_| node.wrong_field("orientation"))?;
+                    host.orientation(entity)
+                        .map(|orientation| orientation == expected)
+                        .ok_or(EvalError::Unavailable("orientation"))
+                }
                 tag::CONTROLLED_BY | tag::OWNED_BY => {
                     let expected = this.player(node.child("player")?)?;
                     let actual = if node.tag == tag::CONTROLLED_BY {
@@ -788,7 +832,8 @@ mod tag {
         SELF = "self", CURRENT_TARGET = "current_target", REGISTER = "register", INPUT = "input",
         TARGET = "target", ENTITIES = "entities", MATCHING = "matching", ZONE_MEMBERS = "zone_members", ACTOR = "actor",
         OPPONENT = "opponent", CONTROLLER = "controller", OWNER = "owner", ZONE_KIND = "zone_kind",
-        OWNED = "owned", ENTITY_ZONE = "entity_zone", OUTCOME_DESTINATION = "outcome_destination",
+        OWNED = "owned", ENTITY_ZONE = "entity_zone", ASSOCIATED = "associated",
+        OUTCOME_DESTINATION = "outcome_destination",
         OUTCOME_LKI_OWNER = "outcome_lki_owner", OUTCOME_LKI_CONTROLLER = "outcome_lki_controller",
         OUTCOME_LKI_ZONE = "outcome_lki_zone", OUTCOME_LKI_STAT = "outcome_lki_stat",
         OUTCOME_ACTUAL_COUNT = "outcome_actual_count", OUTCOME_EXCESS = "outcome_excess",
@@ -799,7 +844,8 @@ mod tag {
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", IN_SET = "in_set", IN_ZONE = "in_zone",
-        CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", CONTROLLED_BY = "controlled_by",
+        CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
+        CONTROLLED_BY = "controlled_by",
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",
         SAME_ZONE = "same_zone", SUM_STAT = "sum_stat", EQUAL = "equal", NOT_EQUAL = "not_equal",
         LESS = "less", LESS_OR_EQUAL = "less_or_equal", GREATER = "greater", GREATER_OR_EQUAL = "greater_or_equal",

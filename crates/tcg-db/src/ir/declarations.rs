@@ -87,6 +87,7 @@ pub enum TimingOverride {
     Inherit {},
     Named { timing: String },
     Immediate {},
+    ImmediateNamed { timing: String },
 }
 
 impl Default for TimingOverride {
@@ -166,6 +167,12 @@ pub enum Cost {
         #[serde(default)]
         payer: Option<PlayerExpr>,
         resources: Vec<String>,
+        amount: IntExpr,
+    },
+    /// Credit a resource as part of an atomic payment or production transaction.
+    Credit {
+        player: PlayerExpr,
+        resource: String,
         amount: IntExpr,
     },
     Object {
@@ -464,6 +471,8 @@ pub enum Effect {
         id: String,
         active_zones: Vec<String>,
         timing: TimingOverride,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_consumed_source: bool,
         #[serde(default)]
         cost: CostBundle,
         #[serde(default)]

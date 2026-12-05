@@ -618,6 +618,32 @@
           ]
         },
         {
+          "description": "Credit a resource as part of an atomic payment or production transaction.",
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "credit"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "resource",
+            "amount"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "action": {
@@ -952,6 +978,9 @@
               "items": {
                 "type": "string"
               }
+            },
+            "allow_consumed_source": {
+              "type": "boolean"
             },
             "body": {
               "type": "array",
@@ -1445,6 +1474,23 @@
           "required": [
             "kind",
             "keyword"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "orientation"
+            },
+            "orientation": {
+              "$ref": "#/$defs/Orientation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "orientation"
           ]
         },
         {
@@ -2935,6 +2981,39 @@
             "player",
             "token_card",
             "count"
+          ]
+        },
+        {
+          "description": "Register virtual token plays in order with a fixed destination.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "destination": {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "queue_token_plays"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "ready": {
+              "type": "boolean"
+            },
+            "token_card": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "token_card",
+            "count",
+            "destination"
           ]
         },
         {
@@ -5135,6 +5214,23 @@
           "required": [
             "kind"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "immediate_named"
+            },
+            "timing": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "timing"
+          ]
         }
       ]
     },
@@ -5420,6 +5516,27 @@
           "required": [
             "kind",
             "entity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "associated"
+            },
+            "relation": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity",
+            "relation"
           ]
         },
         {

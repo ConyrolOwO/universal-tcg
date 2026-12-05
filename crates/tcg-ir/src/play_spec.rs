@@ -221,7 +221,9 @@ impl<'a> PlaySpecRef<'a> {
         let timing = match grant.timing {
             TimingRef::Inherit => inherited_timing,
             TimingRef::Named(symbol) => u16::try_from(symbol.id).map_err(|_| invalid("timing"))?,
-            TimingRef::Immediate => return Err(PlaySpecError::UnsupportedSimplePlay("timing")),
+            TimingRef::Immediate | TimingRef::ImmediateNamed(_) => {
+                return Err(PlaySpecError::UnsupportedSimplePlay("timing"));
+            }
         };
         let origin_kinds = grant
             .origin_zones
@@ -346,7 +348,9 @@ impl ConcealedPlaySpecRef<'_> {
         let timing = match timing {
             TimingRef::Named(symbol) => u16::try_from(symbol.id).map_err(|_| invalid("timing"))?,
             TimingRef::Inherit => inherited_timing,
-            TimingRef::Immediate => return Err(PlaySpecError::UnsupportedSimplePlay("timing")),
+            TimingRef::Immediate | TimingRef::ImmediateNamed(_) => {
+                return Err(PlaySpecError::UnsupportedSimplePlay("timing"));
+            }
         };
         Ok(PlayGrant {
             origin_kinds,
@@ -373,6 +377,7 @@ pub enum TimingRef<'a> {
     Inherit,
     Named(SymbolRef<'a>),
     Immediate,
+    ImmediateNamed(SymbolRef<'a>),
 }
 
 #[derive(Debug)]
@@ -429,6 +434,11 @@ pub enum PaymentRef<'a> {
     AnyResource {
         payer: Option<ExprRef>,
         resources: Vec<SymbolRef<'a>>,
+        amount: ExprRef,
+    },
+    Credit {
+        player: ExprRef,
+        resource: SymbolRef<'a>,
         amount: ExprRef,
     },
     Object {
@@ -791,9 +801,15 @@ impl<'a> Reader<'a> {
 
     fn timing(self, value: &ArchivedCellValue) -> Result<TimingRef<'a>, PlaySpecError> {
         let fields = self.node(value, "timing")?;
-        match fields.variant("timing", &["inherit", "named", "immediate"])? {
+        match fields.variant(
+            "timing",
+            &["inherit", "named", "immediate", "immediate_named"],
+        )? {
             "inherit" => fields.empty(TimingRef::Inherit),
             "named" => Ok(TimingRef::Named(
+                fields.shape(&["timing"])?.symbol("timing", "timing")?,
+            )),
+            "immediate_named" => Ok(TimingRef::ImmediateNamed(
                 fields.shape(&["timing"])?.symbol("timing", "timing")?,
             )),
             _ => fields.empty(TimingRef::Immediate),
@@ -903,7 +919,10 @@ impl<'a> Reader<'a> {
 
     fn payment(self, value: &ArchivedCellValue) -> Result<PaymentRef<'a>, PlaySpecError> {
         let fields = self.node(value, "payments")?;
-        match fields.variant("payments", &["resource", "any_resource", "object"])? {
+        match fields.variant(
+            "payments",
+            &["resource", "any_resource", "credit", "object"],
+        )? {
             "resource" => {
                 let fields = fields.shape(&["payer", "resource", "amount"])?;
                 Ok(PaymentRef::Resource {
@@ -922,6 +941,14 @@ impl<'a> Reader<'a> {
                 Ok(PaymentRef::AnyResource {
                     payer: fields.optional_expr("payer", ExprKind::Player)?,
                     resources,
+                    amount: fields.expr("amount", ExprKind::Integer)?,
+                })
+            }
+            "credit" => {
+                let fields = fields.shape(&["player", "resource", "amount"])?;
+                Ok(PaymentRef::Credit {
+                    player: fields.expr("player", ExprKind::Player)?,
+                    resource: fields.symbol("resource", "resource")?,
                     amount: fields.expr("amount", ExprKind::Integer)?,
                 })
             }

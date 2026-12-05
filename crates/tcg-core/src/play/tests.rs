@@ -108,6 +108,9 @@ impl PlayPolicy for Rules {
         filter: u32,
         target: EntityRef,
     ) -> bool {
+        if filter == 3 {
+            return target == source && world.resolve_entity(target).is_some();
+        }
         filter == 1
             && source.entity != target.entity
             && world
@@ -140,11 +143,15 @@ impl PlayPolicy for Rules {
         action: u16,
         choices: &[EntityRef],
     ) -> Result<(), PlayError> {
-        if action != 7 {
+        if !matches!(action, 7 | 8) {
             return Err(PlayError::UnsupportedPayment(action));
         }
         for &choice in choices {
-            context.move_to_end(choice, self.spent)?;
+            if action == 7 {
+                context.move_to_end(choice, self.spent)?;
+            } else {
+                context.set_orientation(choice, 1)?;
+            }
         }
         Ok(())
     }
@@ -376,6 +383,85 @@ fn failed_payment_in_a_component_reverts_the_entire_play() {
     assert!(fixture.world.resolve_entity(fixture.first).is_some());
     assert!(fixture.world.members(fixture.spent).unwrap().is_empty());
     assert!(fixture.world.members(fixture.queue).unwrap().is_empty());
+}
+
+#[test]
+fn consumed_source_and_resource_credit_commit_together_or_rollback_together() {
+    let mut fixture = Fixture::new();
+    let policy = Rules {
+        spent: fixture.spent,
+    };
+    let objects = TargetSelection {
+        spec: TargetSpec {
+            count: [1, 1],
+            filter: 3,
+            group_constraint: None,
+        },
+        objects: vec![fixture.source],
+    };
+    let mut request = fixture.request(CostBundle {
+        stages: vec![vec![
+            Payment::Objects {
+                action: 8,
+                selection: objects.clone(),
+            },
+            Payment::Objects {
+                action: 7,
+                selection: objects,
+            },
+            Payment::Credit {
+                seat: fixture.actor,
+                resource: RESOURCE,
+                amount: 1,
+            },
+        ]],
+    });
+    request.grant.delivery = Delivery::DeferredInPlace;
+    assert_eq!(
+        play(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::StaleEntity(fixture.source))
+    );
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(2));
+
+    request.grant.delivery = Delivery::ImmediateFromLastKnown;
+    fixture
+        .pools
+        .set(fixture.actor, RESOURCE, u32::MAX)
+        .unwrap();
+    assert_eq!(
+        play(&mut fixture.world, &mut fixture.pools, &policy, &request),
+        Err(PlayError::ResourceOverflow {
+            seat: fixture.actor,
+            resource: RESOURCE
+        })
+    );
+    assert_eq!(
+        fixture
+            .world
+            .resolve_entity(fixture.source)
+            .unwrap()
+            .orientation,
+        0
+    );
+    assert!(fixture.world.members(fixture.spent).unwrap().is_empty());
+    assert_eq!(
+        fixture.pools.amount(fixture.actor, RESOURCE),
+        Some(u32::MAX)
+    );
+
+    fixture.pools.set(fixture.actor, RESOURCE, 0).unwrap();
+    let quote = quote_play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert!(fixture.world.resolve_entity(fixture.source).is_some());
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(0));
+    let paid = play(&mut fixture.world, &mut fixture.pools, &policy, &request).unwrap();
+    assert_eq!(paid.receipt, quote);
+    assert_eq!(paid.source, fixture.source);
+    assert!(fixture.world.resolve_entity(paid.source).is_none());
+    assert_eq!(
+        fixture.world.members(fixture.spent).unwrap(),
+        [fixture.source.entity]
+    );
+    assert_eq!(fixture.pools.amount(fixture.actor, RESOURCE), Some(1));
 }
 
 #[test]

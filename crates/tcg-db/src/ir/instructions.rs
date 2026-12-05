@@ -136,7 +136,7 @@ pub enum Placement {
     Bottom,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Orientation {
     Ready,
@@ -221,6 +221,15 @@ pub enum Intent {
         count: IntExpr,
         #[serde(default, skip_serializing_if = "TokenDestination::chooses_legal")]
         destination: TokenDestination,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ready: bool,
+    },
+    /// Register virtual token plays in order with a fixed destination.
+    QueueTokenPlays {
+        player: PlayerExpr,
+        token_card: String,
+        count: IntExpr,
+        destination: ZoneExpr,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ready: bool,
     },

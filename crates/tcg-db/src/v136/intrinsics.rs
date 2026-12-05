@@ -50,18 +50,22 @@ pub(super) fn check(
             || slots.iter().any(|slot| {
                 super::ready_entry::verifies_intrinsic(slot, payload, name)
                     || super::combat_keywords::verifies_intrinsic(slot, payload, name)
+                    || super::resource_gear::verifies_intrinsic(slot, payload, name)
             });
+        let scoped_reference = slots.iter().any(|slot| {
+            super::battlefield_static::verified_mentions(slot, payload).contains(&name)
+        });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));
         let attachment_grant = attachment_keywords.contains(&name);
-        if attachment_grant && !excluded {
+        if (attachment_grant || scoped_reference) && !excluded {
             return Err(Unsupported::new(
                 "snapshot_keyword.attachment_projection",
-                "the attached object's keyword must not be assigned to its source",
+                "a reference to another object's keyword cannot be assigned to its source",
             ));
         }
         if excluded {
-            if printed_as_intrinsic && !attachment_grant {
+            if printed_as_intrinsic && !attachment_grant && !scoped_reference {
                 return Err(Unsupported::new(
                     "snapshot_keyword.projection_excludes_intrinsic",
                     format!("keyword {name:?} is printed as an intrinsic heading"),

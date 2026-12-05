@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 172,
-  "exported_slots": 172,
-  "exported_executable_slots": 142,
+  "lowered_slots": 183,
+  "exported_slots": 183,
+  "exported_executable_slots": 153,
   "exported_intrinsic_slots": 14,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 236,
-  "exported_cards": 167,
+  "archived_candidate_slots": 247,
+  "exported_cards": 178,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 151,
+  "exported_executable_cards": 162,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -319,12 +319,12 @@
     "ability/unit_buffed": 1,
     "ability/unit_dies": 9,
     "archive_lowering": 1,
-    "interceptor/riftbound.continuous_query": 11,
+    "interceptor/riftbound.continuous_query": 7,
     "interceptor/riftbound.damage_query": 1,
     "interceptor/riftbound.deflect_query": 1,
     "interceptor/riftbound.entry_readiness": 7,
     "interceptor/riftbound.level_query": 1,
-    "interceptor/riftbound.might_query": 2,
+    "interceptor/riftbound.might_query": 1,
     "interceptor/riftbound.move_restriction": 3,
     "interceptor/riftbound.play_cost_query": 1,
     "interceptor/riftbound.standard_move_destinations": 2,
@@ -414,7 +414,7 @@
     "metadata.gear_result_followup_profile": 2,
     "metadata.gear_runtime_version": 7,
     "metadata.gear_target_declaration": 4,
-    "metadata.gear_token_templates": 13,
+    "metadata.gear_token_templates": 8,
     "metadata.granted_board_activation_version": 3,
     "metadata.hand_discard_cost": 2,
     "metadata.hidden_scope_capacity": 2,
@@ -486,7 +486,6 @@
     "metadata.repeat_cost": 10,
     "metadata.repeat_costs": 1,
     "metadata.resource_alternate_unit_cost": 1,
-    "metadata.resource_gear_profile": 1,
     "metadata.resource_spend_reader": 1,
     "metadata.restriction_effect_version": 3,
     "metadata.reviewed_effect_requirements": 30,
@@ -1580,12 +1579,11 @@
       "slot": "rules",
       "revision": "2f0f6041dd42e8132b00d36a21d7b1f0e58854f0267426fbe5dd56d3e2177743",
       "source_program_sha256": "ef869b9a64e09a7c7294f08c05006a03a13e91e59c630c2f014456d3f453152c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.continuous_query",
-        "detail": "source kind \"battlefield\" needs a mapped continuous-effect origin"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:black-market",
@@ -4057,12 +4055,11 @@
       "slot": "rules",
       "revision": "0e6c4896cc566789826491e45d4bd2b3ae291844a3c4ca71b1b8beedcded593c",
       "source_program_sha256": "e233e41561e8a22bc2c1015cdd552b9d5d48c717c995b180723c57d292d389be",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_token_templates",
-        "detail": "gear_token_templates, permanent_definition, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:emperor-of-the-sands",
@@ -5260,12 +5257,11 @@
       "slot": "rules",
       "revision": "ffe21049070d4b60c949c91084f04e2cc66c0186c06d10344078ea3a8c8d8e57",
       "source_program_sha256": "9640653d2afd69fec0b16b0de0934f853b8264ba385ecab77082d5a4b1c00afb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.resource_gear_profile",
-        "detail": "resource_gear_profile, resource_gear_token_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:grand-duelist",
@@ -5951,12 +5947,11 @@
       "slot": "rules",
       "revision": "b2f43dc1005554d68e3e4247450d60967246ecda2a54fdbc7b57c5ce01550691",
       "source_program_sha256": "d8b81b70fd545db77bb23148ec2d1f25044d467012e59e49098798e09a44d933",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_token_templates",
-        "detail": "gear_token_templates, permanent_definition, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:honeyfruit",
@@ -6945,12 +6940,11 @@
       "slot": "rules",
       "revision": "54ff34a8a3a0e6fcaf043c0f26e463b9ef354dffc1f4063a89ae328e60a44a96",
       "source_program_sha256": "3dfa24149bd4159891e35fe8059f3ccd752f07b4ffd8be51eb4d840b560144a6",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.continuous_query",
-        "detail": "source kind \"battlefield\" needs a mapped continuous-effect origin"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:kog-maw-caustic",
@@ -8668,12 +8662,11 @@
       "slot": "rules",
       "revision": "982a6429b597067390c67c4e72b86b3fd1bee50965701d852243115f702394dc",
       "source_program_sha256": "04e9be2f103dbc3ceb309b1b2559020ea5de0ce09007c9a9408566705bb2fc24",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.continuous_query",
-        "detail": "source kind \"battlefield\" needs a mapped continuous-effect origin"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:pakaa-cub",
@@ -8998,12 +8991,11 @@
       "slot": "rules",
       "revision": "d1e713cd56c87e6c788aeac38d2a806a187606f5e3c857178e003db7326834ed",
       "source_program_sha256": "11214370329306c5a5ffcc5989ab2732fbbe3d3c9ecf97d48d0b0e61b5a4a6e7",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_token_templates",
-        "detail": "gear_token_templates, permanent_definition, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:poppy-defender-of-the-meek",
@@ -12772,12 +12764,11 @@
       "slot": "rules",
       "revision": "4b903a3bfbd60f76383eb3b171af0a93b6f12bffc4558f43da49bac8351eaeaa",
       "source_program_sha256": "a5393601b6d6ee41fd5891050a3ac4b8938deb11ae9b5e1beac6210f5f4492ab",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_token_templates",
-        "detail": "gear_token_templates, permanent_definition, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:treasure-trove",
@@ -12843,12 +12834,11 @@
       "slot": "rules",
       "revision": "f61d47240c2eee7d52d49eeade9a82eb301892362695dd828383907445717db7",
       "source_program_sha256": "e3f2a2e8510bb3a23decd81d178d4de08376692123205bfc611ba53ac77dbb2a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.might_query",
-        "detail": "the interceptor has no verified generic projection"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:trinity-force",
@@ -12890,12 +12880,11 @@
       "slot": "rules",
       "revision": "2e25a9004ea2d7070db6f45ed676445ee5b1f96c6a8412c20d1f7be7842e0d75",
       "source_program_sha256": "a14ce62286dd32d489953cc049afd581cc90eae082816e1c451eb81e9f3157cc",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_token_templates",
-        "detail": "gear_token_templates, permanent_definition, permanent_schema_version, permanent_sha256"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:trusty-ramhound",
@@ -13782,12 +13771,11 @@
       "slot": "rules",
       "revision": "1daa9c03682c12d5523e0d7a39bc368aacf1a9a7bdfba4b8906de0783a7e26db",
       "source_program_sha256": "6ca9a60dc9f5190aee865b70274dcef2d034cf6324a96b2c4f8710ef3898111f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.continuous_query",
-        "detail": "source kind \"battlefield\" needs a mapped continuous-effect origin"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:wizened-elder",

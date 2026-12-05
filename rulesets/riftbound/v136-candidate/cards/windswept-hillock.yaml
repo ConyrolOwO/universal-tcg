@@ -1,0 +1,22 @@
+card: riftbound:windswept-hillock
+static_abilities:
+- id: rules-0
+  active_zones:
+  - battlefields
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: in_zone
+      zone:
+        kind: associated
+        entity:
+          kind: self
+        relation: site
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Ganking
+    argument: null
