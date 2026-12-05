@@ -1,0 +1,34 @@
+card: mtg:b2c6aa39-2d2a-459c-a555-fb48ba993373
+effects:
+  - kind: activated
+    id: tap_for_mana
+    active_zones: [battlefield]
+    timing: {kind: immediate_named, timing: mana_ability}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter:
+        kind: all
+        filters:
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: orientation, orientation: ready}
+          - {kind: trait, trait_name: Island}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+                  - {kind: controlled_by, player: {kind: actor}}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_resource
+          player: {kind: actor}
+          resource: mana_blue
+          count: {kind: constant, value: 1}

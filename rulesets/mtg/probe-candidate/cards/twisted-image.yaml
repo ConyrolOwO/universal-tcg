@@ -1,0 +1,33 @@
+card: mtg:4a40cee1-fc09-4f97-aef8-440778d8c0ca
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: instant}
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: zone_kind, zone: battlefield}
+          - {kind: card_type, card_type: creature}
+effects:
+  - kind: resolve
+    id: resolve
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: equal}
+          left: {kind: count, entities: {kind: target, bind: target}}
+          right: {kind: constant, value: 1}
+        then:
+          - op: emit_intent
+            intent:
+              kind: add_modifier
+              target: {kind: target, bind: target}
+              layer: power_toughness_switch
+              modifier: {kind: swap_stats, left: power, right: toughness}
+              duration: {kind: until_end_of_turn}
+          - op: emit_intent
+            intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

@@ -1,0 +1,16 @@
+card: mtg:f3fad295-1af2-4ecc-8546-b121ad6be27b
+effects:
+  - kind: triggered
+    id: life_from_another_creature
+    active_zones: [battlefield]
+    event:
+      event: permanent_enters
+      subject:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: creature}
+          - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+    optional: false
+    body:
+      - op: emit_intent
+        intent: {kind: gain_life, player: {kind: actor}, amount: {kind: constant, value: 1}}

@@ -1,0 +1,8 @@
+card: mtg:c56ea5ce-c8de-46c2-a8dd-bdd41467a28c
+static_abilities:
+  - id: add_enchantment_type
+    active_zones: [battlefield]
+    filter: {kind: zone_kind, zone: battlefield}
+    layer: type_change
+    modifiers:
+      - {kind: add_type, card_type: enchantment}

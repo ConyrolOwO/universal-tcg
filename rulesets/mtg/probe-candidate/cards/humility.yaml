@@ -1,0 +1,23 @@
+card: mtg:ed7bdb3e-5c51-4547-9266-76a791e0b2b0
+static_abilities:
+  - id: remove_creature_abilities
+    active_zones: [battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: zone_kind, zone: battlefield}
+        - {kind: card_type, card_type: creature}
+    layer: ability_change
+    modifiers:
+      - {kind: remove_all_abilities}
+  - id: set_creature_base_power_toughness
+    active_zones: [battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: zone_kind, zone: battlefield}
+        - {kind: card_type, card_type: creature}
+    layer: power_toughness_set
+    modifiers:
+      - {kind: stat, stat: power, operation: {kind: set}, amount: {kind: constant, value: 1}}
+      - {kind: stat, stat: toughness, operation: {kind: set}, amount: {kind: constant, value: 1}}

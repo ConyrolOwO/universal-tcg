@@ -1,0 +1,27 @@
+game_id: mtg
+ir_abi_version: 1
+dialect_abi_version: 1
+zones: [battlefield, exile, graveyard, hand, library, stack]
+card_types: [artifact, creature, enchantment, land]
+traits: [Forest, Island]
+timings: [instant, mana_ability, sorcery]
+events: [permanent_enters]
+resources: [mana_green, mana_blue]
+counters: [damage]
+stats:
+  power:
+    payload_pointer: /stats/power/value
+  toughness:
+    payload_pointer: /stats/toughness/value
+layers: [type_change, ability_change, power_toughness_set, power_toughness_add, power_toughness_switch]
+pack_projection:
+  deck_sections:
+    main:
+      min_pointer: /main_deck_minimum
+    sideboard:
+      min: 0
+      max_pointer: /sideboard_maximum
+  default_copy_limit_pointer: /default_copy_limit
+  format_constraints:
+    copy_exceptions: /copy_exceptions
+    copy_scope: /copy_scope

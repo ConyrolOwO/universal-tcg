@@ -1,0 +1,41 @@
+card: mtg:f3623759-bf3a-4846-9ef7-1b732ad4355f
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: sorcery}
+  alt_routes:
+    - id: forest_and_opposing_island
+      origin_zones: [hand]
+      timing: {kind: named, timing: sorcery}
+      cost_override: {kind: free}
+      condition:
+        kind: all
+        conditions:
+          - kind: compare
+            comparison: {kind: greater}
+            left:
+              kind: count
+              entities:
+                kind: matching
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: zone_kind, zone: battlefield}
+                    - {kind: card_type, card_type: land}
+                    - {kind: trait, trait_name: Forest}
+                    - {kind: controlled_by, player: {kind: actor}}
+            right: {kind: constant, value: 0}
+          - kind: compare
+            comparison: {kind: greater}
+            left:
+              kind: count
+              entities:
+                kind: matching
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: zone_kind, zone: battlefield}
+                    - {kind: card_type, card_type: land}
+                    - {kind: trait, trait_name: Island}
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            right: {kind: constant, value: 0}

@@ -1,0 +1,34 @@
+card: mtg:b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6
+effects:
+  - kind: activated
+    id: tap_for_mana
+    active_zones: [battlefield]
+    timing: {kind: immediate_named, timing: mana_ability}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter:
+        kind: all
+        filters:
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: orientation, orientation: ready}
+          - {kind: trait, trait_name: Forest}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+                  - {kind: controlled_by, player: {kind: actor}}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_resource
+          player: {kind: actor}
+          resource: mana_green
+          count: {kind: constant, value: 1}
