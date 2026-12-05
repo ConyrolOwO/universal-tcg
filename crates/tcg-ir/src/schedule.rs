@@ -36,6 +36,7 @@ struct DelayedTrigger {
     event: DeclarationRef,
     duration: TriggerDuration,
     invocation: ReadyTrigger,
+    capture_subject: bool,
 }
 
 /// Ready invocations are delivered FIFO. Delayed registrations are examined in order.
@@ -70,11 +71,16 @@ impl TriggerQueue {
                     });
                 }
             }
-            TriggerSchedule::Delayed { event, duration } => {
+            TriggerSchedule::Delayed { event, duration }
+            | TriggerSchedule::DelayedWithSubject { event, duration } => {
                 self.delayed.push(DelayedTrigger {
                     event,
                     duration,
                     invocation,
+                    capture_subject: matches!(
+                        request.schedule,
+                        TriggerSchedule::DelayedWithSubject { .. }
+                    ),
                 });
             }
         }
@@ -148,6 +154,16 @@ impl TriggerQueue {
     pub fn observe<E: ?Sized, Error>(
         &mut self,
         event: &E,
+        matches: impl FnMut(DeclarationRef, Origin, &E) -> Result<bool, Error>,
+    ) -> Result<usize, Error> {
+        self.observe_with_subject(event, None, matches)
+    }
+
+    /// Attach the committed event subject to each invocation that requested it.
+    pub fn observe_with_subject<E: ?Sized, Error>(
+        &mut self,
+        event: &E,
+        subject: Option<EntityRef>,
         mut matches: impl FnMut(DeclarationRef, Origin, &E) -> Result<bool, Error>,
     ) -> Result<usize, Error> {
         let mut decisions = Vec::with_capacity(self.delayed.len());
@@ -164,7 +180,9 @@ impl TriggerQueue {
                 && matches(expiry, origin, event)?
             {
                 Decision::Expire
-            } else if matches(trigger.event, origin, event)? {
+            } else if (!trigger.capture_subject || subject.is_some())
+                && matches(trigger.event, origin, event)?
+            {
                 match trigger.duration {
                     TriggerDuration::NextOccurrence => Decision::ReadyOnce,
                     TriggerDuration::NextOccurrences { remaining, expires } => {
@@ -189,19 +207,30 @@ impl TriggerQueue {
         let previous = ready.len();
         let mut decisions = decisions.into_iter();
         self.delayed.retain_mut(|trigger| {
+            let deliver = |mut invocation: ReadyTrigger, ready: &mut VecDeque<ReadyTrigger>| {
+                if trigger.capture_subject
+                    && let Some(subject) = subject
+                {
+                    invocation.captures.push(VmValue::Entity(subject));
+                }
+                ready.push_back(invocation);
+            };
             match decisions.next().expect("one decision per registration") {
                 Decision::Expire => false,
                 Decision::ReadyOnce => {
-                    ready.push_back(ReadyTrigger {
-                        origin: trigger.invocation.origin,
-                        body_slot: trigger.invocation.body_slot,
-                        captures: std::mem::take(&mut trigger.invocation.captures),
-                        optional: trigger.invocation.optional,
-                    });
+                    deliver(
+                        ReadyTrigger {
+                            origin: trigger.invocation.origin,
+                            body_slot: trigger.invocation.body_slot,
+                            captures: std::mem::take(&mut trigger.invocation.captures),
+                            optional: trigger.invocation.optional,
+                        },
+                        ready,
+                    );
                     false
                 }
                 Decision::ReadyAndKeep(duration) => {
-                    ready.push_back(trigger.invocation.clone());
+                    deliver(trigger.invocation.clone(), ready);
                     trigger.duration = duration;
                     true
                 }
@@ -475,5 +504,50 @@ mod tests {
             [1, 2, 1]
         );
         assert_eq!(ready.first(), ready.last());
+    }
+
+    #[test]
+    fn matching_event_subjects_are_appended_to_independent_invocations() {
+        let mut queue = TriggerQueue::default();
+        queue.register(request(
+            1,
+            TriggerSchedule::DelayedWithSubject {
+                event: reference(4),
+                duration: TriggerDuration::UntilEvent(reference(9)),
+            },
+        ));
+        let first = EntityRef {
+            entity: EntityId(11),
+            incarnation: Incarnation(1),
+        };
+        let second = EntityRef {
+            entity: EntityId(11),
+            incarnation: Incarnation(2),
+        };
+        assert_eq!(queue.observe(&[4][..], matcher), Ok(0));
+        assert_eq!(
+            queue.observe_with_subject(&[4][..], Some(first), matcher),
+            Ok(1)
+        );
+        assert_eq!(
+            queue.observe_with_subject(&[4][..], Some(second), matcher),
+            Ok(1)
+        );
+        assert_eq!(
+            queue.observe_with_subject(&[4, 9][..], Some(first), matcher),
+            Ok(0)
+        );
+        assert_eq!(queue.delayed_len(), 0);
+        for subject in [first, second] {
+            assert_eq!(
+                queue.pop_ready().unwrap().captures,
+                [
+                    VmValue::Int(1),
+                    VmValue::Bool(true),
+                    VmValue::Entity(subject)
+                ]
+            );
+        }
+        assert!(queue.pop_ready().is_none());
     }
 }

@@ -3,12 +3,12 @@
 use std::num::NonZeroU16;
 
 use tcg_core::{
-    EntityRef, SeatId, WorldState,
+    EntityRef, SeatId, WorldState, ZoneId,
     play::{PaymentReceipt, ResourceId},
 };
 use tcg_pack::{ArchivedGamePack, CardDefId, game_pack::ArchivedBaseStatValue};
 
-use super::{PlaySpecError, Reader, SymbolRef, invalid, unsigned};
+use super::{PlaySpecError, Reader, SymbolRef, TextRef, invalid, unique, unsigned};
 use crate::ArchivedCellValue;
 
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +30,19 @@ pub enum CompletedPlayKind<'a> {
     Token,
 }
 
+/// Placement and turn facts captured for the completed play.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceiptPlacement {
+    pub origin: ZoneId,
+    pub turn_player: SeatId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlayTurnRelation {
+    Own,
+    Other,
+}
+
 #[derive(Debug)]
 pub struct CompletedPlayFilterRef<'a> {
     pub card_type: Option<SymbolRef<'a>>,
@@ -38,6 +51,9 @@ pub struct CompletedPlayFilterRef<'a> {
     pub minimum_printed: Vec<PrintedThresholdRef<'a>>,
     pub minimum_paid: Vec<PaidResourceThresholdRef<'a>>,
     pub ordinal: Option<NonZeroU16>,
+    pub origin_zone: Option<SymbolRef<'a>>,
+    pub turn_player: Option<PlayTurnRelation>,
+    pub paid_components: Vec<TextRef<'a>>,
 }
 
 #[derive(Debug)]
@@ -62,11 +78,44 @@ impl CompletedPlayFilterRef<'_> {
         source: EntityRef,
         played: &CompletedPlay<'_>,
     ) -> Result<bool, PlaySpecError> {
+        self.matches_impl(pack, world, source, played, None)
+    }
+
+    pub fn matches_with_receipt(
+        &self,
+        pack: &ArchivedGamePack,
+        world: &WorldState,
+        source: EntityRef,
+        played: &CompletedPlay<'_>,
+        placement: ReceiptPlacement,
+    ) -> Result<bool, PlaySpecError> {
+        self.matches_impl(pack, world, source, played, Some(placement))
+    }
+
+    fn matches_impl(
+        &self,
+        pack: &ArchivedGamePack,
+        world: &WorldState,
+        source: EntityRef,
+        played: &CompletedPlay<'_>,
+        placement: Option<ReceiptPlacement>,
+    ) -> Result<bool, PlaySpecError> {
         let card = pack
             .cards
             .get(played.definition.0 as usize)
             .ok_or(PlaySpecError::UnknownCard(played.definition))?;
         if self.exclude_source && world.same_object(source, played.object) {
+            return Ok(false);
+        }
+        if self.origin_zone.is_some_and(|expected| {
+            placement
+                .and_then(|placement| world.zone(placement.origin))
+                .is_none_or(|origin| u32::from(origin.kind) != expected.id)
+        }) || self.turn_player.is_some_and(|relation| {
+            placement.is_none_or(|placement| {
+                (played.actor == placement.turn_player) != (relation == PlayTurnRelation::Own)
+            })
+        }) {
             return Ok(false);
         }
         if let Some(kind) = self.card_type
@@ -81,9 +130,17 @@ impl CompletedPlayFilterRef<'_> {
             return Ok(!self.card_only
                 && self.ordinal.is_none()
                 && self.minimum_printed.is_empty()
-                && self.minimum_paid.is_empty());
+                && self.minimum_paid.is_empty()
+                && self.paid_components.is_empty());
         };
         if self.ordinal.is_some_and(|expected| expected != ordinal) {
+            return Ok(false);
+        }
+        if !self
+            .paid_components
+            .iter()
+            .all(|component| payment.paid_component(component.index))
+        {
             return Ok(false);
         }
         let printed = self.minimum_printed.iter().all(|threshold| {
@@ -131,10 +188,28 @@ impl<'a> Reader<'a> {
                 "minimum_printed",
                 "minimum_paid",
                 "ordinal",
+                "origin_zone",
+                "turn_player",
+                "paid_components",
             ])?;
         let ordinal = fields.optional("ordinal", |value| {
             NonZeroU16::new(unsigned(value, "ordinal")?).ok_or_else(|| invalid("ordinal"))
         })?;
+        let turn_player = fields.optional_extension("turn_player", |value| {
+            match self.text(value, "turn_player")?.value {
+                "own" => Ok(PlayTurnRelation::Own),
+                "other" => Ok(PlayTurnRelation::Other),
+                _ => Err(invalid("turn_player")),
+            }
+        })?;
+        let paid_components = match fields.value("paid_components") {
+            Ok(_) => fields.list("paid_components", |value| {
+                self.text(value, "paid_components")
+            })?,
+            Err(PlaySpecError::MissingField(_)) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        unique(paid_components.iter().copied(), "paid_components")?;
         Ok(CompletedPlayFilterRef {
             card_type: fields.optional("card_type", |value| self.symbol(value, "card_type"))?,
             card_only: fields.boolean("card_only")?,
@@ -162,6 +237,10 @@ impl<'a> Reader<'a> {
                 })
             })?,
             ordinal,
+            origin_zone: fields
+                .optional_extension("origin_zone", |value| self.symbol(value, "zone"))?,
+            turn_player,
+            paid_components,
         })
     }
 }

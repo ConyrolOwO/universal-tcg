@@ -16,6 +16,7 @@ mod continuous;
 mod counters;
 mod death_replacements;
 mod delayed_observers;
+mod delayed_subject_observers;
 mod experience;
 mod extra_turn;
 mod flow;
@@ -24,6 +25,7 @@ mod hand;
 mod hidden;
 mod hidden_extra;
 mod hidden_followups;
+mod hidden_receipt;
 mod hidden_spells;
 mod hidden_units;
 mod hunt_batch;
@@ -652,13 +654,18 @@ fn lower_slot(
         }
         return Ok(SlotState::GenericIr);
     }
+    if hidden_receipt::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
     if death_replacements::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
     if extra_turn::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
-    if delayed_observers::lower(slot, gameplay, card)? {
+    if delayed_observers::lower(slot, gameplay, card)?
+        || delayed_subject_observers::lower(slot, gameplay, card)?
+    {
         return Ok(SlotState::GenericIr);
     }
     if trash_replay::lower(slot, gameplay, card)? {

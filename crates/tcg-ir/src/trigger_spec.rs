@@ -75,6 +75,7 @@ pub enum TriggerCapture {
     Current,
     SourceLastKnown,
     EventOrigin,
+    EventDestination,
 }
 
 pub struct TriggerSpecRef<'a> {
@@ -94,6 +95,7 @@ pub struct TriggerSpecRef<'a> {
     pub condition: Option<ExprRef>,
     pub usage_limit: Option<UsageLimit>,
     pub body: Vec<u32>,
+    zone_binding: Option<u32>,
     program: RuleProgram<'a>,
 }
 
@@ -121,13 +123,35 @@ impl<'a> TriggerSpecRef<'a> {
         event: &Event<E>,
         origin: impl FnOnce(&E) -> Option<ZoneId>,
     ) -> Option<VmValue> {
-        if self.capture != TriggerCapture::EventOrigin
+        self.capture_event_zone(TriggerCapture::EventOrigin, event, origin)
+    }
+
+    pub fn capture_event_destination<E>(
+        &self,
+        event: &Event<E>,
+        destination: impl FnOnce(&E) -> Option<ZoneId>,
+    ) -> Option<VmValue> {
+        self.capture_event_zone(TriggerCapture::EventDestination, event, destination)
+    }
+
+    /// The input name for target declaration as well as body evaluation.
+    pub fn zone_binding(&self) -> Option<u32> {
+        self.zone_binding
+    }
+
+    fn capture_event_zone<E>(
+        &self,
+        capture: TriggerCapture,
+        event: &Event<E>,
+        zone: impl FnOnce(&E) -> Option<ZoneId>,
+    ) -> Option<VmValue> {
+        if self.capture != capture
             || u32::from(event.kind.0) != self.event.event.id
             || (self.event.require_last_timing && event.timing != TimingFlag::Last)
         {
             return None;
         }
-        origin(&event.payload).map(VmValue::Zone)
+        zone(&event.payload).map(VmValue::Zone)
     }
 
     /// Use the committed event's dictionary ID and the source snapshot.
@@ -255,11 +279,16 @@ pub fn read_trigger_spec(
         "usage_limit",
         "body",
     ])?;
-    let capture = match fields.text("capture") {
-        Ok(value) if value.value == "source_last_known" => TriggerCapture::SourceLastKnown,
-        Ok(value) if value.value == "event_origin" => TriggerCapture::EventOrigin,
-        Ok(value) if value.value == "current" => TriggerCapture::Current,
-        Err(PlaySpecError::MissingField("capture")) => TriggerCapture::Current,
+    let (capture, zone_binding) = match fields.text("capture") {
+        Ok(value) if value.value == "source_last_known" => (TriggerCapture::SourceLastKnown, None),
+        Ok(value) if value.value == "event_origin" => {
+            (TriggerCapture::EventOrigin, Some(value.index))
+        }
+        Ok(value) if value.value == "event_destination" => {
+            (TriggerCapture::EventDestination, Some(value.index))
+        }
+        Ok(value) if value.value == "current" => (TriggerCapture::Current, None),
+        Err(PlaySpecError::MissingField("capture")) => (TriggerCapture::Current, None),
         Ok(_) => return Err(PlaySpecError::InvalidField("capture").into()),
         Err(error) => return Err(error.into()),
     };
@@ -275,6 +304,7 @@ pub fn read_trigger_spec(
         active_zones: fields.list("active_zones", |value| reader.symbol(value, "zone"))?,
         event: reader.event(fields.value("event")?)?,
         capture,
+        zone_binding,
         keyword,
         optional: fields.boolean("optional")?,
         chooser: fields.optional_expr("chooser", ExprKind::Player)?,

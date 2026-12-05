@@ -1,0 +1,135 @@
+card: riftbound:pyke-dockside-butcher
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs:
+  - id: optional-fury
+    cost:
+      stages:
+      - payments:
+        - kind: resource
+          payer: null
+          resource: power_fury
+          amount:
+            kind: constant
+            value: 1
+    max_repetitions: 1
+    condition: null
+    extra_mode_selections: 0
+  concealed:
+    origin_zones:
+    - hand
+    - champion
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing:
+      kind: named
+      timing: own_main_priority
+    cover_cost:
+      stages:
+      - payments:
+        - kind: any_resource
+          payer: null
+          resources:
+          - power_body
+          - power_calm
+          - power_chaos
+          - power_fury
+          - power_mind
+          - power_order
+          amount:
+            kind: constant
+            value: 1
+    reveal_timing:
+      kind: named
+      timing: reaction
+    reveal_base_cost:
+      kind: free
+    target_scope: declared
+  targets: []
+  modes: null
+effects:
+- kind: triggered
+  id: rules-1
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: null
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+      paid_components:
+      - optional-fury
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: set_orientation
+        target:
+          kind: self
+        orientation: ready
+      bind: null
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: self
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 2
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []

@@ -152,6 +152,10 @@ pub enum TriggerSchedule {
         event: DeclarationRef,
         duration: TriggerDuration,
     },
+    DelayedWithSubject {
+        event: DeclarationRef,
+        duration: TriggerDuration,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,7 +252,9 @@ pub trait VmHost: ExprHost {
             TriggerSchedule::Reflexive | TriggerSchedule::ReflexiveAfterSourceExit { .. } => {
                 Opcode::EmitReflexiveTrigger
             }
-            TriggerSchedule::Delayed { .. } => Opcode::RegisterDelayedTrigger,
+            TriggerSchedule::Delayed { .. } | TriggerSchedule::DelayedWithSubject { .. } => {
+                Opcode::RegisterDelayedTrigger
+            }
         }))
     }
 
@@ -508,7 +514,7 @@ impl<'p> Frame<'p> {
             }
             (inputs, return_kind)
         } else {
-            let input = trigger_origin_input(pack, program)?;
+            let input = trigger_zone_input(pack, program)?;
             let inputs = match (input, arguments.as_slice()) {
                 (None, []) => Bindings::new(),
                 (Some(name), [VmValue::Zone(zone)]) => {
@@ -1148,7 +1154,18 @@ impl<'p> Vm<'p> {
                     fields.list("capture_regs")?,
                     self.origin.chain_item,
                 )?;
-                let body_slot = self.subroutine(name, captures.clone(), None)?.slot;
+                let capture_subject = opcode == Opcode::RegisterDelayedTrigger
+                    && fields
+                        .optional("capture_event_subject")
+                        .map(|_| fields.bool("capture_event_subject"))
+                        .transpose()?
+                        .unwrap_or(false);
+                let mut probe_args = captures.clone();
+                if capture_subject {
+                    // Check the final argument type before the matching event exists.
+                    probe_args.push(VmValue::Entity(self.origin.source));
+                }
+                let body_slot = self.subroutine(name, probe_args, None)?.slot;
                 let schedule = if opcode == Opcode::EmitReflexiveTrigger {
                     match fields.optional("after_source_exit") {
                         None | Some(ArchivedCellValue::Null) => TriggerSchedule::Reflexive,
@@ -1190,9 +1207,11 @@ impl<'p> Vm<'p> {
                         }
                         _ => return Err(VmError::Malformed("unknown trigger duration")),
                     };
-                    TriggerSchedule::Delayed {
-                        event: declaration(fields.node_id("event")?)?,
-                        duration,
+                    let event = declaration(fields.node_id("event")?)?;
+                    if capture_subject {
+                        TriggerSchedule::DelayedWithSubject { event, duration }
+                    } else {
+                        TriggerSchedule::Delayed { event, duration }
                     }
                 };
                 Action::Trigger(TriggerRequest {
@@ -1553,7 +1572,7 @@ fn choice_range(fields: Fields<'_>) -> Result<(u16, u16), VmError> {
     Ok((min, max))
 }
 
-fn trigger_origin_input(
+fn trigger_zone_input(
     pack: &ArchivedGamePack,
     program: RuleProgram<'_>,
 ) -> Result<Option<u32>, VmError> {
@@ -1568,7 +1587,11 @@ fn trigger_origin_input(
         return Ok(None);
     };
     let name = string_id(pack, name)?;
-    Ok((pack.strings[name as usize].as_str() == "event_origin").then_some(name))
+    Ok(matches!(
+        pack.strings[name as usize].as_str(),
+        "event_origin" | "event_destination"
+    )
+    .then_some(name))
 }
 
 fn declared_entry_zone<'p>(

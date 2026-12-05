@@ -472,6 +472,9 @@ pub enum Instruction {
         body_ref: String,
         #[serde(default)]
         capture_regs: Vec<Operand>,
+        /// Append each matching event's committed subject to the body inputs.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        capture_event_subject: bool,
     },
     EmitReflexiveTrigger {
         body_ref: String,

@@ -61,6 +61,7 @@ pub(super) fn lower(
             },
             body_ref: DRAW.into(),
             capture_regs: Vec::new(),
+            capture_event_subject: false,
         }],
     )?;
     // Completed unit plays include tokens. Each match queues a distinct

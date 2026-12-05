@@ -146,6 +146,7 @@ fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruc
             duration,
             body_ref,
             capture_regs,
+            capture_event_subject,
         } => {
             check_event(ctx, scope, event)?;
             match duration {
@@ -160,7 +161,7 @@ fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruc
                 }
                 TriggerDuration::NextOccurrence {} | TriggerDuration::UntilEndOfTurn {} => {}
             }
-            check_subroutine_args(ctx, scope, body_ref, capture_regs)?;
+            check_subroutine_args(ctx, scope, body_ref, capture_regs, *capture_event_subject)?;
             Ok(())
         }
         Instruction::EmitReflexiveTrigger {
@@ -171,11 +172,11 @@ fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruc
             if let Some(exit) = after_source_exit {
                 ctx.require("zone", &exit.zone)?;
             }
-            check_subroutine_args(ctx, scope, body_ref, capture_regs)?;
+            check_subroutine_args(ctx, scope, body_ref, capture_regs, false)?;
             Ok(())
         }
         Instruction::CallSubroutine { name, args, bind } => {
-            let return_type = check_subroutine_args(ctx, scope, name, args)?;
+            let return_type = check_subroutine_args(ctx, scope, name, args, false)?;
             match (return_type, bind) {
                 (Some(ty), Some(bind)) => scope.bind_register(bind, ty),
                 (None, Some(bind)) => Err(invalid(format!(
@@ -543,16 +544,18 @@ fn check_subroutine_args(
     scope: &Scope,
     name: &str,
     arguments: &[Operand],
+    capture_event_subject: bool,
 ) -> Check<Option<RegisterType>> {
     let subroutine = ctx
         .subroutines
         .get(name)
         .ok_or_else(|| invalid(format!("undeclared subroutine {name:?}")))?;
-    if arguments.len() != subroutine.parameters.len() {
+    let count = arguments.len() + usize::from(capture_event_subject);
+    if count != subroutine.parameters.len() {
         return Err(invalid(format!(
             "subroutine {name:?} expects {} arguments, received {}",
             subroutine.parameters.len(),
-            arguments.len()
+            count
         )));
     }
     for (parameter, argument) in subroutine.parameters.iter().zip(arguments) {
@@ -563,6 +566,16 @@ fn check_subroutine_args(
                 parameter.name, parameter.register_type
             )));
         }
+    }
+    if capture_event_subject
+        && subroutine
+            .parameters
+            .last()
+            .is_none_or(|parameter| parameter.register_type != RegisterType::Entity)
+    {
+        return Err(invalid(
+            "the captured event subject requires a final entity parameter",
+        ));
     }
     Ok(subroutine.return_type)
 }

@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 321,
-  "exported_slots": 321,
-  "exported_executable_slots": 289,
+  "lowered_slots": 325,
+  "exported_slots": 325,
+  "exported_executable_slots": 293,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 469,
-  "exported_cards": 310,
+  "archived_candidate_slots": 481,
+  "exported_cards": 314,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 294,
+  "exported_executable_cards": 298,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -518,9 +518,9 @@
     "metadata.unit_play_cost": 4,
     "metadata.unit_token_templates": 10,
     "metadata.weaponmaster_damage_profile": 2,
-    "mixed_registration_and_resolution": 34,
+    "mixed_registration_and_resolution": 33,
     "play_permission.ambush": 2,
-    "play_permission.hidden": 26,
+    "play_permission.hidden": 23,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 19,
     "riftbound.banish_and_play_unit": 2,
@@ -3948,12 +3948,14 @@
       "slot": "rules",
       "revision": "7b11cf11eea94896cd739c2c69d6e838638719807dc8e392ea92100396fd9af1",
       "source_program_sha256": "912e41b444997cc24285eedea0acb37c917fe71040a44cd01d8f89d1660c5782",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-2",
+        "effect:rules-equip",
+        "play",
+        "static:rules-host-might"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ekko-ingenious",
@@ -7907,12 +7909,13 @@
       "slot": "rules",
       "revision": "2630717b174d851c9576607f423c37e93386d95a09bd136a3c46ba0a05bcbd9b",
       "source_program_sha256": "261e4b458b841f7dd08d49282e153bee610f0adcebd65b04c55385ce230e0338",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "effect:rules-temporary-expiry",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:monastery-of-hirana",
@@ -9292,12 +9295,12 @@
       "slot": "rules",
       "revision": "543d3a71ce0917599be1a26fb256936f1a0eecb28d2cd66a8647fe0bf54f2222",
       "source_program_sha256": "a2af6cc024420a5881f228e375a4d226e2c833f0ad429ed7ffe36db5ebc5516a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:pyke-returned",
@@ -9435,12 +9438,13 @@
       "slot": "rules",
       "revision": "0bd6771578defe07dc801a457a6f56f8625e5073421bbe22ddb937a2c58f2326",
       "source_program_sha256": "91f9987e6a678e01e710965399f4e747b584d14c6ab55a0039eecf1441eb4f5c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "mixed_registration_and_resolution",
-        "detail": "the source slot contains both declarations and instructions in its execution sequence"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play",
+        "subroutine:buff-played-unit"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rampage",

@@ -268,6 +268,7 @@ impl PlayedCard {
                 })
                 .collect(),
             ordinal: self.ordinal,
+            ..CompletedPlayFilter::default()
         }
     }
 }

@@ -475,6 +475,13 @@ pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter
         for threshold in &completed.minimum_paid {
             ctx.require("resource", &threshold.resource)?;
         }
+        if let Some(zone) = &completed.origin_zone {
+            ctx.require("zone", zone)?;
+        }
+        unique_names(
+            "paid component",
+            completed.paid_components.iter().map(String::as_str),
+        )?;
     }
     let mut scope = parent.clone();
     if let Some(subject) = &event.subject {
@@ -528,10 +535,13 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             ..
         } => {
             check_event(ctx, &scope, event)?;
-            if matches!(capture, TriggerCapture::EventOrigin) {
-                scope
-                    .inputs
-                    .insert("event_origin".into(), RegisterType::Zone);
+            let captured_zone = match capture {
+                TriggerCapture::EventOrigin => Some("event_origin"),
+                TriggerCapture::EventDestination => Some("event_destination"),
+                _ => None,
+            };
+            if let Some(name) = captured_zone {
+                scope.inputs.insert(name.into(), RegisterType::Zone);
             }
             if let Some(keyword) = keyword {
                 ctx.require("keyword", keyword)?;

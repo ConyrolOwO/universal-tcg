@@ -145,7 +145,7 @@ pack_projection:
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:petal-pixie']
+        card_ids: ['riftbound:momentary-companion', 'riftbound:petal-pixie']
         names: [Temporary]
         item_matches:
           pointer: /occurrences

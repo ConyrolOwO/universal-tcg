@@ -433,6 +433,19 @@ pub struct CompletedPlayFilter {
     pub minimum_paid: Vec<PaidResourceThreshold>,
     #[serde(default)]
     pub ordinal: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_player: Option<PlayTurnRelation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paid_components: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayTurnRelation {
+    Own,
+    Other,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -458,6 +471,8 @@ pub enum TriggerCapture {
     SourceLastKnown,
     /// Capture the committed event's origin zone as the `event_origin` input.
     EventOrigin,
+    /// Capture the committed event's selected destination as `event_destination`.
+    EventDestination,
 }
 
 impl TriggerCapture {

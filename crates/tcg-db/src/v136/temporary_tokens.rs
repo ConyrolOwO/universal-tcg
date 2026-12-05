@@ -173,7 +173,7 @@ pub(super) fn lower(
     };
     require_token_template(templates, SPRITE)?;
     match profile {
-        Profile::Sprite => card.effects.push(expire_sprite()),
+        Profile::Sprite => card.effects.push(expiration("rules-0")),
         Profile::Mother => card.effects.push(trigger(
             "rules-0",
             source_event("play_card"),
@@ -238,7 +238,7 @@ pub(super) fn lower(
     Ok(true)
 }
 
-fn expire_sprite() -> Effect {
+pub(super) fn expiration(id: &str) -> Effect {
     let capture = FilterExpr::All {
         filters: vec![board(), unit(), friendly(), temporary()],
     };
@@ -248,7 +248,7 @@ fn expire_sprite() -> Effect {
         },
     });
     trigger(
-        "rules-0",
+        id,
         own_beginning(capture),
         board_zones(),
         Some(TEMPORARY),
@@ -521,7 +521,7 @@ mod tests {
             body,
             condition,
             ..
-        } = expire_sprite()
+        } = expiration("rules-0")
         else {
             panic!("a mandatory Beginning trigger is required");
         };

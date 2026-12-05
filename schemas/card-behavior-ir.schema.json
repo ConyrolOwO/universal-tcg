@@ -519,6 +519,28 @@
           "default": null,
           "maximum": 65535,
           "minimum": 0
+        },
+        "origin_zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paid_components": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "turn_player": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayTurnRelation"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -2516,6 +2538,10 @@
           "properties": {
             "body_ref": {
               "type": "string"
+            },
+            "capture_event_subject": {
+              "description": "Append each matching event's committed subject to the body inputs.",
+              "type": "boolean"
             },
             "capture_regs": {
               "type": "array",
@@ -4782,6 +4808,13 @@
       },
       "additionalProperties": false
     },
+    "PlayTurnRelation": {
+      "type": "string",
+      "enum": [
+        "own",
+        "other"
+      ]
+    },
     "PlayerExpr": {
       "description": "读取玩家身份或从实体关系取得玩家。",
       "oneOf": [
@@ -5653,6 +5686,11 @@
           "description": "Capture the committed event's origin zone as the `event_origin` input.",
           "type": "string",
           "const": "event_origin"
+        },
+        {
+          "description": "Capture the committed event's selected destination as `event_destination`.",
+          "type": "string",
+          "const": "event_destination"
         }
       ]
     },

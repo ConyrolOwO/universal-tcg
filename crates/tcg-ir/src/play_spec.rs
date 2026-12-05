@@ -2262,7 +2262,7 @@ mod tests {
 
         use super::completed_play::{
             CompletedPlay, CompletedPlayFilterRef, CompletedPlayKind, PaidResourceThresholdRef,
-            PrintedThresholdRef,
+            PlayTurnRelation, PrintedThresholdRef, ReceiptPlacement,
         };
 
         let mut pack = fixture(false);
@@ -2284,6 +2284,13 @@ mod tests {
         let mut world = WorldState::new(2).unwrap();
         let home = world.add_zone(ZoneSpec::default()).unwrap();
         let away = world.add_zone(ZoneSpec::default()).unwrap();
+        let origin = world
+            .add_zone(ZoneSpec {
+                kind: 8,
+                owner: Some(actor),
+                ..ZoneSpec::default()
+            })
+            .unwrap();
         let source = world
             .add_entity(
                 EntityState::default(),
@@ -2349,6 +2356,9 @@ mod tests {
                 minimum: 3,
             }],
             ordinal: NonZeroU16::new(2),
+            origin_zone: None,
+            turn_player: None,
+            paid_components: Vec::new(),
         };
         assert_eq!(
             filter.matches(pack, &world, current_self, &played),
@@ -2388,6 +2398,58 @@ mod tests {
         filter.minimum_printed.clear();
         filter.ordinal = None;
         assert_eq!(filter.matches(pack, &world, replacement, &played), Ok(true));
+
+        filter.origin_zone = Some(SymbolRef {
+            index: 0,
+            id: 8,
+            name: "stored_origin",
+        });
+        filter.turn_player = Some(PlayTurnRelation::Other);
+        filter.paid_components = vec![TextRef {
+            index: 42,
+            value: "entry_fee",
+        }];
+        let mut receipt = receipt.clone();
+        receipt.stages[0].push(PaymentFact::Component {
+            id: 42,
+            receipt: PaymentReceipt::default(),
+        });
+        played.kind = CompletedPlayKind::Card {
+            ordinal: NonZeroU16::new(2).unwrap(),
+            payment: &receipt,
+        };
+        let placement = ReceiptPlacement {
+            origin,
+            turn_player: SeatId::new(1).unwrap(),
+        };
+        assert_eq!(
+            filter.matches(pack, &world, replacement, &played),
+            Ok(false)
+        );
+        assert_eq!(
+            filter.matches_with_receipt(pack, &world, replacement, &played, placement),
+            Ok(true)
+        );
+        for placement in [
+            ReceiptPlacement {
+                origin: away,
+                ..placement
+            },
+            ReceiptPlacement {
+                turn_player: actor,
+                ..placement
+            },
+        ] {
+            assert_eq!(
+                filter.matches_with_receipt(pack, &world, replacement, &played, placement),
+                Ok(false)
+            );
+        }
+        filter.paid_components[0].index += 1;
+        assert_eq!(
+            filter.matches_with_receipt(pack, &world, replacement, &played, placement),
+            Ok(false)
+        );
     }
 
     #[test]
