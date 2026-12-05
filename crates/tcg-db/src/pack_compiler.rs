@@ -53,6 +53,7 @@ pub struct CompiledPack {
     pub identity: PackIdentity,
     pub bytes: AlignedVec,
     pub sha256: String,
+    pub schema_sha256: String,
     pub card_count: usize,
     pub slots: Vec<CompiledSlot>,
 }
@@ -74,6 +75,15 @@ pub fn build_pack(
     inputs: &[&Path],
 ) -> Result<CompiledPack, CompileError> {
     let db = open_catalog_read_only(catalog)?;
+    compile_pack_files(&db, snapshot_id, dictionary, inputs)
+}
+
+pub(super) fn compile_pack_files(
+    db: &Connection,
+    snapshot_id: &str,
+    dictionary: &Path,
+    inputs: &[&Path],
+) -> Result<CompiledPack, CompileError> {
     let dict = parse_schema_dict(&fs::read_to_string(dictionary)?)
         .map_err(|error| CompileError::Invalid(format!("{}: {error}", dictionary.display())))?;
     let mut paths = BTreeSet::new();
@@ -88,7 +98,7 @@ pub fn build_pack(
             Ok(ir)
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
-    compile_pack(&db, snapshot_id, dict, sources)
+    compile_pack(db, snapshot_id, dict, sources)
 }
 
 fn collect_sources(path: &Path, output: &mut BTreeSet<PathBuf>) -> Result<(), CompileError> {
@@ -145,6 +155,7 @@ pub fn compile_pack(
     }
     dict.cards = cards;
     validate_schema_dict(&dict)?;
+    let schema_digest = Sha256::digest(serde_json::to_vec(&dict)?);
     let mut sources_by_card = BTreeMap::new();
     for source in sources {
         validate_card_with_dictionary(&dict, &source)?;
@@ -190,6 +201,7 @@ pub fn compile_pack(
             slots.push(merge_slot(
                 slot,
                 card,
+                schema_digest.into(),
                 &mut strings,
                 &mut bytecode,
                 &mut expressions,
@@ -212,6 +224,7 @@ pub fn compile_pack(
     Ok(CompiledPack {
         identity,
         sha256: format!("{:x}", Sha256::digest(&bytes)),
+        schema_sha256: format!("{schema_digest:x}"),
         bytes,
         card_count,
         slots,
@@ -221,6 +234,8 @@ pub fn compile_pack(
 /// 槽在 SQLite 中独立寻址。其字符串和池偏移从该槽起算。
 #[derive(rkyv::Archive, rkyv::Serialize)]
 struct SlotProgram {
+    /// Identifies the frozen dictionary used by Symbol operands and dialect opcodes.
+    schema_sha256: [u8; 32],
     root: Option<u32>,
     instructions: Vec<InstructionWord>,
     nodes: Vec<ExprNode>,
@@ -231,12 +246,14 @@ struct SlotProgram {
 fn merge_slot(
     slot: lowering::LoweredSlot,
     card: &crate::pack_inputs::PackCard,
+    schema_sha256: [u8; 32],
     strings: &mut StringTable,
     bytecode: &mut BytecodePool,
     expressions: &mut ExprNodePool,
 ) -> Result<CompiledSlot, CompileError> {
     let (kind, binding) = slot_identity(&slot.name, strings)?;
     let mut program = SlotProgram {
+        schema_sha256,
         root: slot.root,
         instructions: slot.instructions,
         nodes: slot.nodes,

@@ -13,6 +13,7 @@ pub mod pack_compiler;
 pub mod pack_inputs;
 mod payload;
 pub mod reference_decks;
+pub mod releases;
 pub mod revisions;
 pub mod rule_blobs;
 pub mod snapshots;

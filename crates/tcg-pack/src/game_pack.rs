@@ -224,6 +224,9 @@ pub enum CellValue {
 }
 
 /// 一个槽位在共享字节码和表达式池中的数据范围。
+///
+/// 以下三个跨度的起点是全局下标。槽内的 `root`、指令、节点、字段与列表
+/// 用各自跨度的起点作为基址。`String` 和 `Symbol` 使用全局下标。
 #[derive(Archive, Serialize, Deserialize, Debug, Clone, Copy, Eq, PartialEq)]
 pub struct SlotDef {
     pub name: u32,

@@ -90,6 +90,28 @@ pub(super) fn publish_catalog(
 /// 以 SQLite 只读模式打开 V2 目录库，并验证所支持的格式版本。
 pub fn open_catalog_read_only(path: &Path) -> Result<Connection, CatalogError> {
     let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    verify_catalog_version(&database)?;
+    Ok(database)
+}
+
+/// 发行时只允许写入已存在且已通过只读身份检查的 V2 目录库。
+pub(crate) fn open_catalog_read_write(path: &Path) -> Result<Connection, CatalogError> {
+    let validated = open_catalog_read_only(path)?;
+    let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    verify_catalog_version(&database)?;
+    if database.is_readonly("main")? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("目录库不可写：{}", path.display()),
+        )
+        .into());
+    }
+    database.pragma_update(None, "foreign_keys", true)?;
+    drop(validated);
+    Ok(database)
+}
+
+fn verify_catalog_version(database: &Connection) -> Result<(), CatalogError> {
     let application_id = database.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let user_version = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if application_id != APPLICATION_ID || user_version != SCHEMA_VERSION {
@@ -98,5 +120,47 @@ pub fn open_catalog_read_only(path: &Path) -> Result<Connection, CatalogError> {
             user_version,
         });
     }
-    Ok(database)
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn write_open_preserves_incompatible_catalog_and_does_not_create_missing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let legacy = directory.path().join("v1.sqlite3");
+        let database = Connection::open(&legacy).unwrap();
+        database
+            .execute_batch("PRAGMA application_id = 1413695281; PRAGMA user_version = 1;")
+            .unwrap();
+        database.close().unwrap();
+        let before = fs::read(&legacy).unwrap();
+        assert!(matches!(
+            open_catalog_read_write(&legacy),
+            Err(CatalogError::Incompatible { .. })
+        ));
+        assert_eq!(fs::read(&legacy).unwrap(), before);
+
+        let missing = directory.path().join("missing.sqlite3");
+        assert!(open_catalog_read_write(&missing).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn write_open_enables_foreign_keys_on_existing_v2_catalog() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("v2.sqlite3");
+        create_catalog(&path).unwrap();
+        let database = open_catalog_read_write(&path).unwrap();
+        assert!(!database.is_readonly("main").unwrap());
+        assert!(
+            database
+                .pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
+    }
 }

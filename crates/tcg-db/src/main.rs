@@ -1,5 +1,10 @@
 use std::{env, fs, path::Path, process::ExitCode, time::Instant};
 
+#[cfg(windows)]
+use tcg_db::mapped_pack::MappedPack;
+#[cfg(not(windows))]
+use tcg_pack::game_pack::{PackBytes, read_header, read_pack};
+
 use tcg_db::{
     catalog::create_catalog,
     embeddings::migrate_embeddings,
@@ -7,10 +12,10 @@ use tcg_db::{
         card_behavior_schema, parse_card_behavior,
         validation::{parse_schema_dict, validate_card_ir},
     },
-    mapped_pack::MappedPack,
     migration::migrate_catalog,
     pack_compiler::{build_pack, write_pack},
     reference_decks::build_reference_decks,
+    releases::publish_release,
     rule_blobs::migrate_rule_blobs,
     snapshots::build_snapshots,
 };
@@ -25,7 +30,8 @@ const USAGE: &str = "用法:
   tcg-db export-ir-schema <schema.json>
   tcg-db validate-ir <schema-dict.yaml> <card.yaml>...
   tcg-db build-pack <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output.tcgpak> [card.yaml|directory]...
-  tcg-db inspect-pack <frozen.tcgpak>";
+  tcg-db inspect-pack <frozen.tcgpak>
+  tcg-db publish-release <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <pack-directory> <compiler-git-commit> <ruleset-git-commit> [card.yaml|directory]...";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -94,6 +100,43 @@ fn main() -> ExitCode {
             })())
         }
         [command, path] if command == "inspect-pack" => cli_result(inspect_pack(Path::new(path))),
+        [
+            command,
+            catalog,
+            snapshot,
+            dictionary,
+            pack_dir,
+            compiler,
+            ruleset,
+            inputs @ ..,
+        ] if command == "publish-release" => cli_result((|| {
+            let inputs: Vec<_> = inputs.iter().map(Path::new).collect();
+            let release = publish_release(
+                Path::new(catalog),
+                snapshot.to_str().ok_or("snapshot ID must be UTF-8")?,
+                Path::new(dictionary),
+                Path::new(pack_dir),
+                compiler
+                    .to_str()
+                    .ok_or("compiler Git commit must be UTF-8")?,
+                ruleset.to_str().ok_or("ruleset Git commit must be UTF-8")?,
+                &inputs,
+            )?;
+            println!(
+                "发行 {} · {} · {} 个槽位 · 新增 {} 个内容对象\n运行包 SHA-256 {} · {}",
+                release.release_id,
+                if release.inserted_release {
+                    "已发布"
+                } else {
+                    "已复用"
+                },
+                release.slot_count,
+                release.new_blobs,
+                release.pack_sha256,
+                release.pack_path.display(),
+            );
+            Ok(())
+        })()),
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -230,15 +273,23 @@ fn inspect_pack(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     #[cfg(windows)]
     let mapped = MappedPack::open(path)?;
+    #[cfg(windows)]
+    let (method, header_duration, view) = ("mmap", start.elapsed(), mapped.view()?);
     #[cfg(not(windows))]
-    // `inspect-pack` accepts a frozen artifact published by `build-pack` or
-    // `publish-release`, which write a new inode and never mutate one in place.
-    let mapped = unsafe { MappedPack::open_stable(path)? };
-    let header_duration = start.elapsed();
-    let view = mapped.view()?;
+    let bytes = {
+        let source = fs::read(path)?;
+        let mut bytes = PackBytes::with_capacity(source.len());
+        bytes.extend_from_slice(&source);
+        bytes
+    };
+    #[cfg(not(windows))]
+    let (method, header_duration, view) = {
+        read_header(&bytes)?;
+        ("read", start.elapsed(), read_pack(&bytes)?)
+    };
     let total_duration = start.elapsed();
     println!(
-        "{} 张卡 · {} 个槽位 · mmap+header {:.3} ms · mmap+full validation {:.3} ms",
+        "{} 张卡 · {} 个槽位 · {method}+header {:.3} ms · {method}+full validation {:.3} ms",
         view.body.cards.len(),
         view.body.bytecode.slots.len(),
         header_duration.as_secs_f64() * 1000.0,
