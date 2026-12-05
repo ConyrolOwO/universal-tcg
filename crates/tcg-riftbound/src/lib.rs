@@ -4,6 +4,7 @@
 
 pub mod empower;
 pub mod history;
+pub mod points;
 pub mod scoring;
 
 fn pack_symbol(pack: &tcg_pack::ArchivedGamePack, namespace: &str, name: &str) -> Option<u32> {
