@@ -8,7 +8,7 @@ use tcg_pack::game_pack::{
 use super::*;
 
 #[derive(Default)]
-struct Body {
+pub(super) struct Body {
     instructions: Vec<InstructionWord>,
     nodes: Vec<ExprNode>,
     cells: Vec<OperandCell>,
@@ -28,11 +28,11 @@ impl Body {
         }
     }
 
-    fn list(&mut self, items: impl IntoIterator<Item = CellValue>) -> CellValue {
+    pub(super) fn list(&mut self, items: impl IntoIterator<Item = CellValue>) -> CellValue {
         CellValue::List(self.fields(items.into_iter().map(|item| (0, item))))
     }
 
-    fn node(&mut self, tag: &str, fields: &[(&str, CellValue)]) -> CellValue {
+    pub(super) fn node(&mut self, tag: &str, fields: &[(&str, CellValue)]) -> CellValue {
         let fields = self.fields(
             fields
                 .iter()
@@ -46,7 +46,11 @@ impl Body {
         CellValue::Node(index)
     }
 
-    fn instruction(&mut self, opcode: Opcode, fields: &[(&str, CellValue)]) -> CellValue {
+    pub(super) fn instruction(
+        &mut self,
+        opcode: Opcode,
+        fields: &[(&str, CellValue)],
+    ) -> CellValue {
         let fields = self.fields(
             fields
                 .iter()
@@ -60,11 +64,11 @@ impl Body {
         CellValue::Instruction(index)
     }
 
-    fn constant(&mut self, value: i64) -> CellValue {
+    pub(super) fn constant(&mut self, value: i64) -> CellValue {
         self.node("constant", &[("value", CellValue::Int(value))])
     }
 
-    fn root(&mut self, body: impl IntoIterator<Item = CellValue>) -> u32 {
+    pub(super) fn root(&mut self, body: impl IntoIterator<Item = CellValue>) -> u32 {
         let body = self.list(body);
         let CellValue::Node(root) = self.node("resolve", &[("body", body)]) else {
             unreachable!()
@@ -73,7 +77,7 @@ impl Body {
     }
 }
 
-fn packed(
+pub(super) fn packed(
     parts: Vec<(Body, u32, SlotKind, Option<u32>)>,
     strings: &[&str],
     symbols: Vec<SchemaSymbol>,
@@ -171,7 +175,7 @@ fn draw(body: &mut Body, amount: CellValue) -> CellValue {
     )
 }
 
-fn selection_pack() -> PackBytes {
+fn selection_pack(ordered: bool) -> PackBytes {
     const PICKED: CellValue = CellValue::String(1);
     const MEMBER: CellValue = CellValue::String(2);
     const VICTIM: CellValue = CellValue::String(3);
@@ -184,20 +188,21 @@ fn selection_pack() -> PackBytes {
     let filter = effect.node("any", &[]);
     let range = effect.list([CellValue::Unsigned(1), CellValue::Unsigned(2)]);
     let group = effect.node("same_zone", &[]);
-    let select = effect.instruction(
-        Opcode::SelectCards,
-        &[
-            ("player", actor),
-            ("filter", filter),
-            ("count", range),
-            ("group_constraint", group),
-            (
-                "visibility",
-                CellValue::Unsigned(u64::from(symbol_tag("public"))),
-            ),
-            ("bind", PICKED),
-        ],
-    );
+    let mut fields = vec![
+        ("player", actor),
+        ("filter", filter),
+        ("count", range),
+        ("group_constraint", group),
+        (
+            "visibility",
+            CellValue::Unsigned(u64::from(symbol_tag("public"))),
+        ),
+        ("bind", PICKED),
+    ];
+    if ordered {
+        fields.push(("ordered", CellValue::Bool(true)));
+    }
+    let select = effect.instruction(Opcode::SelectCards, &fields);
 
     let item = effect.node("register", &[("name", MEMBER)]);
     let argument = effect.node("entity", &[("value", item)]);
@@ -551,7 +556,7 @@ fn selecting_and_iterating_preserves_subroutine_inputs_returns_and_outcomes() {
         source: first,
         chain_item: None,
     };
-    let bytes = selection_pack();
+    let bytes = selection_pack(false);
     let pack = read_pack(&bytes).unwrap().body;
     let mut vm = Vm::new(
         pack,
@@ -607,6 +612,52 @@ fn selecting_and_iterating_preserves_subroutine_inputs_returns_and_outcomes() {
     assert!(host.world.resolve_entity(first).is_none());
     assert!(host.world.resolve_entity(second).is_none());
     assert!(host.world.resolve_entity(other).is_some());
+}
+
+#[test]
+fn ordered_selection_retains_answer_order_across_a_snapshot() {
+    use tcg_core::choice::ChoiceSchema;
+
+    let mut host = Host::new();
+    let zone = host.world.add_zone(tcg_core::ZoneSpec::default()).unwrap();
+    let first = entity(&mut host.world, zone, 0);
+    let second = entity(&mut host.world, zone, 1);
+    let origin = Origin {
+        actor: SeatId::default(),
+        source: first,
+        chain_item: None,
+    };
+    let bytes = selection_pack(true);
+    let archive = read_pack(&bytes).unwrap();
+    let mut vm = Vm::new(
+        archive.body,
+        CardDefId(0),
+        0,
+        origin,
+        TargetBindings::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    let ballot = choice(vm.advance(&mut host, 100).unwrap());
+    assert_eq!(
+        ballot.request.kind.schema(),
+        ChoiceSchema::Ordered { min: 1, max: 2 }
+    );
+
+    let saved = vm.snapshot(&archive).unwrap();
+    let mut restored = Vm::restore(&archive, &saved).unwrap();
+    let answer = ChoiceAnswer::Entities(vec![second, first]);
+    restored
+        .resume(&mut host, ballot.ticket, origin.actor, &answer)
+        .unwrap();
+    assert_eq!(
+        restored.advance(&mut host, 100).unwrap(),
+        Progress::Complete(None)
+    );
+    assert_eq!(
+        host.world.members(host.discard).unwrap(),
+        &[second.entity, first.entity]
+    );
 }
 
 #[test]

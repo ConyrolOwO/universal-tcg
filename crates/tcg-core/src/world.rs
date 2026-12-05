@@ -1,5 +1,7 @@
 //! 紧凑的可变对局数据与原地回滚边界。
 
+mod determinize;
+mod snapshot;
 mod storage;
 mod undo;
 
@@ -10,7 +12,11 @@ use std::{
 
 use crate::{CardDefId, EntityId, EntityRef, Incarnation, SeatId, SeatMask, ZoneId};
 
-pub use self::undo::Savepoint;
+pub use self::determinize::{HiddenCard, HiddenZone, SamplingError, determinize};
+pub use self::{
+    snapshot::{SnapshotError, SnapshotIdentity},
+    undo::Savepoint,
+};
 use self::{
     storage::Storage,
     undo::{UndoEntry, UndoTrail},

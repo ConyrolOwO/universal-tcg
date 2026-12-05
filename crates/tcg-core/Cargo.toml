@@ -4,4 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+sha2 = "0.10.9"
 tcg-pack = { path = "../tcg-pack" }

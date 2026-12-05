@@ -225,6 +225,8 @@ pub enum Instruction {
         group_constraint: Option<Box<GroupExpr>>,
         #[serde(default)]
         visibility: SelectionVisibility,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ordered: bool,
         bind: String,
     },
     /// 选择并运行模式，可将选中模式的标识绑定为 Mode。

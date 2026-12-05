@@ -1859,6 +1859,9 @@
               "type": "string",
               "const": "select_cards"
             },
+            "ordered": {
+              "type": "boolean"
+            },
             "player": {
               "$ref": "#/$defs/PlayerExpr"
             },

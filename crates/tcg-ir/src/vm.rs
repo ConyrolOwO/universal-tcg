@@ -3,6 +3,7 @@
 mod choice;
 mod fields;
 mod intent;
+mod snapshot;
 
 use std::{collections::BTreeMap, fmt};
 
@@ -19,6 +20,7 @@ use fields::{Fields, cell_node, integer, string_id, symbol_id, unsigned};
 pub use intent::{
     Audience, DamageTarget, MoveReason, Orientation, Placement, VmIntent, VmModifier,
 };
+pub use snapshot::VmSnapshotError;
 
 pub type Bindings = BTreeMap<u32, VmValue>;
 pub type TargetBindings = BTreeMap<u32, Vec<EntityRef>>;
@@ -537,6 +539,7 @@ const BLOCK_LIMIT: usize = 128;
 #[derive(Clone)]
 pub struct Vm<'p> {
     pack: &'p ArchivedGamePack,
+    card: CardDefId,
     card_slots: std::ops::Range<u32>,
     origin: Origin,
     frames: Vec<Frame<'p>>,
@@ -555,13 +558,13 @@ impl<'p> Vm<'p> {
         targets: TargetBindings,
         arguments: Vec<VmValue>,
     ) -> Result<Self, VmError> {
-        let card = pack
+        let definition = pack
             .cards
             .get(card.0 as usize)
             .ok_or(VmError::InvalidSlot(slot))?;
-        let start = card.slots.start.to_native();
+        let start = definition.slots.start.to_native();
         let end = start
-            .checked_add(card.slots.len.to_native())
+            .checked_add(definition.slots.len.to_native())
             .filter(|end| *end as usize <= pack.bytecode.slots.len())
             .ok_or(VmError::InvalidSlot(slot))?;
         let card_slots = start..end;
@@ -571,6 +574,7 @@ impl<'p> Vm<'p> {
         let frame = Frame::open(pack, slot, targets, arguments, None)?;
         Ok(Self {
             pack,
+            card,
             card_slots,
             origin,
             frames: vec![frame],
@@ -845,16 +849,24 @@ impl<'p> Vm<'p> {
                     }
                     _ => return Err(VmError::Malformed("unknown selection visibility")),
                 };
+                let ordered = fields.optional("ordered").is_some() && fields.bool("ordered")?;
+                let kind = if ordered {
+                    ChoiceKind::Ordered {
+                        candidates,
+                        min,
+                        max,
+                        visibility,
+                    }
+                } else {
+                    ChoiceKind::Entities {
+                        candidates,
+                        min,
+                        max,
+                        visibility,
+                    }
+                };
                 Action::Choice(
-                    ChoiceRequest {
-                        player,
-                        kind: ChoiceKind::Entities {
-                            candidates,
-                            min,
-                            max,
-                            visibility,
-                        },
-                    },
+                    ChoiceRequest { player, kind },
                     Resume::Select {
                         bind: mandatory_bind()?,
                         filter,

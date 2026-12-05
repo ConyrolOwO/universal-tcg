@@ -1,4 +1,4 @@
-use tcg_core::{EntityRef, SeatId};
+use tcg_core::{EntityRef, SeatId, choice::ChoiceSchema};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionVisibility {
@@ -9,6 +9,12 @@ pub enum SelectionVisibility {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChoiceKind {
     Entities {
+        candidates: Vec<EntityRef>,
+        min: u16,
+        max: u16,
+        visibility: SelectionVisibility,
+    },
+    Ordered {
         candidates: Vec<EntityRef>,
         min: u16,
         max: u16,
@@ -46,52 +52,38 @@ pub enum ChoiceAnswer {
 }
 
 impl ChoiceKind {
+    pub const fn schema(&self) -> ChoiceSchema {
+        match *self {
+            Self::Entities { min, max, .. } => ChoiceSchema::Set { min, max },
+            Self::Ordered { min, max, .. } => ChoiceSchema::Ordered { min, max },
+            Self::Modes { .. } => ChoiceSchema::Option,
+            Self::Allocation {
+                budget,
+                min_each,
+                max_each,
+                allow_unused,
+                ..
+            } => ChoiceSchema::Allocate {
+                budget,
+                min_each,
+                max_each,
+                allow_unused,
+            },
+        }
+    }
+
     pub(super) fn accepts(&self, answer: &ChoiceAnswer) -> bool {
+        let schema = self.schema();
         match (self, answer) {
             (
-                Self::Entities {
-                    candidates,
-                    min,
-                    max,
-                    ..
-                },
+                Self::Entities { candidates, .. } | Self::Ordered { candidates, .. },
                 ChoiceAnswer::Entities(items),
-            ) => {
-                (usize::from(*min)..=usize::from(*max)).contains(&items.len())
-                    && items.iter().enumerate().all(|(index, entity)| {
-                        candidates.contains(entity) && !items[..index].contains(entity)
-                    })
+            ) => schema.accepts_selection(candidates, items),
+            (Self::Modes { candidates }, ChoiceAnswer::Mode(mode)) => {
+                schema.accepts_selection(candidates, std::slice::from_ref(mode))
             }
-            (Self::Modes { candidates }, ChoiceAnswer::Mode(mode)) => candidates.contains(mode),
-            (
-                Self::Allocation {
-                    candidates,
-                    budget,
-                    min_each,
-                    max_each,
-                    allow_unused,
-                },
-                ChoiceAnswer::Allocation(allocations),
-            ) => {
-                let amounts_valid =
-                    allocations
-                        .iter()
-                        .enumerate()
-                        .all(|(index, (entity, amount))| {
-                            candidates.contains(entity)
-                                && allocations[..index]
-                                    .iter()
-                                    .all(|(prior, _)| prior != entity)
-                                && (*min_each..=*max_each).contains(amount)
-                        });
-                if !amounts_valid || (*min_each > 0 && candidates.len() != allocations.len()) {
-                    return false;
-                }
-                let total: i64 = allocations
-                    .iter()
-                    .map(|(_, amount)| i64::from(*amount))
-                    .sum();
-                total == i64::from(*budget) || (*allow_unused && total < i64::from(*budget))
+            (Self::Allocation { candidates, .. }, ChoiceAnswer::Allocation(items)) => {
+                schema.accepts_allocation(candidates, items)
             }
             _ => false,
         }
