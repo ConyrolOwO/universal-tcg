@@ -1,0 +1,631 @@
+//! 将可逐项核对的注册式牌效转换为触发式和持续式声明。
+
+use serde_json::{Map, Value};
+
+use super::{
+    Unsupported,
+    instructions::{lower_body, lower_body_with_targets},
+};
+use crate::ir::{
+    CardBehaviorIR,
+    declarations::{Effect, EventFilter, Modifier, StatOperation, StaticAbility, TargetSpec},
+    expr::{EntityExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
+};
+
+type Object = Map<String, Value>;
+
+pub(super) fn lower_registration(
+    metadata: &Value,
+    gameplay_payload: &Value,
+    instruction: &Value,
+    id: String,
+    card: &mut CardBehaviorIR,
+) -> Result<(), Unsupported> {
+    let node = object(instruction, "registration")?;
+    fields(node, &["op", "args"], &[], "registration")?;
+    match text(node, "op", "registration")? {
+        "RegisterAbility" => lower_ability(metadata, gameplay_payload, &node["args"], id, card),
+        "RegisterInterceptor" => lower_interceptor(gameplay_payload, &node["args"], id, card),
+        other => Err(Unsupported::new(
+            "registration",
+            format!("unknown registration {other:?}"),
+        )),
+    }
+}
+
+fn lower_ability(
+    metadata: &Value,
+    gameplay_payload: &Value,
+    value: &Value,
+    id: String,
+    card: &mut CardBehaviorIR,
+) -> Result<(), Unsupported> {
+    let args = object(value, "ability")?;
+    fields(args, &["kind", "event", "then"], &[], "ability")?;
+    let event = object(&args["event"], "ability event")?;
+    let event_name = text(event, "kind", "ability event")?;
+    let mechanism = format!("ability/{event_name}");
+    if text(args, "kind", &mechanism)? != "triggered" {
+        return Err(Unsupported::new(
+            &mechanism,
+            "activated registrations require the runtime activation and cost descriptor",
+        ));
+    }
+
+    let kind = metadata
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            Unsupported::new(
+                &mechanism,
+                "the source card kind is absent from the V136 slot",
+            )
+        })?;
+    let (anchor, zones) = match (event_name, kind) {
+        ("play_card", "unit" | "gear") => ("object", board_zones()),
+        ("move" | "unit_dies", "unit") => ("unit", board_zones()),
+        ("attack" | "defend" | "hold" | "conquer", "unit") => ("unit", vec!["battlefield".into()]),
+        _ => {
+            return Err(Unsupported::new(
+                &mechanism,
+                format!("unsupported self trigger for card kind {kind:?}"),
+            ));
+        }
+    };
+    fields(
+        event,
+        &["kind", anchor],
+        &[
+            "optional_on_finalize",
+            "effect_target",
+            "target_count",
+            "origin_kind",
+            "destination_kind",
+        ],
+        &mechanism,
+    )?;
+    if text(event, anchor, &mechanism)? != "source" {
+        return Err(Unsupported::new(
+            &mechanism,
+            "the trigger subject is not its source",
+        ));
+    }
+    if event_name == "unit_dies"
+        && (listed_keyword(gameplay_payload, "Deathknell").is_some()
+            || metadata["keywords"]
+                .as_array()
+                .is_some_and(|keywords| keywords.iter().any(|keyword| keyword == "Deathknell")))
+    {
+        return Err(Unsupported::new(
+            &mechanism,
+            "printed Deathknell can change the number of triggered instances",
+        ));
+    }
+    let optional = flag(event, "optional_on_finalize", &mechanism)?;
+    let (from, to) = if event_name == "move" {
+        (
+            move_zone(event, "origin_kind", &mechanism)?,
+            move_zone(event, "destination_kind", &mechanism)?,
+        )
+    } else if event.contains_key("origin_kind") || event.contains_key("destination_kind") {
+        return Err(Unsupported::new(
+            &mechanism,
+            "zone direction requires a movement trigger",
+        ));
+    } else {
+        (None, None)
+    };
+
+    let body = args["then"]
+        .as_array()
+        .ok_or_else(|| Unsupported::new(&mechanism, "the registered body is not a list"))?;
+    let targets = if let Some(target) = event.get("effect_target") {
+        vec![lower_trigger_target(
+            target,
+            event.get("target_count"),
+            &mechanism,
+        )?]
+    } else if event.contains_key("target_count") {
+        return Err(Unsupported::new(
+            &mechanism,
+            "target bounds have no target selector",
+        ));
+    } else {
+        Vec::new()
+    };
+    let body = if targets.is_empty() {
+        lower_body(body)?
+    } else {
+        lower_body_with_targets(body, &targets)?
+    };
+    card.effects.push(Effect::Triggered {
+        id,
+        active_zones: zones,
+        event: Box::new(EventFilter {
+            event: event_name.into(),
+            player: None,
+            subject: Some(self_filter()),
+            from,
+            to,
+            condition: None,
+            require_last_timing: false,
+        }),
+        optional,
+        chooser: None,
+        targets,
+        condition: None,
+        usage_limit: None,
+        body,
+    });
+    Ok(())
+}
+
+fn lower_trigger_target(
+    value: &Value,
+    count: Option<&Value>,
+    mechanism: &str,
+) -> Result<TargetSpec, Unsupported> {
+    let target = object(value, mechanism)?;
+    fields(
+        target,
+        &["target_kind"],
+        &["controller", "location", "exclude_source", "tag"],
+        mechanism,
+    )?;
+    if text(target, "target_kind", mechanism)? != "unit" {
+        return Err(Unsupported::new(
+            mechanism,
+            "only the ordinary unit target window is covered",
+        ));
+    }
+    let count = if let Some(count) = count {
+        serde_json::from_value::<[u16; 2]>(count.clone()).map_err(|_| {
+            Unsupported::new(
+                mechanism,
+                "target_count is not a pair of nonnegative counts",
+            )
+        })?
+    } else {
+        [1, 1]
+    };
+    if count[0] > count[1] || count[1] == 0 {
+        return Err(Unsupported::new(mechanism, "target count range is invalid"));
+    }
+    let location = optional_text(target, "location", mechanism)?.unwrap_or("board");
+    let zone = match location {
+        "board" => board_filter(),
+        "battlefield" => zone_kind("battlefield"),
+        other => {
+            return Err(Unsupported::new(
+                mechanism,
+                format!("target location {other:?} needs the event's captured zone"),
+            ));
+        }
+    };
+    let mut filters = vec![
+        zone,
+        FilterExpr::CardType {
+            card_type: "unit".into(),
+        },
+    ];
+    match optional_text(target, "controller", mechanism)?.unwrap_or("any") {
+        "any" => {}
+        "actor" => filters.push(FilterExpr::ControlledBy {
+            player: PlayerExpr::Actor {},
+        }),
+        "enemy" => filters.push(FilterExpr::ControlledBy {
+            player: PlayerExpr::Opponent {
+                player: Box::new(PlayerExpr::Actor {}),
+            },
+        }),
+        other => {
+            return Err(Unsupported::new(
+                mechanism,
+                format!("unsupported target controller {other:?}"),
+            ));
+        }
+    }
+    if flag(target, "exclude_source", mechanism)? {
+        filters.push(exclude_self());
+    }
+    if let Some(tag) = optional_text(target, "tag", mechanism)? {
+        filters.push(FilterExpr::Trait {
+            trait_name: tag.into(),
+        });
+    }
+    Ok(TargetSpec {
+        bind: "target".into(),
+        count,
+        item_filter: FilterExpr::All { filters },
+        group_constraint: None,
+    })
+}
+
+fn lower_interceptor(
+    gameplay_payload: &Value,
+    value: &Value,
+    id: String,
+    card: &mut CardBehaviorIR,
+) -> Result<(), Unsupported> {
+    let args = object(value, "interceptor")?;
+    let event = text(args, "event", "interceptor")?;
+    let mechanism = format!("interceptor/{event}");
+    if text(args, "source", &mechanism)? != "source" {
+        return Err(Unsupported::new(
+            &mechanism,
+            "the interceptor refers to another source",
+        ));
+    }
+    match event {
+        "riftbound.keyword_query" => {
+            check_base_keyword_interceptor(gameplay_payload, args, &mechanism)
+        }
+        "riftbound.continuous_query" => {
+            let ability = lower_continuous(gameplay_payload, args, id, &mechanism)?;
+            card.static_abilities.push(ability);
+            Ok(())
+        }
+        _ => Err(Unsupported::new(
+            &mechanism,
+            "the interceptor has no verified generic projection",
+        )),
+    }
+}
+
+fn check_base_keyword_interceptor(
+    gameplay_payload: &Value,
+    args: &Object,
+    mechanism: &str,
+) -> Result<(), Unsupported> {
+    fields(
+        args,
+        &["event", "source", "condition", "modify"],
+        &[],
+        mechanism,
+    )?;
+    let condition = object(&args["condition"], mechanism)?;
+    fields(condition, &["target"], &[], mechanism)?;
+    if text(condition, "target", mechanism)? != "source" {
+        return Err(Unsupported::new(
+            mechanism,
+            "the keyword interceptor is not an unconditional self keyword",
+        ));
+    }
+    let modify = object(&args["modify"], mechanism)?;
+    fields(modify, &["add_keywords"], &[], mechanism)?;
+    let keywords = modify["add_keywords"]
+        .as_array()
+        .ok_or_else(|| Unsupported::new(mechanism, "keyword grants are not a list"))?;
+    for keyword in keywords {
+        let (name, value) = keyword_value(keyword, mechanism)?;
+        if !base_keyword_covers(gameplay_payload, name, value) {
+            return Err(Unsupported::new(
+                format!("{mechanism}/{name}"),
+                "the snapshot does not establish the same printed keyword and parameter",
+            ));
+        }
+    }
+    // These printed keywords are read from the snapshot, so no duplicate modifier is emitted.
+    Ok(())
+}
+
+fn base_keyword_covers(payload: &Value, name: &str, value: Option<i32>) -> bool {
+    let Some(occurrences) = listed_keyword(payload, name)
+        .and_then(|keyword| keyword.get("occurrences"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    let rules = occurrences.iter().filter(|entry| entry["slot"] == "rules");
+    let bare_keyword = rules.clone().any(|entry| {
+        entry["parameters"].is_null() && entry.get("argument").and_then(Value::as_str) == Some("")
+    });
+    let mut explicit = rules.filter_map(|entry| {
+        (entry["parameters"]["kind"] == "amount")
+            .then(|| entry["parameters"]["value"].as_i64())
+            .flatten()
+    });
+    match (value, explicit.next()) {
+        (Some(expected), Some(amount)) => {
+            amount == i64::from(expected) && explicit.all(|amount| amount == i64::from(expected))
+        }
+        (Some(1), None) => {
+            bare_keyword && matches!(name, "Assault" | "Deflect" | "Disarm" | "Hunt" | "Shield")
+        }
+        (None, None) => bare_keyword,
+        _ => false,
+    }
+}
+
+fn listed_keyword<'a>(payload: &'a Value, name: &str) -> Option<&'a Value> {
+    payload.get("keywords")?.as_array()?.iter().find(|keyword| {
+        keyword.get("name").and_then(Value::as_str) == Some(name)
+            && keyword.get("source_listed").and_then(Value::as_bool) == Some(true)
+    })
+}
+
+fn lower_continuous(
+    gameplay_payload: &Value,
+    args: &Object,
+    id: String,
+    mechanism: &str,
+) -> Result<StaticAbility, Unsupported> {
+    fields(
+        args,
+        &["event", "rule", "source", "parameters"],
+        &[],
+        mechanism,
+    )?;
+    if text(args, "rule", mechanism)? != "riftbound.continuous_query" {
+        return Err(Unsupported::new(
+            mechanism,
+            "unexpected continuous query handler",
+        ));
+    }
+    let parameters = object(&args["parameters"], mechanism)?;
+    fields(parameters, &["spec"], &[], mechanism)?;
+    let spec = object(&parameters["spec"], mechanism)?;
+    fields(spec, &["source_kind", "target", "effect"], &[], mechanism)?;
+
+    let source_kind = text(spec, "source_kind", mechanism)?;
+    let mut active_zones = match source_kind {
+        "unit" | "gear" => board_zones(),
+        "legend" => vec!["legend".into()],
+        _ => {
+            return Err(Unsupported::new(
+                mechanism,
+                format!("source kind {source_kind:?} needs a mapped continuous-effect origin"),
+            ));
+        }
+    };
+
+    let target = object(&spec["target"], mechanism)?;
+    fields(
+        target,
+        &["relation", "location"],
+        &["object_kind", "keyword", "token", "champion", "tag"],
+        mechanism,
+    )?;
+    let relation = text(target, "relation", mechanism)?;
+    let object_kind = optional_text(target, "object_kind", mechanism)?.unwrap_or("unit");
+    if !matches!(object_kind, "unit" | "gear") {
+        return Err(Unsupported::new(
+            mechanism,
+            format!("unsupported continuous object kind {object_kind:?}"),
+        ));
+    }
+    let mut filters = vec![FilterExpr::CardType {
+        card_type: object_kind.into(),
+    }];
+    match relation {
+        "self" => filters.push(self_filter()),
+        "friendly" | "other_friendly" => {
+            filters.push(FilterExpr::ControlledBy {
+                player: PlayerExpr::Controller {
+                    entity: EntityExpr::SelfEntity {},
+                },
+            });
+            if relation == "other_friendly" {
+                filters.push(exclude_self());
+            }
+        }
+        "any" => {}
+        other => {
+            return Err(Unsupported::new(
+                mechanism,
+                format!("unknown relation {other:?}"),
+            ));
+        }
+    }
+    match text(target, "location", mechanism)? {
+        "board" => filters.push(board_filter()),
+        "source" => filters.push(source_zone()),
+        "source_battlefield" if source_kind != "legend" => {
+            active_zones = vec!["battlefield".into()];
+            filters.push(source_zone());
+        }
+        other => {
+            return Err(Unsupported::new(
+                mechanism,
+                format!("unsupported continuous location {other:?}"),
+            ));
+        }
+    }
+    if let Some(keyword) = optional_text(target, "keyword", mechanism)? {
+        filters.push(FilterExpr::Keyword {
+            keyword: keyword.into(),
+        });
+    }
+    if let Some(tag) = optional_text(target, "tag", mechanism)? {
+        filters.push(FilterExpr::Trait {
+            trait_name: tag.into(),
+        });
+    }
+    for trait_name in ["token", "champion"] {
+        if flag(target, trait_name, mechanism)? {
+            filters.push(FilterExpr::Trait {
+                trait_name: trait_name.into(),
+            });
+        }
+    }
+
+    let effect = object(&spec["effect"], mechanism)?;
+    let (layer, modifier) = match (effect.len(), effect.keys().next().map(String::as_str)) {
+        (1, Some("might")) => (
+            "add_might",
+            Modifier::Stat {
+                stat: "might".into(),
+                operation: StatOperation::Add {},
+                amount: IntExpr::Constant {
+                    value: integer(&effect["might"], mechanism)?,
+                },
+            },
+        ),
+        (1, Some("keyword")) => {
+            let (name, value) = keyword_value(&effect["keyword"], mechanism)?;
+            if source_kind == object_kind
+                && relation != "other_friendly"
+                && listed_keyword(gameplay_payload, name).is_some()
+            {
+                return Err(Unsupported::new(
+                    mechanism,
+                    "self-inclusive keyword grant overlaps a printed snapshot keyword",
+                ));
+            }
+            (
+                "keywords",
+                Modifier::AddKeyword {
+                    keyword: name.into(),
+                    argument: value.map(|value| IntExpr::Constant { value }),
+                },
+            )
+        }
+        _ => {
+            return Err(Unsupported::new(
+                mechanism,
+                "unsupported continuous effect descriptor",
+            ));
+        }
+    };
+    Ok(StaticAbility {
+        id,
+        active_zones,
+        filter: FilterExpr::All { filters },
+        condition: None,
+        layer: layer.into(),
+        modifiers: vec![modifier],
+    })
+}
+
+fn keyword_value<'a>(
+    value: &'a Value,
+    mechanism: &str,
+) -> Result<(&'a str, Option<i32>), Unsupported> {
+    let keyword = object(value, mechanism)?;
+    fields(keyword, &["name"], &["value"], mechanism)?;
+    Ok((
+        text(keyword, "name", mechanism)?,
+        keyword
+            .get("value")
+            .map(|value| integer(value, mechanism))
+            .transpose()?,
+    ))
+}
+
+fn move_zone(event: &Object, key: &str, mechanism: &str) -> Result<Option<ZoneExpr>, Unsupported> {
+    optional_text(event, key, mechanism)?
+        .map(|zone| {
+            if zone == "battlefield" {
+                Ok(ZoneExpr::ZoneKind { zone: zone.into() })
+            } else {
+                Err(Unsupported::new(
+                    mechanism,
+                    format!("unrecognized move zone {zone:?}"),
+                ))
+            }
+        })
+        .transpose()
+}
+
+fn board_zones() -> Vec<String> {
+    vec!["base".into(), "battlefield".into()]
+}
+
+fn board_filter() -> FilterExpr {
+    FilterExpr::AnyOf {
+        filters: vec![zone_kind("base"), zone_kind("battlefield")],
+    }
+}
+
+fn zone_kind(zone: &str) -> FilterExpr {
+    FilterExpr::ZoneKind { zone: zone.into() }
+}
+
+fn self_filter() -> FilterExpr {
+    FilterExpr::Entity {
+        entity: EntityExpr::SelfEntity {},
+    }
+}
+
+fn exclude_self() -> FilterExpr {
+    FilterExpr::Not {
+        filter: Box::new(self_filter()),
+    }
+}
+
+fn source_zone() -> FilterExpr {
+    FilterExpr::InZone {
+        zone: ZoneExpr::EntityZone {
+            entity: EntityExpr::SelfEntity {},
+        },
+    }
+}
+
+fn object<'a>(value: &'a Value, mechanism: &str) -> Result<&'a Object, Unsupported> {
+    value
+        .as_object()
+        .ok_or_else(|| Unsupported::new(mechanism, "expected an object"))
+}
+
+fn fields(
+    object: &Object,
+    required: &[&str],
+    optional: &[&str],
+    mechanism: &str,
+) -> Result<(), Unsupported> {
+    if let Some(key) = required.iter().find(|key| !object.contains_key(**key)) {
+        return Err(Unsupported::new(
+            mechanism,
+            format!("missing field {key:?}"),
+        ));
+    }
+    if let Some(key) = object
+        .keys()
+        .find(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
+    {
+        return Err(Unsupported::new(
+            mechanism,
+            format!("unsupported field {key:?}"),
+        ));
+    }
+    Ok(())
+}
+
+fn text<'a>(object: &'a Object, key: &str, mechanism: &str) -> Result<&'a str, Unsupported> {
+    optional_text(object, key, mechanism)?
+        .ok_or_else(|| Unsupported::new(mechanism, format!("missing string field {key:?}")))
+}
+
+fn optional_text<'a>(
+    object: &'a Object,
+    key: &str,
+    mechanism: &str,
+) -> Result<Option<&'a str>, Unsupported> {
+    object
+        .get(key)
+        .map(|value| {
+            value.as_str().ok_or_else(|| {
+                Unsupported::new(mechanism, format!("field {key:?} is not a string"))
+            })
+        })
+        .transpose()
+}
+
+fn flag(object: &Object, key: &str, mechanism: &str) -> Result<bool, Unsupported> {
+    object
+        .get(key)
+        .map(|value| {
+            value.as_bool().ok_or_else(|| {
+                Unsupported::new(mechanism, format!("field {key:?} is not a boolean"))
+            })
+        })
+        .transpose()
+        .map(|value| value.unwrap_or(false))
+}
+
+fn integer(value: &Value, mechanism: &str) -> Result<i32, Unsupported> {
+    value
+        .as_i64()
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or_else(|| Unsupported::new(mechanism, "expected a signed 32-bit integer"))
+}

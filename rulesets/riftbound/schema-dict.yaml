@@ -1,0 +1,53 @@
+game_id: riftbound
+ir_abi_version: 1
+dialect_abi_version: 1
+zones: [base, battlefield, deck, hand, legend, trash]
+keywords:
+  - Accelerate
+  - Action
+  - Add
+  - Ambush
+  - Assault
+  - Backline
+  - Buff
+  - Burn
+  - Deathknell
+  - Deflect
+  - Deploy
+  - Disarm
+  - Empower
+  - Empowered
+  - Equip
+  - Flow
+  - Ganking
+  - Hidden
+  - Hunt
+  - Legion
+  - Level
+  - Mighty
+  - Predict
+  - Quick-Draw
+  - Reaction
+  - Repeat
+  - Shield
+  - Show Off
+  - Stun
+  - Tank
+  - Temporary
+  - Unique
+  - Vision
+  - Weaponmaster
+traits: [Mech]
+card_types: [battlefield, gear, legend, other, rune, spell, unit]
+timings: [action, reaction]
+events: [attack, conquer, defend, hold, move, play_card, unit_dies]
+resources: [experience]
+stats:
+  energy: {payload_pointer: /cost/energy}
+  power: {payload_pointer: /cost/power}
+  might: {payload_pointer: /stats/might}
+  might_bonus: {payload_pointer: /stats/might_bonus}
+layers: [add_might, keywords]
+pack_projection:
+  keyword_mask: {payload_pointer: /keywords, item_pointer: /name}
+  card_type_mask: {payload_pointer: /card_types}

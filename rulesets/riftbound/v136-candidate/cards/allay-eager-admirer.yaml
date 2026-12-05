@@ -1,0 +1,33 @@
+card: riftbound:allay-eager-admirer
+static_abilities:
+- id: rules-1
+  active_zones:
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: controlled_by
+      player:
+        kind: controller
+        entity:
+          kind: self
+    - kind: not
+      filter:
+        kind: entity
+        entity:
+          kind: self
+    - kind: in_zone
+      zone:
+        kind: entity_zone
+        entity:
+          kind: self
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Deflect
+    argument:
+      kind: constant
+      value: 1

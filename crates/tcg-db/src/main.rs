@@ -18,6 +18,7 @@ use tcg_db::{
     releases::publish_release,
     rule_blobs::migrate_rule_blobs,
     snapshots::build_snapshots,
+    v136::{MigrationInputs, migrate_v136},
 };
 
 const USAGE: &str = "用法:
@@ -31,7 +32,8 @@ const USAGE: &str = "用法:
   tcg-db validate-ir <schema-dict.yaml> <card.yaml>...
   tcg-db build-pack <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output.tcgpak> [card.yaml|directory]...
   tcg-db inspect-pack <frozen.tcgpak>
-  tcg-db publish-release <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <pack-directory> <compiler-git-commit> <ruleset-git-commit> [card.yaml|directory]...";
+  tcg-db publish-release <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <pack-directory> <compiler-git-commit> <ruleset-git-commit> [card.yaml|directory]...
+  tcg-db migrate-v136 <legacy.sqlite3> <legacy-release-id> <legacy-project> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output-directory>";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -100,6 +102,46 @@ fn main() -> ExitCode {
             })())
         }
         [command, path] if command == "inspect-pack" => cli_result(inspect_pack(Path::new(path))),
+        [
+            command,
+            source,
+            release,
+            project,
+            catalog,
+            snapshot,
+            dictionary,
+            output,
+        ] if command == "migrate-v136" => {
+            let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
+                let migration = MigrationInputs {
+                    legacy_db: Path::new(source),
+                    legacy_release: release.to_str().ok_or("release ID must be UTF-8")?,
+                    legacy_project: Path::new(project),
+                    catalog: Path::new(catalog),
+                    snapshot: snapshot.to_str().ok_or("snapshot ID must be UTF-8")?,
+                    dictionary: Path::new(dictionary),
+                    output: Path::new(output),
+                };
+                let report = migrate_v136(&migration)?;
+                println!(
+                    "V136 · {} / {} 张卡可生成 YAML（{} 张含牌效，{} 张基础规则卡） · {} / {} 个槽位通过模板转译 · {} 个已使用方言算子",
+                    report.exported_cards,
+                    report.cards,
+                    report.exported_executable_cards,
+                    report.exported_base_only_cards,
+                    report.lowered_slots,
+                    report.slots,
+                    report.exported_dialect_ops,
+                );
+                println!("报告 {}", migration.output.join("coverage.json").display());
+                Ok(report.meets_coverage_gate)
+            })();
+            match result {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(3),
+                Err(error) => cli_result(Err(error)),
+            }
+        }
         [
             command,
             catalog,
