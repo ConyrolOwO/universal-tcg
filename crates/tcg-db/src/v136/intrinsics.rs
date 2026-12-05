@@ -44,7 +44,10 @@ pub(super) fn check(
         if let Some((mechanism, detail)) = permission {
             return Err(Unsupported::new(mechanism, detail));
         }
-        let printed_as_intrinsic = has_intrinsic_heading(keyword, name, slots);
+        let printed_as_intrinsic = has_intrinsic_heading(keyword, name, slots)
+            || slots
+                .iter()
+                .any(|slot| super::ready_entry::verifies_intrinsic(slot, payload, name));
         let excluded =
             projection.is_some_and(|projection| projection.excludes(payload, keyword, name));
         let attachment_grant = attachment_keywords.contains(&name);
@@ -150,7 +153,12 @@ fn headings(text: &str) -> impl Iterator<Item = &str> {
             let printed_death_trigger = label == "Deathknell"
                 && (suffix.starts_with('—') || suffix.starts_with("[>]"))
                 && suffix.ends_with("_(When I die, get the effect.)_");
-            (suffix.is_empty() || suffix.starts_with("_(") || printed_death_trigger)
+            let printed_ability_timing =
+                label == "Action" && suffix.starts_with("[>] :rb_exhaust:: ");
+            (suffix.is_empty()
+                || suffix.starts_with("_(")
+                || printed_death_trigger
+                || printed_ability_timing)
                 .then_some(label)
         })
 }

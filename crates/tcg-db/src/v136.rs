@@ -4,6 +4,7 @@ mod abilities;
 mod accelerate;
 mod area_damage;
 mod attachments;
+mod completed_play;
 mod counters;
 mod flow;
 mod hand;
@@ -13,6 +14,7 @@ mod keywords;
 mod permanents;
 mod predict;
 mod prefix;
+mod ready_entry;
 mod repeat;
 mod source;
 mod spells;
@@ -474,6 +476,16 @@ fn lower_slot(
     if slot.status != "executable" {
         return Err(Unsupported::new("source_status", &slot.status));
     }
+    if let Some(play) = ready_entry::lower_ready_entry(slot, gameplay)? {
+        if card.play.is_some() {
+            return Err(Unsupported::new(
+                "play_spec",
+                "a preceding source slot already declared play",
+            ));
+        }
+        card.play = Some(play);
+        return Ok(SlotState::GenericIr);
+    }
     let area_metadata = area_damage::verified_metadata(slot)?;
     let accelerated = accelerate::lower_accelerate(slot)?;
     let (metadata, instructions) = match accelerated {
@@ -521,12 +533,35 @@ fn lower_slot(
             card.effects.push(effect);
             return Ok(SlotState::GenericIr);
         }
+        if let Some(effect) = completed_play::lower(
+            slot,
+            metadata,
+            &registrations,
+            &format!("{}-{}", slot.slot, registrations.len() - 1),
+        )? {
+            for (index, instruction) in registrations[..registrations.len() - 1].iter().enumerate()
+            {
+                abilities::lower_registration(
+                    metadata,
+                    gameplay,
+                    instruction,
+                    None,
+                    format!("{}-{index}", slot.slot),
+                    card,
+                )?;
+            }
+            card.effects.push(effect);
+            return Ok(SlotState::GenericIr);
+        }
         if let Some(effect) = abilities::lower_verified_registration(
             slot,
             metadata,
             &registrations,
             format!("{}-0", slot.slot),
         )? {
+            if let Some(token) = abilities::verified_activation_token(metadata, &registrations) {
+                require_token_template(token_templates, token)?;
+            }
             card.effects.push(effect);
             return Ok(SlotState::GenericIr);
         }

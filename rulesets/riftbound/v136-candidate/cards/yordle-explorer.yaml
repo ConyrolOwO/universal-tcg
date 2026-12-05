@@ -1,0 +1,40 @@
+card: riftbound:yordle-explorer
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: null
+      card_only: true
+      exclude_source: false
+      minimum_printed:
+      - stat: power
+        minimum: 2
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

@@ -195,7 +195,12 @@ impl SlotBuilder<'_, '_> {
             Value::Number(value) => {
                 if matches!(
                     field,
-                    "count" | "max_repetitions" | "extra_mode_selections" | "extra_resolutions"
+                    "count"
+                        | "max_repetitions"
+                        | "extra_mode_selections"
+                        | "extra_resolutions"
+                        | "minimum"
+                        | "ordinal"
                 ) {
                     CellValue::Unsigned(value.as_u64().ok_or_else(|| {
                         invalid(format!("expected an unsigned integer in {field}"))
@@ -244,7 +249,9 @@ impl SlotBuilder<'_, '_> {
 
         match field {
             "register_type" | "return_type" | "visibility" | "position" | "reason"
-            | "orientation" => Ok(CellValue::Unsigned(u64::from(self.tag(value)?))),
+            | "orientation" | "entry_orientation" => {
+                Ok(CellValue::Unsigned(u64::from(self.tag(value)?)))
+            }
             _ => self.string(value),
         }
     }

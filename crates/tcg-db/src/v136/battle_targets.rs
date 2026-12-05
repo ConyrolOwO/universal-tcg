@@ -147,6 +147,7 @@ pub(in crate::v136) fn lower(
             to: None,
             condition: None,
             require_last_timing: false,
+            completed_play: None,
         }),
         capture: TriggerCapture::Current,
         keyword: None,

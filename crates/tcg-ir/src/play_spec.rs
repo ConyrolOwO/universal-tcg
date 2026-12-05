@@ -2,6 +2,8 @@
 
 #[path = "activation_spec.rs"]
 pub mod activation_spec;
+#[path = "completed_play.rs"]
+pub mod completed_play;
 #[path = "trigger_spec.rs"]
 pub mod trigger_spec;
 
@@ -18,6 +20,7 @@ use crate::{
     RuleProgram,
     vm::{Orientation, decode_orientation},
 };
+use completed_play::CompletedPlayFilterRef;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlaySpecError {
@@ -104,6 +107,7 @@ pub struct PlaySpecRef<'a> {
     pub additional_cost: Option<CostBundleRef<'a>>,
     pub repeat_costs: Vec<RepeatCostRef<'a>>,
     pub entry_after_cost: Option<EntryAfterCostRef<'a>>,
+    pub entry_orientation: Option<Orientation>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
@@ -131,10 +135,14 @@ impl<'a> PlaySpecRef<'a> {
 
     /// For this card's paid play, use this orientation before emitting entry.
     pub fn entry_orientation(&self, world: &WorldState, play: &PaidPlay) -> Option<Orientation> {
-        let entry = self.entry_after_cost?;
         let source = world.resolve_entity(play.source)?;
-        (source.definition == self.card && play.receipt.paid_component(entry.cost.index))
-            .then_some(entry.orientation)
+        if source.definition != self.card {
+            return None;
+        }
+        self.entry_after_cost
+            .filter(|entry| play.receipt.paid_component(entry.cost.index))
+            .map(|entry| entry.orientation)
+            .or(self.entry_orientation)
     }
 
     /// Group announced fixed targets in resolution order. Use the quoted
@@ -186,6 +194,7 @@ impl<'a> PlaySpecRef<'a> {
             (!self.alt_routes.is_empty(), "alt_routes"),
             (self.additional_cost.is_some(), "additional_cost"),
             (!self.repeat_costs.is_empty(), "repeat_costs"),
+            (self.entry_orientation.is_some(), "entry_orientation"),
             (!self.targets.is_empty(), "targets"),
             (self.modes.is_some(), "modes"),
             (grant.target_filter.is_some(), "target_filter"),
@@ -278,6 +287,7 @@ pub struct EventFilterRef<'a> {
     pub to: Option<ExprRef>,
     pub condition: Option<ExprRef>,
     pub require_last_timing: bool,
+    pub completed_play: Option<CompletedPlayFilterRef<'a>>,
 }
 
 #[derive(Debug)]
@@ -404,6 +414,7 @@ pub fn read_play_spec(
         "additional_cost",
         "repeat_costs",
         "entry_after_cost",
+        "entry_orientation",
         "targets",
         "modes",
     ])?;
@@ -430,11 +441,11 @@ pub fn read_play_spec(
     repeat_costs.iter().try_fold(1_u16, |count, cost| {
         add_resolutions(count, cost.max_repetitions, cost.extra_resolutions)
     })?;
-    let entry_after_cost = match fields.value("entry_after_cost") {
-        Err(PlaySpecError::MissingField(_)) | Ok(ArchivedCellValue::Null) => None,
-        Ok(value) => Some(reader.entry_after_cost(value)?),
-        Err(error) => return Err(error),
-    };
+    let entry_after_cost =
+        fields.optional_extension("entry_after_cost", |value| reader.entry_after_cost(value))?;
+    let entry_orientation = fields.optional_extension("entry_orientation", |value| {
+        orientation(value, "entry_orientation")
+    })?;
     if let Some(entry) = entry_after_cost
         && !repeat_costs.iter().any(|repeat| repeat.id == entry.cost)
     {
@@ -458,6 +469,7 @@ pub fn read_play_spec(
         })?,
         repeat_costs,
         entry_after_cost,
+        entry_orientation,
         targets: fields.targets()?,
         modes,
         definition,
@@ -678,15 +690,23 @@ impl<'a> Reader<'a> {
             "to",
             "condition",
             "require_last_timing",
+            "completed_play",
         ])?;
+        let event = fields.symbol("event", "event")?;
+        let completed_play =
+            fields.optional_extension("completed_play", |value| self.completed_play(value))?;
+        if completed_play.is_some() && event.name != "completed_play" {
+            return Err(invalid("event.completed_play"));
+        }
         Ok(EventFilterRef {
-            event: fields.symbol("event", "event")?,
+            event,
             player: fields.optional_expr("player", ExprKind::Player)?,
             subject: fields.optional_expr("subject", ExprKind::Filter)?,
             from: fields.optional_expr("from", ExprKind::Zone)?,
             to: fields.optional_expr("to", ExprKind::Zone)?,
             condition: fields.optional_expr("condition", ExprKind::Boolean)?,
             require_last_timing: fields.boolean("require_last_timing")?,
+            completed_play,
         })
     }
 
@@ -781,10 +801,11 @@ impl<'a> Reader<'a> {
         if max_repetitions == 0 {
             return Err(invalid("max_repetitions"));
         }
-        let extra_resolutions = match fields.number("extra_resolutions") {
-            Err(PlaySpecError::MissingField(_)) => 0,
-            result => result?,
-        };
+        let extra_resolutions = fields
+            .optional_extension("extra_resolutions", |value| {
+                unsigned(value, "extra_resolutions")
+            })?
+            .unwrap_or_default();
         Ok(RepeatCostRef {
             id: fields.text("id")?,
             cost: self.cost(fields.value("cost")?, "cost")?,
@@ -803,13 +824,9 @@ impl<'a> Reader<'a> {
             .node(value, "entry_after_cost")?
             .expect_tag("entry_after_cost")?
             .shape(&["cost", "orientation"])?;
-        let ArchivedCellValue::Unsigned(tag) = fields.value("orientation")? else {
-            return Err(invalid("entry_after_cost.orientation"));
-        };
         Ok(EntryAfterCostRef {
             cost: fields.text("cost")?,
-            orientation: decode_orientation(tag.to_native())
-                .map_err(|_| invalid("entry_after_cost.orientation"))?,
+            orientation: orientation(fields.value("orientation")?, "entry_after_cost.orientation")?,
         })
     }
 
@@ -928,6 +945,19 @@ impl<'a> Fields<'a> {
         match self.value(field)? {
             ArchivedCellValue::Null => Ok(None),
             value => map(value).map(Some),
+        }
+    }
+
+    /// An optional field introduced after the original archive layout.
+    fn optional_extension<T>(
+        self,
+        field: &'static str,
+        map: impl FnOnce(&'a ArchivedCellValue) -> Result<T, PlaySpecError>,
+    ) -> Result<Option<T>, PlaySpecError> {
+        match self.value(field) {
+            Err(PlaySpecError::MissingField(_)) | Ok(ArchivedCellValue::Null) => Ok(None),
+            Ok(value) => map(value).map(Some),
+            Err(error) => Err(error),
         }
     }
 
@@ -1123,6 +1153,16 @@ fn unsigned(value: &ArchivedCellValue, field: &'static str) -> Result<u16, PlayS
         return Err(invalid(field));
     };
     u16::try_from(value.to_native()).map_err(|_| invalid(field))
+}
+
+fn orientation(
+    value: &ArchivedCellValue,
+    field: &'static str,
+) -> Result<Orientation, PlaySpecError> {
+    let ArchivedCellValue::Unsigned(tag) = value else {
+        return Err(invalid(field));
+    };
+    decode_orientation(tag.to_native()).map_err(|_| invalid(field))
 }
 
 fn invalid(field: &'static str) -> PlaySpecError {
@@ -1453,6 +1493,10 @@ mod tests {
                 ],
             );
             fields.push(("entry_after_cost", entry));
+            fields.push((
+                "entry_orientation",
+                Unsigned(u64::from(symbol_tag("exhausted"))),
+            ));
         }
         let root = fixture.node("play_spec", &fields);
         fixture.pack(root)
@@ -1615,7 +1659,10 @@ mod tests {
             delivery: Delivery::Immediate { zone: None },
             receipt: PaymentReceipt::default(),
         };
-        assert_eq!(spec.entry_orientation(&world, &paid), None);
+        assert_eq!(
+            spec.entry_orientation(&world, &paid),
+            Some(Orientation::Exhausted)
+        );
         paid.receipt.stages = vec![vec![PaymentFact::Component {
             id: component,
             receipt: PaymentReceipt::default(),
@@ -1699,6 +1746,90 @@ mod tests {
             .resolution_targets(&PaymentReceipt::default(), &[])
             .unwrap();
         assert_eq!(resolutions.collect::<Vec<_>>(), [&[]]);
+    }
+
+    #[test]
+    fn completed_play_checks_frozen_and_spent_values_and_physical_identity() {
+        use std::num::NonZeroU16;
+        use tcg_core::{EntityId, EntityRef, Incarnation, play::ResourceId};
+        use tcg_pack::game_pack::{BaseStat, BaseStatValue};
+
+        use super::completed_play::{
+            CompletedPlay, CompletedPlayFilterRef, CompletedPlayKind, PaidResourceThresholdRef,
+            PrintedThresholdRef,
+        };
+
+        let mut pack = fixture(false);
+        pack.cards[0].card_type_mask = vec![1 << 7];
+        pack.cards[0].base_stats = vec![BaseStat {
+            stat_id: 10,
+            value: BaseStatValue::Int(5),
+        }];
+        let bytes = archive(&pack);
+        let pack = read_pack(&bytes).unwrap().body;
+        let actor = SeatId::new(0).unwrap();
+        let receipt = PaymentReceipt {
+            stages: vec![vec![PaymentFact::Spent {
+                payer: actor,
+                resource: ResourceId(13),
+                amount: 3,
+            }]],
+        };
+        let old_self = EntityRef {
+            entity: EntityId(0),
+            incarnation: Incarnation(0),
+        };
+        let mut played = CompletedPlay {
+            actor,
+            object: EntityRef {
+                entity: EntityId(1),
+                incarnation: Incarnation(1),
+            },
+            definition: CardDefId(0),
+            kind: CompletedPlayKind::Card {
+                ordinal: NonZeroU16::new(2).unwrap(),
+                payment: &receipt,
+            },
+        };
+        let mut filter = CompletedPlayFilterRef {
+            card_type: Some(SymbolRef {
+                index: 0,
+                id: 7,
+                name: "piece",
+            }),
+            card_only: false,
+            exclude_source: true,
+            minimum_printed: vec![PrintedThresholdRef {
+                stat: SymbolRef {
+                    index: 0,
+                    id: 10,
+                    name: "rank",
+                },
+                minimum: 5,
+            }],
+            minimum_paid: vec![PaidResourceThresholdRef {
+                resource: SymbolRef {
+                    index: 0,
+                    id: 13,
+                    name: "charge",
+                },
+                minimum: 3,
+            }],
+            ordinal: NonZeroU16::new(2),
+        };
+        assert_eq!(filter.matches(pack, old_self, &played), Ok(true));
+        filter.minimum_paid[0].minimum = 4;
+        assert_eq!(filter.matches(pack, old_self, &played), Ok(false));
+        filter.minimum_paid[0].minimum = 3;
+        played.object.entity = old_self.entity;
+        assert_eq!(filter.matches(pack, old_self, &played), Ok(false));
+        played.object.entity = EntityId(1);
+        played.kind = CompletedPlayKind::Token;
+        assert_eq!(filter.matches(pack, old_self, &played), Ok(false));
+        filter.minimum_paid.clear();
+        filter.minimum_printed.clear();
+        filter.ordinal = None;
+        assert_eq!(filter.matches(pack, old_self, &played), Ok(true));
     }
 
     #[test]

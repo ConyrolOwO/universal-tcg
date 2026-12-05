@@ -1,0 +1,44 @@
+card: riftbound:wrath-of-the-freljord
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition:
+      kind: any
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: champion
+          owner:
+            kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  entry_orientation: ready
+  targets: []
+  modes: null

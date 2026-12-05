@@ -1,0 +1,80 @@
+card: riftbound:xerath-freed
+effects:
+- kind: activated
+  id: rules-0
+  active_zones:
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: power_fury
+        amount:
+          kind: constant
+          value: 1
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: entity
+          entity:
+            kind: self
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+    group_constraint: null
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: zone_kind
+        zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: deal_damage
+        target:
+          kind: entity
+          entity:
+            kind: register
+            name: v136_member
+        amount:
+          kind: constant
+          value: 3
+        source:
+          kind: self
+      bind: null

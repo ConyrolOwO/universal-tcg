@@ -202,7 +202,7 @@ fn check_event(
         });
     }
     let fields = program.node_fields(index)?;
-    check_fields(tag, fields, EVENT_FIELDS, &[], &[])?;
+    check_fields(tag, fields, EVENT_FIELDS, &[], &["completed_play"])?;
     let ArchivedCellValue::Symbol(event) = field(fields, "event")? else {
         return Err(UsageSpecError::InvalidField("event"));
     };
@@ -227,6 +227,11 @@ fn check_event(
         if !matches!(value, ArchivedCellValue::Null) {
             program.node_fields(node_index(value, name)?)?;
         }
+    }
+    if let Ok(value) = field(fields, "completed_play")
+        && !matches!(value, ArchivedCellValue::Null)
+    {
+        program.node_fields(node_index(value, "completed_play")?)?;
     }
     if !matches!(
         field(fields, "require_last_timing")?,

@@ -191,6 +191,7 @@ pub(super) fn lower_battlefield(
             to: None,
             condition: None,
             require_last_timing: false,
+            completed_play: None,
         }),
         capture: TriggerCapture::Current,
         keyword: None,

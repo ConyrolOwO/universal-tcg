@@ -103,6 +103,7 @@ pub(super) fn lower_peak_registration(
             to: None,
             condition: None,
             require_last_timing: false,
+            completed_play: None,
         }),
         optional: false,
         chooser: None,

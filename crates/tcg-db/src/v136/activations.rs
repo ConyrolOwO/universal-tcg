@@ -1,22 +1,431 @@
-//! Lower reviewed Gear activations whose entry, timing, costs and body agree.
+//! Lower reviewed active abilities whose timing, payment and resolution agree.
 
 use serde_json::{Value, json};
 
 use crate::ir::{
     declarations::{Cost, CostBundle, CostStage, Effect, ObjectCostAction, TimingOverride},
-    expr::{BoolExpr, EntityExpr, FilterExpr, PlayerExpr, ZoneExpr},
+    expr::{
+        BoolExpr, Comparison, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr,
+    },
+    instructions::{Instruction, Intent, MoveReason, TokenDestination},
 };
 
-use super::super::{Unsupported, spells};
+use super::super::{Unsupported, spells, tokens::RECRUIT};
 use super::{
     board_zones, fields, lower_body_with_targets, lower_trigger_target, object, self_filter,
     zone_kind,
 };
 
-/// V136's reviewed composed Gear activations exhaust the source after
-/// declaring targets and paying Deflect. Accept the ordinary arriving-ready
-/// Gear with a positive end-of-turn Might adjustment and no other effects.
+const ACTIVATED: &str = "ability/riftbound.activated";
+
 pub(in crate::v136) fn lower_verified_activation(
+    metadata: &Value,
+    registrations: &[Value],
+    id: String,
+) -> Result<Option<Effect>, Unsupported> {
+    if let Some(profile) = reviewed_profile(metadata, registrations) {
+        let body = registrations[0]["args"]["then"]
+            .as_array()
+            .ok_or_else(|| Unsupported::new(ACTIVATED, "reviewed ability has no body"))?;
+        return profile.lower(id, body).map(Some);
+    }
+    lower_verified_might_activation(metadata, registrations, id)
+}
+
+/// Require the shared frozen card definition before exporting a producer.
+pub(in crate::v136) fn verified_activation_token(
+    metadata: &Value,
+    registrations: &[Value],
+) -> Option<&'static str> {
+    metadata.get("unit_token_templates")?;
+    match reviewed_profile(metadata, registrations)?.resolution {
+        Resolution::Recruit(_) => Some(RECRUIT),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Gear,
+    BattlefieldUnit,
+    Legend,
+}
+
+impl Source {
+    fn legacy(self) -> (&'static str, &'static str, i32, i32) {
+        match self {
+            Self::Gear => ("gear", "gear_runtime_version", 7, 54),
+            Self::BattlefieldUnit => ("unit", "permanent_runtime_version", 26, 54),
+            Self::Legend => ("legend", "legend_runtime_version", 1, 61),
+        }
+    }
+
+    fn site(self) -> (Vec<String>, FilterExpr) {
+        match self {
+            Self::Gear => (
+                board_zones(),
+                FilterExpr::AnyOf {
+                    filters: vec![owned_zone("base"), zone_kind("battlefield")],
+                },
+            ),
+            Self::BattlefieldUnit => (vec!["battlefield".into()], zone_kind("battlefield")),
+            Self::Legend => (vec!["legend".into()], owned_zone("legend")),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    BoardUnit,
+    FriendlyUnit,
+    FriendlyUnitAtBattlefield,
+}
+
+impl Target {
+    fn legacy(self) -> Value {
+        match self {
+            Self::BoardUnit => json!({"target_kind":"unit"}),
+            Self::FriendlyUnit => json!({"target_kind":"unit", "controller":"actor"}),
+            Self::FriendlyUnitAtBattlefield => {
+                json!({"target_kind":"unit", "controller":"actor", "location":"battlefield"})
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Resolution {
+    Recruit(i32),
+    Damage(i32),
+    Buff,
+    Grant(&'static str),
+    Relocate,
+}
+
+impl Resolution {
+    fn legacy(self) -> (&'static str, Value) {
+        match self {
+            Self::Recruit(count) => (
+                "play_unit_tokens",
+                json!({"rule":"riftbound.play_unit_tokens", "count":count, "location":"legal_destination",
+                    "player":"actor", "ready":false, "token":recruit_template()}),
+            ),
+            Self::Damage(amount) => (
+                "damage",
+                json!({"rule":"riftbound.deal_damage", "amount":amount, "target":"$target"}),
+            ),
+            Self::Buff => (
+                "buff",
+                json!({"rule":"riftbound.buff", "targets":"$target"}),
+            ),
+            Self::Grant(name) => (
+                "grant_keywords",
+                json!({"rule":"riftbound.grant_keywords", "keywords":[{"name":name}],
+                    "duration":"end_of_turn", "targets":"$target"}),
+            ),
+            Self::Relocate => (
+                "move_unit",
+                json!({"rule":"riftbound.move_declared_unit", "destination":"controller_base", "target":"$target"}),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Profile {
+    source: Source,
+    energy: i32,
+    fury_power: bool,
+    action_timing: bool,
+    keywords: &'static [&'static str],
+    target: Option<Target>,
+    resolution: Resolution,
+}
+
+const PROFILES: [Profile; 7] = [
+    Profile {
+        source: Source::Gear,
+        energy: 0,
+        fury_power: false,
+        action_timing: false,
+        keywords: &[],
+        target: None,
+        resolution: Resolution::Recruit(3),
+    },
+    Profile {
+        source: Source::Legend,
+        energy: 1,
+        fury_power: false,
+        action_timing: false,
+        keywords: &[],
+        target: None,
+        resolution: Resolution::Recruit(1),
+    },
+    Profile {
+        source: Source::BattlefieldUnit,
+        energy: 0,
+        fury_power: true,
+        action_timing: false,
+        keywords: &[],
+        target: Some(Target::BoardUnit),
+        resolution: Resolution::Damage(3),
+    },
+    Profile {
+        source: Source::Legend,
+        energy: 1,
+        fury_power: false,
+        action_timing: false,
+        keywords: &[],
+        target: Some(Target::FriendlyUnit),
+        resolution: Resolution::Buff,
+    },
+    Profile {
+        source: Source::Gear,
+        energy: 1,
+        fury_power: false,
+        action_timing: false,
+        keywords: &[],
+        target: Some(Target::FriendlyUnitAtBattlefield),
+        resolution: Resolution::Relocate,
+    },
+    Profile {
+        source: Source::Legend,
+        energy: 0,
+        fury_power: false,
+        action_timing: false,
+        keywords: &["Ganking"],
+        target: Some(Target::BoardUnit),
+        resolution: Resolution::Grant("Ganking"),
+    },
+    Profile {
+        source: Source::Legend,
+        energy: 0,
+        fury_power: false,
+        action_timing: true,
+        keywords: &["Action", "Tank"],
+        target: Some(Target::FriendlyUnit),
+        resolution: Resolution::Grant("Tank"),
+    },
+];
+
+fn reviewed_profile(metadata: &Value, registrations: &[Value]) -> Option<Profile> {
+    if metadata["compiler"] != "reviewed_effects"
+        || metadata.get("activation_entry") != Some(&Value::Null)
+        || registrations.len() != 1
+    {
+        return None;
+    }
+    let registration = &registrations[0];
+    PROFILES.into_iter().find(|profile| {
+        profile.matches_metadata(metadata) && *registration == profile.registration()
+    })
+}
+
+impl Profile {
+    fn legacy_timing(self) -> &'static str {
+        if self.action_timing {
+            "action"
+        } else {
+            "normal"
+        }
+    }
+
+    fn matches_metadata(self, metadata: &Value) -> bool {
+        let (kind, runtime, version, introduced) = self.source.legacy();
+        let mut required = vec![
+            "activation_entry",
+            "compiler",
+            "domains",
+            "energy",
+            "hidden",
+            "keywords",
+            "kind",
+            "might",
+            "power",
+            "reviewed_effect_introduced",
+            "reviewed_effect_requirements",
+            "timing",
+            runtime,
+        ];
+        if matches!(self.source, Source::Legend) {
+            required.extend(["legend_ability_keywords", "legend_ability_timing"]);
+            if metadata["legend_ability_keywords"] != json!(self.keywords)
+                || metadata["legend_ability_timing"] != self.legacy_timing()
+            {
+                return false;
+            }
+        }
+        if matches!(self.resolution, Resolution::Recruit(_)) {
+            required.push("unit_token_templates");
+            if metadata["unit_token_templates"] != json!({"Recruit":recruit_template()}) {
+                return false;
+            }
+        }
+        metadata["kind"] == kind
+            && metadata[runtime] == version
+            && metadata["reviewed_effect_introduced"] == introduced
+            && metadata["reviewed_effect_requirements"] == json!(["composed_activation"])
+            && metadata["timing"] == self.legacy_timing()
+            && metadata["hidden"] == false
+            && metadata["keywords"] == json!(self.keywords)
+            && object(metadata, ACTIVATED)
+                .and_then(|metadata| fields(metadata, &required, &[], ACTIVATED))
+                .is_ok()
+    }
+
+    fn registration(self) -> Value {
+        let (action, args) = self.resolution.legacy();
+        let power = if self.fury_power {
+            json!({"fury":1})
+        } else {
+            json!({})
+        };
+        let mut event = json!({"kind":"riftbound.activated", "action":action,
+            "timing":self.legacy_timing(), "cost":{"energy":self.energy, "exhaust":true, "power":power}});
+        if let Some(target) = self.target {
+            event["effect_target"] = target.legacy();
+        }
+        if matches!(self.source, Source::BattlefieldUnit) {
+            event["source_condition"] = json!("battlefield");
+        }
+        json!({"op":"RegisterAbility", "args":{"kind":"activated", "event":event,
+            "then":[{"op":"CallRule", "args":args}]}})
+    }
+
+    fn lower(self, id: String, legacy_body: &[Value]) -> Result<Effect, Unsupported> {
+        let targets = self
+            .target
+            .into_iter()
+            .map(|target| lower_trigger_target(&target.legacy(), None, false, ACTIVATED))
+            .collect::<Result<Vec<_>, _>>()?;
+        let recipients = EntitySetExpr::Target {
+            bind: "target".into(),
+        };
+        let body = match self.resolution {
+            Resolution::Recruit(count) => vec![emit(Intent::PlayUnitTokens {
+                player: PlayerExpr::Actor {},
+                token_card: RECRUIT.into(),
+                count: IntExpr::Constant { value: count },
+                destination: TokenDestination::ChooseLegal {},
+                ready: false,
+            })],
+            Resolution::Buff => vec![when_target_survives(Intent::AddCounters {
+                targets: recipients,
+                counter: "buff".into(),
+                amount: IntExpr::Constant { value: 1 },
+            })],
+            Resolution::Relocate => vec![when_target_survives(Intent::Move {
+                cards: recipients,
+                to: actor_zone("base"),
+                position: None,
+                reason: Some(MoveReason::Relocate),
+                preserve_orientation: true,
+            })],
+            Resolution::Damage(_) | Resolution::Grant(_) => {
+                lower_body_with_targets(legacy_body, &targets)?
+            }
+        };
+
+        // The host declares targets and quotes Deflect with the printed price
+        // before this atomic payment. Sources stay in place on announcement.
+        // Retain the nominal prices for domain funding, Gear discounts, and
+        // completion observers even when the committed price is lower.
+        let mut payments = Vec::new();
+        if self.energy > 0 {
+            payments.push(resource("energy", self.energy));
+        }
+        if self.fury_power {
+            payments.push(resource("power_fury", 1));
+        }
+        payments.push(Cost::Object {
+            action: ObjectCostAction::Exhaust {},
+            candidates: self_filter(),
+            count: [1, 1],
+            bind: None,
+        });
+        let (active_zones, site) = self.source.site();
+        Ok(Effect::Activated {
+            id,
+            active_zones,
+            timing: TimingOverride::Named {
+                timing: if self.action_timing {
+                    "action"
+                } else {
+                    "own_main_priority"
+                }
+                .into(),
+            },
+            cost: CostBundle {
+                stages: vec![CostStage { payments }],
+            },
+            targets,
+            condition: Some(BoolExpr::Matches {
+                entity: EntityExpr::SelfEntity {},
+                filter: Box::new(FilterExpr::All {
+                    filters: vec![
+                        site,
+                        FilterExpr::ControlledBy {
+                            player: PlayerExpr::Actor {},
+                        },
+                    ],
+                }),
+            }),
+            usage_limit: None,
+            body,
+        })
+    }
+}
+
+fn actor_zone(zone: &str) -> ZoneExpr {
+    ZoneExpr::Owned {
+        zone: zone.into(),
+        owner: PlayerExpr::Actor {},
+    }
+}
+
+fn owned_zone(zone: &str) -> FilterExpr {
+    FilterExpr::InZone {
+        zone: actor_zone(zone),
+    }
+}
+
+fn recruit_template() -> Value {
+    json!({"card_id":RECRUIT, "deflect":0, "might":1, "tags":["Recruit"]})
+}
+
+fn resource(name: &str, amount: i32) -> Cost {
+    Cost::Resource {
+        payer: None,
+        resource: name.into(),
+        amount: IntExpr::Constant { value: amount },
+    }
+}
+
+fn emit(intent: Intent) -> Instruction {
+    Instruction::EmitIntent {
+        intent: Box::new(intent),
+        bind: None,
+    }
+}
+
+fn when_target_survives(intent: Intent) -> Instruction {
+    Instruction::Branch {
+        condition: Box::new(BoolExpr::Compare {
+            comparison: Comparison::Greater {},
+            left: IntExpr::Count {
+                entities: EntitySetExpr::Target {
+                    bind: "target".into(),
+                },
+            },
+            right: IntExpr::Constant { value: 0 },
+        }),
+        then: vec![emit(intent)],
+        otherwise: Vec::new(),
+    }
+}
+
+/// Keep the earlier verified ready-entry Might activation's archived shape.
+fn lower_verified_might_activation(
     metadata: &Value,
     registrations: &[Value],
     id: String,
@@ -211,6 +620,112 @@ mod tests {
         assert!(lower_verified_activation(&metadata, &[limit], "x".into()).is_err());
         assert!(
             lower_verified_activation(&metadata, &[registration.clone(), registration], "x".into())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn reviewed_legend_charges_energy_and_exhaust_then_queues_one_token() {
+        let metadata = json!({
+            "activation_entry":null, "compiler":"reviewed_effects", "domains":["mind", "order"],
+            "energy":0, "hidden":false, "keywords":[], "kind":"legend", "legend_ability_keywords":[],
+            "legend_ability_timing":"normal", "legend_runtime_version":1, "might":null, "power":0,
+            "reviewed_effect_introduced":61, "reviewed_effect_requirements":["composed_activation"],
+            "timing":"normal", "unit_token_templates":{"Recruit": {
+                "card_id":"riftbound:recruit", "deflect":0, "might":1, "tags":["Recruit"]
+            }},
+        });
+        let registration = json!({"op":"RegisterAbility", "args": {"kind":"activated", "event": {
+            "kind":"riftbound.activated", "action":"play_unit_tokens", "timing":"normal",
+            "cost":{"energy":1, "exhaust":true, "power":{}}
+        }, "then":[{"op":"CallRule", "args":{"rule":"riftbound.play_unit_tokens", "count":1,
+            "location":"legal_destination", "player":"actor", "ready":false,
+            "token":{"card_id":"riftbound:recruit", "deflect":0, "might":1, "tags":["Recruit"]}
+        }}]}});
+        let registrations = std::slice::from_ref(&registration);
+        assert_eq!(
+            verified_activation_token(&metadata, registrations),
+            Some(RECRUIT)
+        );
+        let effect = lower_verified_activation(&metadata, registrations, "rules-0".into())
+            .unwrap()
+            .unwrap();
+        let Effect::Activated { body, .. } = &effect else {
+            panic!("expected an active ability");
+        };
+        assert!(
+            matches!(body.as_slice(), [Instruction::EmitIntent { intent, .. }]
+            if matches!(intent.as_ref(), Intent::PlayUnitTokens {
+                destination: TokenDestination::ChooseLegal {}, ready: false, ..
+            }))
+        );
+        let typed = serde_json::to_value(effect).unwrap();
+        assert_eq!(typed["active_zones"], json!(["legend"]));
+        assert_eq!(typed["timing"]["timing"], "own_main_priority");
+        assert_eq!(typed["targets"], json!([]));
+        assert_eq!(
+            typed["cost"]["stages"][0]["payments"][0]["resource"],
+            "energy"
+        );
+        assert_eq!(
+            typed["cost"]["stages"][0]["payments"][1]["action"]["kind"],
+            "exhaust"
+        );
+        assert_eq!(typed["body"][0]["intent"]["kind"], "play_unit_tokens");
+        let mut substituted = metadata.clone();
+        substituted["unit_token_templates"]["Recruit"]["deflect"] = json!(1);
+        assert!(verified_activation_token(&substituted, registrations).is_none());
+        let mut instant = registration;
+        instant["args"]["then"][0]["args"]["location"] = json!("actor.base");
+        assert!(
+            lower_verified_activation(&metadata, &[instant], "rules-0".into())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn reviewed_battlefield_source_pays_printed_power_and_targets_any_board_unit() {
+        let metadata = json!({
+            "activation_entry":null, "compiler":"reviewed_effects", "domains":["fury"],
+            "energy":5, "hidden":false, "keywords":[], "kind":"unit", "might":5,
+            "permanent_runtime_version":26, "power":0, "reviewed_effect_introduced":54,
+            "reviewed_effect_requirements":["composed_activation"], "timing":"normal",
+        });
+        let registration = json!({"op":"RegisterAbility", "args": {"kind":"activated", "event": {
+            "kind":"riftbound.activated", "action":"damage", "timing":"normal",
+            "cost":{"energy":0, "exhaust":true, "power":{"fury":1}}, "source_condition":"battlefield",
+            "effect_target":{"target_kind":"unit"},
+        }, "then":[{"op":"CallRule", "args":{"rule":"riftbound.deal_damage", "target":"$target", "amount":3}}]}});
+        let effect = lower_verified_activation(
+            &metadata,
+            std::slice::from_ref(&registration),
+            "rules-0".into(),
+        )
+        .unwrap()
+        .unwrap();
+        let typed = serde_json::to_value(effect).unwrap();
+        assert_eq!(typed["active_zones"], json!(["battlefield"]));
+        assert_eq!(
+            typed["cost"]["stages"][0]["payments"][0]["resource"],
+            "power_fury"
+        );
+        assert_eq!(typed["targets"][0]["count"], json!([1, 1]));
+        assert!(
+            typed["targets"][0]["item_filter"]
+                .to_string()
+                .contains("base")
+        );
+        assert_eq!(typed["body"][0]["op"], "for_each");
+
+        let mut source_on_board = registration;
+        source_on_board["args"]["event"]
+            .as_object_mut()
+            .unwrap()
+            .remove("source_condition");
+        assert!(
+            lower_verified_activation(&metadata, &[source_on_board], "rules-0".into())
                 .unwrap()
                 .is_none()
         );

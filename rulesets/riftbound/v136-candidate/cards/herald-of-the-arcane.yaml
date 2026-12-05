@@ -1,0 +1,58 @@
+card: riftbound:herald-of-the-arcane
+effects:
+- kind: activated
+  id: rules-0
+  active_zones:
+  - legend
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 1
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: entity
+          entity:
+            kind: self
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: legend
+          owner:
+            kind: actor
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: play_unit_tokens
+      player:
+        kind: actor
+      token_card: riftbound:recruit
+      count:
+        kind: constant
+        value: 1
+    bind: null

@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 134,
-  "exported_slots": 134,
-  "exported_executable_slots": 110,
+  "lowered_slots": 152,
+  "exported_slots": 152,
+  "exported_executable_slots": 128,
   "exported_intrinsic_slots": 8,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 193,
-  "exported_cards": 129,
+  "archived_candidate_slots": 211,
+  "exported_cards": 147,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 113,
+  "exported_executable_cards": 131,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -314,7 +314,7 @@
     "ability/combat_win": 1,
     "ability/hold": 5,
     "ability/move": 2,
-    "ability/play_card": 22,
+    "ability/play_card": 15,
     "ability/riftbound.activated": 9,
     "ability/unit_buffed": 1,
     "ability/unit_dies": 9,
@@ -327,10 +327,10 @@
     "interceptor/riftbound.might_query": 9,
     "interceptor/riftbound.move_restriction": 3,
     "interceptor/riftbound.play_cost_query": 1,
-    "interceptor/riftbound.standard_move_destinations": 3,
-    "interceptor/riftbound.unit_entering_board": 5,
+    "interceptor/riftbound.standard_move_destinations": 2,
+    "interceptor/riftbound.unit_entering_board": 2,
     "metadata.accelerate": 25,
-    "metadata.activation_entry": 64,
+    "metadata.activation_entry": 57,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
     "metadata.attachment_definition": 35,
@@ -1794,12 +1794,11 @@
       "slot": "rules",
       "revision": "ef703dd3857ba59226adeba66a21ed04aafa9f7b33562f6bdd5bfe4938203be7",
       "source_program_sha256": "cdd1604358eb19f4bba3bffe42d40833ca2353c40d22db12a4a404360605b11a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, legend_ability_keywords, legend_ability_timing, legend_runtime_version, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:blitzcrank-impassive",
@@ -2020,12 +2019,11 @@
       "slot": "rules",
       "revision": "e57290c8f7a78cd0c9dfcdd3d49788a5c876b45cf58bf4c1a94094ecbb31aef9",
       "source_program_sha256": "bd8d46e0122f7f96a1107ee091ac4d907dda74da31fa7229cd5d42fd5b76d7ed",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, legend_ability_keywords, legend_ability_timing, legend_runtime_version, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:boy-who-shattered-time",
@@ -3092,12 +3090,11 @@
       "slot": "rules",
       "revision": "53aa23fcbb1e374e5e1b68ab38217026ef76af5c6f12086aced86ed3ee7b12ec",
       "source_program_sha256": "2bb275e7a05f14add613faa6c262a109a0208e37264d17a60fbeb40b6d9a2e1a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:dark-child-starter",
@@ -3931,12 +3928,11 @@
       "slot": "rules",
       "revision": "a5f24cb1b66367329121e8ebb1986c304b79269ef42fd0de9c0db06f14f21f35",
       "source_program_sha256": "143836969a4080e69f4c95d8020982c303081d270aad6a4fbc906b22933b6db7",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.unit_entering_board",
-        "detail": "the interceptor has no verified generic projection"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:eclipse",
@@ -4374,12 +4370,11 @@
       "slot": "rules",
       "revision": "56c8c369ca539979a67613c690a05dd98c3514408d028a8a0418d455299d0104",
       "source_program_sha256": "8327030776ce853d349e1676dc2edbbc76f4f7905285a12090df4b15165d29cc",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, legend_ability_keywords, legend_ability_timing, legend_runtime_version, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:ezreal-dashing",
@@ -5745,12 +5740,11 @@
       "slot": "rules",
       "revision": "cb33f3b587fa9062632c7d2b84222fdefbd0b601d46bfbe64519ef2a4f3d43a5",
       "source_program_sha256": "720c91573a777d6fb2ae9964b37ef7cde2cf9c35ac09bcebf5fa1306d758435f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, legend_ability_keywords, legend_ability_timing, legend_runtime_version, reviewed_effect_requirements, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:herald-of-the-emperor",
@@ -7455,12 +7449,11 @@
       "slot": "rules",
       "revision": "9be55984055f44298b42531c2c9d8030f8f724e189e7840cf1e53e85979ae36c",
       "source_program_sha256": "c8d6e695b40bc559f0c5e42a4dee69f0dbdc0d21e59f2d280da16496249b18ff",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:machine-evangel",
@@ -7634,12 +7627,11 @@
       "slot": "rules",
       "revision": "9b1f2cee4f62222a1207845cfb98118799ec7d3f5795c4b4e4c697e4d8f3723b",
       "source_program_sha256": "e8992ebeb425925098050e6a770aaf50c06f2bda8e6bb1e7ed1f9603e73c913e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.standard_move_destinations",
-        "detail": "the interceptor has no verified generic projection"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:master-yi-meditative",
@@ -8943,12 +8935,11 @@
       "slot": "rules",
       "revision": "e0606600d63531d36bf2debaf9126fbfbc7b3b1fd9a16527d2bce04fddfcc21a",
       "source_program_sha256": "29962e280b3c6e73226d8b60b8717bb31437bf620160c0e1fb3de8ad7fa191c0",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:pit-rookie",
@@ -9815,12 +9806,11 @@
       "slot": "rules",
       "revision": "b6e8d073f7c3949ecf10d295f4aaf5fb32404d562833ad52da030c74ecff1ed9",
       "source_program_sha256": "bbc870874af48778ed4f26f8c0c209d7337645fa21c9fe2fefd07c69ba05d9fe",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:remember-the-fallen",
@@ -9995,12 +9985,11 @@
       "slot": "rules",
       "revision": "ae9b0e4bb09e84acc32921ce6e14ea608553e31764931cf2bb8c575f159088d6",
       "source_program_sha256": "5d4cd3d6fa4ec03f51d7134f578f52b6fee14f7f7a6675b20d15c1a8ff1a6a60",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-1"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:rhasa-the-sunderer",
@@ -10435,12 +10424,11 @@
       "slot": "rules",
       "revision": "0c2f9f1c75de89d6e5c0bc2aecf25a52a1869d154558855b411bf59cf808c64e",
       "source_program_sha256": "5ec6d79b25d179180f4154407ec10a5219ae65f4acae8c9fe155f2c60bbf294b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sand-soldier",
@@ -12524,12 +12512,11 @@
       "slot": "rules",
       "revision": "f2b933e96f3f08dc922ff171189e3625eb0f9f8474b76e4955267d3369f9eb66",
       "source_program_sha256": "31f52a8ecd7080600c6b5fb1bf298499bcc536b40fd08c966ad425fc3037df99",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, gear_runtime_version, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:the-waters-wage",
@@ -13178,24 +13165,22 @@
       "slot": "rules",
       "revision": "a29c1a11248cddbeb04633ea58faba2dced69723801eea9c70b3b1acf4f0c84c",
       "source_program_sha256": "caa823562ea0172941db28a49890c7e7febede77b1109d7dbc92e9e5b80f7ef6",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, gear_runtime_version, reviewed_effect_requirements, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:vanguard-attendant",
       "slot": "rules",
       "revision": "177bdd547e9832952575f0b0ff1ccf6add408a0ed6b27fe15c932e8e66bba962",
       "source_program_sha256": "143836969a4080e69f4c95d8020982c303081d270aad6a4fbc906b22933b6db7",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.unit_entering_board",
-        "detail": "the interceptor has no verified generic projection"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:vanguard-captain",
@@ -13871,12 +13856,11 @@
       "slot": "rules",
       "revision": "6418e91c27d57377128565a35349e264754c39c371a6b3bd7db783fd9812d370",
       "source_program_sha256": "dbec73c5034e7e9b6f66a439bfb86033d1f257bb19ada3db674af327f107cafb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.unit_entering_board",
-        "detail": "the interceptor has no verified generic projection"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:wuju-apprentice",
@@ -13919,12 +13903,11 @@
       "slot": "rules",
       "revision": "819f138f6ec4ecfa6fe6b2901e954acb8856ebfe36972a1c796a0f00119416f6",
       "source_program_sha256": "ba150623ec5b708d203ec2c2e0ba2939411c34352f9822c6623a1cd7f8261133",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:xin-zhao-vigilant",
@@ -14003,12 +13986,11 @@
       "slot": "rules",
       "revision": "d4e2f15ef66f3aacc16926216e050ca1866be3631c1d0e2ba2cb6564154a3d52",
       "source_program_sha256": "da3d2216b382ebe72834dd5d69e1182b73e0dacc0935b14378683fe8f32e0fb3",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/play_card",
-        "detail": "missing field \"object\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:yuumi-magical-cat",

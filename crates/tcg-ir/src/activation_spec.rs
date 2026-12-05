@@ -2,7 +2,10 @@
 
 use std::fmt;
 
-use tcg_core::usage::UsageLimit;
+use tcg_core::{
+    play::{Delivery, PlayGrant},
+    usage::UsageLimit,
+};
 use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
 
 use crate::{
@@ -84,6 +87,31 @@ impl fmt::Debug for ActivationSpecRef<'_> {
 impl<'a> ActivationSpecRef<'a> {
     pub fn program(&self) -> RuleProgram<'a> {
         self.program
+    }
+
+    /// The caller checks the condition and usage limit during announcement,
+    /// then uses this grant to quote and commit the cost without moving the source.
+    pub fn payment_grant(&self, inherited_timing: u16) -> Result<PlayGrant, PlaySpecError> {
+        let (timing, delivery) = match self.timing {
+            TimingRef::Inherit => (inherited_timing, Delivery::DeferredInPlace),
+            TimingRef::Named(symbol) => (
+                u16::try_from(symbol.id).map_err(|_| PlaySpecError::InvalidField("timing"))?,
+                Delivery::DeferredInPlace,
+            ),
+            TimingRef::Immediate => (inherited_timing, Delivery::Immediate { zone: None }),
+        };
+        let origin_kinds = self
+            .active_zones
+            .iter()
+            .map(|zone| {
+                u8::try_from(zone.id).map_err(|_| PlaySpecError::InvalidField("active_zones"))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(PlayGrant {
+            origin_kinds,
+            timing,
+            delivery,
+        })
     }
 }
 

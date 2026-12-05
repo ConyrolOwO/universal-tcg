@@ -40,7 +40,7 @@ keywords:
 traits: [Mech]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction]
-events: [attack, battlefield_conquer, battlefield_hold, beginning_phase_start, conquer, defend, hold, move, play_card, unit_dies]
+events: [attack, battlefield_conquer, battlefield_hold, beginning_phase_start, conquer, defend, hold, move, play_card, unit_dies, completed_play]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
 resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
@@ -72,4 +72,10 @@ pack_projection:
         item_matches:
           pointer: /occurrences
           equals: [{slot: effect, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [legend]
+        names: [Ganking, Tank]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
   card_type_mask: {payload_pointer: /card_types}

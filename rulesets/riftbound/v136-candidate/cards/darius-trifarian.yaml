@@ -1,0 +1,91 @@
+card: riftbound:darius-trifarian
+effects:
+- kind: triggered
+  id: rules-0
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: null
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: 2
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: self
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 2
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    - op: for_each
+      entities:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: card_type
+            card_type: unit
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+      bind: v136_member
+      body:
+      - op: emit_intent
+        intent:
+          kind: set_orientation
+          target:
+            kind: register
+            name: v136_member
+          orientation: ready
+        bind: null
+    else: []

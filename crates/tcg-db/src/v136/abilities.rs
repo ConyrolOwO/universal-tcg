@@ -7,6 +7,7 @@ mod battle_targets;
 #[path = "phases.rs"]
 mod phases;
 
+pub(super) use activations::verified_activation_token;
 use serde_json::{Map, Value};
 
 use super::{
@@ -444,6 +445,7 @@ fn lower_ability(
             to,
             condition: None,
             require_last_timing: false,
+            completed_play: None,
         }),
         capture: if deathknell {
             TriggerCapture::SourceLastKnown

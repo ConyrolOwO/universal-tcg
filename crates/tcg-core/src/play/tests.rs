@@ -309,6 +309,11 @@ fn committed_components_preserve_the_joint_payment_and_the_zero_cost_selection()
     assert_eq!(paid.receipt, quote);
     assert!(paid.receipt.paid_component(4) && paid.receipt.paid_component(5));
     assert!(!paid.receipt.paid_component(6));
+    assert_eq!(paid.receipt.spent_amount(fixture.actor, RESOURCE), 5);
+    assert_eq!(
+        paid.receipt.spent_amount(SeatId::new(1).unwrap(), RESOURCE),
+        0
+    );
     let [
         PaymentFact::Spent { amount: 2, .. },
         PaymentFact::Component { id: 4, receipt },

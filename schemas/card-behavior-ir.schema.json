@@ -457,6 +457,51 @@
         }
       ]
     },
+    "CompletedPlayFilter": {
+      "type": "object",
+      "properties": {
+        "card_only": {
+          "type": "boolean",
+          "default": false
+        },
+        "card_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "exclude_source": {
+          "type": "boolean",
+          "default": false
+        },
+        "minimum_paid": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PaidResourceThreshold"
+          }
+        },
+        "minimum_printed": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PrintedThreshold"
+          }
+        },
+        "ordinal": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "Cost": {
       "oneOf": [
         {
@@ -1109,6 +1154,16 @@
     "EventFilter": {
       "type": "object",
       "properties": {
+        "completed_play": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompletedPlayFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "condition": {
           "anyOf": [
             {
@@ -4013,6 +4068,24 @@
         }
       ]
     },
+    "PaidResourceThreshold": {
+      "type": "object",
+      "properties": {
+        "minimum": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "resource": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "minimum"
+      ]
+    },
     "Placement": {
       "type": "string",
       "enum": [
@@ -4180,6 +4253,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/EntryAfterCost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "entry_orientation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Orientation"
             },
             {
               "type": "null"
@@ -4461,6 +4544,24 @@
       "additionalProperties": false,
       "required": [
         "stat"
+      ]
+    },
+    "PrintedThreshold": {
+      "type": "object",
+      "properties": {
+        "minimum": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "stat": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stat",
+        "minimum"
       ]
     },
     "RegisterType": {

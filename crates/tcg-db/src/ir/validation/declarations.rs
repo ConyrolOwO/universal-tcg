@@ -358,6 +358,20 @@ fn check_replacement(ctx: &Context<'_>, replacement: &Replacement) -> Check {
 
 pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter) -> Check {
     ctx.require("event", &event.event)?;
+    if let Some(completed) = &event.completed_play {
+        if event.event != "completed_play" || completed.ordinal == Some(0) {
+            return Err(invalid("invalid completed-play event or ordinal"));
+        }
+        if let Some(card_type) = &completed.card_type {
+            ctx.require("card_type", card_type)?;
+        }
+        for threshold in &completed.minimum_printed {
+            ctx.require("stat", &threshold.stat)?;
+        }
+        for threshold in &completed.minimum_paid {
+            ctx.require("resource", &threshold.resource)?;
+        }
+    }
     let mut scope = parent.clone();
     if let Some(subject) = &event.subject {
         check_filter(ctx, &scope, subject)?;

@@ -114,6 +114,7 @@ pub(in crate::v136) fn lower_verified_beginning(
                 }),
             }),
             require_last_timing: false,
+            completed_play: None,
         }),
         capture: TriggerCapture::Current,
         keyword: None,

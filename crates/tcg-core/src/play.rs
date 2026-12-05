@@ -92,8 +92,14 @@ pub struct CostBundle {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Delivery {
-    Immediate { zone: Option<ZoneId> },
-    Queued { zone: ZoneId },
+    Immediate {
+        zone: Option<ZoneId>,
+    },
+    Queued {
+        zone: ZoneId,
+    },
+    /// Assumes a deferred item that references the source without moving it.
+    DeferredInPlace,
 }
 
 impl Delivery {
@@ -101,6 +107,7 @@ impl Delivery {
         match self {
             Self::Immediate { zone } => zone,
             Self::Queued { zone } => Some(zone),
+            Self::DeferredInPlace => None,
         }
     }
 }
@@ -178,6 +185,23 @@ impl PaymentReceipt {
             .flatten()
             .filter(|fact| matches!(fact, PaymentFact::Component { id: paid, .. } if *paid == id))
             .count()
+    }
+
+    /// Count resources actually spent by the specified seat across the complete transaction.
+    pub fn spent_amount(&self, payer: SeatId, resource: ResourceId) -> u32 {
+        self.stages
+            .iter()
+            .flatten()
+            .map(|fact| match fact {
+                PaymentFact::Spent {
+                    payer: seat,
+                    resource: spent,
+                    amount,
+                } if *seat == payer && *spent == resource => *amount,
+                PaymentFact::Component { receipt, .. } => receipt.spent_amount(payer, resource),
+                _ => 0,
+            })
+            .fold(0, u32::saturating_add)
     }
 }
 

@@ -334,6 +334,7 @@ pub(super) fn lower_fixed_deathknell(
                 to: None,
                 condition: None,
                 require_last_timing: false,
+                completed_play: None,
             }),
             capture: TriggerCapture::SourceLastKnown,
             keyword: Some("Deathknell".into()),

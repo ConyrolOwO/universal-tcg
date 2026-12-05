@@ -20,6 +20,8 @@ pub struct PlaySpec {
     pub repeat_costs: Vec<RepeatCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_after_cost: Option<EntryAfterCost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_orientation: Option<Orientation>,
     #[serde(default)]
     pub targets: Vec<TargetSpec>,
     #[serde(default)]
@@ -343,6 +345,39 @@ pub struct EventFilter {
     pub condition: Option<BoolExpr>,
     #[serde(default)]
     pub require_last_timing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_play: Option<CompletedPlayFilter>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompletedPlayFilter {
+    #[serde(default)]
+    pub card_type: Option<String>,
+    #[serde(default)]
+    pub card_only: bool,
+    #[serde(default)]
+    pub exclude_source: bool,
+    #[serde(default)]
+    pub minimum_printed: Vec<PrintedThreshold>,
+    #[serde(default)]
+    pub minimum_paid: Vec<PaidResourceThreshold>,
+    #[serde(default)]
+    pub ordinal: Option<u16>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrintedThreshold {
+    pub stat: String,
+    pub minimum: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PaidResourceThreshold {
+    pub resource: String,
+    pub minimum: u32,
 }
 
 /// Selects the state used for the source's identity, active zone and controller.
