@@ -1,0 +1,4 @@
+[package]
+name = "tcg-pack"
+version.workspace = true
+edition.workspace = true

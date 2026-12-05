@@ -1,0 +1,92 @@
+use std::{env, path::Path, process::ExitCode};
+
+use tcg_db::{
+    catalog::create_catalog, embeddings::migrate_embeddings, migration::migrate_catalog,
+    rule_blobs::migrate_rule_blobs,
+};
+
+const USAGE: &str = "用法:
+  tcg-db init-catalog <catalog.sqlite3>
+  tcg-db migrate-rule-blobs <legacy.sqlite3> <rule_blobs>
+  tcg-db migrate-embeddings <legacy.sqlite3> <embeddings>
+  tcg-db migrate-catalog <legacy.sqlite3> <new-catalog.sqlite3>";
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        [command, path] if command == "init-catalog" => match create_catalog(Path::new(path)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
+        [command, source, destination] if command == "migrate-rule-blobs" => {
+            match migrate_rule_blobs(Path::new(source), Path::new(destination)) {
+                Ok(stats) => {
+                    println!(
+                        "已校验 {} 份规则原件，共 {} 字节（新建 {} 份，复用 {} 份）",
+                        stats.documents, stats.bytes, stats.written, stats.reused
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        [command, source, destination] if command == "migrate-embeddings" => {
+            match migrate_embeddings(Path::new(source), Path::new(destination)) {
+                Ok(stats) => {
+                    println!(
+                        "已迁出 {} 条源向量，{} 个矩阵的有效行共 {} 条，缺失 {} 条",
+                        stats.source_vectors,
+                        stats.scopes,
+                        stats.aligned_vectors,
+                        stats.missing_vectors
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        [command, source, destination] if command == "migrate-catalog" => {
+            match migrate_catalog(Path::new(source), Path::new(destination)) {
+                Ok(stats) => {
+                    println!(
+                        "{} 张玩法卡，{} 个逻辑面，{} 个印刷版，{} 个印刷面，{} 条图源",
+                        stats.cards,
+                        stats.logical_faces,
+                        stats.printings,
+                        stats.printing_faces,
+                        stats.printing_images,
+                    );
+                    println!(
+                        "{} 条规则条目修订，{} 条源卡牌修订，{} 条玩法修订，{} 条编审修订",
+                        stats.rule_entries,
+                        stats.legacy_revisions,
+                        stats.gameplay_revisions,
+                        stats.editorial_revisions
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
