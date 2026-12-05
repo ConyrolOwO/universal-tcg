@@ -1,82 +1,20 @@
-//! Regression fixture for the editorial/play boundary. The production pack ABI belongs to stage 3.
+//! Regression coverage for the editorial/play boundary through the production compiler.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::path::Path;
 
-use rkyv::{Archive, Deserialize, Serialize, rancor::Error, util::AlignedVec};
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use tcg_db::{
     catalog::create_catalog,
-    pack_inputs::read_pack_inputs,
+    ir::{parse_card_behavior, validation::parse_schema_dict},
+    pack_compiler::{CompiledPack, compile_pack},
     revisions::{EditorialContent, GameplayContent, gameplay_fingerprint, revise_editorial},
 };
+use tcg_pack::game_pack::read_pack;
 
 const CARD: &str = "example:card";
 const SNAPSHOT: &str = "fixture-snapshot";
 const BYTECODE: &[u8] = &[2, 7, 0, 4];
-const FIXTURE_MAGIC: [u8; 8] = *b"TCGFXT23";
-const FIXTURE_VERSION: u16 = 1;
-
-#[derive(Archive, Serialize, Deserialize, Debug, Eq, PartialEq)]
-struct FixtureHeader {
-    magic: [u8; 8],
-    format_version: u16,
-    game_id: String,
-    snapshot_id: String,
-    ir_abi_version: u16,
-    dialect_abi_version: u16,
-}
-
-#[derive(Archive, Serialize, Deserialize, Debug, Eq, PartialEq)]
-struct FixtureCard {
-    card_id: String,
-    gameplay_sha256: String,
-    name: String,
-    layout: String,
-    rules_text: String,
-    effect_text: String,
-    gameplay_schema_ver: String,
-    rank: u16,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FixtureGameplay {
-    rank: u16,
-}
-
-#[derive(Archive, Serialize, Deserialize, Debug, Eq, PartialEq)]
-struct FixtureLegality {
-    card_id: String,
-    status: String,
-    copy_limit: Option<u16>,
-}
-
-#[derive(Archive, Serialize, Deserialize, Debug, Eq, PartialEq)]
-struct FixtureSlot {
-    card_id: String,
-    slot: String,
-    gameplay_sha256: String,
-    blob_sha256: String,
-    bytecode_offset: u32,
-    bytecode_len: u32,
-}
-
-#[derive(Archive, Serialize, Deserialize, Debug, Eq, PartialEq)]
-struct FixturePack {
-    header: FixtureHeader,
-    cards: Vec<FixtureCard>,
-    legality: Vec<FixtureLegality>,
-    slots: Vec<FixtureSlot>,
-    bytecode_pool: Vec<u8>,
-    strings: Vec<String>,
-}
-
-struct FixtureArtifact {
-    bytes: Vec<u8>,
-    sha256: String,
-    decoded: FixturePack,
-}
 
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -165,71 +103,25 @@ fn seed_release(db: &Connection, release: &str, gameplay: &str, blob: &str) {
     .unwrap();
 }
 
-fn build_fixture_pack(db: &Connection, release: &str, path: &Path) -> FixtureArtifact {
-    let inputs = read_pack_inputs(db, SNAPSHOT, release).unwrap();
-    let header = FixtureHeader {
-        magic: FIXTURE_MAGIC,
-        format_version: FIXTURE_VERSION,
-        game_id: inputs.game_id,
-        snapshot_id: inputs.snapshot_id,
-        ir_abi_version: inputs.ir_abi_version,
-        dialect_abi_version: inputs.dialect_abi_version,
-    };
-    let mut cards = Vec::new();
-    let mut legality = Vec::new();
-    let mut strings = BTreeSet::new();
-    for card in inputs.cards {
-        let FixtureGameplay { rank } = serde_json::from_str(&card.gameplay_payload_json).unwrap();
-        strings.insert(card.name.clone());
-        legality.push(FixtureLegality {
-            card_id: card.card_id.clone(),
-            status: card.legality_status,
-            copy_limit: card.copy_limit,
-        });
-        cards.push(FixtureCard {
-            card_id: card.card_id,
-            gameplay_sha256: card.gameplay_sha256,
-            name: card.name,
-            layout: card.layout,
-            rules_text: card.rules_text,
-            effect_text: card.effect_text,
-            gameplay_schema_ver: card.gameplay_schema_ver,
-            rank,
-        });
-    }
-    let mut slots = Vec::new();
-    let mut bytecode_pool = Vec::new();
-    for slot in inputs.slots {
-        strings.insert(slot.slot.clone());
-        slots.push(FixtureSlot {
-            card_id: slot.card_id,
-            slot: slot.slot,
-            gameplay_sha256: slot.gameplay_sha256,
-            blob_sha256: slot.blob_sha256,
-            bytecode_offset: u32::try_from(bytecode_pool.len()).unwrap(),
-            bytecode_len: u32::try_from(slot.bytecode.len()).unwrap(),
-        });
-        bytecode_pool.extend(slot.bytecode);
-    }
-    let fixture = FixturePack {
-        header,
-        cards,
-        legality,
-        slots,
-        bytecode_pool,
-        strings: strings.into_iter().collect(),
-    };
-    fs::write(path, rkyv::to_bytes::<Error>(&fixture).unwrap()).unwrap();
-    let bytes = fs::read(path).unwrap();
-    let mut aligned = AlignedVec::<16>::with_capacity(bytes.len());
-    aligned.extend_from_slice(&bytes);
-    let decoded = rkyv::from_bytes::<FixturePack, Error>(&aligned).unwrap();
-    assert_eq!(decoded, fixture);
-    FixtureArtifact {
-        sha256: sha256(&bytes),
-        bytes,
-        decoded,
-    }
+fn build_compiler_pack(db: &Connection) -> CompiledPack {
+    let dictionary = parse_schema_dict(
+        "game_id: example\nir_abi_version: 2\ndialect_abi_version: 3\n\
+         stats: {rank: {payload_pointer: /rank}}\n",
+    )
+    .unwrap();
+    let source = parse_card_behavior(
+        r#"card: example:card
+effects:
+- id: rule
+  kind: resolve
+  body:
+  - op: bind
+    bind: result
+    value: {kind: int, value: {kind: derived_stat, stat: rank, entity: {kind: self}}}
+"#,
+    )
+    .unwrap();
+    compile_pack(db, SNAPSHOT, dictionary, vec![source]).unwrap()
 }
 
 fn assert_current_release(db: &Connection, release: &str, gameplay: &str, blob: &str, pack: &str) {
@@ -302,7 +194,7 @@ fn editorial_and_vector_revisions_preserve_release_and_tcgpak_bytes() {
     );
     seed_release(&db, &release, &gameplay, &blob);
 
-    let before = build_fixture_pack(&db, &release, &temp.path().join("before.tcgpak"));
+    let before = build_compiler_pack(&db);
     db.execute(
         "UPDATE effect_releases SET pack_sha256=?1 WHERE release_id=?2",
         (&before.sha256, &release),
@@ -315,8 +207,8 @@ fn editorial_and_vector_revisions_preserve_release_and_tcgpak_bytes() {
     let faq_revision = revise_editorial(&db, SNAPSHOT, CARD, &editorial).unwrap();
     assert_ne!(faq_revision, initial_editorial);
     assert_editorial(&db, &faq_revision, &editorial);
-    let after_faq = build_fixture_pack(&db, &release, &temp.path().join("after-faq.tcgpak"));
-    assert_eq!(after_faq.bytes, before.bytes);
+    let after_faq = build_compiler_pack(&db);
+    assert!(after_faq.bytes.as_slice() == before.bytes.as_slice());
     assert_eq!(after_faq.sha256, before.sha256);
     assert_current_release(&db, &release, &gameplay, &blob, &before.sha256);
 
@@ -325,8 +217,8 @@ fn editorial_and_vector_revisions_preserve_release_and_tcgpak_bytes() {
     assert_ne!(vector_revision, faq_revision);
     assert_ne!(vector_revision, initial_editorial);
     assert_editorial(&db, &vector_revision, &editorial);
-    let after_vector = build_fixture_pack(&db, &release, &temp.path().join("after-vector.tcgpak"));
-    assert_eq!(after_vector.bytes, before.bytes);
+    let after_vector = build_compiler_pack(&db);
+    assert!(after_vector.bytes.as_slice() == before.bytes.as_slice());
     assert_eq!(after_vector.sha256, before.sha256);
     assert_current_release(&db, &release, &gameplay, &blob, &before.sha256);
 
@@ -337,20 +229,19 @@ fn editorial_and_vector_revisions_preserve_release_and_tcgpak_bytes() {
         &editorial,
     );
     seed_release(&control, &release, &changed_gameplay, &blob);
-    let after_gameplay = build_fixture_pack(
-        &control,
-        &release,
-        &temp.path().join("after-gameplay.tcgpak"),
-    );
-    assert_eq!(after_gameplay.decoded.header, before.decoded.header);
-    assert_eq!(after_gameplay.decoded.legality, before.decoded.legality);
+    let after_gameplay = build_compiler_pack(&control);
+    let before_body = read_pack(&before.bytes).unwrap().body;
+    let after_body = read_pack(&after_gameplay.bytes).unwrap().body;
+    assert_eq!(before.identity, after_gameplay.identity);
+    assert_eq!(before.slots[0].bytecode, after_gameplay.slots[0].bytecode);
     assert_eq!(
-        after_gameplay.decoded.bytecode_pool,
-        before.decoded.bytecode_pool
+        before_body.legality.cards[0].copy_limit,
+        after_body.legality.cards[0].copy_limit
     );
-    assert_eq!(after_gameplay.decoded.strings, before.decoded.strings);
-    assert_eq!(before.decoded.cards[0].rank, 1);
-    assert_eq!(after_gameplay.decoded.cards[0].rank, 2);
-    assert_ne!(after_gameplay.bytes, before.bytes);
+    assert_ne!(
+        before_body.cards[0].gameplay_sha256,
+        after_body.cards[0].gameplay_sha256
+    );
+    assert!(after_gameplay.bytes.as_slice() != before.bytes.as_slice());
     assert_ne!(after_gameplay.sha256, before.sha256);
 }

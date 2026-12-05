@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 mod deck;
+pub mod game_pack;
 
 pub use deck::{DeckEntry, DeckError, DeckMeta, DeckSpec};
+pub use game_pack::*;
 
 /// 指定游戏与规则快照内的卡定义下标。
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

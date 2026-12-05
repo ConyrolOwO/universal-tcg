@@ -4,6 +4,20 @@ use std::io;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior, params, types::Type};
 
+/// 编译新发行时使用的有效快照输入。
+#[derive(Debug, Eq, PartialEq)]
+pub struct SnapshotInputs {
+    pub game_id: String,
+    pub snapshot_id: String,
+    pub as_of: String,
+    pub region: Option<String>,
+    pub format_id: Option<String>,
+    pub event: Option<String>,
+    /// 构筑投影可按指针读取赛制数据。
+    pub format_selection_json: String,
+    pub cards: Vec<PackCard>,
+}
+
 /// 一个已选快照和发行的玩法数据。
 #[derive(Debug, Eq, PartialEq)]
 pub struct PackInputs {
@@ -38,6 +52,40 @@ pub struct PackSlot {
     pub gameplay_sha256: String,
     pub blob_sha256: String,
     pub bytecode: Vec<u8>,
+}
+
+/// 在同一读事务中取得快照身份和按二进制卡号排序的生效玩法修订。
+pub fn read_snapshot_inputs(
+    db: &Connection,
+    snapshot_id: &str,
+) -> rusqlite::Result<SnapshotInputs> {
+    let transaction = db
+        .is_autocommit()
+        .then(|| Transaction::new_unchecked(db, TransactionBehavior::Deferred))
+        .transpose()?;
+    let db = transaction.as_deref().unwrap_or(db);
+    let mut inputs = db.query_row(
+        "SELECT game_id, snapshot_id, as_of, region, format_id, event, format_selection_json
+         FROM rule_snapshots WHERE snapshot_id = ?1",
+        [snapshot_id],
+        |row| {
+            Ok(SnapshotInputs {
+                game_id: row.get(0)?,
+                snapshot_id: row.get(1)?,
+                as_of: row.get(2)?,
+                region: row.get(3)?,
+                format_id: row.get(4)?,
+                event: row.get(5)?,
+                format_selection_json: row.get(6)?,
+                cards: Vec::new(),
+            })
+        },
+    )?;
+    inputs.cards = read_cards(db, &inputs.snapshot_id, &inputs.game_id)?;
+    if let Some(transaction) = transaction {
+        transaction.commit()?;
+    }
+    Ok(inputs)
 }
 
 /// 以固定顺序读取指定快照和发行中的玩法输入，并校验槽位绑定。

@@ -47,6 +47,51 @@ pub struct SchemaDict {
     pub layers: Vec<String>,
     #[serde(default)]
     pub dialect_ops: BTreeMap<String, DialectOpDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_projection: Option<PackProjection>,
+}
+
+/// 从玩法载荷与赛制记录显式选出运行包使用的资料。
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackProjection {
+    #[serde(default)]
+    pub keyword_mask: Option<SymbolListProjection>,
+    #[serde(default)]
+    pub card_type_mask: Option<SymbolListProjection>,
+    #[serde(default)]
+    pub deck_sections: BTreeMap<String, DeckSectionProjection>,
+    #[serde(default)]
+    pub default_copy_limit: Option<u16>,
+    #[serde(default)]
+    pub default_copy_limit_pointer: Option<String>,
+    /// 输出字段名到快照赛制记录中值的 JSON Pointer。
+    #[serde(default)]
+    pub format_constraints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub card_exception_pointer: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolListProjection {
+    pub payload_pointer: String,
+    /// 数组成员为对象时，使用此指针从每项读取字典名称。
+    #[serde(default)]
+    pub item_pointer: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeckSectionProjection {
+    #[serde(default)]
+    pub min: Option<u16>,
+    #[serde(default)]
+    pub max: Option<u16>,
+    #[serde(default)]
+    pub min_pointer: Option<String>,
+    #[serde(default)]
+    pub max_pointer: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -155,6 +200,66 @@ pub fn validate_schema_dict(dict: &SchemaDict) -> Result<(), ValidationError> {
                 op.id
             )));
         }
+    }
+    if let Some(projection) = &dict.pack_projection {
+        validate_pack_projection(projection)?;
+    }
+    Ok(())
+}
+
+fn validate_pack_projection(projection: &PackProjection) -> Check {
+    for mask in [&projection.keyword_mask, &projection.card_type_mask]
+        .into_iter()
+        .flatten()
+    {
+        require_projection_pointer(&mask.payload_pointer)?;
+        if let Some(pointer) = &mask.item_pointer {
+            require_projection_pointer(pointer)?;
+        }
+    }
+    for (name, section) in &projection.deck_sections {
+        require_name(name, "deck section")?;
+        if let (Some(min), Some(max)) = (section.min, section.max)
+            && min > max
+        {
+            return Err(invalid(format!("invalid deck section limits for {name:?}")));
+        }
+        for pointer in [&section.min_pointer, &section.max_pointer]
+            .into_iter()
+            .flatten()
+        {
+            require_projection_pointer(pointer)?;
+        }
+    }
+    for (name, pointer) in &projection.format_constraints {
+        require_name(name, "format constraint")?;
+        require_projection_pointer(pointer)?;
+    }
+    for pointer in [
+        &projection.default_copy_limit_pointer,
+        &projection.card_exception_pointer,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        require_projection_pointer(pointer)?;
+    }
+    if projection.default_copy_limit == Some(0) {
+        return Err(invalid("default copy limit must be positive"));
+    }
+    Ok(())
+}
+
+fn require_projection_pointer(pointer: &str) -> Check {
+    if !pointer.starts_with('/')
+        || pointer
+            .split('~')
+            .skip(1)
+            .any(|suffix| !suffix.starts_with(['0', '1']))
+    {
+        return Err(invalid(format!(
+            "invalid pack projection pointer {pointer:?}"
+        )));
     }
     Ok(())
 }

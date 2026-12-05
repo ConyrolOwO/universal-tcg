@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+rkyv = { version = "0.8.18", default-features = false, features = ["std", "bytecheck", "aligned", "little_endian", "pointer_width_32"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10.9"
