@@ -7,8 +7,11 @@ use super::{ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TextRef, invali
 use crate::{
     ArchivedGamePack, RuleProgram,
     eval::{EvalContext, EvalError, ExprHost},
-    vm::{VmError, VmModifier, evaluate_modifier},
+    vm::{Bindings, TargetBindings, VmError, VmModifier, evaluate_modifier},
 };
+
+static EMPTY_BINDINGS: Bindings = Bindings::new();
+static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
 
 pub struct StaticSpecRef<'a> {
     pub card: CardDefId,
@@ -23,7 +26,7 @@ pub struct StaticSpecRef<'a> {
     program: RuleProgram<'a>,
 }
 
-impl StaticSpecRef<'_> {
+impl<'p> StaticSpecRef<'p> {
     /// Evaluate in the selected layer's view. The view supplies the source's
     /// effective controller and the candidate's properties at this layer.
     pub fn modifiers_for(
@@ -32,44 +35,98 @@ impl StaticSpecRef<'_> {
         source: EntityRef,
         candidate: EntityRef,
     ) -> Result<Vec<VmModifier>, VmError> {
-        let Some(zone) = host.entity_zone(source) else {
+        self.select(host, source, candidate)?.map_or_else(
+            || Ok(Vec::new()),
+            |context| self.evaluate(&context, candidate),
+        )
+    }
+
+    /// Test this declaration's active zones and selection predicates.
+    pub fn applies_to(
+        &self,
+        host: &impl ExprHost,
+        source: EntityRef,
+        candidate: EntityRef,
+    ) -> Result<bool, VmError> {
+        Ok(self.select(host, source, candidate)?.is_some())
+    }
+
+    /// Evaluate another part of an effect for an object that this effect
+    /// already selected in an earlier layer. The caller must preserve the
+    /// original target set. Source and target must still be live, but the
+    /// predicates are not rechecked and values are read from this layer.
+    pub fn modifiers_for_selected(
+        &self,
+        host: &impl ExprHost,
+        source: EntityRef,
+        candidate: EntityRef,
+    ) -> Result<Vec<VmModifier>, VmError> {
+        if !host.is_live(source) || !host.is_live(candidate) {
             return Ok(Vec::new());
+        }
+        self.evaluate(&self.context(host, source)?, candidate)
+    }
+
+    fn select<'h, H: ExprHost>(
+        &self,
+        host: &'h H,
+        source: EntityRef,
+        candidate: EntityRef,
+    ) -> Result<Option<EvalContext<'h, 'p, H>>, VmError> {
+        let Some(zone) = host.entity_zone(source) else {
+            return Ok(None);
         };
         if !host.is_live(candidate) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         if !self.active_zones.is_empty() {
             let kind = host
                 .zone_kind(zone)
                 .ok_or(EvalError::Unavailable("source zone kind"))?;
             if !self.active_zones.iter().any(|zone| zone.id == kind) {
-                return Ok(Vec::new());
+                return Ok(None);
             }
         }
-        let actor = host
-            .controller(source)
-            .ok_or(EvalError::Unavailable("source controller"))?;
-        let context = EvalContext {
-            program: self.program,
-            pack: self.pack,
-            host,
-            registers: &Default::default(),
-            inputs: &Default::default(),
-            targets: &Default::default(),
-            actor,
-            source,
-        };
+        let context = self.context(host, source)?;
         if !context.filter(self.filter.index, candidate)? {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         if let Some(condition) = self.condition
             && !context.bool_at(condition.index, candidate)?
         {
-            return Ok(Vec::new());
+            return Ok(None);
         }
+        Ok(Some(context))
+    }
+
+    fn context<'h, H: ExprHost>(
+        &self,
+        host: &'h H,
+        source: EntityRef,
+    ) -> Result<EvalContext<'h, 'p, H>, VmError> {
+        let actor = host
+            .controller(source)
+            .ok_or(EvalError::Unavailable("source controller"))?;
+        Ok(EvalContext {
+            program: self.program,
+            pack: self.pack,
+            host,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: &EMPTY_TARGETS,
+            actor,
+            source,
+        })
+    }
+
+    fn evaluate(
+        &self,
+        context: &EvalContext<'_, 'p, impl ExprHost>,
+        candidate: EntityRef,
+    ) -> Result<Vec<VmModifier>, VmError> {
         self.modifiers
             .iter()
-            .map(|&modifier| evaluate_modifier(&context, self.slot_index, modifier, candidate))
+            .map(|&modifier| evaluate_modifier(context, self.slot_index, modifier, candidate))
             .collect()
     }
 }

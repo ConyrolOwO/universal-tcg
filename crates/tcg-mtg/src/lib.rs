@@ -1,3 +1,4 @@
-//! Magic timing and priority for ordinary seat-by-seat play.
+//! Native Magic mechanics for ordinary seat-by-seat play.
 
+pub mod layers;
 pub mod priority;
