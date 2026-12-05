@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 335,
-  "exported_slots": 335,
-  "exported_executable_slots": 303,
+  "lowered_slots": 341,
+  "exported_slots": 341,
+  "exported_executable_slots": 309,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 501,
-  "exported_cards": 324,
+  "archived_candidate_slots": 510,
+  "exported_cards": 330,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 308,
+  "exported_executable_cards": 314,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -468,7 +468,7 @@
     "metadata.permanent_schema_version": 1,
     "metadata.physical_play_profile": 2,
     "metadata.play_cost_aura": 4,
-    "metadata.play_energy_discount": 6,
+    "metadata.play_energy_discount": 2,
     "metadata.play_observation_runtime_version": 4,
     "metadata.play_orientation_history_profile": 3,
     "metadata.play_tag_choices": 1,
@@ -516,13 +516,13 @@
     "metadata.unique_turn_mode_plans": 2,
     "metadata.unit_deployment": 2,
     "metadata.unit_play_cost": 4,
-    "metadata.unit_token_templates": 10,
+    "metadata.unit_token_templates": 9,
     "metadata.weaponmaster_damage_profile": 2,
     "mixed_registration_and_resolution": 33,
     "play_permission.ambush": 2,
     "play_permission.hidden": 23,
     "play_permission.reaction_unit": 1,
-    "resolution_entry": 19,
+    "resolution_entry": 18,
     "riftbound.banish_and_play_unit": 2,
     "riftbound.damage_with_death_watch": 1,
     "riftbound.deal_area_damage": 1,
@@ -2660,12 +2660,12 @@
       "slot": "rules",
       "revision": "74cd0ac582cc946d9c646abb3f526c34b802da398f20864b949123ac79b24713",
       "source_program_sha256": "bdf1606dc28f52de5f733629cd0a65ee0834b6645a6b263cd9dffddbb2a0f541",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.play_energy_discount",
-        "detail": "play_energy_discount"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:concert-poster",
@@ -8667,12 +8667,11 @@
       "slot": "rules",
       "revision": "237f0f54df17313cfba15a71e4d0e4ac1eaf2f1c5b400dd95cae1741f8384aab",
       "source_program_sha256": "8c5e50fcb1afb4157bfd268abae98df4a29efa5de893777c73d0fd02d3638f87",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.play_energy_discount",
-        "detail": "play_energy_discount"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:party-favors",
@@ -8938,12 +8937,11 @@
       "slot": "rules",
       "revision": "0fa3cd22209c82ce34bccd0508e09a250b7cb4226ab6d796a5da0cac78fba7a7",
       "source_program_sha256": "68f7d31fa95a151858180c436983bf868298737fbfaf6fb026ae12a8b1eae314",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.play_energy_discount",
-        "detail": "play_energy_discount"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:plundering-poro",
@@ -9163,12 +9161,12 @@
       "slot": "rules",
       "revision": "ab9a46256058a46141c4d53d10d386add22fe138da95bd7306479dadc7d84b5d",
       "source_program_sha256": "13f68994df0117f33c16ef2d0d2c5961e648e5ccc2d281644b12be8f7795215e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.unit_token_templates",
-        "detail": "the token spell does not match a reviewed single-template deployment"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:profiteer",
@@ -10848,12 +10846,11 @@
       "slot": "rules",
       "revision": "d4af8b50a97b11ddf943947fd3345c83b1c15ef8bce86ae1f909eafdcf5ecb9b",
       "source_program_sha256": "d0fffe79650c8321546170510915941ff42cd1da97e2e1d10a594e37e5a8f28e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "resolution_entry",
-        "detail": "explicit entry is required for non-spell instructions"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:shadows-of-the-past",
@@ -11204,12 +11201,12 @@
       "slot": "rules",
       "revision": "5530eb6de5d91b02149f6b521e48ccd06847cb88325be21cf5d43e7df0c7e4ee",
       "source_program_sha256": "88b069596fcd178cdab92e90d6cfb9ba7d2fa02794fcf7db7ca110386b4d79c4",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.play_energy_discount",
-        "detail": "play_energy_discount"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:skyfall-of-areion",

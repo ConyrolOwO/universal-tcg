@@ -60,6 +60,7 @@ pub(super) fn check(
                     || super::hunt_batch::verifies_intrinsic(slot, payload, name)
                     || super::board_activations_extra::verifies_intrinsic(slot, payload, name)
                     || super::hidden_receipt::verifies_intrinsic(slot, payload, name)
+                    || super::entry_discounts::verifies_intrinsic(slot, payload, name)
             });
         let scoped_reference = slots.iter().any(|slot| {
             super::battlefield_static::verified_mentions(slot, payload).contains(&name)

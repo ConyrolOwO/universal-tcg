@@ -117,6 +117,10 @@ pub enum FilterExpr {
     SameDefinition {
         entity: EntityExpr,
     },
+    /// Match the normalized printed name of another live object's definition.
+    SamePrintedName {
+        entity: EntityExpr,
+    },
     /// Check a printed string list of the live object's current definition.
     PrintedListContains {
         field: String,
@@ -188,6 +192,17 @@ pub enum IntExpr {
     },
     Count {
         entities: EntitySetExpr,
+    },
+    /// Read the highest value in the collection. An empty collection gives zero.
+    MaxStat {
+        entities: Box<EntitySetExpr>,
+        stat: String,
+    },
+    If {
+        condition: Box<BoolExpr>,
+        then: Box<IntExpr>,
+        #[serde(rename = "else")]
+        otherwise: Box<IntExpr>,
     },
     DerivedStat {
         entity: EntityExpr,

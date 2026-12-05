@@ -88,7 +88,8 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
         FilterExpr::Any {} | FilterExpr::Orientation { .. } => Ok(()),
         FilterExpr::Entity { entity }
         | FilterExpr::SameAllocation { entity }
-        | FilterExpr::SameDefinition { entity } => check_entity(ctx, scope, entity),
+        | FilterExpr::SameDefinition { entity }
+        | FilterExpr::SamePrintedName { entity } => check_entity(ctx, scope, entity),
         FilterExpr::PrintedListContains { field, value } => {
             require_name(field, "printed list field")?;
             require_name(value, "printed list value")
@@ -124,6 +125,19 @@ pub(super) fn check_int(ctx: &Context<'_>, scope: &Scope, expr: &IntExpr) -> Che
         IntExpr::Register { name } => scope.register(name, RegisterType::Int),
         IntExpr::Input { name } => scope.input(name, RegisterType::Int),
         IntExpr::Count { entities } => check_set(ctx, scope, entities),
+        IntExpr::MaxStat { entities, stat } => {
+            ctx.require("stat", stat)?;
+            check_set(ctx, scope, entities)
+        }
+        IntExpr::If {
+            condition,
+            then,
+            otherwise,
+        } => {
+            check_bool(ctx, scope, condition)?;
+            check_int(ctx, scope, then)?;
+            check_int(ctx, scope, otherwise)
+        }
         IntExpr::DerivedStat { entity, stat } => {
             ctx.require("stat", stat)?;
             check_entity(ctx, scope, entity)

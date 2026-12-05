@@ -1,0 +1,63 @@
+card: riftbound:plaza-guardian
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: discount
+      adjustments:
+      - resource: energy
+        amount:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: any_of
+                filters:
+                - kind: zone_kind
+                  zone: base
+                - kind: zone_kind
+                  zone: battlefield
+              - kind: controlled_by
+                player:
+                  kind: actor
+              - kind: card_type
+                card_type: gear
+    condition:
+      kind: any
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: champion
+          owner:
+            kind: actor
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets: []
+  modes: null

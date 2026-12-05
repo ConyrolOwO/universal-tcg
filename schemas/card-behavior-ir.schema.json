@@ -1565,6 +1565,24 @@
           ]
         },
         {
+          "description": "Match the normalized printed name of another live object's definition.",
+          "type": "object",
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "same_printed_name"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity"
+          ]
+        },
+        {
           "description": "Check a printed string list of the live object's current definition.",
           "type": "object",
           "properties": {
@@ -2776,6 +2794,53 @@
           "required": [
             "kind",
             "entities"
+          ]
+        },
+        {
+          "description": "Read the highest value in the collection. An empty collection gives zero.",
+          "type": "object",
+          "properties": {
+            "entities": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "max_stat"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entities",
+            "stat"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            "else": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "if"
+            },
+            "then": {
+              "$ref": "#/$defs/IntExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "condition",
+            "then",
+            "else"
           ]
         },
         {

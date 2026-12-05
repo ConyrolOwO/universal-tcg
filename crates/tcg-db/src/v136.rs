@@ -17,6 +17,7 @@ mod counters;
 mod death_replacements;
 mod delayed_observers;
 mod delayed_subject_observers;
+mod entry_discounts;
 mod experience;
 mod extra_turn;
 mod flow;
@@ -645,6 +646,12 @@ fn lower_slot(
         return Ok(SlotState::GenericIr);
     }
     if ordered_pairs::lower(slot, gameplay, card)? || mutual_damage::lower(slot, gameplay, card)? {
+        return Ok(SlotState::GenericIr);
+    }
+    if entry_discounts::lower(slot, gameplay, card)? {
+        for token in entry_discounts::dependencies(slot) {
+            require_token_template(token_templates, token)?;
+        }
         return Ok(SlotState::GenericIr);
     }
     if hidden_extra::lower(slot, gameplay, card)? {

@@ -475,6 +475,19 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             },
             tag::COUNT => i32::try_from(this.set(node.child("entities")?)?.len())
                 .map_err(|_| EvalError::Overflow),
+            tag::MAX_STAT => {
+                let stat = this.symbol(node, "stat", "stat")?;
+                let mut best: Option<i32> = None;
+                for entity in this.set(node.child("entities")?)? {
+                    let value = this.derived_stat(entity, stat)?;
+                    best = Some(best.map_or(value, |prior| prior.max(value)));
+                }
+                Ok(best.unwrap_or(0))
+            }
+            tag::IF => {
+                let condition = this.bool(node.child("condition")?)?;
+                this.int(node.child(if condition { "then" } else { "else" })?)
+            }
             tag::COUNTER => {
                 let entity = this.entity(node.child("entity")?)?;
                 let counter = this.symbol(node, "counter", "counter")?;
@@ -615,7 +628,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 tag::SAME_ALLOCATION => {
                     Ok(host.same_allocation(entity, this.entity(node.child("entity")?)?))
                 }
-                tag::SAME_DEFINITION => {
+                tag::SAME_DEFINITION | tag::SAME_PRINTED_NAME => {
                     let reference = this.entity(node.child("entity")?)?;
                     if !host.is_live(reference) {
                         return Ok(false);
@@ -624,7 +637,20 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                         host.card_definition(object)
                             .ok_or(EvalError::Unavailable("card definition"))
                     };
-                    Ok(definition(entity)? == definition(reference)?)
+                    let left = definition(entity)?;
+                    let right = definition(reference)?;
+                    if node.tag == tag::SAME_DEFINITION {
+                        return Ok(left == right);
+                    }
+                    let name = |id: CardDefId| {
+                        this.context
+                            .pack
+                            .cards
+                            .get(id.0 as usize)
+                            .map(|card| card.name_key.to_native())
+                            .ok_or(EvalError::Unavailable("printed definition"))
+                    };
+                    Ok(name(left)? == name(right)?)
                 }
                 tag::PRINTED_LIST_CONTAINS => {
                     let definition = host
@@ -960,6 +986,7 @@ mod tag {
         OUTCOME_LKI_ZONE = "outcome_lki_zone", OUTCOME_LKI_STAT = "outcome_lki_stat",
         OUTCOME_ACTUAL_COUNT = "outcome_actual_count", OUTCOME_EXCESS = "outcome_excess",
         CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat", COUNTER = "counter",
+        MAX_STAT = "max_stat", IF = "if",
         PLAYER_RESOURCE = "player_resource", ADD = "add",
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
@@ -967,7 +994,7 @@ mod tag {
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",
-        SAME_DEFINITION = "same_definition", PRINTED_LIST_CONTAINS = "printed_list_contains",
+        SAME_DEFINITION = "same_definition", SAME_PRINTED_NAME = "same_printed_name", PRINTED_LIST_CONTAINS = "printed_list_contains",
         IN_SET = "in_set", IN_ZONE = "in_zone",
         CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
         CONTROLLED_BY = "controlled_by",
