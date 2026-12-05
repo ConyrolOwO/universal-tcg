@@ -10,7 +10,7 @@ use crate::ir::{
     expr::{
         BoolExpr, Comparison, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr,
     },
-    instructions::{DamageTarget, Instruction, Intent, MoveReason, Orientation, Placement},
+    instructions::{DamageTarget, Instruction, Intent, Orientation},
 };
 
 const MIGHT_LAYER: &str = "add_might";
@@ -153,22 +153,10 @@ fn lower_rule(
                 Vec::new(),
             ))
         }
-        "riftbound.return_units_to_owner_hand" => {
-            shape(args, &["rule", "targets"], &[], rule)?;
-            require_target_operand(args, "targets", rule)?;
-            single_target("$target", targets, rule, |entity| Intent::Move {
-                cards: EntitySetExpr::Entities {
-                    entities: vec![entity.clone()],
-                },
-                to: ZoneExpr::Owned {
-                    zone: "hand".into(),
-                    owner: PlayerExpr::Owner { entity },
-                },
-                position: Some(Placement::Bottom),
-                reason: Some(MoveReason::Return),
-                preserve_orientation: false,
-            })
-        }
+        "riftbound.return_units_to_owner_hand" => Err(Unsupported::new(
+            rule,
+            "returning units requires the dedicated return event, replacement window, and Board object reset",
+        )),
         "riftbound.gain_experience" => {
             shape(args, &["rule", "count", "player"], &[], rule)?;
             require_actor(args, rule)?;
@@ -522,5 +510,24 @@ mod tests {
         assert_eq!(malformed.mechanism, "Draw");
         assert!(malformed.detail.contains("followup"));
         assert!(lower_body(&[json!({"op":"NoOp","args":{}})]).is_err());
+    }
+
+    #[test]
+    fn returning_units_requires_its_own_transition_policy() {
+        let instruction = json!({
+            "op": "CallRule",
+            "args": {"rule": "riftbound.return_units_to_owner_hand", "targets": "$target"}
+        });
+        let target = TargetSpec {
+            bind: "target".into(),
+            count: [1, 1],
+            item_filter: FilterExpr::CardType {
+                card_type: "unit".into(),
+            },
+            group_constraint: None,
+        };
+        let error = lower_body_with_targets(&[instruction], &[target]).unwrap_err();
+        assert_eq!(error.mechanism, "riftbound.return_units_to_owner_hand");
+        assert!(error.detail.contains("dedicated return event"));
     }
 }

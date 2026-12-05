@@ -2,6 +2,7 @@
 
 mod abilities;
 mod instructions;
+mod intrinsics;
 mod source;
 mod spells;
 
@@ -204,7 +205,7 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         let start = report.slot_results.len();
         let mut complete = true;
         let mut executable = false;
-        for slot in slots {
+        for slot in &slots {
             if slot.status == "executable" {
                 executable = true;
                 report.legacy_executable_slots += 1;
@@ -237,8 +238,12 @@ pub fn migrate_v136(inputs: &MigrationInputs<'_>) -> Result<MigrationReport, Mig
         }
         let yaml = serde_saphyr::to_string(&card)
             .map_err(|error| MigrationError::Invalid(error.to_string()))?;
-        if let Err(error) = validate_card_with_dictionary(&dict, &parse_card_behavior(&yaml)?) {
-            let reason = Unsupported::new("typed_ir_validation", error.to_string());
+        let parsed = parse_card_behavior(&yaml)?;
+        let validation = intrinsics::check(&payload, &slots).and_then(|()| {
+            validate_card_with_dictionary(&dict, &parsed)
+                .map_err(|error| Unsupported::new("typed_ir_validation", error.to_string()))
+        });
+        if let Err(reason) = validation {
             for result in &mut report.slot_results[start..] {
                 result.state = SlotState::Blocked;
                 result.reason = Some(reason.clone());

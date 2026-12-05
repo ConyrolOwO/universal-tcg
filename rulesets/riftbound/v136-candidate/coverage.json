@@ -6,11 +6,11 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 40,
-  "exported_slots": 40,
-  "exported_cards": 40,
-  "exported_base_only_cards": 18,
-  "exported_executable_cards": 22,
+  "lowered_slots": 33,
+  "exported_slots": 33,
+  "exported_cards": 33,
+  "exported_base_only_cards": 16,
+  "exported_executable_cards": 17,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -522,7 +522,9 @@
     "metadata.unit_token_templates": 5,
     "metadata.weaponmaster_damage_profile": 2,
     "mixed_registration_and_resolution": 74,
+    "play_permission.ambush": 1,
     "play_permission.hidden": 44,
+    "play_permission.reaction_unit": 1,
     "resolution_entry": 22,
     "riftbound.banish_and_play_unit": 2,
     "riftbound.channel_or_draw": 2,
@@ -548,11 +550,12 @@
     "riftbound.reflexive_damage": 1,
     "riftbound.register_damage_kill": 2,
     "riftbound.register_damage_prevention": 1,
-    "riftbound.return_units_to_owner_hand": 1,
+    "riftbound.return_units_to_owner_hand": 3,
     "riftbound.smite": 1,
     "riftbound.snapshot_double_target_might": 1,
     "riftbound.spend_buffs_to_channel": 1,
     "riftbound.spend_buffs_to_ready_and_buff": 1,
+    "snapshot_keyword.no_intrinsic_header": 3,
     "spell_target": 9,
     "spell_target.cardinality": 4,
     "spell_target.filter": 17,
@@ -893,7 +896,7 @@
       "state": "blocked",
       "reason": {
         "mechanism": "riftbound.return_units_to_owner_hand",
-        "detail": "unsupported parameter \"max_might\""
+        "detail": "returning units requires the dedicated return event, replacement window, and Board object reset"
       }
     },
     {
@@ -2165,7 +2168,11 @@
       "slot": "rules",
       "revision": "81503591098aa2d0800bf2fb22d827fb6ca1b33007d14a1d5ea8d12a274870bc",
       "source_program_sha256": "8ce35485f0170e741061e2d1f4b8507bebe634e2c317d97f3dc82bf3af1e3cc5",
-      "state": "generic_ir"
+      "state": "blocked",
+      "reason": {
+        "mechanism": "snapshot_keyword.no_intrinsic_header",
+        "detail": "keyword \"Assault\" has no matching printed heading in its V136 slot"
+      }
     },
     {
       "card": "riftbound:card-sharp",
@@ -3799,7 +3806,11 @@
       "slot": "rules",
       "revision": "15eed5ba66c67aef1c533a35e3161e86e0f6608ecf922c3df95713081442dac7",
       "source_program_sha256": null,
-      "state": "base_rules"
+      "state": "blocked",
+      "reason": {
+        "mechanism": "snapshot_keyword.no_intrinsic_header",
+        "detail": "keyword \"Empowered\" has no matching printed heading in its V136 slot"
+      }
     },
     {
       "card": "riftbound:en-garde",
@@ -4927,7 +4938,11 @@
       "slot": "rules",
       "revision": "1d92e9af4457eb5ae4c3bc82c74197801ac2bd18d110bbab110c08eba9577a75",
       "source_program_sha256": "7d9e4488d7d62eb77b1e032549ba4f238d2153d8055156b392adf315b03cd1b0",
-      "state": "generic_ir"
+      "state": "blocked",
+      "reason": {
+        "mechanism": "riftbound.return_units_to_owner_hand",
+        "detail": "returning units requires the dedicated return event, replacement window, and Board object reset"
+      }
     },
     {
       "card": "riftbound:grim-resolve",
@@ -8801,7 +8816,11 @@
       "slot": "rules",
       "revision": "7da5c8f33a7efd878b26f054321bccf5964073862193ec17b5e4b57b5033991d",
       "source_program_sha256": "646e700e0c5a6b5e54f46e537ae133b01af974e44df821eeb1369afcb1d58860",
-      "state": "generic_ir"
+      "state": "blocked",
+      "reason": {
+        "mechanism": "riftbound.return_units_to_owner_hand",
+        "detail": "returning units requires the dedicated return event, replacement window, and Board object reset"
+      }
     },
     {
       "card": "riftbound:rebuttal",
@@ -10065,7 +10084,11 @@
       "slot": "rules",
       "revision": "b8e483bcd03b50eb34c8f07d3a376509b1c0afb7836b4cba9cc2bcf58a63bfe9",
       "source_program_sha256": "5a84095ffc0e3e257b9be90c54576bace4912dc694cf8390e74f55aba5e1d0f5",
-      "state": "generic_ir"
+      "state": "blocked",
+      "reason": {
+        "mechanism": "play_permission.reaction_unit",
+        "detail": "Reaction units require an explicit reactive play route with legal unit destinations"
+      }
     },
     {
       "card": "riftbound:shen-leader-of-the-kinkou-order",
@@ -10563,7 +10586,11 @@
       "slot": "rules",
       "revision": "5126ae8e40bf2c1b73094c90e29e08ed44c01ae2e5299c20206bfaea941238ba",
       "source_program_sha256": "6cb8b0864078788cecb88c15444527c75362646b50ea655d0ae23126ced98a6b",
-      "state": "generic_ir"
+      "state": "blocked",
+      "reason": {
+        "mechanism": "play_permission.ambush",
+        "detail": "Ambush requires a reactive play route limited to battlefields containing your units"
+      }
     },
     {
       "card": "riftbound:spectral-centaur",
@@ -12739,7 +12766,11 @@
       "slot": "rules",
       "revision": "e1e354e2f44cfb395d747605082410e4cf2328257725c01e28d9e596a5d59c78",
       "source_program_sha256": null,
-      "state": "base_rules"
+      "state": "blocked",
+      "reason": {
+        "mechanism": "snapshot_keyword.no_intrinsic_header",
+        "detail": "keyword \"Level\" has no matching printed heading in its V136 slot"
+      }
     },
     {
       "card": "riftbound:yasuo-remorseful",

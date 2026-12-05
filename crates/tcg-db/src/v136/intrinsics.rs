@@ -1,0 +1,174 @@
+use serde_json::Value;
+
+use super::{Unsupported, source::LegacySlot};
+
+/// 候选包会把快照中的关键词投影为自身关键词，导出前先用旧槽正文校验。
+pub(super) fn check(payload: &Value, slots: &[&LegacySlot]) -> Result<(), Unsupported> {
+    let keywords = match payload.get("keywords") {
+        None => &[][..],
+        Some(Value::Array(keywords)) => keywords.as_slice(),
+        _ => {
+            return Err(Unsupported::new(
+                "snapshot_keyword.shape",
+                "expected a list of snapshot keywords",
+            ));
+        }
+    };
+    let mut reaction = false;
+    for keyword in keywords {
+        let name = keyword["name"]
+            .as_str()
+            .ok_or_else(|| Unsupported::new("snapshot_keyword.shape", "expected a keyword name"))?;
+        let permission = match name {
+            "Ambush" => Some((
+                "play_permission.ambush",
+                "Ambush requires a reactive play route limited to battlefields containing your units",
+            )),
+            "Hidden" => Some((
+                "play_permission.hidden",
+                "Hidden requires a distinct play route",
+            )),
+            "Flow" => Some((
+                "play_permission.flow",
+                "Flow requires an explicit play-history condition",
+            )),
+            _ => None,
+        };
+        if let Some((mechanism, detail)) = permission {
+            return Err(Unsupported::new(mechanism, detail));
+        }
+        if !has_intrinsic_heading(keyword, name, slots) {
+            return Err(Unsupported::new(
+                "snapshot_keyword.no_intrinsic_header",
+                format!("keyword {name:?} has no matching printed heading in its V136 slot"),
+            ));
+        }
+        reaction |= name == "Reaction";
+    }
+
+    let is_unit = payload["card_types"]
+        .as_array()
+        .is_some_and(|types| types.iter().any(|kind| kind == "unit"));
+    let reaction_timing = slots
+        .iter()
+        .any(|slot| slot.metadata["timing"] == "reaction");
+    if is_unit && (reaction || reaction_timing) {
+        return Err(Unsupported::new(
+            "play_permission.reaction_unit",
+            "Reaction units require an explicit reactive play route with legal unit destinations",
+        ));
+    }
+    Ok(())
+}
+
+fn has_intrinsic_heading(keyword: &Value, name: &str, slots: &[&LegacySlot]) -> bool {
+    keyword["occurrences"]
+        .as_array()
+        .is_some_and(|occurrences| {
+            occurrences.iter().any(|occurrence| {
+                let (Some(slot_name), Some(argument)) =
+                    (occurrence["slot"].as_str(), occurrence["argument"].as_str())
+                else {
+                    return false;
+                };
+                slots.iter().any(|slot| {
+                    slot.slot == slot_name
+                        && headings(&slot.source_text).any(|label| {
+                            if argument.is_empty() {
+                                label == name
+                            } else {
+                                label
+                                    .strip_prefix(name)
+                                    .and_then(|suffix| suffix.strip_prefix(char::is_whitespace))
+                                    .is_some_and(|suffix| suffix.trim_start() == argument)
+                            }
+                        })
+                })
+            })
+        })
+}
+
+fn headings(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take_while(|line| line.starts_with('['))
+        .filter_map(|line| {
+            let (label, suffix) = line.strip_prefix('[')?.split_once(']')?;
+            let suffix = suffix.trim_start();
+            (suffix.is_empty() || suffix.starts_with("_(")).then_some(label)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn slot(text: &str, timing: &str) -> LegacySlot {
+        LegacySlot {
+            card_id: String::new(),
+            instructions: Vec::new(),
+            metadata: json!({"timing": timing}),
+            program_sha256: None,
+            revision_id: String::new(),
+            slot: "rules".into(),
+            source_text: text.into(),
+            status: "base_rules".into(),
+        }
+    }
+
+    fn keyword(name: &str, argument: &str) -> Value {
+        json!({"name": name, "occurrences": [{"slot": "rules", "argument": argument}]})
+    }
+
+    #[test]
+    fn checks_heading_and_argument_in_the_pinned_slot() {
+        let printed = slot(
+            "[Shield 2] _(As a defender.)_\n[Tank] _(Assign damage first.)_\nOther units here have [Shield].",
+            "normal",
+        );
+        let exact = json!({"keywords": [keyword("Shield", "2"), keyword("Tank", "")]});
+        assert!(check(&exact, &[&printed]).is_ok());
+
+        let wrong_amount = json!({"keywords": [keyword("Shield", "")]});
+        assert!(check(&wrong_amount, &[&printed]).is_err());
+        let wrong_slot = json!({"keywords": [{"name": "Tank", "occurrences": [{"slot": "effect", "argument": ""}]}]});
+        assert!(check(&wrong_slot, &[&printed]).is_err());
+    }
+
+    #[test]
+    fn references_aura_grants_and_reminders_are_not_intrinsic() {
+        for (text, name) in [
+            ("Other friendly units here have [Assault].", "Assault"),
+            ("Some cards use your [Level].", "Level"),
+            ("[Ambush] _(Play me as a [Reaction].)_", "Reaction"),
+            ("[Empowered] [>] I have +1 Might.", "Empowered"),
+        ] {
+            let payload = json!({"keywords": [keyword(name, "")]});
+            let error = check(&payload, &[&slot(text, "normal")]).unwrap_err();
+            assert_eq!(error.mechanism, "snapshot_keyword.no_intrinsic_header");
+        }
+    }
+
+    #[test]
+    fn refuses_reaction_units_and_untranslated_play_permissions() {
+        let reaction = slot("[Reaction] _(Play any time.)_", "reaction");
+        let timing = keyword("Reaction", "");
+        let spell = json!({"card_types": ["spell"], "keywords": [timing]});
+        assert!(check(&spell, &[&reaction]).is_ok());
+        let champion =
+            json!({"card_types": ["unit"], "super_types": ["champion"], "keywords": [timing]});
+        let error = check(&champion, &[&reaction]).unwrap_err();
+        assert_eq!(error.mechanism, "play_permission.reaction_unit");
+        for (name, mechanism) in [
+            ("Ambush", "play_permission.ambush"),
+            ("Hidden", "play_permission.hidden"),
+            ("Flow", "play_permission.flow"),
+        ] {
+            let payload = json!({"keywords": [keyword(name, "")]});
+            assert_eq!(check(&payload, &[]).unwrap_err().mechanism, mechanism);
+        }
+    }
+}
