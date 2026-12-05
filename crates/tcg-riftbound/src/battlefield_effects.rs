@@ -22,6 +22,13 @@ use crate::{
     setup::{READY, SeatZone, Zones},
 };
 
+#[path = "battlefield_effects/death.rs"]
+mod death;
+pub use death::{
+    AppliedDeathReplacement, DeathBatch, DeathChoice, DeathProgress, DeathReceipt, DeathTurn,
+    PendingDeaths, ReplacementKind,
+};
+
 #[cfg(test)]
 #[path = "battlefield_effects/tests.rs"]
 mod tests;
@@ -181,6 +188,10 @@ pub enum BattlefieldEffectError {
     InvalidPolicyAnswer,
     MissingSymbol(&'static str),
     NeedsHost(BattlefieldStage),
+    InvalidDeathChoice,
+    StaleDeathChoice,
+    InvalidReplacement(&'static str),
+    MissingHourglassOrder,
     Board(CombatApplyError),
 }
 
@@ -201,6 +212,12 @@ impl fmt::Display for BattlefieldEffectError {
                 f,
                 "battlefield {stage:?} awaits the host's rule continuation"
             ),
+            Self::InvalidDeathChoice => {
+                f.write_str("selection is outside the death replacement ballot")
+            }
+            Self::StaleDeathChoice => f.write_str("death replacement ballot is stale"),
+            Self::InvalidReplacement(card) => write!(f, "invalid V136 replacement for {card}"),
+            Self::MissingHourglassOrder => f.write_str("missing live Hourglass registration order"),
             Self::Board(error) => error.fmt(f),
         }
     }
@@ -221,6 +238,7 @@ impl From<WorldError> for BattlefieldEffectError {
 }
 
 pub struct BattlefieldEffects<'p> {
+    pack: &'p ArchivedGamePack,
     board: CombatApplication<'p>,
     zones: Zones,
     unit: u32,
@@ -241,6 +259,7 @@ impl<'p> BattlefieldEffects<'p> {
         };
         let event = |id| u16::try_from(id).ok().map(EventKind);
         Ok(Self {
+            pack,
             board: CombatApplication::from_archive(pack, zones)?,
             zones,
             unit: get("card_type", "unit")?,
@@ -297,27 +316,37 @@ impl<'p> BattlefieldEffects<'p> {
         policy: &impl BattlefieldPolicy,
     ) -> Result<BoardEffectReceipt, BattlefieldEffectError> {
         self.run(state, true, |state, undo| {
-            self.board.check_seat(state.world, actor)?;
-            let mut departures = Vec::new();
-            for site in self.board_sites(state)? {
-                for entity in self.board.unit_members(state, site)? {
-                    let before = self.board.snapshot(state, entity)?;
-                    let might = state
-                        .view()
-                        .derived_stat(entity, self.might)
-                        .ok_or(CombatApplyError::StaleRoster)?;
-                    if policy.is_lethal(&state.view(), &before, might) {
-                        departures.push(self.departure(
-                            actor,
-                            DepartureKind::LethalDamage,
-                            PermanentKind::Unit,
-                            before,
-                        )?);
-                    }
-                }
-            }
+            let departures = self.lethal_drafts(state, actor, policy)?;
             self.exit_batch(state, undo, departures, policy)
         })
+    }
+
+    fn lethal_drafts(
+        &self,
+        state: &CombatState<'_, '_>,
+        actor: SeatId,
+        policy: &impl BattlefieldPolicy,
+    ) -> Result<Vec<DepartureDraft>, BattlefieldEffectError> {
+        self.board.check_seat(state.world, actor)?;
+        let mut departures = Vec::new();
+        for site in self.board_sites(state)? {
+            for entity in self.board.unit_members(state, site)? {
+                let before = self.board.snapshot(state, entity)?;
+                let might = state
+                    .view()
+                    .derived_stat(entity, self.might)
+                    .ok_or(CombatApplyError::StaleRoster)?;
+                if policy.is_lethal(&state.view(), &before, might) {
+                    departures.push(self.departure(
+                        actor,
+                        DepartureKind::LethalDamage,
+                        PermanentKind::Unit,
+                        before,
+                    )?);
+                }
+            }
+        }
+        Ok(departures)
     }
 
     fn run(
@@ -499,6 +528,17 @@ impl<'p> BattlefieldEffects<'p> {
         cause: DepartureKind,
         policy: &impl BattlefieldPolicy,
     ) -> Result<BoardEffectReceipt, BattlefieldEffectError> {
+        let draft = self.departure_drafts(state, actor, cards, cause)?;
+        self.exit_batch(state, undo, draft, policy)
+    }
+
+    fn departure_drafts(
+        &self,
+        state: &CombatState<'_, '_>,
+        actor: SeatId,
+        cards: &[EntityRef],
+        cause: DepartureKind,
+    ) -> Result<Vec<DepartureDraft>, BattlefieldEffectError> {
         let mut seen = BTreeSet::new();
         let mut draft = Vec::new();
         for &card in cards {
@@ -514,7 +554,7 @@ impl<'p> BattlefieldEffects<'p> {
                 )?);
             }
         }
-        self.exit_batch(state, undo, draft, policy)
+        Ok(draft)
     }
 
     fn exit_batch(
