@@ -1,0 +1,486 @@
+use std::{fs, num::NonZeroU32};
+
+use tcg_core::{
+    EntityState, KeywordBitset, SeatId, ZoneId,
+    play::{FizzlePolicy, ResourceId, ResourcePools},
+    random::Xoshiro256PlusPlus,
+};
+use tcg_ir::vm::{HostStep, OutcomeStatus, Progress, VmHost, VmIntent, VmOutcome};
+use tcg_pack::{DeckSpec, read_pack};
+
+use super::*;
+use crate::{
+    main_deck::{self, DeckAction, DeckRequest},
+    points::ScoreTrack,
+    priority::Window,
+    setup::{DuelEntry, Opening, OpeningProgress, READY},
+};
+
+const A: SeatId = SeatId::new(0).unwrap();
+const B: SeatId = SeatId::new(1).unwrap();
+
+struct Board<'p> {
+    pack: &'p ArchivedGamePack,
+    current_might: i32,
+}
+
+impl SpellState for Board<'_> {
+    fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's {
+        BoardView { board: self, world }
+    }
+}
+
+struct BoardView<'a, 'p> {
+    board: &'a Board<'p>,
+    world: &'a WorldState,
+}
+
+impl ExprHost for BoardView<'_, '_> {
+    fn entities(&self) -> Vec<EntityRef> {
+        self.world
+            .entities()
+            .filter_map(|(id, _)| self.world.bind_entity(id))
+            .collect()
+    }
+    fn entity_zone(&self, entity: EntityRef) -> Option<ZoneId> {
+        self.world
+            .resolve_entity(entity)
+            .and_then(|_| self.world.locate(entity.entity))
+            .map(|pos| pos.zone)
+    }
+    fn zone_kind(&self, zone: ZoneId) -> Option<u32> {
+        self.world.zone(zone).map(|spec| u32::from(spec.kind))
+    }
+    fn has_card_type(&self, entity: EntityRef, kind: u32) -> Option<bool> {
+        self.world
+            .resolve_entity(entity)
+            .map(|source| has_type(&self.board.pack.cards[source.definition.0 as usize], kind))
+    }
+    fn derived_stat(&self, _: EntityRef, stat: u32) -> Option<i32> {
+        (pack_symbol(self.board.pack, "stat", "might") == Some(stat))
+            .then_some(self.board.current_might)
+    }
+}
+
+fn place(
+    pack: &ArchivedGamePack,
+    world: &mut WorldState,
+    slug: &str,
+    seat: SeatId,
+    zone: ZoneId,
+) -> EntityRef {
+    let id = format!("riftbound:{slug}");
+    let index = pack
+        .cards
+        .iter()
+        .position(|card| pack.strings[card.card_id.to_native() as usize].as_str() == id)
+        .unwrap();
+    let card = &pack.cards[index];
+    let keywords = KeywordBitset::from_words(std::array::from_fn(|word| {
+        card.keyword_mask
+            .get(word)
+            .map_or(0, |word| word.to_native())
+    }));
+    let slot = world.members(zone).unwrap().len() as u16;
+    let physical = world
+        .add_entity(
+            EntityState {
+                definition: CardDefId(index as u32),
+                owner: seat,
+                controller: seat,
+                orientation: READY,
+                keywords,
+                ..EntityState::default()
+            },
+            Location { zone, slot },
+        )
+        .unwrap();
+    world.bind_entity(physical).unwrap()
+}
+
+struct DrawHost<'w> {
+    world: &'w mut WorldState,
+    zones: Zones,
+    scores: &'w mut ScoreTrack,
+    rng: &'w mut Xoshiro256PlusPlus,
+    draws: u32,
+}
+
+impl ExprHost for DrawHost<'_> {
+    fn entities(&self) -> Vec<EntityRef> {
+        self.world
+            .entities()
+            .filter_map(|(id, _)| self.world.bind_entity(id))
+            .collect()
+    }
+}
+
+impl VmHost for DrawHost<'_> {
+    fn emit(&mut self, _: Origin, intent: VmIntent) -> Result<HostStep<VmOutcome>, VmError> {
+        let VmIntent::Draw { player, count } = intent else {
+            panic!("unexpected archived spell intent: {intent:?}")
+        };
+        let outcome = main_deck::take(
+            self.world,
+            self.scores,
+            self.rng,
+            self.zones,
+            DeckRequest {
+                player,
+                action: DeckAction::Draw,
+                count: count as u32,
+                check_victory_after: false,
+                victory_threshold: NonZeroU32::new(8).unwrap(),
+                prevent_burn_out_points: false,
+            },
+        )
+        .unwrap();
+        self.draws += outcome.count;
+        Ok(HostStep::Complete(VmOutcome {
+            status: OutcomeStatus::Applied,
+            actual_count: outcome.count as i32,
+            excess: 0,
+            destination: self.zones.owned(player, SeatZone::Hand),
+            lki: None,
+        }))
+    }
+}
+
+fn pack_bytes() -> Vec<u8> {
+    fs::read(std::env::var_os("TCG_RIFTBOUND_SPELL_PACK").expect("set TCG_RIFTBOUND_SPELL_PACK"))
+        .unwrap()
+}
+
+fn match_entry(pack: &tcg_pack::PackView<'_>) -> DuelEntry<Xoshiro256PlusPlus> {
+    assert_eq!(
+        pack.header.snapshot_id,
+        "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f"
+    );
+    let raw: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../decks/reference/tournament/budapest-ornn.json"
+    ))
+    .unwrap();
+    let deck: DeckSpec = serde_json::from_value(raw["deck"].clone()).unwrap();
+    let mut opening = Opening::new(
+        pack,
+        [&deck, &deck],
+        Some(A),
+        Xoshiro256PlusPlus::from_seed(2402),
+    )
+    .unwrap();
+    for seat in [A, B] {
+        let OpeningProgress::Mulligan { request_id, .. } = opening.advance() else {
+            panic!("missing mulligan")
+        };
+        opening.submit_mulligan(seat, request_id, &[]).unwrap();
+    }
+    opening.into_beginning().unwrap()
+}
+
+fn funded(pack: &ArchivedGamePack) -> ResourcePools {
+    let mut pools = ResourcePools::default();
+    for seat in [A, B] {
+        for name in [
+            "energy",
+            "power_calm",
+            "power_mind",
+            "power_fury",
+            "power_body",
+            "power_chaos",
+            "power_order",
+        ] {
+            let resource = ResourceId(pack_symbol(pack, "resource", name).unwrap() as u8);
+            pools.set(seat, resource, 9).unwrap();
+        }
+    }
+    pools
+}
+
+#[test]
+#[ignore = "requires the actual V136 candidate at TCG_RIFTBOUND_SPELL_PACK"]
+fn progress_day_and_gust_use_the_archive_chain_and_native_draw() {
+    let bytes = pack_bytes();
+    let pack = read_pack(&bytes).unwrap();
+    let mut entry = match_entry(&pack);
+    let a_hand = entry.zones.owned(A, SeatZone::Hand).unwrap();
+    let b_hand = entry.zones.owned(B, SeatZone::Hand).unwrap();
+    let progress = place(pack.body, &mut entry.world, "progress-day", A, a_hand);
+    let gust = place(pack.body, &mut entry.world, "gust", B, b_hand);
+    let target = place(
+        pack.body,
+        &mut entry.world,
+        "navori-scout",
+        A,
+        entry.zones.fields[0],
+    );
+    let mut pools = funded(pack.body);
+    let resource = |name| ResourceId(pack_symbol(pack.body, "resource", name).unwrap() as u8);
+    let runes = RuneRules::read(&pack, entry.zones).unwrap();
+    let rules = Spells::from_pack(pack.body, entry.zones).unwrap();
+    let mut board = Board {
+        pack: pack.body,
+        current_might: 3,
+    };
+    let mut priority = Priority::<CastSpell>::new(A).unwrap();
+    let mut scores = ScoreTrack::new(2, &entry.zones.fields).unwrap();
+    let progress_choice = || SpellChoice {
+        actor: A,
+        source: progress,
+        targets: &[],
+        chain_target: None,
+    };
+    let expected_hand = entry.world.members(a_hand).unwrap().len() + 3;
+    {
+        let mut context = SpellContext {
+            world: &mut entry.world,
+            pools: &mut pools,
+            rune_rules: &runes,
+            board: &board,
+        };
+        let quote = rules
+            .quote(&mut context, &priority, progress_choice())
+            .unwrap();
+        assert_eq!(quote.spent_amount(A, resource("energy")), 6);
+        assert_eq!(quote.spent_amount(A, resource("power_mind")), 1);
+        assert_eq!(context.world.locate(progress.entity).unwrap().zone, a_hand);
+        let lower = rules
+            .cast(&mut context, &mut priority, progress_choice())
+            .unwrap();
+        assert_eq!(priority.window(), Window::SpellPriority(A));
+        assert_eq!(priority.pass(A).unwrap(), Window::SpellPriority(B));
+        let targets = [vec![target]];
+        let gust = rules
+            .cast(
+                &mut context,
+                &mut priority,
+                SpellChoice {
+                    actor: B,
+                    source: gust,
+                    targets: &targets,
+                    chain_target: None,
+                },
+            )
+            .unwrap();
+        assert!(lower < gust);
+    }
+    board.current_might = 4;
+    priority.pass(B).unwrap();
+    let Window::ReadyToResolve(top) = priority.pass(A).unwrap() else {
+        panic!("Gust must be ready")
+    };
+    let upper = priority.begin_resolution(top).unwrap().payload.clone();
+    {
+        let context = SpellContext {
+            world: &mut entry.world,
+            pools: &mut pools,
+            rune_rules: &runes,
+            board: &board,
+        };
+        assert!(
+            rules
+                .start_resolution(
+                    &context,
+                    &priority,
+                    top,
+                    &upper,
+                    FizzlePolicy::LoseItemIfAllTargetsFail
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+    let upper = priority.finish_resolution(top).unwrap().payload;
+    rules
+        .discard_resolved(&mut entry.world, &upper)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        priority.finish_cleanup(top).unwrap(),
+        Window::SpellPriority(A)
+    );
+    assert_eq!(
+        entry.world.locate(target.entity).unwrap().zone,
+        entry.zones.fields[0]
+    );
+    priority.pass(A).unwrap();
+    let Window::ReadyToResolve(top) = priority.pass(B).unwrap() else {
+        panic!("Progress Day must be ready")
+    };
+    let lower = priority.begin_resolution(top).unwrap().payload.clone();
+    let mut vm = {
+        let context = SpellContext {
+            world: &mut entry.world,
+            pools: &mut pools,
+            rune_rules: &runes,
+            board: &board,
+        };
+        rules
+            .start_resolution(
+                &context,
+                &priority,
+                top,
+                &lower,
+                FizzlePolicy::KeepIndependentEffects,
+            )
+            .unwrap()
+            .unwrap()
+    };
+    {
+        let mut host = DrawHost {
+            world: &mut entry.world,
+            zones: entry.zones,
+            scores: &mut scores,
+            rng: &mut entry.rng,
+            draws: 0,
+        };
+        assert!(matches!(
+            vm.advance(&mut host, 20).unwrap(),
+            Progress::Complete(_)
+        ));
+        assert_eq!(host.draws, 4);
+    }
+    let lower = priority.finish_resolution(top).unwrap().payload;
+    rules
+        .discard_resolved(&mut entry.world, &lower)
+        .unwrap()
+        .unwrap();
+    assert_eq!(priority.finish_cleanup(top).unwrap(), Window::Main(A));
+    assert_eq!(entry.world.members(a_hand).unwrap().len(), expected_hand);
+}
+
+#[test]
+#[ignore = "requires the actual V136 counter candidate at TCG_RIFTBOUND_SPELL_PACK"]
+fn defy_uses_the_original_lower_item_and_returns_it_to_its_owner() {
+    let bytes = pack_bytes();
+    let pack = read_pack(&bytes).unwrap();
+    let mut entry = match_entry(&pack);
+    let a_hand = entry.zones.owned(A, SeatZone::Hand).unwrap();
+    let b_hand = entry.zones.owned(B, SeatZone::Hand).unwrap();
+    let source = place(pack.body, &mut entry.world, "gust", B, a_hand);
+    entry.world.set_controller(source.entity, A).unwrap();
+    let defy = place(pack.body, &mut entry.world, "defy", B, b_hand);
+    let target = place(
+        pack.body,
+        &mut entry.world,
+        "navori-scout",
+        A,
+        entry.zones.fields[0],
+    );
+    let board = Board {
+        pack: pack.body,
+        current_might: 3,
+    };
+    let runes = RuneRules::read(&pack, entry.zones).unwrap();
+    let rules = Spells::from_pack(pack.body, entry.zones).unwrap();
+    let mut pools = funded(pack.body);
+    let mut priority = Priority::<CastSpell>::new(A).unwrap();
+    let mut context = SpellContext {
+        world: &mut entry.world,
+        pools: &mut pools,
+        rune_rules: &runes,
+        board: &board,
+    };
+    let targets = [vec![target]];
+    let lower = rules
+        .cast(
+            &mut context,
+            &mut priority,
+            SpellChoice {
+                actor: A,
+                source,
+                targets: &targets,
+                chain_target: None,
+            },
+        )
+        .unwrap();
+    priority.pass(A).unwrap();
+    let upper = rules
+        .cast(
+            &mut context,
+            &mut priority,
+            SpellChoice {
+                actor: B,
+                source: defy,
+                targets: &[],
+                chain_target: Some(lower),
+            },
+        )
+        .unwrap();
+    priority.pass(B).unwrap();
+    assert_eq!(priority.pass(A).unwrap(), Window::ReadyToResolve(upper));
+    let item = priority.begin_resolution(upper).unwrap().payload.clone();
+    let mut vm = rules
+        .start_resolution(
+            &context,
+            &priority,
+            upper,
+            &item,
+            FizzlePolicy::LoseItemIfAllTargetsFail,
+        )
+        .unwrap()
+        .unwrap();
+    let mut host = CounterHost {
+        world: context.world,
+        rules: &rules,
+        priority: &mut priority,
+        removed: None,
+    };
+    assert!(matches!(
+        vm.advance(&mut host, 20).unwrap(),
+        Progress::Complete(_)
+    ));
+    let (removed, moved) = host.removed.unwrap();
+    assert_eq!(removed, lower);
+    assert_eq!(moved.entity, source.entity);
+    assert_eq!(host.world.resolve_entity(moved).unwrap().controller, B);
+    assert_eq!(
+        host.world.locate(moved.entity).unwrap().zone,
+        entry.zones.owned(B, SeatZone::Trash).unwrap()
+    );
+    assert_eq!(
+        host.world.locate(target.entity).unwrap().zone,
+        entry.zones.fields[0]
+    );
+    let resolved = priority.finish_resolution(upper).unwrap().payload;
+    rules.discard_resolved(&mut entry.world, &resolved).unwrap();
+    assert_eq!(priority.finish_cleanup(upper).unwrap(), Window::Main(A));
+}
+
+struct CounterHost<'a, 'p> {
+    world: &'a mut WorldState,
+    rules: &'a Spells<'p>,
+    priority: &'a mut Priority<CastSpell>,
+    removed: Option<(ChainId, EntityRef)>,
+}
+
+impl ExprHost for CounterHost<'_, '_> {
+    fn entities(&self) -> Vec<EntityRef> {
+        Vec::new()
+    }
+}
+
+impl VmHost for CounterHost<'_, '_> {
+    fn emit(&mut self, _: Origin, intent: VmIntent) -> Result<HostStep<VmOutcome>, VmError> {
+        let Some(CounterResult::Removed {
+            entry,
+            moved: Some(moved),
+        }) = self
+            .rules
+            .counter(self.world, self.priority, &intent, |_, _| false)
+            .unwrap()
+        else {
+            panic!("expected actual lower spell removal, got {intent:?}")
+        };
+        self.removed = Some((entry.id, moved));
+        Ok(HostStep::Complete(VmOutcome {
+            status: OutcomeStatus::Applied,
+            actual_count: 1,
+            excess: 0,
+            destination: self
+                .world
+                .locate(moved.entity)
+                .map(|location| location.zone),
+            lki: None,
+        }))
+    }
+}

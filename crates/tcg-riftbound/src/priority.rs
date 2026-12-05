@@ -196,10 +196,7 @@ impl<T> Priority<T> {
         timing: Timing,
         payload: T,
     ) -> Result<ChainId, PriorityError> {
-        self.check_timing(seat, timing)?;
-        if timing == Timing::Resource {
-            return Err(PriorityError::IllegalTiming(timing));
-        }
+        self.check_announcement(seat, timing)?;
         let origin = match self.window {
             Window::Main(_) => Some(ChainOrigin::Main),
             Window::ShowdownFocus(_) => Some(ChainOrigin::ShowdownFocus),
@@ -213,6 +210,18 @@ impl<T> Priority<T> {
         }
         self.open(Window::SpellPriority(seat));
         Ok(id)
+    }
+
+    /// Validate the subsequent insertion before committing its payment.
+    pub fn check_announcement(&self, seat: SeatId, timing: Timing) -> Result<(), PriorityError> {
+        self.check_timing(seat, timing)?;
+        if timing == Timing::Resource {
+            return Err(PriorityError::IllegalTiming(timing));
+        }
+        self.sequence
+            .checked_add(1)
+            .ok_or(PriorityError::SequenceExhausted)?;
+        Ok(())
     }
 
     /// Record a successful immediate resource action without adding a Chain
