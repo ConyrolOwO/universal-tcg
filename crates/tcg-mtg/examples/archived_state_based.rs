@@ -1,5 +1,10 @@
 //! Run the native Aura, damage, and SBA slice with actual frozen card recipes.
 
+#[path = "archived_state_based/alternative.rs"]
+mod alternative;
+#[path = "archived_state_based/canonical.rs"]
+mod canonical;
+
 use std::{env, fs};
 
 use tcg_core::{
@@ -31,7 +36,7 @@ struct Fixture<'p> {
     a_grave: ZoneId,
     b_grave: ZoneId,
     baloth: EntityRef,
-    oakenform: EntityRef,
+    other_aura: EntityRef,
     pledge: EntityRef,
     first_slash: EntityRef,
     second_slash: EntityRef,
@@ -42,7 +47,7 @@ struct Fixture<'p> {
 }
 
 impl<'p> Fixture<'p> {
-    fn new(pack: &'p ArchivedGamePack, with_anthem: bool) -> Self {
+    fn new(pack: &'p ArchivedGamePack, with_anthem: bool, other_aura: &str) -> Self {
         let mut world = WorldState::new(2).unwrap();
         let field = add_zone(&mut world, pack, "battlefield", None);
         let _ = add_zone(&mut world, pack, "stack", None);
@@ -51,7 +56,7 @@ impl<'p> Fixture<'p> {
         let a_hand = add_zone(&mut world, pack, "hand", Some(A));
         let b_hand = add_zone(&mut world, pack, "hand", Some(B));
         let baloth = add(&mut world, pack, BALOTH, B, field);
-        let oakenform = add(&mut world, pack, OAKENFORM, A, a_hand);
+        let other_aura = add(&mut world, pack, other_aura, A, a_hand);
         let pledge = add(&mut world, pack, PLEDGE, A, a_hand);
         let first_slash = add(&mut world, pack, SLASH, A, a_hand);
         let second_slash = add(&mut world, pack, SLASH, A, a_hand);
@@ -83,7 +88,7 @@ impl<'p> Fixture<'p> {
             a_grave,
             b_grave,
             baloth,
-            oakenform,
+            other_aura,
             pledge,
             first_slash,
             second_slash,
@@ -236,18 +241,18 @@ fn add(
     world.bind_entity(id).unwrap()
 }
 
-fn lethal_after_disenchant(pack: &ArchivedGamePack) {
-    let mut game = Fixture::new(pack, false);
-    let oath = game.apply_aura(game.oakenform, 7);
+fn lethal_after_disenchant(pack: &ArchivedGamePack, aura: &str, boosted: i32) {
+    let mut game = Fixture::new(pack, false, aura);
+    let attachment = game.apply_aura(game.other_aura, boosted);
     game.slash(game.first_slash);
     assert!(game.sba().is_empty());
     assert_eq!(game.battle.damage_marked(game.baloth), 4);
     assert_eq!(game.priority.pass(A).unwrap(), Pass::NextPlayer(B));
-    game.cast(B, game.disenchant, oath);
+    game.cast(B, game.disenchant, attachment);
     let Resolution::Destroyed { destroyed, .. } = game.resolve_top(B) else {
-        panic!("Disenchant must destroy Oakenform");
+        panic!("Disenchant must destroy the Aura");
     };
-    assert_eq!(destroyed.previous, oath);
+    assert_eq!(destroyed.previous, attachment);
     assert_eq!(destroyed.to, game.a_grave);
     assert_eq!(game.stats(game.baloth), (4, 4));
     assert_eq!(game.battle.damage_marked(game.baloth), 4);
@@ -262,7 +267,7 @@ fn lethal_after_disenchant(pack: &ArchivedGamePack) {
 }
 
 fn separate_waves(pack: &ArchivedGamePack) {
-    let mut game = Fixture::new(pack, false);
+    let mut game = Fixture::new(pack, false, PLEDGE);
     let pledge = game.apply_aura(game.pledge, 6);
     game.slash(game.first_slash);
     assert!(game.sba().is_empty());
@@ -286,12 +291,12 @@ fn separate_waves(pack: &ArchivedGamePack) {
     assert!(game.sba().is_empty());
 }
 
-fn aura_loses_its_target(pack: &ArchivedGamePack) {
-    let mut game = Fixture::new(pack, false);
+fn aura_loses_its_target(pack: &ArchivedGamePack, aura: &str) {
+    let mut game = Fixture::new(pack, false, aura);
     let pledge = game.apply_aura(game.pledge, 6);
     game.slash(game.first_slash);
     assert!(game.sba().is_empty());
-    let waiting = game.cast(A, game.oakenform, game.baloth);
+    let waiting = game.cast(A, game.other_aura, game.baloth);
     assert_eq!(game.priority.pass(A).unwrap(), Pass::NextPlayer(B));
     game.cast(B, game.disenchant, pledge);
     assert!(matches!(game.resolve_top(B), Resolution::Destroyed { .. }));
@@ -307,7 +312,7 @@ fn aura_loses_its_target(pack: &ArchivedGamePack) {
 }
 
 fn simultaneous_wave(pack: &ArchivedGamePack) {
-    let mut game = Fixture::new(pack, true);
+    let mut game = Fixture::new(pack, true, PLEDGE);
     let (second_baloth, anthem) = game.anthem_scenario.unwrap();
     game.slash(game.first_slash);
     assert!(game.sba().is_empty());
@@ -333,7 +338,12 @@ fn main() {
     let mut args = env::args_os().skip(1);
     let file = args
         .next()
-        .expect("usage: archived_state_based MTG_AURA_PACK");
+        .expect("usage: archived_state_based MTG_AURA_PACK [--oakenform]");
+    let (aura, boosted) = match args.next() {
+        None => (PLEDGE, 6),
+        Some(flag) if flag == "--oakenform" => (OAKENFORM, 7),
+        Some(_) => panic!("the supported supplemental Aura is Oakenform"),
+    };
     assert!(args.next().is_none());
     let bytes = fs::read(file).unwrap();
     let pack = read_pack(&bytes).unwrap();
@@ -342,10 +352,12 @@ fn main() {
         pack.header.snapshot_id,
         "081277144281559e6c53594cc75e34380376b68e2e9a1bb760872a82ba3c80fc"
     );
-    lethal_after_disenchant(pack.body);
+    lethal_after_disenchant(pack.body, aura, boosted);
     separate_waves(pack.body);
-    aura_loses_its_target(pack.body);
+    aura_loses_its_target(pack.body, aura);
     simultaneous_wave(pack.body);
+    canonical::humility_and_pledge(pack.body);
+    alternative::free_legate(pack.body);
     println!(
         "Actual Aura entry, lost target, and consecutive SBA waves passed. Destroying Glorious Anthem also removed both marked Baloths in one simultaneous wave."
     );

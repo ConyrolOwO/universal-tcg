@@ -3,7 +3,8 @@ ir_abi_version: 1
 dialect_abi_version: 1
 zones: [battlefield, exile, graveyard, hand, library, stack]
 card_types: [artifact, creature, enchantment, land]
-traits: [Forest, Island]
+traits: [Forest, Island, Aura]
+relations: [attached]
 timings: [instant, mana_ability, sorcery]
 events: [permanent_enters]
 resources: [mana_green, mana_blue]
