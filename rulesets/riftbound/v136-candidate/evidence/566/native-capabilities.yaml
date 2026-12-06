@@ -20,7 +20,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/battlefield_exchange.rs",
-        "sha256": "c1320115a30b11ab307819f866259990e42b92d54a22fde0103d7476d1fc9cd9",
+        "sha256": "915d86c892a47929dcb9dc0f05f4507916f218bd41dca2a0a6a0adb5db43314d",
         "case": "battlefield_source_exchange"
       },
       "witnesses": {
@@ -31,7 +31,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/battlefield_exchange_tests.rs",
-          "sha256": "6fc8b1faa5acba8d4710bd0b17d7ac19eb7746440e6e609af5219beb08ab6bca",
+          "sha256": "efb7e737dc7628fdd18648e4d9105a2ab7c643c1931f498b568fde2f13701c2c",
           "case": "v136_battlefield_exchange_pays_before_chain_then_restores_the_same_physical_source"
         }
       }

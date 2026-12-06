@@ -1,9 +1,9 @@
 {
   "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
   "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
-  "reviewed_manifest_sha256": "133a777f38f59bdaa05018d976c66d7caf7d148eda3d66c8892feb1081cc71e0",
+  "reviewed_manifest_sha256": "f61cdc06e881918686f0068dfffd85a4f517fa377337564c4c1a10a63f95a23d",
   "historical_ledger_sha256": "45316365b22fd28e7489067cf55057788287d010d9bd140ddc503e72af3ec555",
-  "native_capability_ledger_sha256": "261a22c793601c352be031e6aa0ffa989444a73e5b6492e93834e01753aceea4",
+  "native_capability_ledger_sha256": "03e22eab4b918b34d8d152c8d469a8a3ca83737ca7a948094524817f21f53e2c",
   "pack_sha256": "5e34100868aa8871f65930c4685c0faf5084434d033cdc77c56fde5846b44338",
   "schema_sha256": "45cd3fad800f823204f68ed89c69ed4bdf30400ffbca6743d25c750e72953fa8",
   "reviewed_generic_source_slots": 0,

@@ -71,8 +71,8 @@ capabilities:
 | 输入 | SHA-256 |
 | --- | --- |
 | `ledger.json` | `45316365b22fd28e7489067cf55057788287d010d9bd140ddc503e72af3ec555` |
-| [审阅清单](evidence/566/reviewed.yaml) | `48e57235e804c6058c455d0e4c1ef1992109991e017cb531b5067b8fbce0d5da` |
-| [原生能力清单](evidence/566/native-capabilities.yaml) | `2b89d309f762c30e79473f2d1759a655c4fb2778b3681229bee9ddc3f127c204` |
+| [审阅清单](evidence/566/reviewed.yaml) | `9694f7ccd26c36ae78332cf17fcbe3b3840953cce2256b62eb743ae8497ba8a0` |
+| [原生能力清单](evidence/566/native-capabilities.yaml) | `b0136f9a9466003e423169605683f67f650b74a7cbc13fe279effced87eb5c44` |
 | 实包 | `7cdb11f05ae68416ea3ecef6cb71e2a76e59a51e28bc4eb830c10c7665714f55` |
 
 ## 567 槽验证包
@@ -81,8 +81,8 @@ capabilities:
 
 | 输入 | SHA-256 |
 | --- | --- |
-| [567 槽审阅清单](evidence/567/reviewed.yaml) | `133a777f38f59bdaa05018d976c66d7caf7d148eda3d66c8892feb1081cc71e0` |
-| [567 槽原生能力清单](evidence/567/native-capabilities.yaml) | `261a22c793601c352be031e6aa0ffa989444a73e5b6492e93834e01753aceea4` |
+| [567 槽审阅清单](evidence/567/reviewed.yaml) | `f61cdc06e881918686f0068dfffd85a4f517fa377337564c4c1a10a63f95a23d` |
+| [567 槽原生能力清单](evidence/567/native-capabilities.yaml) | `03e22eab4b918b34d8d152c8d469a8a3ca83737ca7a948094524817f21f53e2c` |
 | 实包 | `5e34100868aa8871f65930c4685c0faf5084434d033cdc77c56fde5846b44338` |
 
 [覆盖凭证](evidence/567/coverage.json) 核定 567/1,140 个来源槽。三个槽使用两个原生算子，纯通用 IR 为 532/1,122 个可执行槽。
