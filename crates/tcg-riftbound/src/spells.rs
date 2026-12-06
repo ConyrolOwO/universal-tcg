@@ -1,10 +1,15 @@
 //! Archived default-route spells and their Chain entry receipts.
 
+mod ordered_strikes;
 mod repeat_choice;
 mod resource_choice;
 #[cfg(test)]
 mod tests;
 
+pub use ordered_strikes::{
+    ORDERED_DEFLECT_COMPONENT, OrderedStrikeBallot, OrderedStrikeOption, OrderedStrikeProgress,
+    OrderedStrikeResponse, PreparedOrderedStrike,
+};
 pub use repeat_choice::{
     PreparedRepeatedSpell, RepeatDecision, SPELL_REPEAT_PAY_ACTION, SPELL_REPEAT_SKIP_ACTION,
     SpellRepeatBallot, SpellRepeatProgress, SpellRepeatResponse, SpellRepeatStep,
@@ -22,8 +27,8 @@ use tcg_core::{
     choice::ChoiceSchema,
     observation::{ActionSpec, Ballot, ObservationCache, entity_visible_to},
     play::{
-        self, CheckedGroup, CheckedTargets, Delivery, FizzlePolicy, GroupInvalidPolicy, PaidPlay,
-        PaymentContext, PaymentReceipt, PlayError, PlayGrant, PlayPolicy, PlayRequest,
+        self, CheckedGroup, CheckedTargets, CostBundle, Delivery, FizzlePolicy, GroupInvalidPolicy,
+        PaidPlay, PaymentContext, PaymentReceipt, PlayError, PlayGrant, PlayPolicy, PlayRequest,
         ResourcePools, TargetSelection,
     },
 };
@@ -85,6 +90,23 @@ pub trait SpellState {
     ) -> bool {
         false
     }
+
+    /// Supply the effective numeric Deflect contribution for a live target
+    /// when the host tracks grants separately from the printed keyword.
+    fn effective_deflect(
+        &self,
+        _world: &WorldState,
+        _target: EntityRef,
+        _keyword: u32,
+    ) -> Option<u16> {
+        None
+    }
+
+    /// Some Battlefield rules suppress the whole Deflect charge if any
+    /// selected strike target is on that Battlefield.
+    fn waives_ordered_deflect(&self, _world: &WorldState, _target: EntityRef) -> bool {
+        false
+    }
 }
 
 pub struct SpellChoice<'a> {
@@ -130,6 +152,7 @@ pub enum SpellDeclaration {
     Target(SpellTargetBallot),
     Repeat(SpellRepeatBallot),
     Resources(SpellResourceBallot),
+    Ordered(OrderedStrikeBallot),
 }
 
 /// A finalized ordinary declaration ready for the native commit and Chain.
@@ -543,7 +566,9 @@ impl<'p> Spells<'p> {
         let group = match preview.step {
             PreviewStep::Target(group) => group,
             PreviewStep::Repeat(_) => self.repeat_target_group(context, priority, option)?,
-            PreviewStep::Ready => return Err(SpellError::StaleDeclaration),
+            PreviewStep::Ready | PreviewStep::Ordered(_) => {
+                return Err(SpellError::StaleDeclaration);
+            }
         };
         self.recheck_group(context, option, &group, &targets)?;
         Ok(PreparedSpell {
@@ -562,6 +587,7 @@ impl<'p> Spells<'p> {
         let DefaultSpell { spec, timing, .. } =
             self.default_spell(context, priority, actor, source)?;
         let route = spec.default.as_ref().expect("validated default route");
+        let ordered = ordered_strikes::is_ordered_strike(&spec);
         let target = match (&spec.targets[..], &route.cost_override) {
             ([], _) => None,
             ([target], CostOverrideRef::Base)
@@ -569,6 +595,7 @@ impl<'p> Spells<'p> {
             {
                 Some(target)
             }
+            (_, CostOverrideRef::Base) if ordered => None,
             _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
         if spec.chain_target.is_some() {
@@ -589,16 +616,26 @@ impl<'p> Spells<'p> {
             source,
         };
         let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
-        if self.available_payment_source(world, &eval, &cost, target.is_some())?
-            || context
-                .board
-                .needs_payment_choice(world, actor, source, &cost, target.is_some())
-        {
-            return Err(SpellError::NeedsRule(SpellGapReason::PaymentChoice));
-        }
+        let has_target = target.is_some() || ordered;
+        self.check_payment_source(context, &eval, &cost, has_target)?;
         let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
-        let power_decision = target.is_some() || power_amount(&cost.power) > 0;
-        let payment = self.preview_payment(context, priority, actor, &cost, power_decision)?;
+        let option = SpellOption {
+            actor,
+            source,
+            timing,
+            energy: cost.energy,
+            power: power_amount(&cost.power),
+        };
+        if ordered {
+            return self.preview_ordered_strikes(context, priority, &spec, &eval, option, &cost);
+        }
+        let power_decision = has_target || power_amount(&cost.power) > 0;
+        let payment =
+            self.preview_payment(context, priority, actor, &cost, power_decision, |pools| {
+                self.legends
+                    .quote_box(context.rune_rules, world, pools, actor, &cost, spending)
+                    .is_some()
+            })?;
         let step = match (&spec.repeat_costs[..], target) {
             ([], None) => PreviewStep::Ready,
             ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
@@ -608,13 +645,7 @@ impl<'p> Spells<'p> {
             _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
         Ok(SpellPreview {
-            option: SpellOption {
-                actor,
-                source,
-                timing,
-                energy: cost.energy,
-                power: power_amount(&cost.power),
-            },
+            option,
             step,
             payment,
         })
@@ -682,6 +713,24 @@ impl<'p> Spells<'p> {
             .map_err(VmError::from)?
         {
             return Err(SpellError::WrongTargetShape);
+        }
+        Ok(())
+    }
+
+    fn check_payment_source(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        cost: &BoxCost,
+        has_target: bool,
+    ) -> Result<(), SpellError> {
+        let world = &*context.world;
+        if self.available_payment_source(world, eval, cost, has_target)?
+            || context
+                .board
+                .needs_payment_choice(world, eval.actor, eval.source, cost, has_target)
+        {
+            return Err(SpellError::NeedsRule(SpellGapReason::PaymentChoice));
         }
         Ok(())
     }
@@ -787,6 +836,29 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
     ) -> Result<Vec<EntityRef>, SpellError> {
+        let targets = self.matching_targets(world, eval, rule)?;
+        for &object in &targets {
+            let state = world
+                .resolve_entity(object)
+                .ok_or(SpellError::InvalidSource)?;
+            let controller = eval.host.controller(object).unwrap_or(state.controller);
+            let taxes = eval
+                .host
+                .has_keyword(object, u32::from(self.deflect_keyword))
+                .unwrap_or_else(|| state.keywords.contains(self.deflect_keyword));
+            if controller != eval.actor && taxes {
+                return Err(SpellError::NeedsRule(SpellGapReason::TargetTax));
+            }
+        }
+        Ok(targets)
+    }
+
+    fn matching_targets(
+        &self,
+        world: &WorldState,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
+    ) -> Result<Vec<EntityRef>, SpellError> {
         // V136 orders the two Bases ahead of the Battlefields, then keeps the
         // committed order within each location.
         let bases = (0..world.seat_count())
@@ -818,17 +890,6 @@ impl<'p> Spells<'p> {
                         .map_err(VmError::from)?
                 {
                     continue;
-                }
-                let state = world
-                    .resolve_entity(object)
-                    .ok_or(SpellError::InvalidSource)?;
-                let controller = eval.host.controller(object).unwrap_or(state.controller);
-                let taxes = eval
-                    .host
-                    .has_keyword(object, u32::from(self.deflect_keyword))
-                    .unwrap_or_else(|| state.keywords.contains(self.deflect_keyword));
-                if controller != eval.actor && taxes {
-                    return Err(SpellError::NeedsRule(SpellGapReason::TargetTax));
                 }
                 targets.push(object);
             }
@@ -1106,6 +1167,16 @@ impl<'p> Spells<'p> {
         priority: &Priority<impl SpellChainItem>,
         choice: SpellChoice<'_>,
     ) -> Result<SpellPlan<'p>, SpellError> {
+        self.prepare_with_costs(context, priority, choice, None)
+    }
+
+    fn prepare_with_costs(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        choice: SpellChoice<'_>,
+        ordered_costs: Option<CostBundle>,
+    ) -> Result<SpellPlan<'p>, SpellError> {
         let DefaultSpell {
             spec,
             timing,
@@ -1113,6 +1184,9 @@ impl<'p> Spells<'p> {
             resolve_slot,
             chain,
         } = self.default_spell(context, priority, choice.actor, choice.source)?;
+        if ordered_strikes::is_ordered_strike(&spec) != ordered_costs.is_some() {
+            return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+        }
         let world = &context.world;
         let actor = choice.actor;
         let source = choice.source;
@@ -1152,18 +1226,22 @@ impl<'p> Spells<'p> {
             ),
             _ => return Err(SpellError::WrongTargetShape),
         };
-        let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
-        let costs = self
-            .legends
-            .quote_box(
-                context.rune_rules,
-                world,
-                context.pools,
-                actor,
-                &cost,
-                SpendContext::from_priority(SpendPurpose::Spell, priority),
-            )
-            .ok_or(SpellError::Unaffordable)?;
+        let costs = match ordered_costs {
+            Some(costs) => costs,
+            None => {
+                let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
+                self.legends
+                    .quote_box(
+                        context.rune_rules,
+                        world,
+                        context.pools,
+                        actor,
+                        &cost,
+                        SpendContext::from_priority(SpendPurpose::Spell, priority),
+                    )
+                    .ok_or(SpellError::Unaffordable)?
+            }
+        };
         let request = PlayRequest {
             actor,
             source,
@@ -1388,6 +1466,13 @@ impl SpellPreview {
             PreviewStep::Repeat(quote) => {
                 SpellDeclaration::Repeat(SpellRepeatBallot::new(request, option, window, quote))
             }
+            PreviewStep::Ordered(step) => SpellDeclaration::Ordered(OrderedStrikeBallot::new(
+                request,
+                option,
+                window,
+                Vec::new(),
+                step,
+            )),
         })
     }
 }
@@ -1401,6 +1486,7 @@ enum PreviewStep {
     Ready,
     Target(SpellTargetGroup),
     Repeat(repeat_choice::RepeatQuote),
+    Ordered(ordered_strikes::OrderedStep),
 }
 
 fn power_amount(power: &PowerRequirement) -> u32 {

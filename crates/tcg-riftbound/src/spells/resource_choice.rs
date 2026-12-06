@@ -257,6 +257,7 @@ impl Spells<'_> {
         actor: SeatId,
         cost: &BoxCost,
         power_decision: bool,
+        can_quote: impl Fn(&ResourcePools) -> bool,
     ) -> Result<SpellPaymentPreview, SpellError> {
         let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
         let activations = self.legends.options(
@@ -271,17 +272,7 @@ impl Spells<'_> {
             SpendingScope::Showdown => cost.energy > 0,
             SpendingScope::Gear => false,
         });
-        let payable = self
-            .legends
-            .quote_box(
-                context.rune_rules,
-                context.world,
-                context.pools,
-                actor,
-                cost,
-                spending,
-            )
-            .is_some();
+        let payable = can_quote(context.pools);
         if !payable {
             if !relevant {
                 return Err(SpellError::Unaffordable);
@@ -301,18 +292,7 @@ impl Spells<'_> {
                     amount.checked_add(1).ok_or(SpellError::Unaffordable)?,
                 )?;
             }
-            if self
-                .legends
-                .quote_box(
-                    context.rune_rules,
-                    context.world,
-                    &preview,
-                    actor,
-                    cost,
-                    spending,
-                )
-                .is_none()
-            {
+            if !can_quote(&preview) {
                 return Err(SpellError::Unaffordable);
             }
         }

@@ -1323,3 +1323,99 @@ fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
     let damage = pack_symbol(pack.body, "counter", "damage").unwrap();
     assert_eq!(duel.counter(defender, damage), Some(0));
 }
+
+#[test]
+#[ignore = "requires the actual V136 502+ candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_falling_star_projects_two_roles_and_one_paid_chain_item() {
+    use crate::spells::OrderedStrikeResponse;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let runes = zones.owned(a, SeatZone::Runes).unwrap();
+    let spell = place(
+        &mut duel,
+        "riftbound:falling-star",
+        a,
+        zones.owned(a, SeatZone::Hand).unwrap(),
+    );
+    let enemy = place(&mut duel, "riftbound:navori-scout", b, zones.fields[0]);
+    for rune in ["riftbound:fury-rune", "riftbound:mind-rune"] {
+        for _ in 0..2 {
+            place(&mut duel, rune, a, runes);
+        }
+    }
+    let PrioritySubmission::OrderedStrike(first) = choose_visible_spell(&mut duel, a, spell) else {
+        panic!("Falling Star begins with the first strike role");
+    };
+    let view = duel.observe(a).unwrap();
+    assert_eq!(view.choice_schema(), Some(ChoiceSchema::Option));
+    let (request, role, options) = view.ordered_strike().unwrap();
+    assert_eq!(
+        (request, role, options.len(), options[0].deflect),
+        (first, "strike_1", 1, 1)
+    );
+    assert!(duel.observe(b).unwrap().ordered_strike().is_none());
+    let first_choice = OrderedStrikeResponse {
+        request: first,
+        option: 0,
+    };
+    assert!(duel.submit_ordered_strike(b, first_choice).is_err());
+    let PrioritySubmission::OrderedStrike(second) =
+        duel.submit_ordered_strike(a, first_choice).unwrap()
+    else {
+        panic!("the second hit needs its own choice");
+    };
+    let view = duel.observe(a).unwrap();
+    let (request, role, options) = view.ordered_strike().unwrap();
+    assert_eq!(
+        (request, role, options.len(), options[0].deflect),
+        (second, "strike_2", 1, 1)
+    );
+    assert!(duel.turn.priority().chain().is_empty());
+    assert!(
+        duel.submit_ordered_strike(
+            a,
+            OrderedStrikeResponse {
+                request: first,
+                option: 0
+            }
+        )
+        .is_err()
+    );
+    let PrioritySubmission::Spell(id) = duel
+        .submit_ordered_strike(
+            a,
+            OrderedStrikeResponse {
+                request: second,
+                option: 0,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("both strikes are one announcement");
+    };
+    assert_eq!(duel.turn.priority().chain().len(), 1);
+    submit_pass(&mut duel, a);
+    assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(id));
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    assert_eq!(
+        duel.advance_effect(128).unwrap(),
+        ChainProgress::CleaningUp { id, entered: None }
+    );
+    let damage = pack_symbol(pack.body, "counter", "damage").unwrap();
+    assert_eq!(duel.counter(enemy, damage), Some(6));
+    assert!(duel.is_live(enemy));
+    assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+    assert_eq!(
+        duel.world().locate(enemy.entity).unwrap().zone,
+        zones.owned(b, SeatZone::Trash).unwrap()
+    );
+}

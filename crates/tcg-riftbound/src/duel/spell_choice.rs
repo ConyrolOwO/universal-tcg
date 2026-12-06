@@ -127,6 +127,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.publish_spell_target(ballot)?;
                 Ok(PrioritySubmission::SpellTarget(request))
             }
+            SpellDeclaration::Ordered(ballot) => self.publish_ordered_strike(ballot),
             SpellDeclaration::Repeat(ballot) => {
                 let request = ballot.request();
                 self.rebuild_observers(Some(ballot.projection()))?;
