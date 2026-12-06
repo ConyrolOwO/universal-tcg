@@ -156,6 +156,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !receipt.marks.is_empty() || !receipt.departures.is_empty() {
             self.board_resolution.needs_sweep = Some(origin.actor);
         }
+        for exit in &receipt.departures {
+            self.observe_board_departure(
+                exit.draft.before.lki.location.zone,
+                exit.draft.destination,
+                exit.arrived,
+            )
+            .map_err(host_error)?;
+        }
         Ok(HostStep::Complete(receipt.vm_outcome()))
     }
 
@@ -299,6 +307,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.board_resolution
             .registrations
             .retain(|registration| !receipt.consumed_registrations.contains(registration));
+        for exit in &receipt.original.departures {
+            self.observe_board_departure(
+                exit.draft.before.lki.location.zone,
+                exit.draft.destination,
+                exit.arrived,
+            )?;
+        }
+        for replaced in &receipt.replacements {
+            self.observe_board_departure(
+                replaced.before.lki.location.zone,
+                replaced.destination,
+                replaced.arrived,
+            )?;
+        }
         for event in receipt.original.death_events() {
             self.record_death_move(event.payload)?;
             let before = event.payload.draft.before;

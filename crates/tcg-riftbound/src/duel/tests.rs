@@ -618,3 +618,160 @@ fn v136_avalanche_defers_simultaneous_deaths_until_hourglass_choice() {
         assert!(duel.world().resolve_entity(casualty).is_none());
     }
 }
+
+#[test]
+#[ignore = "requires the real V136 candidate with Mournful Witness at TCG_RIFTBOUND_V136_PACK"]
+fn v136_showdown_end_preserves_a_relocated_witness_and_drops_a_returned_one() {
+    use crate::resources::RuneDomain;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let might = pack_symbol(pack.body, "stat", "might").unwrap();
+    for (card, caster, on_board) in [
+        ("riftbound:fight-or-flight", a, true),
+        ("riftbound:gust", b, false),
+    ] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let field = zones.fields[0];
+        let base = zones.owned(a, SeatZone::Base).unwrap();
+        let witness = place(&mut duel, "riftbound:mournful-witness", a, base);
+        let guard = place(&mut duel, "riftbound:veteran-poro", b, field);
+        let followup = place(
+            &mut duel,
+            card,
+            caster,
+            zones.owned(caster, SeatZone::Hand).unwrap(),
+        );
+        duel.fields[0].controller = Some(b);
+        duel.resources.set(caster, duel.runes.energy(), 10).unwrap();
+        for domain in RuneDomain::ALL {
+            duel.resources
+                .set(caster, duel.runes.power(domain), 2)
+                .unwrap();
+        }
+        let mut movement = duel
+            .prepare_move(
+                MoveCommand {
+                    actor: a,
+                    destination: field,
+                },
+                routes,
+            )
+            .unwrap();
+        let MoveCommit::Applied(moved) = duel.commit_move(&mut movement, &[0], routes).unwrap()
+        else {
+            panic!("first move");
+        };
+        duel.capture_moved(moved).unwrap();
+        assert!(duel.open_move_showdown(moved, false).unwrap());
+        if caster == b {
+            assert_eq!(submit_pass(&mut duel, a), Window::ShowdownFocus(b));
+        }
+        let id = duel
+            .cast(SpellChoice {
+                actor: caster,
+                source: followup,
+                targets: &[vec![witness]],
+                chain_target: None,
+            })
+            .unwrap();
+        submit_pass(&mut duel, caster);
+        submit_pass(&mut duel, SeatId::new(caster.index() ^ 1).unwrap());
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp { id, entered: None }
+        );
+        let Window::ShowdownFocus(resumed) = duel.finish_chain_cleanup(id).unwrap() else {
+            panic!("effect returns original Focus");
+        };
+        assert_eq!(duel.world().resolve_entity(witness).is_some(), on_board);
+        let destination = if on_board {
+            base
+        } else {
+            zones.owned(a, SeatZone::Hand).unwrap()
+        };
+        assert_eq!(
+            duel.world().locate(witness.entity).unwrap().zone,
+            destination
+        );
+        assert!(matches!(
+            submit_pass(&mut duel, resumed),
+            Window::ShowdownFocus(_)
+        ));
+        assert_eq!(
+            submit_pass(&mut duel, SeatId::new(resumed.index() ^ 1).unwrap()),
+            Window::FinishShowdown
+        );
+        let catalog = CombatCatalog::from_archive(pack.body).unwrap();
+        let guard_id = duel.world().resolve_entity(guard).unwrap().definition;
+        let roster = [catalog
+            .read(guard_id)
+            .unwrap()
+            .unit(guard, b, a, 0)
+            .unwrap()];
+        let rules = AssignmentRules::default();
+        let mut combat = Combat::new(a, Some(b), true, roster, rules).unwrap();
+        let CombatProgress::Resolved(outcome) = combat.advance().unwrap() else {
+            panic!("no attackers remain in the field");
+        };
+        let input = CombatInput {
+            showdown: ShowdownStart {
+                battlefield: field,
+                attacker: a,
+                previous_controller: Some(b),
+                combat: true,
+            },
+            roster: &roster,
+            outcome,
+            rules,
+        };
+        duel.apply_combat(input, &OrdinaryCombat).unwrap();
+        assert_eq!(
+            duel.update_showdown_control().unwrap().next.controller,
+            Some(b)
+        );
+        duel.finish_showdown().unwrap();
+        assert_eq!(duel.pending_triggers().len(), usize::from(on_board));
+        if on_board {
+            assert_eq!(duel.derived_stat(witness, might), Some(2));
+            duel.begin_trigger_placement().unwrap();
+            let trigger = duel
+                .place_trigger(
+                    a,
+                    0,
+                    Announcement {
+                        accepted: true,
+                        targets: TargetBindings::new(),
+                        payment: None,
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            duel.finish_trigger_placement().unwrap();
+            submit_pass(&mut duel, a);
+            submit_pass(&mut duel, b);
+            duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                .unwrap();
+            assert_eq!(
+                duel.advance_effect(32).unwrap(),
+                ChainProgress::CleaningUp {
+                    id: trigger,
+                    entered: None
+                }
+            );
+            assert_eq!(duel.finish_chain_cleanup(trigger).unwrap(), Window::Main(a));
+            assert_eq!(duel.derived_stat(witness, might), Some(4));
+            assert!(duel.finish_showdown().is_err());
+        }
+        assert!(duel.pending_triggers().is_empty());
+    }
+}

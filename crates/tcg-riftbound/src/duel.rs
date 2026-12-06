@@ -4,6 +4,7 @@ mod board_resolution;
 mod completed_play;
 #[cfg(test)]
 mod priority_tests;
+mod showdown;
 mod spell_choice;
 #[cfg(test)]
 mod tests;
@@ -30,8 +31,8 @@ use tcg_ir::{
         completed_play::{CompletedPlay, CompletedPlayKind},
     },
     vm::{
-        ChoiceAnswer, HostStep, Origin, OutcomeStatus, Progress, ResumePayload, Vm, VmError,
-        VmIntent, VmOutcome,
+        ChoiceAnswer, HostStep, MoveReason, Origin, OutcomeStatus, Progress, ResumePayload, Vm,
+        VmError, VmIntent, VmOutcome,
     },
 };
 use tcg_pack::{ArchivedGamePack, PackView};
@@ -62,6 +63,7 @@ use crate::{
     resources::{RuneAction, RuneRules},
     scoring::UnitScoringKind,
     setup::{DuelEntry, SeatZone, Zones},
+    showdown_members::{ShowdownMemberRules, ShowdownMembers},
     spells::{
         CastSpell, CounterResult, SpellChainItem, SpellChoice, SpellContext, SpellGap,
         SpellTargetBallot, Spells,
@@ -280,6 +282,8 @@ pub struct Duel<'p, R> {
     combat: CombatApplication<'p>,
     battlefield_effects: BattlefieldEffects<'p>,
     board_resolution: board_resolution::Resolution,
+    showdown_members: ShowdownMemberRules<'p>,
+    showdown_ledger: Option<ShowdownMembers>,
     triggers: Triggers<'p>,
     pending_triggers: Vec<CapturedTrigger>,
     usage: UsageTracker,
@@ -326,6 +330,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             combat: CombatApplication::from_archive(pack.body, zones)?,
             battlefield_effects: BattlefieldEffects::from_archive(pack.body, zones)?,
             board_resolution: board_resolution::Resolution::default(),
+            showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
+            showdown_ledger: None,
             triggers: Triggers::from_archive(pack.body)?,
             pending_triggers: Vec::new(),
             usage: UsageTracker::default(),
@@ -385,6 +391,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn capture_moved(&mut self, moved: &MoveReceipt) -> Result<()> {
         for event in moved.unit_events() {
             let unit = event.payload;
+            self.observe_showdown_move(unit.before.location.zone, unit.destination)?;
             let captured = Event {
                 kind: event.kind,
                 intent_kind: event.intent_kind,
@@ -916,11 +923,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let Some(showdown) = moved.showdown(&self.movement, &self.entry.world, &self.fields) else {
             return Ok(false);
         };
+        let ledger = self.showdown_members.open(&self.view(), showdown)?;
         self.turn.priority_mut().open_showdown(
             showdown.battlefield,
             showdown.attacker,
             has_pending_attack,
         )?;
+        self.showdown_ledger = Some(ledger);
         Ok(true)
     }
 
@@ -1020,9 +1029,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             && let Some(winner) = self.turn.scores().winner(self.threshold)
         {
             self.turn.finish(winner);
+            self.showdown_ledger = None;
             return Ok(());
         }
-        Ok(self.turn.priority_mut().finish_showdown()?)
+        self.turn.priority_mut().finish_showdown()?;
+        self.capture_ending_combat_members()
     }
 
     pub fn cast(&mut self, choice: SpellChoice<'_>) -> Result<ChainId> {
@@ -1220,6 +1231,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 )?;
                 priority.finish_resolution(id)?;
                 self.register_entry_for_board_effects(entered);
+                self.observe_showdown_move(entered.from, entered.destination)?;
                 self.capture_completed_deployment(&item, entered)?;
                 Ok(ChainProgress::CleaningUp {
                     id,
@@ -1682,6 +1694,13 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 self.take_cards(player, DeckAction::Burn, count.get())
             }
             VmIntent::MoveToOwner { cards, zone_kind } => self.return_to_owners(&cards, zone_kind),
+            VmIntent::Move {
+                cards,
+                to,
+                position: None,
+                reason: Some(MoveReason::Relocate),
+                preserve_orientation: true,
+            } => self.relocate_to_controller_base(origin.actor, &cards, to),
             VmIntent::MovePrefix {
                 player,
                 from,
@@ -1741,14 +1760,7 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 target,
                 counter,
                 amount,
-            } => {
-                if self.is_live(target) {
-                    self.facts.set_counter(target, counter, amount);
-                    Ok(applied(1, None))
-                } else {
-                    Ok(applied(0, None))
-                }
-            }
+            } => self.set_board_counter(origin.actor, target, counter, amount),
             VmIntent::SetOrientation {
                 target,
                 orientation,
