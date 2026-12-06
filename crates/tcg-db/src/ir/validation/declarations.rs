@@ -481,6 +481,15 @@ pub(super) fn check_modifier(ctx: &Context<'_>, scope: &Scope, modifier: &Modifi
         Modifier::SetController { player } => check_player(ctx, scope, player),
         Modifier::Restrict { restriction } => check_restriction(ctx, scope, restriction),
         Modifier::GrantPlay { grant } => check_grant(ctx, scope, grant),
+        Modifier::PlayCostDiscount {
+            adjustment,
+            destination,
+            ..
+        } => {
+            ctx.require("resource", &adjustment.resource)?;
+            check_int(ctx, scope, &adjustment.amount)?;
+            check_zone(ctx, scope, destination)
+        }
     }
 }
 

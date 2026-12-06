@@ -52,7 +52,7 @@ stats:
   power: {payload_pointer: /cost/power}
   might: {payload_pointer: /stats/might}
   might_bonus: {payload_pointer: /stats/might_bonus}
-layers: [set_might, add_might, keywords, traits, restrictions]
+layers: [set_might, add_might, keywords, traits, restrictions, play_cost]
 counters: [buff, damage, empowered]
 metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash, turn_hold_points, turn_finalized_non_token_spells]
 histories: [turn_finalized_physical_plays]

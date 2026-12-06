@@ -4635,6 +4635,35 @@
             "kind",
             "grant"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "active_turn_only": {
+              "type": "boolean"
+            },
+            "adjustment": {
+              "$ref": "#/$defs/ResourceDiscount"
+            },
+            "destination": {
+              "$ref": "#/$defs/ZoneExpr"
+            },
+            "first_matching_play_each_turn": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "play_cost_discount"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "adjustment",
+            "destination",
+            "active_turn_only",
+            "first_matching_play_each_turn"
+          ]
         }
       ]
     },

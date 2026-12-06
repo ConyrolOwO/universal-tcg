@@ -6,6 +6,7 @@ use tcg_pack::game_pack::symbol_tag;
 use crate::{
     ArchivedCellValue, ArchivedGamePack, RuleProgram,
     eval::{EvalContext, ExprHost},
+    play_spec::EvaluatedDiscount,
     replacement_spec::{TurnRegistration, registered_rule_slot},
 };
 
@@ -62,11 +63,26 @@ pub enum Audience {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VmModifier {
-    SetStat { stat: u32, amount: i32 },
-    AddStat { stat: u32, amount: i32 },
-    MultiplyStat { stat: u32, amount: i32 },
-    SwapStats { left: u32, right: u32 },
-    AddKeyword { keyword: u32, argument: Option<i32> },
+    SetStat {
+        stat: u32,
+        amount: i32,
+    },
+    AddStat {
+        stat: u32,
+        amount: i32,
+    },
+    MultiplyStat {
+        stat: u32,
+        amount: i32,
+    },
+    SwapStats {
+        left: u32,
+        right: u32,
+    },
+    AddKeyword {
+        keyword: u32,
+        argument: Option<i32>,
+    },
     RemoveKeyword(u32),
     RemoveAllAbilities,
     AddTrait(u32),
@@ -77,6 +93,13 @@ pub enum VmModifier {
     SetController(SeatId),
     Restriction(DeclarationRef),
     GrantPlay(DeclarationRef),
+    PlayCostDiscount {
+        resource: u32,
+        discount: EvaluatedDiscount,
+        destination: ZoneId,
+        active_turn_only: bool,
+        first_matching_play_each_turn: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -873,6 +896,28 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             }
             t if t == symbol_tag("grant_play") => {
                 VmModifier::GrantPlay(self.declaration(args.node_id("grant")?)?)
+            }
+            t if t == symbol_tag("play_cost_discount") => {
+                let adjustment = Fields::node(self.program, args.node_id("adjustment")?)?;
+                let resource = self.symbol(adjustment, "resource", "resource")?;
+                let amount = self
+                    .context
+                    .int_at(adjustment.node_id("amount")?, candidate)?
+                    .max(0) as u32;
+                let floor = optional_enum(adjustment, "floor", |floor| {
+                    u32::try_from(floor)
+                        .map_err(|_| VmError::Malformed("play discount floor is out of range"))
+                })?
+                .unwrap_or(0);
+                VmModifier::PlayCostDiscount {
+                    resource,
+                    discount: EvaluatedDiscount { amount, floor },
+                    destination: self
+                        .context
+                        .zone_at(args.node_id("destination")?, candidate)?,
+                    active_turn_only: args.bool("active_turn_only")?,
+                    first_matching_play_each_turn: args.bool("first_matching_play_each_turn")?,
+                }
             }
             _ => return Err(VmError::Malformed("unknown modifier kind")),
         })

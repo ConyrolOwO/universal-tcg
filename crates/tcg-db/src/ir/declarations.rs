@@ -395,6 +395,12 @@ pub enum Modifier {
     GrantPlay {
         grant: Box<PlayGrant>,
     },
+    PlayCostDiscount {
+        adjustment: ResourceDiscount,
+        destination: ZoneExpr,
+        active_turn_only: bool,
+        first_matching_play_each_turn: bool,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

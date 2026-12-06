@@ -1,6 +1,6 @@
 //! Checked continuous declaration and its candidate-scoped modifiers.
 
-use tcg_core::EntityRef;
+use tcg_core::{EntityRef, SeatId};
 use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId};
 
 use super::{ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TextRef, invalid};
@@ -35,10 +35,26 @@ impl<'p> StaticSpecRef<'p> {
         source: EntityRef,
         candidate: EntityRef,
     ) -> Result<Vec<VmModifier>, VmError> {
-        self.select(host, source, candidate)?.map_or_else(
+        self.select(host, source, candidate, None)?.map_or_else(
             || Ok(Vec::new()),
             |context| self.evaluate(&context, candidate),
         )
+    }
+
+    /// Evaluate a rule whose acting player comes from the pending action.
+    /// This supports rules from public sources that can lack a controller.
+    pub fn modifiers_for_actor(
+        &self,
+        host: &impl ExprHost,
+        source: EntityRef,
+        candidate: EntityRef,
+        actor: SeatId,
+    ) -> Result<Vec<VmModifier>, VmError> {
+        self.select(host, source, candidate, Some(actor))?
+            .map_or_else(
+                || Ok(Vec::new()),
+                |context| self.evaluate(&context, candidate),
+            )
     }
 
     /// Test this declaration's active zones and selection predicates.
@@ -48,7 +64,7 @@ impl<'p> StaticSpecRef<'p> {
         source: EntityRef,
         candidate: EntityRef,
     ) -> Result<bool, VmError> {
-        Ok(self.select(host, source, candidate)?.is_some())
+        Ok(self.select(host, source, candidate, None)?.is_some())
     }
 
     /// Evaluate another part of an effect for an object that this effect
@@ -64,7 +80,7 @@ impl<'p> StaticSpecRef<'p> {
         if !host.is_live(source) || !host.is_live(candidate) {
             return Ok(Vec::new());
         }
-        self.evaluate(&self.context(host, source)?, candidate)
+        self.evaluate(&self.context(host, source, None)?, candidate)
     }
 
     fn select<'h, H: ExprHost>(
@@ -72,6 +88,7 @@ impl<'p> StaticSpecRef<'p> {
         host: &'h H,
         source: EntityRef,
         candidate: EntityRef,
+        actor: Option<SeatId>,
     ) -> Result<Option<EvalContext<'h, 'p, H>>, VmError> {
         let Some(zone) = host.entity_zone(source) else {
             return Ok(None);
@@ -87,7 +104,7 @@ impl<'p> StaticSpecRef<'p> {
                 return Ok(None);
             }
         }
-        let context = self.context(host, source)?;
+        let context = self.context(host, source, actor)?;
         if !context.filter(self.filter.index, candidate)? {
             return Ok(None);
         }
@@ -103,9 +120,10 @@ impl<'p> StaticSpecRef<'p> {
         &self,
         host: &'h H,
         source: EntityRef,
+        actor: Option<SeatId>,
     ) -> Result<EvalContext<'h, 'p, H>, VmError> {
-        let actor = host
-            .controller(source)
+        let actor = actor
+            .or_else(|| host.controller(source))
             .ok_or(EvalError::Unavailable("source controller"))?;
         Ok(EvalContext {
             program: self.program,
@@ -192,6 +210,7 @@ pub fn read_static_spec(
                 "set_controller",
                 "restrict",
                 "grant_play",
+                "play_cost_discount",
             ],
         )?;
         Ok(index.to_native())

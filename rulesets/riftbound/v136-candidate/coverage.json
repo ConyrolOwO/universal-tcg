@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 518,
-  "exported_slots": 518,
-  "exported_executable_slots": 486,
+  "lowered_slots": 519,
+  "exported_slots": 519,
+  "exported_executable_slots": 487,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 795,
-  "exported_cards": 496,
+  "archived_candidate_slots": 796,
+  "exported_cards": 497,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 480,
+  "exported_executable_cards": 481,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -427,7 +427,7 @@
     "metadata.live_card_count_version": 1,
     "metadata.live_combat_context_activation": 1,
     "metadata.live_combat_context_profile": 6,
-    "metadata.local_quote_profile": 3,
+    "metadata.local_quote_profile": 2,
     "metadata.location_action_receipt_profile": 2,
     "metadata.might_spell": 2,
     "metadata.mix_domains": 1,
@@ -5959,12 +5959,11 @@
       "slot": "rules",
       "revision": "0f669897d649c10ee06fcdbcc10e55c0c67f411b8949996b229c4afea3562865",
       "source_program_sha256": "12f4dcda1c501b999fcc710e67dbcd949a32dd98d66dd61c07d968acd14a3e92",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.local_quote_profile",
-        "detail": "local_quote_profile, local_quote_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "static:rules-destination-discount"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:hunting-blind",
