@@ -511,6 +511,20 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         object: EntityRef,
     ) -> Result<StrikePick, SpellError> {
+        let (deflect, waives) = self.target_deflect(context, eval, object)?;
+        Ok(StrikePick {
+            object,
+            deflect,
+            waives,
+        })
+    }
+
+    pub(super) fn target_deflect(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        object: EntityRef,
+    ) -> Result<(u16, bool), SpellError> {
         let world = &*context.world;
         let state = world
             .resolve_entity(object)
@@ -537,25 +551,21 @@ impl<'p> Spells<'p> {
         } else {
             0
         };
-        Ok(StrikePick {
-            object,
-            deflect,
-            waives,
-        })
+        Ok((deflect, waives))
     }
 }
 
-struct OrderedCost<'a, 'p> {
-    spells: &'a Spells<'p>,
-    world: &'a WorldState,
-    runes: &'a RuneRules,
-    actor: SeatId,
-    base: &'a BoxCost,
-    spending: SpendContext,
+pub(super) struct OrderedCost<'a, 'p> {
+    pub(super) spells: &'a Spells<'p>,
+    pub(super) world: &'a WorldState,
+    pub(super) runes: &'a RuneRules,
+    pub(super) actor: SeatId,
+    pub(super) base: &'a BoxCost,
+    pub(super) spending: SpendContext,
 }
 
 impl OrderedCost<'_, '_> {
-    fn plan(&self, pools: &ResourcePools, tax: u32) -> Option<CostBundle> {
+    pub(super) fn plan(&self, pools: &ResourcePools, tax: u32) -> Option<CostBundle> {
         let mut base = self.spells.legends.quote_box(
             self.runes,
             self.world,

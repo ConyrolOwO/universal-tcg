@@ -12,6 +12,8 @@ mod hand_spell_tests;
 mod mask_of_foresight_tests;
 #[path = "morbid_return_tests.rs"]
 mod morbid_return_tests;
+#[path = "ordinary_deflect_tests.rs"]
+mod ordinary_deflect_tests;
 #[path = "player_information_tests.rs"]
 mod player_information_tests;
 #[path = "ravenbloom_tests.rs"]

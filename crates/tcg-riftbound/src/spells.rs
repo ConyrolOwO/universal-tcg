@@ -6,6 +6,7 @@ mod opponent;
 mod ordered_strikes;
 mod repeat_choice;
 mod resource_choice;
+mod single_deflect;
 mod target_origin;
 #[cfg(test)]
 mod tests;
@@ -228,10 +229,11 @@ impl SpellTargetBallot {
             schema: group.schema,
             actions: group
                 .candidates
-                .into_iter()
-                .map(|target| ActionSpec {
+                .iter()
+                .map(|&target| ActionSpec {
                     kind: SPELL_TARGET_ACTION,
                     subject: Some(target),
+                    cost_ref: group.deflect(target),
                     ..ActionSpec::default()
                 })
                 .collect(),
@@ -295,7 +297,7 @@ impl SpellTargetBallot {
                     .filter(|choice| {
                         choice.kind == self.actions[index].kind
                             && choice.target.is_none()
-                            && choice.cost_ref == 0
+                            && choice.cost_ref == self.actions[index].cost_ref
                             && choice.aux == 0
                             && choice.flags == 0
                     })
@@ -635,6 +637,7 @@ impl<'p> Spells<'p> {
         if ballot.window != priority.window() {
             return Err(SpellError::StaleDeclaration);
         }
+        let indices = response.options;
         let targets = ballot.bind(context.world, cache, seat, response)?;
         let option = ballot.option;
         let preview = self.preview_spell(context, priority, option.actor, option.source)?;
@@ -652,6 +655,11 @@ impl<'p> Spells<'p> {
             }
         };
         self.recheck_group(context, option, &group, &targets)?;
+        for (&target, &index) in targets.iter().zip(indices) {
+            if group.deflect(target) != ballot.actions[usize::from(index)].cost_ref {
+                return Err(SpellError::StaleDeclaration);
+            }
+        }
         Ok(PreparedSpell {
             option,
             targets: vec![targets],
@@ -711,6 +719,9 @@ impl<'p> Spells<'p> {
         if ordered {
             return self.preview_ordered_strikes(context, priority, spec, &eval, option, &cost);
         }
+        if let Some(rule) = single_deflect::mandatory_single_target(spec) {
+            return self.preview_single_target(context, priority, &eval, option, rule, &cost);
+        }
         let power_decision = has_target || power_amount(&cost.power) > 0;
         let payment =
             self.preview_payment(context, priority, actor, &cost, power_decision, |pools| {
@@ -754,6 +765,7 @@ impl<'p> Spells<'p> {
         }
         Ok(SpellTargetGroup {
             candidates,
+            deflect: Vec::new(),
             schema: ChoiceSchema::Set {
                 min,
                 max: max.min(available),
@@ -924,12 +936,7 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
     ) -> Result<Vec<EntityRef>, SpellError> {
-        let explicit_trash = self
-            .zones
-            .owned(eval.actor, SeatZone::Trash)
-            .filter(|&trash| {
-                target_origin::requires_owned_zone(eval, rule.item_filter.index, trash)
-            });
+        let explicit_trash = self.fixed_trash(eval, rule);
         let targets = self.matching_targets(world, eval, rule, explicit_trash)?;
         if explicit_trash.is_some() {
             return Ok(targets);
@@ -948,6 +955,18 @@ impl<'p> Spells<'p> {
             }
         }
         Ok(targets)
+    }
+
+    fn fixed_trash(
+        &self,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
+    ) -> Option<ZoneId> {
+        self.zones
+            .owned(eval.actor, SeatZone::Trash)
+            .filter(|&trash| {
+                target_origin::requires_owned_zone(eval, rule.item_filter.index, trash)
+            })
     }
 
     fn matching_targets(
@@ -1386,17 +1405,20 @@ impl<'p> Spells<'p> {
                     return Err(SpellError::StaleDeclaration);
                 }
                 let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
-                let costs = self
-                    .legends
-                    .quote_box(
-                        context.rune_rules,
-                        world,
-                        context.pools,
-                        actor,
-                        &cost,
-                        SpendContext::from_priority(SpendPurpose::Spell, priority),
-                    )
-                    .ok_or(SpellError::Unaffordable)?;
+                let costs = if let Some(rule) = single_deflect::mandatory_single_target(spec) {
+                    self.quote_single_target(context, priority, &eval, rule, choice.targets, &cost)?
+                } else {
+                    self.legends
+                        .quote_box(
+                            context.rune_rules,
+                            world,
+                            context.pools,
+                            actor,
+                            &cost,
+                            SpendContext::from_priority(SpendPurpose::Spell, priority),
+                        )
+                        .ok_or(SpellError::Unaffordable)?
+                };
                 (costs, None)
             }
         };
@@ -1731,6 +1753,16 @@ impl SpellPreview {
 struct SpellTargetGroup {
     schema: ChoiceSchema,
     candidates: Vec<EntityRef>,
+    deflect: Vec<(EntityRef, u16)>,
+}
+
+impl SpellTargetGroup {
+    fn deflect(&self, target: EntityRef) -> u16 {
+        self.deflect
+            .iter()
+            .find_map(|&(card, amount)| (card == target).then_some(amount))
+            .unwrap_or(0)
+    }
 }
 
 enum PreviewStep {
