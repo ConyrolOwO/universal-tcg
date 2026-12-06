@@ -15,6 +15,7 @@ mod player_information;
 mod prediction;
 #[cfg(test)]
 mod priority_tests;
+mod rule_receipts;
 mod showdown;
 mod spell_choice;
 #[cfg(test)]
@@ -469,6 +470,7 @@ pub struct Duel<'p, R> {
     completed_ordinals: [u16; 2],
     threshold: NonZeroU32,
     deck_actions: Vec<DeckOutcome>,
+    successful_draws: [u8; 2],
     // Effective policies are sampled by the enclosing rules before in-line resolution.
     point_prevention: [bool; 2],
     protected_chain: Vec<ChainId>,
@@ -484,6 +486,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn from_opening(pack: &PackView<'p>, entry: DuelEntry<R>) -> Result<Self> {
         let zones = entry.zones;
         let turn = TurnFlow::from_opening(pack.body, &entry)?;
+        let mut successful_draws = [0; 2];
+        if turn.phase() == TurnPhase::Main {
+            successful_draws[usize::from(turn.active().index())] = 1;
+        }
         let mut facts = BoardFacts::default();
         let relation =
             pack_symbol(pack.body, "relation", "site").ok_or(MatchError::MissingSymbol("site"))?;
@@ -533,6 +539,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             completed_ordinals: [0; 2],
             threshold: THRESHOLD,
             deck_actions: Vec::new(),
+            successful_draws,
             point_prevention: [false; 2],
             protected_chain: Vec::new(),
             information: crate::information::InformationScopes::default(),
@@ -1148,6 +1155,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.clear_legend_resources()?;
         self.ordinals = [0; 2];
         self.completed_ordinals = [0; 2];
+        self.successful_draws = [0; 2];
         self.board_resolution.clear_turn_registrations();
         self.beginning_dispatched = false;
         if let Some(damage) = pack_symbol(self.pack, "counter", "damage") {
@@ -1280,7 +1288,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             UnitScoringKind::Hold => "local_battlefield_hold",
             UnitScoringKind::Conquer => "local_battlefield_conquer",
         };
-        self.capture_local_field(local, score.actor, score.site)
+        self.capture_local_field(local, score.actor, score.site)?;
+        self.capture_local_field("battlefield_score", score.actor, score.site)
     }
 
     fn capture_local_field(&mut self, name: &str, actor: SeatId, site: ZoneId) -> Result<()> {
@@ -1326,8 +1335,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.threshold,
             self.point_prevention[usize::from(receiver)],
         )?;
-        self.update_deck_knowledge(&outcome)?;
-        self.deck_actions.push(outcome);
+        self.record_deck_outcome(outcome)?;
         Ok(self.deck_actions.last().expect("action recorded"))
     }
 
@@ -2131,8 +2139,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         );
         let result = applied(outcome.count as i32, zone);
         self.terminal_after_effect = outcome.winner.or(self.terminal_after_effect);
-        self.update_deck_knowledge(&outcome)?;
-        self.deck_actions.push(outcome);
+        self.record_deck_outcome(outcome)?;
         Ok(result)
     }
 
@@ -2198,8 +2205,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(applied(changes.len() as i32, None))
     }
 
-    fn return_to_owners(&mut self, targets: &[EntityRef], zone_kind: u32) -> Result<VmOutcome> {
-        let world = &mut self.entry.world;
+    fn return_to_owners(
+        &mut self,
+        actor: SeatId,
+        targets: &[EntityRef],
+        zone_kind: u32,
+    ) -> Result<VmOutcome> {
+        let world = &self.entry.world;
+        let view = self.view();
         let moves = targets
             .iter()
             .filter_map(|&card| {
@@ -2213,13 +2226,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             })
                         })
                         .ok_or(MatchError::MissingSymbol("owner exit zone"))?;
-                    Ok((card, entity.owner, destination))
+                    let location = world
+                        .locate(card.entity)
+                        .ok_or(WorldError::NoEntity(card.entity))?;
+                    let before =
+                        if self.is_board_zone(location.zone) && !self.is_board_zone(destination) {
+                            Some(LkiSnapshot {
+                                entity: card,
+                                state: *entity,
+                                location,
+                                derived: view.effective(card),
+                            })
+                        } else {
+                            None
+                        };
+                    Ok((card, entity.owner, destination, before))
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let world = &mut self.entry.world;
         let mark = world.begin()?;
         let result = (|| {
-            for &(card, owner, zone) in &moves {
+            for &(card, owner, zone, _) in &moves {
                 let slot = world.members(zone).ok_or(WorldError::NoZone(zone))?.len() as u16;
                 world.move_entity(
                     card.entity,
@@ -2236,6 +2264,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         world.commit(mark)?;
         self.facts.retain_live(world);
+        for &(_, _, destination, before) in &moves {
+            if let Some(before) = before {
+                self.capture_board_exit(actor, before, destination)?;
+            }
+        }
         let destination = moves
             .first()
             .map(|entry| entry.2)
@@ -2341,7 +2374,9 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             | VmIntent::GrantControlledZoneVisibilityUntilTurnEnd { .. } => {
                 self.apply_information(origin, &intent)
             }
-            VmIntent::MoveToOwner { cards, zone_kind } => self.return_to_owners(&cards, zone_kind),
+            VmIntent::MoveToOwner { cards, zone_kind } => {
+                self.return_to_owners(origin.actor, &cards, zone_kind)
+            }
             VmIntent::Move {
                 cards,
                 to,

@@ -308,6 +308,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 exit.arrived,
             )
             .map_err(host_error)?;
+            self.capture_board_exit(
+                exit.draft.actor,
+                exit.draft.before.lki,
+                exit.draft.destination,
+            )
+            .map_err(host_error)?;
         }
         Ok(HostStep::Complete(receipt.vm_outcome()))
     }
@@ -458,6 +464,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 exit.draft.destination,
                 exit.arrived,
             )?;
+            self.capture_board_exit(
+                exit.draft.actor,
+                exit.draft.before.lki,
+                exit.draft.destination,
+            )?;
         }
         for replaced in &receipt.replacements {
             self.observe_board_departure(
@@ -465,6 +476,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 replaced.destination,
                 replaced.arrived,
             )?;
+            if let Some(gear) = replaced.gear_death {
+                self.capture_board_exit(
+                    gear.draft.actor,
+                    gear.draft.before.lki,
+                    gear.draft.destination,
+                )?;
+            }
         }
         for event in receipt.original.death_events() {
             self.record_death_move(event.payload)?;

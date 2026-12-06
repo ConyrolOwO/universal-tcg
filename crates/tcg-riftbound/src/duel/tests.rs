@@ -2,6 +2,8 @@ use std::fs;
 
 #[path = "player_information_tests.rs"]
 mod player_information_tests;
+#[path = "rule_receipt_tests.rs"]
+mod rule_receipt_tests;
 #[path = "token_destination_integration_tests.rs"]
 mod token_destination_integration_tests;
 

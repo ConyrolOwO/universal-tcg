@@ -229,12 +229,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             events.push(DeckEvent::Trashed(trashed));
         }
         self.predict.retain_live(world);
-        self.deck_actions.push(DeckOutcome {
+        self.record_deck_outcome(DeckOutcome {
             player,
             count: count as u32,
             winner: None,
             events,
-        });
+        })?;
         Ok(applied(count as i32, (count != 0).then_some(hand)))
     }
 }
