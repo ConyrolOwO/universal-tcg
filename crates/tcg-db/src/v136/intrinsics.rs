@@ -97,6 +97,7 @@ pub(super) fn check(
                 || super::reviewed_board_operations::mentions(slot, payload).contains(&name)
                 || super::reviewed_bashful::mentions(slot, payload).contains(&name)
                 || super::reviewed_burn::mentions(slot, payload).contains(&name)
+                || super::reviewed_checked_costs::mentions(slot, payload).contains(&name)
                 || super::reviewed_deploy_gear::mentions(slot, payload).contains(&name)
                 || super::reviewed_play_phase::mentions(slot, payload).contains(&name)
                 || super::reviewed_prefix_observations::mentions(slot, payload).contains(&name)

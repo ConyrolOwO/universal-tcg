@@ -58,6 +58,7 @@ mod reviewed_board_abilities;
 mod reviewed_board_effects;
 mod reviewed_board_operations;
 mod reviewed_burn;
+mod reviewed_checked_costs;
 mod reviewed_control;
 mod reviewed_deploy_gear;
 mod reviewed_legend_resources;
@@ -690,7 +691,8 @@ fn lower_slot(
     if reviewed_burn::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
-    if reviewed_control::lower(slot, gameplay, card)?
+    if reviewed_checked_costs::lower(slot, gameplay, card)?
+        || reviewed_control::lower(slot, gameplay, card)?
         || reviewed_legend_resources::lower(slot, gameplay, card)?
         || reviewed_local_quote::lower(slot, gameplay, card)?
         || reviewed_prefix_observations::lower(slot, gameplay, card)?

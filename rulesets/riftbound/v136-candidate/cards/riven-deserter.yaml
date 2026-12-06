@@ -1,0 +1,177 @@
+card: riftbound:riven-deserter
+effects:
+- kind: triggered
+  id: rules-ally-exhausted
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: orientation_changed
+    player: null
+    subject:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+        - kind: controlled_by
+          player:
+            kind: actor
+        - kind: not
+          filter:
+            kind: entity
+            entity:
+              kind: self
+      - kind: orientation
+        orientation: exhausted
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: self
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 1
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []
+- kind: activated
+  id: rules-ready
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: any_of
+              filters:
+              - kind: zone_kind
+                zone: base
+              - kind: zone_kind
+                zone: battlefield
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: base
+              owner:
+                kind: actor
+          - kind: zone_kind
+            zone: battlefield
+        - kind: controlled_by
+          player:
+            kind: actor
+  usage_limit:
+    kind: per_incarnation
+    count: 1
+    reset:
+      kind: per_turn
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: set_orientation
+        target:
+          kind: register
+          name: v136_member
+        orientation: ready
+      bind: null

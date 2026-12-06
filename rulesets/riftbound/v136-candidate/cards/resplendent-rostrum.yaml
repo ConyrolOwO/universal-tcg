@@ -1,0 +1,167 @@
+card: riftbound:resplendent-rostrum
+effects:
+- kind: activated
+  id: rules-draw-channel
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: gear
+        - kind: any_of
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: base
+              owner:
+                kind: actor
+          - kind: zone_kind
+            zone: battlefield
+        - kind: controlled_by
+          player:
+            kind: actor
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null
+  - op: emit_intent
+    intent:
+      kind: move_prefix
+      player:
+        kind: actor
+      from:
+        kind: owned
+        zone: rune_deck
+        owner:
+          kind: actor
+      to:
+        kind: owned
+        zone: runes
+        owner:
+          kind: actor
+      count:
+        kind: constant
+        value: 1
+      orientation: exhausted
+    bind: null
+- kind: triggered
+  id: rules-self-exhausted
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: orientation_changed
+    player: null
+    subject:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: entity
+          entity:
+            kind: self
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: gear
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+      - kind: orientation
+        orientation: exhausted
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: v136_member
+    body:
+    - op: emit_intent
+      intent:
+        kind: add_modifier
+        target:
+          kind: register
+          name: v136_member
+        layer: add_might
+        modifier:
+          kind: stat
+          stat: might
+          operation:
+            kind: add
+          amount:
+            kind: constant
+            value: 3
+        duration:
+          kind: until_end_of_turn
+      bind: null

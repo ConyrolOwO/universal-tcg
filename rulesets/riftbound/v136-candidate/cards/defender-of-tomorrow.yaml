@@ -1,0 +1,239 @@
+card: riftbound:defender-of-tomorrow
+effects:
+- kind: activated
+  id: rules-empower
+  active_zones:
+  - legend
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 2
+      - kind: any_resource
+        payer: null
+        resources:
+        - power_body
+        - power_calm
+        - power_chaos
+        - power_fury
+        - power_mind
+        - power_order
+        amount:
+          kind: constant
+          value: 2
+  targets: []
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: legend
+        - kind: zone_kind
+          zone: legend
+        - kind: controlled_by
+          player:
+            kind: actor
+    - kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: counter
+        entity:
+          kind: self
+        counter: empowered
+      right:
+        kind: constant
+        value: 0
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_counters
+      targets:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: card_type
+            card_type: legend
+          - kind: zone_kind
+            zone: legend
+      counter: empowered
+      amount:
+        kind: constant
+        value: 1
+    bind: null
+- kind: activated
+  id: rules-ready-gear
+  active_zones:
+  - legend
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 1
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: gear
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: legend
+        - kind: zone_kind
+          zone: legend
+        - kind: controlled_by
+          player:
+            kind: actor
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: set_group_orientation
+      targets:
+        kind: target
+        bind: target
+      orientation: ready
+    bind: null
+- kind: activated
+  id: rules-ready-two-gear
+  active_zones:
+  - legend
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: energy
+        amount:
+          kind: constant
+          value: 1
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 2
+    - 2
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: gear
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: card_type
+          card_type: legend
+        - kind: zone_kind
+          zone: legend
+        - kind: controlled_by
+          player:
+            kind: actor
+    - kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: counter
+        entity:
+          kind: self
+        counter: empowered
+      right:
+        kind: constant
+        value: 1
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: set_group_orientation
+      targets:
+        kind: target
+        bind: target
+      orientation: ready
+    bind: null

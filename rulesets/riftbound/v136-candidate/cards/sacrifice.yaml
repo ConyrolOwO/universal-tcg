@@ -1,0 +1,93 @@
+card: riftbound:sacrifice
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: destroy
+        candidates:
+          kind: all
+          filters:
+          - kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: any_of
+              filters:
+              - kind: zone_kind
+                zone: base
+              - kind: zone_kind
+                zone: battlefield
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: compare
+            comparison:
+              kind: greater_or_equal
+            left:
+              kind: derived_stat
+              entity:
+                kind: current_target
+              stat: might
+            right:
+              kind: constant
+              value: 5
+        count:
+        - 1
+        - 1
+        bind: null
+  repeat_costs: []
+  targets: []
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 2
+    bind: null
+  - op: emit_intent
+    intent:
+      kind: move_prefix
+      player:
+        kind: actor
+      from:
+        kind: owned
+        zone: rune_deck
+        owner:
+          kind: actor
+      to:
+        kind: owned
+        zone: runes
+        owner:
+          kind: actor
+      count:
+        kind: constant
+        value: 1
+      orientation: exhausted
+    bind: null
