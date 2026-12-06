@@ -18,7 +18,10 @@ use tcg_db::{
     releases::publish_release,
     rule_blobs::migrate_rule_blobs,
     snapshots::build_snapshots,
-    v136::{MigrationInputs, YamlAuditInputs, audit_v136_yaml, migrate_v136},
+    v136::{
+        EditorialAuditInputs, MigrationInputs, YamlAuditInputs, audit_v136_editorial,
+        audit_v136_yaml, describe_v136_yaml, export_v136_yaml_ledger, migrate_v136,
+    },
 };
 
 const USAGE: &str = "用法:
@@ -34,6 +37,9 @@ const USAGE: &str = "用法:
   tcg-db inspect-pack <frozen.tcgpak>
   tcg-db publish-release <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <pack-directory> <compiler-git-commit> <ruleset-git-commit> [card.yaml|directory]...
   tcg-db audit-v136-yaml <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <historical-coverage.json> <attested-coverage-sha256> <attested-pack-sha256>
+  tcg-db export-v136-yaml-ledger <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <historical-coverage.json> <attested-coverage-sha256> <attested-pack-sha256>
+  tcg-db describe-v136-yaml <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <card-id>
+  tcg-db audit-v136-editorial <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <reviewed-manifest.yaml> <reviewed-manifest-sha256> <witness-root> [<historical-ledger.json> <attested-ledger-sha256>]
   tcg-db migrate-v136 <legacy.sqlite3> <legacy-release-id> <legacy-project> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output-directory>";
 
 fn main() -> ExitCode {
@@ -114,9 +120,9 @@ fn main() -> ExitCode {
             coverage,
             coverage_sha,
             pack_sha,
-        ] if command == "audit-v136-yaml" => {
+        ] if command == "audit-v136-yaml" || command == "export-v136-yaml-ledger" => {
             let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
-                let report = audit_v136_yaml(&YamlAuditInputs {
+                let inputs = YamlAuditInputs {
                     legacy_db: Path::new(source),
                     legacy_release: release.to_str().ok_or("release ID must be UTF-8")?,
                     catalog: Path::new(catalog),
@@ -128,6 +134,75 @@ fn main() -> ExitCode {
                         .to_str()
                         .ok_or("coverage SHA-256 must be UTF-8")?,
                     attested_pack_sha256: pack_sha.to_str().ok_or("pack SHA-256 must be UTF-8")?,
+                };
+                if command == "export-v136-yaml-ledger" {
+                    println!("{}", export_v136_yaml_ledger(&inputs)?);
+                    return Ok(true);
+                }
+                let report = audit_v136_yaml(&inputs)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                Ok(report.meets_coverage_gate)
+            })();
+            match result {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(3),
+                Err(error) => cli_result(Err(error)),
+            }
+        }
+        [command, catalog, snapshot, dictionary, cards, card]
+            if command == "describe-v136-yaml" =>
+        {
+            cli_result((|| {
+                println!(
+                    "{}",
+                    describe_v136_yaml(
+                        Path::new(catalog),
+                        snapshot.to_str().ok_or("snapshot ID must be UTF-8")?,
+                        Path::new(dictionary),
+                        Path::new(cards),
+                        card.to_str().ok_or("card ID must be UTF-8")?,
+                    )?
+                );
+                Ok(())
+            })())
+        }
+        [
+            command,
+            source,
+            release,
+            catalog,
+            snapshot,
+            dictionary,
+            cards,
+            manifest,
+            manifest_sha,
+            witness_root,
+            history @ ..,
+        ] if command == "audit-v136-editorial" => {
+            let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
+                let historical_ledger = match history {
+                    [] => None,
+                    [ledger, digest] => Some((
+                        Path::new(ledger),
+                        digest
+                            .to_str()
+                            .ok_or("historical ledger SHA-256 must be UTF-8")?,
+                    )),
+                    _ => return Err("specify a historical ledger with its attested SHA-256".into()),
+                };
+                let report = audit_v136_editorial(&EditorialAuditInputs {
+                    legacy_db: Path::new(source),
+                    legacy_release: release.to_str().ok_or("release ID must be UTF-8")?,
+                    catalog: Path::new(catalog),
+                    snapshot: snapshot.to_str().ok_or("snapshot ID must be UTF-8")?,
+                    dictionary: Path::new(dictionary),
+                    cards: Path::new(cards),
+                    manifest: Path::new(manifest),
+                    reviewed_manifest_sha256: manifest_sha
+                        .to_str()
+                        .ok_or("reviewed manifest SHA-256 must be UTF-8")?,
+                    witness_root: Path::new(witness_root),
+                    historical_ledger,
                 })?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 Ok(report.meets_coverage_gate)

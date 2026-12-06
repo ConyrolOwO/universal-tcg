@@ -90,7 +90,10 @@ mod trash_replay;
 mod trigger_fees;
 mod yaml_audit;
 
-pub use yaml_audit::{YamlAuditInputs, YamlAuditReport, audit_v136_yaml};
+pub use yaml_audit::{
+    EditorialAuditInputs, EditorialAuditReport, YamlAuditInputs, YamlAuditReport,
+    audit_v136_editorial, audit_v136_yaml, describe_v136_yaml, export_v136_yaml_ledger,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -204,7 +207,7 @@ struct SlotResult {
     reason: Option<Unsupported>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SlotState {
     BaseRules,

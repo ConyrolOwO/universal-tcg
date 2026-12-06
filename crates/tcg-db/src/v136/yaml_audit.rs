@@ -1,3 +1,9 @@
+mod editorial;
+
+pub use editorial::{
+    EditorialAuditInputs, EditorialAuditReport, audit_v136_editorial, describe_v136_yaml,
+};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -12,7 +18,7 @@ use tcg_pack::game_pack::SlotStatus;
 use super::{MigrationError, SlotState, collect_dialect_ops, group_slots, source::LegacyRelease};
 use crate::{
     catalog::open_catalog_read_only,
-    pack_compiler::{CompiledPack, compile_pack_files},
+    pack_compiler::{CompiledPack, CompiledSlot, compile_pack_files},
 };
 
 /// Inputs for replaying a coverage attestation against authoritative Git YAML.
@@ -92,8 +98,62 @@ struct SlotEvidence {
 }
 
 pub fn audit_v136_yaml(inputs: &YamlAuditInputs<'_>) -> Result<YamlAuditReport, MigrationError> {
+    Ok(verify_history(inputs)?.0)
+}
+
+/// Export reusable provenance only after the historical coverage and pack are verified.
+pub fn export_v136_yaml_ledger(inputs: &YamlAuditInputs<'_>) -> Result<String, MigrationError> {
+    let (report, claims) = verify_history(inputs)?;
+    let ledger = HistoricalLedger {
+        version: 1,
+        source_release: report.source_release,
+        snapshot: report.destination_snapshot,
+        coverage_sha256: report.coverage_sha256,
+        pack_sha256: report.pack_sha256,
+        schema_sha256: report.schema_sha256,
+        claims: claims
+            .into_iter()
+            .filter(|row| row.state != SlotState::Blocked)
+            .collect(),
+    };
+    Ok(serde_json::to_string_pretty(&ledger)?)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HistoricalLedger {
+    version: u32,
+    source_release: String,
+    snapshot: String,
+    coverage_sha256: String,
+    pack_sha256: String,
+    schema_sha256: String,
+    claims: Vec<SourceClaim>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SourceClaim {
+    card: String,
+    slot: String,
+    revision: String,
+    program_sha256: Option<String>,
+    state: SlotState,
+    declarations: Vec<ComponentEvidence>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentEvidence {
+    slot: String,
+    ast_sha256: String,
+}
+
+fn verify_history(
+    inputs: &YamlAuditInputs<'_>,
+) -> Result<(YamlAuditReport, Vec<SourceClaim>), MigrationError> {
     let coverage = fs::read(inputs.coverage)?;
-    let coverage_sha256 = format!("{:x}", Sha256::digest(&coverage));
+    let coverage_sha256 = sha256(&coverage);
     if coverage_sha256 != inputs.attested_coverage_sha256 {
         return Err(invalid(
             "historic coverage SHA-256 does not match the attestation",
@@ -125,14 +185,21 @@ pub fn audit_v136_yaml(inputs: &YamlAuditInputs<'_>) -> Result<YamlAuditReport, 
             "compiled Git YAML pack SHA-256 does not match the attestation",
         ));
     }
-    let counts = reconcile(&catalog, &release, &evidence, &pack)?;
+    let declarations = compiled_declarations(&pack);
+    if evidence.slot_results.len() != release.slots.len() {
+        return Err(invalid(
+            "historic coverage must enumerate every frozen source slot",
+        ));
+    }
+    let claims = historical_claims(evidence.slot_results, &declarations)?;
+    let counts = reconcile(&catalog, &release, &claims, &pack, declarations)?;
     let meets_coverage_gate = counts.meets_gate();
     if counts != evidence.counts || meets_coverage_gate != evidence.meets_coverage_gate {
         return Err(invalid(format!(
             "historic coverage totals disagree with reconciled counts: {counts:?}"
         )));
     }
-    Ok(YamlAuditReport {
+    let report = YamlAuditReport {
         source_release: release.release_id,
         source_snapshot: release.snapshot_id,
         source_generator: release.generator_version,
@@ -142,29 +209,98 @@ pub fn audit_v136_yaml(inputs: &YamlAuditInputs<'_>) -> Result<YamlAuditReport, 
         schema_sha256: pack.schema_sha256,
         counts,
         meets_coverage_gate,
-    })
+    };
+    Ok((report, claims))
 }
 
-fn reconcile(
+type Declarations<'a> = BTreeMap<(&'a str, &'a str), &'a CompiledSlot>;
+
+fn compiled_declarations(pack: &CompiledPack) -> Declarations<'_> {
+    pack.slots
+        .iter()
+        .filter_map(|slot| {
+            (slot.status != SlotStatus::Unimplemented)
+                .then_some(((slot.card_id.as_str(), slot.name.as_str()), slot))
+        })
+        .collect()
+}
+
+fn historical_claims(
+    rows: Vec<SlotEvidence>,
+    declarations: &Declarations<'_>,
+) -> Result<Vec<SourceClaim>, MigrationError> {
+    rows.into_iter()
+        .map(|row| {
+            if !row.exported && !row.archive_slots.is_empty() {
+                return Err(invalid(format!(
+                    "unexported source claims an archive slot for {}/{}",
+                    row.card, row.slot
+                )));
+            }
+            if row.exported && row.state == SlotState::Blocked {
+                return Err(invalid(format!(
+                    "historic source {}/{} is exported and blocked",
+                    row.card, row.slot
+                )));
+            }
+            let components = row
+                .archive_slots
+                .into_iter()
+                .map(|slot| {
+                    let compiled = declarations
+                        .get(&(row.card.as_str(), slot.as_str()))
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "historic source {}/{} references missing archive slot {slot}",
+                                row.card, row.slot
+                            ))
+                        })?;
+                    let ast_sha256 = sha256(compiled.ast_json.as_bytes());
+                    Ok(ComponentEvidence { slot, ast_sha256 })
+                })
+                .collect::<Result<_, MigrationError>>()?;
+            Ok(SourceClaim {
+                card: row.card,
+                slot: row.slot,
+                revision: row.revision,
+                program_sha256: row.source_program_sha256,
+                state: if row.exported {
+                    row.state
+                } else {
+                    SlotState::Blocked
+                },
+                declarations: components,
+            })
+        })
+        .collect()
+}
+
+fn dialect_ops(declarations: &Declarations<'_>) -> Result<BTreeSet<String>, MigrationError> {
+    let mut dialect_ops = BTreeSet::new();
+    for slot in declarations.values() {
+        collect_dialect_ops(&serde_json::from_str(&slot.ast_json)?, &mut dialect_ops);
+    }
+    Ok(dialect_ops)
+}
+
+fn reconcile<'a>(
     catalog: &Connection,
-    release: &LegacyRelease,
-    evidence: &CoverageEvidence,
+    release: &'a LegacyRelease,
+    claims: &'a [SourceClaim],
     pack: &CompiledPack,
+    mut declared: Declarations<'a>,
 ) -> Result<CoverageCounts, MigrationError> {
     let sources = group_slots(&release.slots);
-    let mut gameplay = BTreeMap::new();
-    let mut declared = BTreeMap::new();
-    let mut dialect_ops = BTreeSet::new();
-    for slot in &pack.slots {
-        gameplay.insert(slot.card_id.as_str(), slot.gameplay_sha256.as_str());
-        if slot.status != SlotStatus::Unimplemented {
-            declared.insert((slot.card_id.as_str(), slot.name.as_str()), slot.status);
-            collect_dialect_ops(&serde_json::from_str(&slot.ast_json)?, &mut dialect_ops);
-        }
-    }
-    if !dialect_ops.is_empty() {
+    let gameplay: BTreeMap<_, _> = pack
+        .slots
+        .iter()
+        .map(|slot| (slot.card_id.as_str(), slot.gameplay_sha256.as_str()))
+        .collect();
+    let ops = dialect_ops(&declared)?;
+    if !ops.is_empty() {
         return Err(invalid(format!(
-            "historic attestation does not support DialectOps: {dialect_ops:?}"
+            "unattested DialectOps in compiled archive ({} distinct, maximum 40): {ops:?}",
+            ops.len(),
         )));
     }
     if pack.identity.game_id != "riftbound"
@@ -174,7 +310,7 @@ fn reconcile(
         return Err(invalid("V136 and compiled Riftbound card sets differ"));
     }
     let mut slots_by_source = BTreeMap::new();
-    for row in &evidence.slot_results {
+    for row in claims {
         if slots_by_source
             .insert((row.card.as_str(), row.slot.as_str()), row)
             .is_some()
@@ -199,29 +335,21 @@ fn reconcile(
         let mut covered = 0;
         for slot in &slots {
             let name = slot.slot.as_str();
-            let row = slots_by_source
-                .remove(&(card, name))
-                .ok_or_else(|| invalid(format!("coverage source is missing for {card}/{name}")))?;
-            if row.revision != slot.revision_id
-                || row.source_program_sha256 != slot.program_sha256
-                || !revision.query_row((&slot.revision_id, card, gameplay[card]), |row| {
-                    row.get::<_, bool>(0)
-                })?
-            {
+            let row = slots_by_source.remove(&(card, name));
+            if row.is_some_and(|row| {
+                row.revision != slot.revision_id || row.program_sha256 != slot.program_sha256
+            }) || !revision.query_row((&slot.revision_id, card, gameplay[card]), |row| {
+                row.get::<_, bool>(0)
+            })? {
                 return Err(invalid(format!(
                     "V136 source provenance differs for {card}/{name}"
                 )));
             }
             let executable = slot.status == "executable";
             counts.legacy_executable_slots += usize::from(executable);
-            if !row.exported {
-                if !row.archive_slots.is_empty() {
-                    return Err(invalid(format!(
-                        "unexported source claims an archive slot for {card}/{name}"
-                    )));
-                }
+            let Some(row) = row.filter(|row| row.state != SlotState::Blocked) else {
                 continue;
-            }
+            };
             covered += 1;
             counts.exported_slots += 1;
             let expected_status = match row.state {
@@ -245,15 +373,24 @@ fn reconcile(
                     )));
                 }
             };
-            if row.archive_slots.is_empty() {
+            if row.declarations.is_empty() {
                 return Err(invalid(format!(
                     "exported source has no archive slot for {card}/{name}"
                 )));
             }
-            for target in &row.archive_slots {
-                if declared.remove(&(card, target.as_str())) != Some(expected_status) {
+            for reference in &row.declarations {
+                let target = reference.slot.as_str();
+                let Some(compiled) = declared
+                    .remove(&(card, target))
+                    .filter(|slot| slot.status == expected_status)
+                else {
                     return Err(invalid(format!(
                         "missing, duplicated, or wrong-status archive slot {card}/{target} for {name}"
+                    )));
+                };
+                if sha256(compiled.ast_json.as_bytes()) != reference.ast_sha256 {
+                    return Err(invalid(format!(
+                        "canonical AST SHA-256 differs for {card}/{target} mapped from {name}"
                     )));
                 }
             }
@@ -268,10 +405,14 @@ fn reconcile(
     }
     if let Some(((card, slot), _)) = declared.first_key_value() {
         return Err(invalid(format!(
-            "archive slot has no historical source {card}/{slot}"
+            "archive slot has no reviewed source {card}/{slot}"
         )));
     }
     Ok(counts)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn invalid(message: impl Into<String>) -> MigrationError {
