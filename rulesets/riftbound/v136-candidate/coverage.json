@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 488,
-  "exported_slots": 488,
-  "exported_executable_slots": 456,
+  "lowered_slots": 491,
+  "exported_slots": 491,
+  "exported_executable_slots": 459,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 743,
-  "exported_cards": 466,
+  "archived_candidate_slots": 746,
+  "exported_cards": 469,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 450,
+  "exported_executable_cards": 453,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -481,7 +481,7 @@
     "metadata.rulings_completion_version": 19,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
-    "metadata.scoped_resource_version": 5,
+    "metadata.scoped_resource_version": 2,
     "metadata.score_effect_version": 5,
     "metadata.scoring_condition_activation": 1,
     "metadata.scoring_token_effect_version": 1,
@@ -3067,12 +3067,11 @@
       "slot": "rules",
       "revision": "ebbeac9c96ece882f3aa3aab7c2cdebd632ee2d360cc4749f30bb7da4bd786d0",
       "source_program_sha256": "4d635f244ecc3fdab7ec10a35bf289d4cd41056f9b163ea7443916fe43d8fa02",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.scoped_resource_version",
-        "detail": "scoped_resource_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:dauntless-vanguard",
@@ -4586,12 +4585,11 @@
       "slot": "rules",
       "revision": "510fa149053c3e5e6e62b063d979daaaa606f1cb1a77d7cc23d51e386e924e15",
       "source_program_sha256": "16b2c528e08c78b00ac54be560f181dfee1c714d3865ebfcad972fa538a52e41",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.scoped_resource_version",
-        "detail": "scoped_resource_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:firebrand-raider",
@@ -10396,12 +10394,11 @@
       "slot": "rules",
       "revision": "a44484d5e86fd7710c12ed47ebacc32569c316f8104e3c26ea223d702ebb0719",
       "source_program_sha256": "3b079c0d6c4d25619a2055889d7a4983af10123484939806b3fe9aed835994b8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.scoped_resource_version",
-        "detail": "scoped_resource_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:scrapheap",

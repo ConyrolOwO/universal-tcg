@@ -75,6 +75,7 @@ pub(super) fn check(
                     || super::reviewed_board_effects::verifies_vision(slot, payload, name)
                     || super::reviewed_score_and_entry::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_control::verifies_intrinsic(slot, payload, name)
+                    || super::reviewed_legend_resources::verifies_intrinsic(slot, payload, name)
             });
         let scoped_reference = slots.iter().any(|slot| {
             super::battlefield_static::verified_mentions(slot, payload).contains(&name)

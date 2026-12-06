@@ -1,0 +1,51 @@
+card: riftbound:daughter-of-the-void
+effects:
+- kind: activated
+  id: rules-0
+  active_zones:
+  - legend
+  timing:
+    kind: immediate_named
+    timing: resource_ability
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+      - kind: credit
+        player:
+          kind: actor
+        resource: power_spell
+        amount:
+          kind: constant
+          value: 1
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: legend
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: orientation
+        orientation: ready
+  usage_limit: null
+  body: []

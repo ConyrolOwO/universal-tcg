@@ -45,7 +45,7 @@ events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, begi
 intents: [destroy]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
-resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order, power_wild]
+resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order, power_wild, power_spell, power_gear, energy_showdown]
 stats:
   energy: {payload_pointer: /cost/energy}
   power: {payload_pointer: /cost/power}

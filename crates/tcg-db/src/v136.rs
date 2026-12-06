@@ -58,6 +58,7 @@ mod reviewed_board_effects;
 mod reviewed_board_operations;
 mod reviewed_burn;
 mod reviewed_control;
+mod reviewed_legend_resources;
 mod reviewed_play_phase;
 mod reviewed_score_and_entry;
 mod reviewed_trigger_composition;
@@ -683,7 +684,9 @@ fn lower_slot(
     if reviewed_burn::lower(slot, gameplay, card)? {
         return Ok(SlotState::GenericIr);
     }
-    if reviewed_control::lower(slot, gameplay, card)? {
+    if reviewed_control::lower(slot, gameplay, card)?
+        || reviewed_legend_resources::lower(slot, gameplay, card)?
+    {
         return Ok(SlotState::GenericIr);
     }
     if reviewed_bashful::lower(slot, gameplay, card)? {
