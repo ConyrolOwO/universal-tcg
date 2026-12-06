@@ -186,6 +186,9 @@ fn normalized_native(
         code if code == PriorityActionKind::Move as u16 => {
             ("move", Some(candidate.aux), None, false)
         }
+        code if code == PriorityActionKind::Hide as u16 => {
+            ("hide_card", Some(candidate.aux), None, false)
+        }
         code if code == PriorityActionKind::EndTurn as u16 => ("end_turn", None, None, false),
         code if code == PriorityActionKind::Pass as u16 => ("pass", None, None, false),
         code if code == RuneActionKind::Exhaust as u16 => ("tap_rune", None, None, false),
@@ -205,7 +208,9 @@ fn normalized_native(
         physical.map(|(id, observed)| json!([id.0 + 1, card_id(pack, observed.definition)]));
     let cost = view.priority_cost(candidate.cost_ref);
     assert!(candidate.target.is_none());
+    let hiding = kind == PriorityActionKind::Hide as u16;
     let other = match kind {
+        code if code == PriorityActionKind::Hide as u16 => json!({"battlefield": destination}),
         LEGEND_RESOURCE_ACTION if candidate.aux == SpendingScope::Spell as u16 => {
             json!({"amount": 1, "domain": "any_domain", "resource": "power", "spend_scope": "spell"})
         }
@@ -221,9 +226,9 @@ fn normalized_native(
     json!({
         "action": action,
         "source": source,
-        "destination": destination,
+        "destination": destination.filter(|_| !hiding),
         "accelerate": accelerate,
-        "energy": cost.map(|cost| cost.energy),
+        "energy": cost.filter(|_| !hiding).map(|cost| cost.energy),
         "power": cost.map(|cost| cost.power),
         "timing": timing,
         "other": other,

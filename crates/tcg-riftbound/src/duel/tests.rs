@@ -1663,3 +1663,70 @@ fn v136_sprite_fountain_resolves_its_queued_token_without_priority() {
     assert_eq!(duel.completed_ordinals[0], 1);
     assert_eq!(duel.finish_chain_cleanup(child).unwrap(), Window::Main(a));
 }
+
+#[test]
+#[ignore = "requires a signed V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_hide_placement_preserves_own_identity_and_only_projects_an_opponents_back() {
+    use crate::{hidden::HiddenBackHandle, resources::RuneDomain};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let hand = zones.owned(a, SeatZone::Hand).unwrap();
+    let hidden_zone = zones.concealed[0];
+    let pakaa = place(&mut duel, "riftbound:pakaa-cub", a, hand);
+    duel.fields[0].controller = Some(a);
+    duel.sync_site_controllers();
+    let power = duel.runes.power(RuneDomain::Mind);
+    duel.resources.set(a, power, 1).unwrap();
+    let route = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let PriorityPrompt::Choice { request, actor } = duel.open_priority(route, &[]).unwrap() else {
+        panic!("expected Main");
+    };
+    assert_eq!(actor, a);
+    assert!(duel.observe(b).unwrap().candidates().is_none());
+    let view = duel.observe(a).unwrap();
+    let options = view.candidates().unwrap();
+    let (index, hide) = options
+        .iter()
+        .enumerate()
+        .find(|(_, action)| {
+            action.kind == PriorityActionKind::Hide as u16
+                && action
+                    .subject
+                    .and_then(|handle| duel.entry.observers[0].resolve_handle(duel.world(), handle))
+                    == Some(pakaa)
+        })
+        .unwrap();
+    assert_eq!(hide.aux, u16::from(zones.fields[0].0));
+    let old_handle = hide.subject.unwrap();
+    let answer = PriorityResponse {
+        request,
+        option: u16::try_from(index).unwrap(),
+    };
+    assert!(duel.submit_priority(b, answer, route).is_err());
+    assert_eq!(duel.resources.amount(a, power), Some(1));
+    let PrioritySubmission::Hide(placed) = duel.submit_priority(a, answer, route).unwrap() else {
+        panic!("expected a placed back");
+    };
+    assert_eq!(placed.record.source, pakaa);
+    assert_eq!(placed.record.placement.locked_zone, zones.fields[0]);
+    assert_eq!(duel.resources.amount(a, power), Some(0));
+    assert_eq!(duel.turn.priority().window(), Window::Main(a));
+    assert!(duel.turn.priority().chain().is_empty());
+    assert!(duel.submit_priority(a, answer, route).is_err());
+    let own = duel.observe(a).unwrap();
+    assert_eq!(own.cards_in(hidden_zone).unwrap()[0].handle, old_handle);
+    let enemy = duel.observe(b).unwrap();
+    assert!(enemy.cards_in(hidden_zone).unwrap().is_empty());
+    let backs = enemy.hidden_backs().collect::<Vec<_>>();
+    assert_eq!(backs.len(), 1);
+    assert_eq!(backs[0].site, zones.fields[0]);
+    assert!(matches!(backs[0].handle, HiddenBackHandle::Placed(_)));
+}

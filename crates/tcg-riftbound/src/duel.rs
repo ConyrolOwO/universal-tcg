@@ -5,6 +5,7 @@ mod completed_play;
 mod deck_inspection;
 #[cfg(test)]
 mod deploy_gear_tests;
+mod hidden_actions;
 mod layers;
 mod legend_actions;
 mod ordered_spells;
@@ -58,7 +59,7 @@ use token_play::{QueuedTokenPlay, TokenPlays, TokenRequest};
 use crate::{
     ballots::{
         ActionCost, BallotError, DeferredAction, PriorityAction, PriorityBallot,
-        PriorityBallotState, PriorityChoices, PriorityResponse,
+        PriorityBallotState, PriorityChoices, PriorityPrivateOptions, PriorityResponse,
     },
     battlefield_effects::{BattlefieldEffects, DeathChoice},
     board_view::{BoardFacts, BoardModel, BoardServices, BoardView},
@@ -70,6 +71,7 @@ use crate::{
         AnnouncedDeployment, DeploymentChoice, DeploymentContext, DeploymentError, DeploymentState,
         Deployments, EnteredDeployment, OptionalDeploymentOption, PendingDeploymentPayment,
     },
+    hidden::{HiddenBack, HiddenCards, HideReceipt},
     legend_resources::AddedLegendResource,
     local_play_costs::PlayCostDestination,
     main_deck::{self, DeckAction, DeckOutcome, DeckRequest},
@@ -233,6 +235,7 @@ pub enum PrioritySubmission {
     Move(PreparedMove),
     Rune(PaymentReceipt),
     LegendResource(AddedLegendResource),
+    Hide(HideReceipt),
     EndTurn,
     Passed(Window),
     Unsupported(DeferredAction),
@@ -297,6 +300,7 @@ pub struct DuelObservation<'a> {
     predict: &'a Predict,
     world: &'a WorldState,
     observer: &'a ObservationCache,
+    hidden: &'a HiddenCards<'a>,
     pub turn: u32,
     pub phase: TurnPhase,
     pub active: SeatId,
@@ -306,6 +310,9 @@ pub struct DuelObservation<'a> {
 impl<'a> DuelObservation<'a> {
     pub fn cards_in(&self, zone: ZoneId) -> Option<&'a [ObservedCard]> {
         (zone != self.hidden_reserve).then(|| self.board.cards_in(zone))?
+    }
+    pub fn hidden_backs(&self) -> impl Iterator<Item = HiddenBack> + '_ {
+        self.hidden.observed_backs(self.world, self.board.viewer)
     }
     pub fn zone_total(&self, zone: ZoneId) -> Option<u16> {
         (zone != self.hidden_reserve).then(|| {
@@ -378,6 +385,7 @@ pub struct Duel<'p, R> {
     turn: TurnFlow<Item>,
     resources: ResourcePools,
     board: BoardModel<'p>,
+    hidden: HiddenCards<'p>,
     runtime_layers: Vec<LayerRule>,
     layer_sequence: u64,
     facts: BoardFacts,
@@ -435,6 +443,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             turn,
             resources: ResourcePools::default(),
             board: BoardModel::from_archive(pack.body)?,
+            hidden: HiddenCards::from_pack(pack.body, zones)?,
             runtime_layers: Vec::new(),
             layer_sequence: 0,
             facts,
@@ -717,6 +726,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.require_no_pending_triggers()?;
         let request = self.next_priority_request()?;
         let spells = self.discover_spells(actor)?;
+        let hides = self.discover_hide_placements(actor);
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields,
@@ -731,7 +741,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             movement: &self.movement,
             fields: &self.fields,
         };
-        let ballot = choices.build_with_spells(
+        let ballot = choices.build_with_private_options(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -741,7 +751,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             &self.turn,
             request,
             routes,
-            &spells.options,
+            PriorityPrivateOptions {
+                spells: &spells.options,
+                hides: &hides,
+            },
             deferred,
         )?;
         let PriorityBallotState::Choice(ballot) = ballot else {
@@ -788,6 +801,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             PriorityAction::LegendResource(action) => {
                 PrioritySubmission::LegendResource(self.activate_legend_resource(actor, action)?)
             }
+            PriorityAction::Hide(option) => PrioritySubmission::Hide(self.hide(option.choice)?),
             PriorityAction::Spell(option) => return self.select_spell(option),
             PriorityAction::EndTurn => {
                 self.begin_ending(actor)?;
@@ -872,6 +886,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             predict: &self.predict,
             world: &self.entry.world,
             observer: cache,
+            hidden: &self.hidden,
             death_replacement: self
                 .death_prompt()
                 .filter(|(_, pending)| pending.chooser() == seat)
@@ -1739,6 +1754,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.deck_inspection
                     .as_ref()
                     .and_then(|inspection| inspection.visibility(seat, entity, location.zone))
+                    .or_else(|| self.hidden.visibility(seat, entity, location, zone))
                     .or_else(|| self.predict.visibility(seat, entity, location, zone))
             })?;
         }

@@ -1,5 +1,8 @@
 //! V1 V136 read-only mirror opening witnesses, including ordered physical choices.
 
+#[path = "hidden_tests.rs"]
+mod hidden_tests;
+
 use std::{fs, sync::OnceLock};
 
 use tcg_core::{IncarnationChange, Location, SnapshotIdentity, random::ScriptedRng};

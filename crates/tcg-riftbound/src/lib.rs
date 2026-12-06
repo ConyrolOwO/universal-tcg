@@ -11,6 +11,7 @@ pub mod deck;
 pub mod deployment;
 pub mod duel;
 pub mod empower;
+pub mod hidden;
 pub mod history;
 pub mod legend_resources;
 pub mod local_play_costs;

@@ -15,6 +15,7 @@ use crate::{
     deployment::{
         DeploymentContext, DeploymentKind, DeploymentOption, DeploymentState, Deployments,
     },
+    hidden::HideOption,
     legend_resources::LegendResourceAction,
     movement::{BattlefieldControl, MoveCommand, MoveError, MoveRoute, Movement, RouteRule},
     priority::{Timing, Window},
@@ -33,6 +34,7 @@ pub enum PriorityActionKind {
     Pass,
     Deferred,
     PlaySpell,
+    Hide,
 }
 
 pub const ACCELERATE: u16 = 1;
@@ -67,6 +69,7 @@ pub enum PriorityAction {
     Move(MoveCommand),
     Rune(RuneAction),
     LegendResource(LegendResourceAction),
+    Hide(HideOption),
     EndTurn,
     Pass,
     Unsupported(DeferredAction),
@@ -116,6 +119,7 @@ impl PriorityBallot {
         let priced = match action {
             PriorityAction::Deploy(deployment) => Some((deployment.energy, deployment.power)),
             PriorityAction::Spell(spell) => Some((spell.energy, spell.power)),
+            PriorityAction::Hide(hide) => Some((0, hide.power)),
             _ => None,
         };
         if let Some((energy, power)) = priced {
@@ -249,6 +253,12 @@ impl PriorityAction {
                 ..ActionSpec::default()
             },
             Self::LegendResource(action) => action.projection(),
+            Self::Hide(option) => ActionSpec {
+                kind: PriorityActionKind::Hide as u16,
+                subject: Some(option.choice.source),
+                aux: u16::from(option.choice.site.0),
+                ..ActionSpec::default()
+            },
             Self::EndTurn => ActionSpec {
                 kind: PriorityActionKind::EndTurn as u16,
                 ..ActionSpec::default()
@@ -328,6 +338,12 @@ pub struct PriorityChoices<'a, 'p> {
     pub fields: &'a [BattlefieldControl],
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct PriorityPrivateOptions<'a> {
+    pub spells: &'a [SpellOption],
+    pub hides: &'a [HideOption],
+}
+
 impl PriorityChoices<'_, '_> {
     pub fn build<T>(
         &self,
@@ -347,6 +363,22 @@ impl PriorityChoices<'_, '_> {
         request: NonZeroU32,
         route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         spells: &[SpellOption],
+        deferred: &[DeferredAction],
+    ) -> Result<PriorityBallotState, BallotError> {
+        let options = PriorityPrivateOptions {
+            spells,
+            ..PriorityPrivateOptions::default()
+        };
+        self.build_with_private_options(deployment, flow, request, route_rules, options, deferred)
+    }
+
+    pub fn build_with_private_options<T>(
+        &self,
+        deployment: &DeploymentContext<'_, impl DeploymentState>,
+        flow: &TurnFlow<T>,
+        request: NonZeroU32,
+        route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+        private: PriorityPrivateOptions<'_>,
         deferred: &[DeferredAction],
     ) -> Result<PriorityBallotState, BallotError> {
         let priority = flow.priority();
@@ -383,7 +415,7 @@ impl PriorityChoices<'_, '_> {
             }
         }
         if !main {
-            push_spells(&mut ballot, spells)?;
+            push_spells(&mut ballot, private.spells)?;
             for choice in gear() {
                 ballot.push(PriorityAction::Deploy(choice))?;
             }
@@ -403,6 +435,12 @@ impl PriorityChoices<'_, '_> {
             ballot.push(PriorityAction::Rune(action))?;
         }
         if main {
+            for &option in private.hides {
+                if option.choice.actor != actor {
+                    return Err(BallotError::WrongSeat);
+                }
+                ballot.push(PriorityAction::Hide(option))?;
+            }
             for choice in gear() {
                 ballot.push(PriorityAction::Deploy(choice))?;
             }
@@ -419,7 +457,7 @@ impl PriorityChoices<'_, '_> {
             ballot.push(PriorityAction::LegendResource(action))?;
         }
         if main {
-            push_spells(&mut ballot, spells)?;
+            push_spells(&mut ballot, private.spells)?;
             ballot.push(PriorityAction::EndTurn)?;
         } else {
             ballot.push(PriorityAction::Pass)?;
