@@ -877,6 +877,24 @@ impl<'p> Deployments<'p> {
                 source,
             };
             timing = validate_default(spec, kind, origin_kind, &eval)?;
+            let grant = spec.default.as_ref().expect("validated default route");
+            let energy = u32::from(context.runes.energy().0);
+            match &grant.cost_override {
+                CostOverrideRef::Base => (),
+                CostOverrideRef::Discount(discounts)
+                    if kind == DeploymentKind::Unit
+                        && discounts
+                            .iter()
+                            .all(|discount| discount.resource.id == energy) =>
+                {
+                    cost.energy = grant
+                        .cost_override
+                        .discounted_base_amount(&eval, energy, cost.energy)
+                        .map_err(VmError::from)?
+                        .ok_or(DeploymentError::Unsupported(id))?;
+                }
+                _ => return Err(DeploymentError::Unsupported(id)),
+            }
             if spec.additional_cost.is_some() {
                 if kind != DeploymentKind::Unit
                     || accelerate
@@ -1145,7 +1163,6 @@ fn validate_default(
         || spec.declared_zone.is_some()
         || grant.target_filter.is_some()
         || grant.exit_replacement.is_some()
-        || !matches!(grant.cost_override, CostOverrideRef::Base)
         || !matches!(grant.duration, GrantDurationRef::Static)
     {
         return Err(unsupported());

@@ -17,6 +17,8 @@ use crate::{
     setup::{DuelEntry, Opening},
 };
 
+#[path = "tests/default_discounts.rs"]
+mod default_discounts;
 #[path = "tests/dual_permanents.rs"]
 mod dual_permanents;
 #[path = "tests/normal_deploy_gear.rs"]
