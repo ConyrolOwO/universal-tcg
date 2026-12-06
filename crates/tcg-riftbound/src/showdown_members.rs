@@ -1,0 +1,381 @@
+//! Track the exact Units that participated in a Riftbound Combat.
+
+use std::fmt;
+
+use tcg_core::{
+    CardDefId, EntityRef, SeatId, SeatMask, WorldState, ZoneId,
+    derived::{LayerDuration, LayerOp, LayerPredicate, LayerRule},
+    events::{Event, EventKind, IntentKind, TimingFlag},
+};
+use tcg_ir::{
+    eval::ExprHost,
+    play_spec::PlaySpecError,
+    static_spec::{StaticSpecRef, read_static_spec},
+    vm::{VmError, VmModifier},
+};
+use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus};
+
+use crate::{
+    board_view::BoardFacts,
+    empower::{EmpowerChange, EmpowerError, EmpowerRules},
+    movement::ShowdownStart,
+    pack_symbol,
+    setup::{SeatZone, Zones},
+    triggers::{Committed, TriggerSubject},
+};
+
+#[cfg(test)]
+#[path = "showdown_members/tests.rs"]
+mod tests;
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ShowdownMembers {
+    field: ZoneId,
+    attacker: SeatId,
+    defender: SeatId,
+    combat: bool,
+    members: Vec<EntityRef>,
+}
+
+impl ShowdownMembers {
+    pub const fn field(&self) -> ZoneId {
+        self.field
+    }
+
+    pub const fn is_combat(&self) -> bool {
+        self.combat
+    }
+
+    pub fn participants(&self) -> &[EntityRef] {
+        &self.members
+    }
+}
+
+#[derive(Debug)]
+pub enum ShowdownMemberError {
+    MissingSymbol(&'static str),
+    InvalidField(ZoneId),
+    InvalidAttacker(SeatId),
+    WitnessStatic,
+    Static(PlaySpecError),
+    Effect(VmError),
+    Empower(EmpowerError),
+}
+
+impl fmt::Display for ShowdownMemberError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSymbol(name) => write!(f, "missing Riftbound symbol {name}"),
+            Self::InvalidField(zone) => write!(f, "invalid showdown field {}", zone.0),
+            Self::InvalidAttacker(seat) => write!(f, "invalid showdown attacker {}", seat.index()),
+            Self::WitnessStatic => f.write_str("invalid archived Mournful Witness Might ability"),
+            Self::Static(error) => error.fmt(f),
+            Self::Effect(error) => error.fmt(f),
+            Self::Empower(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for ShowdownMemberError {}
+
+pub struct ShowdownMemberRules<'p> {
+    pack: &'p ArchivedGamePack,
+    zones: Zones,
+    unit: u32,
+    might: u32,
+    add_might: u8,
+    empowered: u32,
+    empower: EmpowerRules,
+    member_end: Option<EventKind>,
+    witness_static: Option<StaticSpecRef<'p>>,
+}
+
+impl<'p> ShowdownMemberRules<'p> {
+    pub fn from_archive(
+        pack: &'p ArchivedGamePack,
+        zones: Zones,
+    ) -> Result<Self, ShowdownMemberError> {
+        let symbol = |namespace, name| {
+            pack_symbol(pack, namespace, name).ok_or(ShowdownMemberError::MissingSymbol(name))
+        };
+        let member_end = pack_symbol(pack, "event", "combat_member_end")
+            .map(u16::try_from)
+            .transpose()
+            .map_err(|_| ShowdownMemberError::MissingSymbol("combat_member_end"))?
+            .map(EventKind);
+        let add_might = u8::try_from(symbol("layer", "add_might")?)
+            .map_err(|_| ShowdownMemberError::MissingSymbol("add_might"))?;
+        let witness_static = witness_static(pack)?;
+        if witness_static
+            .as_ref()
+            .is_some_and(|spec| spec.layer.id != u32::from(add_might))
+        {
+            return Err(ShowdownMemberError::WitnessStatic);
+        }
+        Ok(Self {
+            pack,
+            zones,
+            unit: symbol("card_type", "unit")?,
+            might: symbol("stat", "might")?,
+            add_might,
+            empowered: symbol("counter", "empowered")?,
+            empower: EmpowerRules::from_pack(pack).map_err(ShowdownMemberError::Empower)?,
+            member_end,
+            witness_static,
+        })
+    }
+
+    pub fn open(
+        &self,
+        board: &impl ExprHost,
+        opened: ShowdownStart,
+    ) -> Result<ShowdownMembers, ShowdownMemberError> {
+        let field = opened.battlefield;
+        if !self.zones.fields.contains(&field) {
+            return Err(ShowdownMemberError::InvalidField(field));
+        }
+        let attacker = opened.attacker;
+        let defender = board
+            .opponent(attacker)
+            .ok_or(ShowdownMemberError::InvalidAttacker(attacker))?;
+        let mut ledger = ShowdownMembers {
+            field,
+            attacker,
+            defender,
+            combat: false,
+            members: Vec::new(),
+        };
+        if opened.combat {
+            self.begin_combat(&mut ledger, board)?;
+        }
+        Ok(ledger)
+    }
+
+    /// Call at the actual Combat announcement if a quiet Showdown becomes
+    /// contested. Merely opening a Showdown is insufficient.
+    pub fn begin_combat(
+        &self,
+        ledger: &mut ShowdownMembers,
+        board: &impl ExprHost,
+    ) -> Result<(), ShowdownMemberError> {
+        if !ledger.combat {
+            self.join_field(ledger, board)?;
+            ledger.combat = true;
+        }
+        Ok(())
+    }
+
+    /// Observe one committed group movement. Source-zone exits invalidate
+    /// old references; only arrivals at this Combat's field can join.
+    pub fn after_zone_move(
+        &self,
+        ledger: &mut ShowdownMembers,
+        board: &impl ExprHost,
+        from: ZoneId,
+        to: ZoneId,
+    ) -> Result<(), ShowdownMemberError> {
+        if !ledger.combat {
+            return Ok(());
+        }
+        if to == ledger.field {
+            self.join_field(ledger, board)?;
+        }
+        if self.is_board(from) && !self.is_board(to) {
+            ledger.members.retain(|&member| {
+                board
+                    .entity_zone(member)
+                    .is_some_and(|zone| self.is_board(zone))
+            });
+        }
+        Ok(())
+    }
+
+    /// Consume after combat-win and Conquer follow-ups finish. Capture and
+    /// place these as ordinary mandatory triggers, before the next Main choice.
+    pub fn end_events(
+        &self,
+        ledger: ShowdownMembers,
+        board: &impl ExprHost,
+    ) -> Vec<Event<Committed<'static>>> {
+        let Some(kind) = self.member_end.filter(|_| ledger.combat) else {
+            return Vec::new();
+        };
+        ledger
+            .members
+            .into_iter()
+            .filter_map(|object| {
+                if !self.is_live_board_unit(board, object) {
+                    return None;
+                }
+                let controller = board.controller(object)?;
+                Some(Event {
+                    kind,
+                    intent_kind: IntentKind(kind.0),
+                    actor: Some(controller),
+                    audience: SeatMask::from_bits(3),
+                    timing: TimingFlag::Last,
+                    payload: Committed {
+                        subject: Some(TriggerSubject { object, controller }),
+                        ..Committed::default()
+                    },
+                    lki: Vec::new(),
+                })
+            })
+            .collect()
+    }
+
+    pub const fn empowered_counter(&self) -> u32 {
+        self.empowered
+    }
+
+    /// Apply SetCounter for the binary Empower status, keeping the world
+    /// marker and the archived expression counter in agreement.
+    pub fn set_empowered(
+        &self,
+        world: &mut WorldState,
+        facts: &mut BoardFacts,
+        actor: SeatId,
+        object: EntityRef,
+        amount: i32,
+    ) -> Result<Option<EmpowerChange>, ShowdownMemberError> {
+        let delta = match amount {
+            0 => -1,
+            1 => 1,
+            _ => {
+                return Err(ShowdownMemberError::Empower(EmpowerError::InvalidAmount(
+                    amount,
+                )));
+            }
+        };
+        let changed = self
+            .empower
+            .change(self.pack, world, actor, object, delta)
+            .map_err(ShowdownMemberError::Empower)?;
+        if let Some(value) = self
+            .empower
+            .counter(self.pack, world, object, self.empowered)
+            .map_err(ShowdownMemberError::Empower)?
+        {
+            facts.set_counter(object, self.empowered, value);
+        }
+        Ok(changed)
+    }
+
+    /// Clear the marker on the resulting object when its move left the board,
+    /// including moves that changed incarnation.
+    pub fn clear_empower_after_move(
+        &self,
+        world: &mut WorldState,
+        facts: &mut BoardFacts,
+        from: ZoneId,
+        arrived: EntityRef,
+    ) -> Result<bool, ShowdownMemberError> {
+        let cleared = self
+            .empower
+            .clear_after_move(self.pack, world, arrived, from)
+            .map_err(ShowdownMemberError::Empower)?;
+        if cleared {
+            facts.set_counter(arrived, self.empowered, 0);
+        }
+        Ok(cleared)
+    }
+
+    /// Evaluate the signed Witness static ability for the current board.
+    /// Compose these rules with the host's other layers when refreshing.
+    pub fn witness_might_layers(
+        &self,
+        board: &impl ExprHost,
+    ) -> Result<Vec<LayerRule>, ShowdownMemberError> {
+        let Some(spec) = &self.witness_static else {
+            return Ok(Vec::new());
+        };
+        let index = u8::try_from(self.might).map_err(|_| ShowdownMemberError::WitnessStatic)?;
+        let mut rules = Vec::new();
+        for source in board.entities() {
+            if board.card_definition(source) != Some(spec.card) {
+                continue;
+            }
+            let modifiers = spec
+                .modifiers_for(board, source, source)
+                .map_err(ShowdownMemberError::Effect)?;
+            match modifiers.as_slice() {
+                [] => {}
+                [VmModifier::AddStat { stat, amount }] if *stat == self.might => {
+                    rules.push(LayerRule {
+                        layer: self.add_might,
+                        timestamp: 0,
+                        source: Some(source),
+                        duration: LayerDuration::Ongoing,
+                        predicate: LayerPredicate::Entity(source),
+                        operation: LayerOp::AddStat {
+                            index,
+                            amount: *amount,
+                        },
+                    });
+                }
+                _ => return Err(ShowdownMemberError::WitnessStatic),
+            }
+        }
+        Ok(rules)
+    }
+
+    fn join_field(
+        &self,
+        ledger: &mut ShowdownMembers,
+        board: &impl ExprHost,
+    ) -> Result<(), ShowdownMemberError> {
+        let field = board
+            .zone_members(ledger.field)
+            .ok_or(ShowdownMemberError::InvalidField(ledger.field))?;
+        for member in field {
+            if self.is_live_board_unit(board, member)
+                && board
+                    .controller(member)
+                    .is_some_and(|seat| seat == ledger.attacker || seat == ledger.defender)
+                && !ledger.members.contains(&member)
+            {
+                ledger.members.push(member);
+            }
+        }
+        Ok(())
+    }
+
+    fn is_live_board_unit(&self, board: &impl ExprHost, object: EntityRef) -> bool {
+        board
+            .entity_zone(object)
+            .is_some_and(|zone| self.is_board(zone))
+            && board.has_card_type(object, self.unit) == Some(true)
+    }
+
+    fn is_board(&self, zone: ZoneId) -> bool {
+        self.zones.fields.contains(&zone)
+            || (0..2).any(|seat| {
+                SeatId::new(seat).and_then(|seat| self.zones.owned(seat, SeatZone::Base))
+                    == Some(zone)
+            })
+    }
+}
+
+fn witness_static(
+    pack: &ArchivedGamePack,
+) -> Result<Option<StaticSpecRef<'_>>, ShowdownMemberError> {
+    let Some((index, card)) = pack.cards.iter().enumerate().find(|(_, card)| {
+        pack.strings[card.card_id.to_native() as usize].as_str() == "riftbound:mournful-witness"
+    }) else {
+        return Ok(None);
+    };
+    let card_id = CardDefId(index as u32);
+    let start = card.slots.start.to_native();
+    for slot in start..start + card.slots.len.to_native() {
+        let declaration = &pack.bytecode.slots[slot as usize];
+        if matches!(declaration.kind, ArchivedSlotKind::StaticAbility)
+            && matches!(declaration.status, ArchivedSlotStatus::Executable)
+        {
+            let spec =
+                read_static_spec(pack, card_id, slot).map_err(ShowdownMemberError::Static)?;
+            if spec.id.value == "rules-empowered-might" {
+                return Ok(Some(spec));
+            }
+        }
+    }
+    Ok(None)
+}

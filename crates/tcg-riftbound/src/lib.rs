@@ -19,6 +19,7 @@ pub mod priority;
 pub mod resources;
 pub mod scoring;
 pub mod setup;
+pub mod showdown_members;
 pub mod spells;
 pub mod triggers;
 pub mod turn;
