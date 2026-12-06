@@ -8,6 +8,7 @@ from itertools import islice, product
 from pathlib import Path
 
 from tcg_data.database.effect_programs import load_verified_effect_catalog
+from tcg_kernel.session import AwaitingChoice
 from tcg_rules.riftbound.cards import Deck, DeckValidationError
 from tcg_rules.riftbound.fixtures import create_published_legend_match
 
@@ -60,7 +61,7 @@ def _random_picks(facts):
 
 def _board(session):
     result = {
-        "world": {name: zone.cards for name, zone in session.world.zones.items()},
+        "world": {name: list(zone.cards) for name, zone in session.world.zones.items()},
         "views": {},
     }
     for seat in SEATS:
@@ -74,7 +75,40 @@ def _board(session):
     return result
 
 
-def _opening(connection, catalog, by_seat, seed):
+def _first_decision(session):
+    before = len(session.facts)
+    pending = session.advance_match()
+    first = {
+        "random": _random_picks(session.facts),
+        "world": {name: list(zone.cards) for name, zone in session.world.zones.items()},
+        "facts": [[fact.kind, fact.payload] for fact in session.facts[before:]],
+    }
+    if not isinstance(pending, AwaitingChoice):
+        first["window"] = "ended"
+        first["winner"] = pending.winner
+        return first
+
+    actor = pending.seat
+    choice = pending.request
+    for seat in SEATS:
+        expected = choice if seat == actor else None
+        if session.observe(seat, include_events=False)["choice"] != expected:
+            raise ValueError(f"首个决策的 {seat} 观察与选票不一致")
+    first.update(
+        window=choice["window"],
+        actor=actor,
+        schema=[choice["schema"], choice["min"], choice["max"]],
+        options=[
+            {"public": public, "value": trusted["value"]}
+            for public, trusted in zip(
+                choice["candidates"], session._state.pending.candidates, strict=True
+            )
+        ],
+    )
+    return first
+
+
+def _opening(connection, catalog, by_seat, seed, *, first_decision):
     session = create_published_legend_match(
         connection, by_seat, release_id=RELEASE, seed=seed, verified_catalog=catalog
     )
@@ -107,12 +141,15 @@ def _opening(connection, catalog, by_seat, seed):
             choice["version"],
             [options[index]["id"] for index in indexes],
         )
-    return {
+    result = {
         "random": _random_picks(session.facts),
         "mulligans": mulligans,
         "handoff": _board(session),
         "fact_digest": session.facts_digest(),
     }
+    if first_decision:
+        result["first_decision"] = _first_decision(session)
+    return result
 
 
 def _main():
@@ -120,6 +157,9 @@ def _main():
     parser.add_argument("database", type=Path)
     parser.add_argument("deck_directory", type=Path)
     parser.add_argument("--limit", type=int, help="只导出前几个有序配对，用于定位问题")
+    parser.add_argument(
+        "--first-decision", action="store_true", help="换牌后继续至首个真实决策"
+    )
     args = parser.parse_args()
     decks = _read_decks(args.deck_directory)
     db_uri = args.database.resolve(strict=True).as_uri() + "?mode=ro"
@@ -139,7 +179,15 @@ def _main():
                 seat: decks[deck_id] for seat, deck_id in zip(SEATS, pair, strict=True)
             }
             try:
-                record.update(_opening(connection, catalog, by_seat, seed))
+                record.update(
+                    _opening(
+                        connection,
+                        catalog,
+                        by_seat,
+                        seed,
+                        first_decision=args.first_decision,
+                    )
+                )
             except DeckValidationError as error:
                 record["legacy_rejection"] = str(error)
             print(

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod first_decision;
+
 const RELEASE: &str = "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9";
 
 fn decks() -> BTreeMap<String, DeckSpec> {
@@ -32,8 +34,7 @@ fn card_id(pack: &ArchivedGamePack, definition: CardDefId) -> &str {
     pack.strings[card.card_id.to_native() as usize].as_str()
 }
 
-fn board(game: &Opening<ScriptedRng<'_>>, pack: &ArchivedGamePack, expected: &Value, label: &str) {
-    let zones = game.zones();
+fn named_zones(zones: Zones) -> Vec<(String, ZoneId)> {
     let mut named = vec![
         ("battlefield.1".to_owned(), zones.fields[0]),
         ("battlefield.2".to_owned(), zones.fields[1]),
@@ -49,6 +50,11 @@ fn board(game: &Opening<ScriptedRng<'_>>, pack: &ArchivedGamePack, expected: &Va
             )
         }));
     }
+    named
+}
+
+fn board(game: &Opening<ScriptedRng<'_>>, pack: &ArchivedGamePack, expected: &Value, label: &str) {
+    let named = named_zones(game.zones());
     // The legacy engine only allocates facedown locations for rosters that
     // register a rule using them. V2 allocates those locations at match setup.
     let legacy_world = expected["world"].as_object().unwrap();
@@ -102,17 +108,26 @@ fn board(game: &Opening<ScriptedRng<'_>>, pack: &ArchivedGamePack, expected: &Va
     }
 }
 
-fn replay(pack: &PackView<'_>, decks: [&DeckSpec; 2], oracle: &Value, label: &str) {
-    let bounded: Vec<(u32, u32)> = serde_json::from_value(oracle["random"].clone()).unwrap();
-    let script: Vec<_> = bounded
+fn random_tape(picks: &Value) -> Vec<u64> {
+    let bounded: Vec<(u32, u32)> = serde_json::from_value(picks.clone()).unwrap();
+    bounded
         .into_iter()
         .map(|(upper, pick)| {
             assert!(pick < upper && upper >= 2);
             // Choose the midpoint of the bounded result's Lemire interval.
             (((2 * u128::from(pick) + 1) << 63) / u128::from(upper)) as u64
         })
-        .collect();
-    let mut game = Opening::new(pack, decks, None, ScriptedRng::new(&script))
+        .collect()
+}
+
+fn replay<'t>(
+    pack: &PackView<'_>,
+    decks: [&DeckSpec; 2],
+    oracle: &Value,
+    script: &'t [u64],
+    label: &str,
+) -> DuelEntry<ScriptedRng<'t>> {
+    let mut game = Opening::new(pack, decks, None, ScriptedRng::new(script))
         .unwrap_or_else(|error| panic!("{label} native opening: {error:?}"));
     let mulligans = oracle["mulligans"].as_array().unwrap();
     assert_eq!(mulligans.len(), 2, "{label}");
@@ -161,7 +176,13 @@ fn replay(pack: &PackView<'_>, decks: [&DeckSpec; 2], oracle: &Value, label: &st
         "{label}"
     );
     board(&game, pack.body, &oracle["handoff"], label);
-    assert_eq!(game.into_beginning().unwrap().rng.cursor(), script.len());
+    let entry = game.into_beginning().unwrap();
+    assert_eq!(
+        entry.rng.cursor(),
+        oracle["random"].as_array().unwrap().len(),
+        "{label} opening random tape"
+    );
+    entry
 }
 
 #[test]
@@ -189,7 +210,14 @@ fn v136_tournament_all_ordered_openings() {
         if let Some(reason) = row["legacy_rejection"].as_str() {
             rejected.push(format!("{label}: {reason}"));
         } else {
-            replay(&pack, [&decks[&pair[0]], &decks[&pair[1]]], &row, &label);
+            let tape = random_tape(&row["random"]);
+            replay(
+                &pack,
+                [&decks[&pair[0]], &decks[&pair[1]]],
+                &row,
+                &tape,
+                &label,
+            );
         }
     }
     assert_eq!(seen.len(), decks.len().pow(2));
