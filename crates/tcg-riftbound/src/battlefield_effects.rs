@@ -16,7 +16,7 @@ use crate::{
     board_view::BoardView,
     combat_apply::{
         CombatApplication, CombatApplyError, CombatState, UnitBeforeCombatEvent, board_transaction,
-        move_to,
+        death_wave_lki, move_to,
     },
     pack_symbol,
     setup::{READY, SeatZone, Zones},
@@ -113,6 +113,7 @@ pub struct BoardEffectReceipt {
     pub marks: Vec<DamageMark>,
     /// Actual physical exit order. The snapshot always precedes the batch.
     pub departures: Vec<BoardDeparture>,
+    death_context: Vec<LkiSnapshot>,
     replaced: bool,
     unit_dies: EventKind,
     gear_dies: Option<EventKind>,
@@ -167,7 +168,7 @@ impl BoardEffectReceipt {
                 audience: EVERYONE,
                 timing: TimingFlag::Last,
                 payload: exited,
-                lki: vec![exited.draft.before.lki],
+                lki: death_wave_lki(exited.draft.before.lki, &self.death_context),
             })
         })
     }
@@ -369,6 +370,7 @@ impl<'p> BattlefieldEffects<'p> {
         BoardEffectReceipt {
             marks: Vec::new(),
             departures: Vec::new(),
+            death_context: Vec::new(),
             replaced: false,
             unit_dies: self.unit_dies,
             gear_dies: self.gear_dies,
@@ -598,6 +600,10 @@ impl<'p> BattlefieldEffects<'p> {
                 early.push((exit, token));
             }
         }
+        receipt.death_context = self.board.units_before_deaths(
+            state,
+            deaths.iter().map(|(exit, _)| exit.before.lki.location.zone),
+        )?;
         for (exit, token) in group_routes(early) {
             let arrived = move_to(
                 state.world,

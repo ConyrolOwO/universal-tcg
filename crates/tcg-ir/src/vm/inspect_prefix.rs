@@ -13,6 +13,13 @@ pub enum PrefixSelection {
     RevealThenAutomatic,
     LookThenOptionalRevealOne,
     LookThenChooseOne,
+    LookThenTakeOne,
+}
+
+impl PrefixSelection {
+    pub(super) fn mandatory_private_pick(self) -> bool {
+        matches!(self, Self::LookThenChooseOne | Self::LookThenTakeOne)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,9 +152,7 @@ impl PrefixInspection {
             let state = world.entity(entity).ok_or_else(|| {
                 VmError::HostFailure("ordered inspection object is unavailable".into())
             })?;
-            if selection == PrefixSelection::LookThenChooseOne
-                || filter.matches(pack, state.definition)?
-            {
+            if selection.mandatory_private_pick() || filter.matches(pack, state.definition)? {
                 eligible |= 1 << index;
             }
             cards.push(EntityRef {
@@ -179,9 +184,9 @@ impl PrefixInspection {
     /// Keep the original inspected objects that survived private-look reactions.
     /// The host finishes those reactions before offering the take-card ballot.
     pub fn after_private_inspection(mut self, world: &WorldState) -> Result<Option<Self>, VmError> {
-        if self.selection != PrefixSelection::LookThenChooseOne {
+        if !self.selection.mandatory_private_pick() {
             return Err(VmError::Malformed(
-                "inspection does not have a private draw step",
+                "inspection does not have a private pick step",
             ));
         }
         owned_members(world, self.player, self.zone)?;
@@ -200,10 +205,12 @@ impl PrefixInspection {
                     visibility: SelectionVisibility::PrivateSearch,
                 }
             }
-            PrefixSelection::LookThenChooseOne if self.cards.len() > 1 => ChoiceKind::Entity {
-                candidates: self.cards.clone(),
-                visibility: SelectionVisibility::PrivateSearch,
-            },
+            selection if selection.mandatory_private_pick() && self.cards.len() > 1 => {
+                ChoiceKind::Entity {
+                    candidates: self.cards.clone(),
+                    visibility: SelectionVisibility::PrivateSearch,
+                }
+            }
             _ => return None,
         };
         Some(ChoiceRequest {
@@ -221,6 +228,7 @@ impl PrefixInspection {
             PrefixSelection::RevealThenAutomatic => 0,
             PrefixSelection::LookThenOptionalRevealOne => 1,
             PrefixSelection::LookThenChooseOne => 2,
+            PrefixSelection::LookThenTakeOne => 3,
         };
         bytes[7] = self.cards.len() as u8;
         bytes[8] = self.eligible;
@@ -242,13 +250,14 @@ impl PrefixInspection {
             0 => PrefixSelection::RevealThenAutomatic,
             1 => PrefixSelection::LookThenOptionalRevealOne,
             2 => PrefixSelection::LookThenChooseOne,
+            3 => PrefixSelection::LookThenTakeOne,
             _ => return None,
         };
         let (count, eligible) = (bytes[7], bytes[8]);
         if &bytes[..4] != PREFIX_TAG
             || !(1..=4).contains(&count)
             || (selection == PrefixSelection::RevealThenAutomatic && count != 1)
-            || (selection == PrefixSelection::LookThenChooseOne && eligible != (1 << count) - 1)
+            || (selection.mandatory_private_pick() && eligible != (1 << count) - 1)
             || eligible >> count != 0
         {
             return None;
@@ -288,7 +297,7 @@ impl PrefixInspection {
         answer: Option<&ChoiceAnswer>,
     ) -> Result<PrefixResolution, VmError> {
         let ordered = owned_members(world, self.player, self.zone)?;
-        let valid = if self.selection == PrefixSelection::LookThenChooseOne {
+        let valid = if self.selection.mandatory_private_pick() {
             self.cards
                 .iter()
                 .all(|&card| in_zone(world, self.zone, card))
@@ -314,11 +323,11 @@ impl PrefixInspection {
                     _ => return Err(VmError::InvalidChoice),
                 }
             }
-            (PrefixSelection::LookThenChooseOne, None) if self.cards.len() == 1 => {
+            (selection, None) if selection.mandatory_private_pick() && self.cards.len() == 1 => {
                 self.cards.first().copied()
             }
-            (PrefixSelection::LookThenChooseOne, Some(ChoiceAnswer::Entities(items)))
-                if self.cards.len() > 1 =>
+            (selection, Some(ChoiceAnswer::Entities(items)))
+                if selection.mandatory_private_pick() && self.cards.len() > 1 =>
             {
                 match items.as_slice() {
                     [entity] if self.cards.contains(entity) => Some(*entity),
@@ -425,7 +434,12 @@ mod tests {
     }
 
     #[test]
-    fn private_draw_prunes_the_original_prefix_before_issuing_an_option() {
+    fn private_pick_retains_surviving_objects_and_preserves_draw_policy() {
+        check_private_pick(PrefixSelection::LookThenChooseOne, true);
+        check_private_pick(PrefixSelection::LookThenTakeOne, false);
+    }
+
+    fn check_private_pick(selection: PrefixSelection, draw_selected: bool) {
         let bytes = encode_pack(
             &PackIdentity {
                 game_id: "fixture".into(),
@@ -456,16 +470,7 @@ mod tests {
             .unwrap();
         let removed = world.add_zone(ZoneSpec::default()).unwrap();
         let capture = |world: &WorldState| {
-            PrefixInspection::capture(
-                world,
-                pack,
-                player,
-                pile,
-                3,
-                PrefixSelection::LookThenChooseOne,
-                &filter,
-            )
-            .unwrap()
+            PrefixInspection::capture(world, pack, player, pile, 3, selection, &filter).unwrap()
         };
         assert!(capture(&world).is_none());
         let cards = [0, 1, 2, 3].map(|slot| {
@@ -504,7 +509,7 @@ mod tests {
             .resolve(&world, Some(&ChoiceAnswer::Entities(vec![cards[2]])))
             .unwrap();
         assert_eq!(resolution.selected, Some(cards[2]));
-        assert!(resolution.draw_selected);
+        assert_eq!(resolution.draw_selected, draw_selected);
         assert!(!resolution.reveal_selected);
         assert_eq!(resolution.remainder, [cards[0]]);
         world

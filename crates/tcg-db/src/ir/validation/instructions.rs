@@ -292,13 +292,16 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_player(ctx, scope, player)?;
             check_zone(ctx, scope, zone)?;
             check_zone(ctx, scope, selected_to)?;
-            if *selection == (PrefixSelection::LookThenChooseOne {}) {
+            if matches!(
+                selection,
+                PrefixSelection::LookThenChooseOne {} | PrefixSelection::LookThenTakeOne {}
+            ) {
                 if !filter.card_types.is_empty()
                     || filter.exclude_tokens
                     || !filter.stat_bounds.is_empty()
                 {
                     return Err(invalid(
-                        "a mandatory private draw must consider the whole prefix",
+                        "a mandatory private pick must consider the whole prefix",
                     ));
                 }
                 Ok(())

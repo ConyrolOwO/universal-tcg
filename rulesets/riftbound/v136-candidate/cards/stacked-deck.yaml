@@ -1,0 +1,53 @@
+card: riftbound:stacked-deck
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets: []
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: inspect_prefix
+      player:
+        kind: actor
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+      max_count: 3
+      selection:
+        kind: look_then_take_one
+      filter:
+        card_types: []
+        exclude_tokens: false
+        stat_bounds: []
+      selected_to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      remainder:
+        kind: randomized_bottom
+    bind: null

@@ -1,0 +1,254 @@
+card: riftbound:ahri-inquisitive
+effects:
+- kind: triggered
+  id: rules-attack
+  active_zones:
+  - battlefield
+  event:
+    event: attack
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: zone_kind
+        zone: battlefield
+      - kind: not
+        filter:
+          kind: controlled_by
+          player:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: entity
+                entity:
+                  kind: self
+              - kind: in_zone
+                zone:
+                  kind: entity_zone
+                  entity:
+                    kind: root_candidate
+        right:
+          kind: constant
+          value: 0
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: member
+    body:
+    - op: bind
+      bind: delta
+      value:
+        kind: int
+        value:
+          kind: min
+          left:
+            kind: constant
+            value: 0
+          right:
+            kind: max
+            left:
+              kind: constant
+              value: -2
+            right:
+              kind: subtract
+              left:
+                kind: constant
+                value: 1
+              right:
+                kind: max
+                left:
+                  kind: constant
+                  value: 1
+                right:
+                  kind: derived_stat
+                  entity:
+                    kind: register
+                    name: member
+                  stat: might
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: less
+        left:
+          kind: register
+          name: delta
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target:
+            kind: register
+            name: member
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation:
+              kind: add
+            amount:
+              kind: register
+              name: delta
+          duration:
+            kind: until_end_of_turn
+        bind: null
+      else: []
+- kind: triggered
+  id: rules-defend
+  active_zones:
+  - battlefield
+  event:
+    event: defend
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: zone_kind
+        zone: battlefield
+      - kind: not
+        filter:
+          kind: controlled_by
+          player:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: entity
+                entity:
+                  kind: self
+              - kind: in_zone
+                zone:
+                  kind: entity_zone
+                  entity:
+                    kind: root_candidate
+        right:
+          kind: constant
+          value: 0
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: member
+    body:
+    - op: bind
+      bind: delta
+      value:
+        kind: int
+        value:
+          kind: min
+          left:
+            kind: constant
+            value: 0
+          right:
+            kind: max
+            left:
+              kind: constant
+              value: -2
+            right:
+              kind: subtract
+              left:
+                kind: constant
+                value: 1
+              right:
+                kind: max
+                left:
+                  kind: constant
+                  value: 1
+                right:
+                  kind: derived_stat
+                  entity:
+                    kind: register
+                    name: member
+                  stat: might
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: less
+        left:
+          kind: register
+          name: delta
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target:
+            kind: register
+            name: member
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation:
+              kind: add
+            amount:
+              kind: register
+              name: delta
+          duration:
+            kind: until_end_of_turn
+        bind: null
+      else: []

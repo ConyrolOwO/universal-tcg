@@ -98,6 +98,8 @@ pub enum PrefixSelection {
     LookThenOptionalRevealOne {},
     /// After private-look reactions, take exactly one surviving card as a draw.
     LookThenChooseOne {},
+    /// Place the chosen card in the selected zone without recording a draw.
+    LookThenTakeOne {},
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

@@ -649,6 +649,103 @@ fn v136_trigger_deathknell_uses_predeath_effective_controller() {
 
 #[test]
 #[ignore = "requires the real V136 archive at TCG_RIFTBOUND_V136_PACK"]
+fn v136_deathknell_counts_peers_from_before_the_entire_wave() {
+    let pack = archive().body;
+    let model = BoardModel::from_archive(pack).unwrap();
+    let triggers = Triggers::from_archive(pack).unwrap();
+    let history = TurnHistory::from_pack(pack, 2).unwrap();
+    let facts = BoardFacts::default();
+    let services = BoardServices {
+        history: &history,
+        resources: None,
+        facts: &facts,
+    };
+    let lonely_card = card(pack, "riftbound:lonely-poro");
+    let loyal_card = card(pack, "riftbound:loyal-poro");
+    for (prior_peer, kill_peer) in [
+        (Some(A), true),
+        (Some(A), false),
+        (Some(B), true),
+        (None, false),
+    ] {
+        let mut world = WorldState::new(2).unwrap();
+        let field = zone(&mut world, pack, "battlefield", None);
+        let a_trash = zone(&mut world, pack, "trash", Some(A));
+        let b_trash = zone(&mut world, pack, "trash", Some(B));
+        let lonely = place(&mut world, &model, lonely_card, A, field);
+        let peer = prior_peer.map(|owner| place(&mut world, &model, loyal_card, owner, field));
+        let mut snapshots = vec![snapshot(&world, &model.view(&world, services), lonely)];
+        if let Some(peer) = peer {
+            snapshots.push(snapshot(&world, &model.view(&world, services), peer));
+            if kill_peer {
+                let trash = if prior_peer == Some(A) {
+                    a_trash
+                } else {
+                    b_trash
+                };
+                world
+                    .move_entity(
+                        peer.entity,
+                        Location {
+                            zone: trash,
+                            slot: 0,
+                        },
+                        IncarnationChange::Advance,
+                    )
+                    .unwrap();
+            } else {
+                world.set_controller(peer.entity, B).unwrap();
+            }
+        }
+        let slot = world.members(a_trash).unwrap().len() as u16;
+        world
+            .move_entity(
+                lonely.entity,
+                Location {
+                    zone: a_trash,
+                    slot,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+        let view = model.view(&world, services);
+        let death = event(
+            pack,
+            "unit_dies",
+            A,
+            lonely,
+            Some(field),
+            Some(a_trash),
+            snapshots.clone(),
+        );
+        let captured = triggers
+            .capture(&world, &view, &death, A, |_, _| 0)
+            .unwrap();
+        assert_eq!(captured.len(), usize::from(prior_peer != Some(A)));
+        assert!(captured.iter().all(|entry| entry.origin.source == lonely));
+        if kill_peer {
+            let peer = peer.unwrap();
+            let controller = prior_peer.unwrap();
+            let death = event(
+                pack,
+                "unit_dies",
+                controller,
+                peer,
+                Some(field),
+                None,
+                snapshots,
+            );
+            let captured = triggers
+                .capture(&world, &view, &death, A, |_, _| 0)
+                .unwrap();
+            assert_eq!(captured.len(), usize::from(controller == A));
+            assert!(captured.iter().all(|entry| entry.origin.source == peer));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the real V136 archive at TCG_RIFTBOUND_V136_PACK"]
 fn v136_trigger_checks_completed_plays_and_archived_payment_requirements() {
     let pack = archive().body;
     let model = BoardModel::from_archive(pack).unwrap();

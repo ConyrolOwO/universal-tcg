@@ -140,6 +140,8 @@ pub struct CombatReceipt {
     /// Surviving Units healed across both battlefields and both Bases.
     pub healed: Vec<UnitBeforeCombatEvent>,
     pub recalls: Vec<CombatRecall>,
+    /// Unit locations and effective controllers before the loss of any peer.
+    death_context: Vec<LkiSnapshot>,
     death_event: EventKind,
 }
 
@@ -152,9 +154,20 @@ impl CombatReceipt {
             audience: ALL,
             timing: TimingFlag::Last,
             payload: death,
-            lki: vec![death.before.lki],
+            lki: death_wave_lki(death.before.lki, &self.death_context),
         })
     }
+}
+
+pub(crate) fn death_wave_lki(subject: LkiSnapshot, context: &[LkiSnapshot]) -> Vec<LkiSnapshot> {
+    std::iter::once(subject)
+        .chain(
+            context
+                .iter()
+                .copied()
+                .filter(|peer| peer.entity != subject.entity),
+        )
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -447,6 +460,7 @@ impl<'p> CombatApplication<'p> {
             deaths: Vec::new(),
             healed: Vec::new(),
             recalls: Vec::new(),
+            death_context: Vec::new(),
             death_event: self.death_event,
         };
         if !input.showdown.combat {
@@ -502,6 +516,10 @@ impl<'p> CombatApplication<'p> {
                 deaths.push((before, policy.ceases_in_trash(&before, printed_token)));
             }
         }
+        receipt.death_context = self.units_before_deaths(
+            state,
+            deaths.iter().map(|(before, _)| before.lki.location.zone),
+        )?;
         receipt.deaths = self.kill_units(state, undo, deaths)?;
         self.heal_board(state, undo, &mut receipt.healed)?;
         self.recall(state, input, &mut receipt.recalls)?;
@@ -641,6 +659,20 @@ impl<'p> CombatApplication<'p> {
                 Some(true) => result.push(unit),
                 Some(false) => (),
                 None => return Err(CombatApplyError::StaleRoster),
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn units_before_deaths(
+        &self,
+        state: &CombatState<'_, '_>,
+        zones: impl IntoIterator<Item = ZoneId>,
+    ) -> Result<Vec<LkiSnapshot>, CombatApplyError> {
+        let mut result = Vec::new();
+        for zone in zones.into_iter().collect::<BTreeSet<_>>() {
+            for unit in self.unit_members(state, zone)? {
+                result.push(self.snapshot(state, unit)?.lki);
             }
         }
         Ok(result)

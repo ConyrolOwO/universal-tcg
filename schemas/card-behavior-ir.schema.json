@@ -5492,6 +5492,20 @@
           "required": [
             "kind"
           ]
+        },
+        {
+          "description": "Place the chosen card in the selected zone without recording a draw.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "look_then_take_one"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
         }
       ]
     },

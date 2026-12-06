@@ -375,7 +375,15 @@ fn v136_all_frozen_assignments_apply_with_exact_deaths_recall_and_score() {
                     .find(|damage| damage.target == profile.unit)
                     .map_or(0, |damage| damage.amount);
             assert_eq!(before.marked, expected);
-            assert_eq!(event.lki, [before.lki]);
+            assert_eq!(event.lki.first(), Some(&before.lki));
+            assert_eq!(event.lki.len(), roster.len());
+            for peer in &event.lki {
+                assert_eq!(peer.location.zone, site);
+                assert_eq!(
+                    field_before[usize::from(peer.location.slot)],
+                    peer.entity.entity
+                );
+            }
             assert!(before.lki.derived.is_some());
             assert!(state.world.resolve_entity(before.lki.entity).is_none());
         }

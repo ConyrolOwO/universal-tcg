@@ -1,0 +1,65 @@
+card: riftbound:dusk-rose-lab
+effects:
+- kind: triggered
+  id: rules-beginning_phase_start
+  active_zones:
+  - battlefields
+  event:
+    event: beginning_phase_start
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: controlled_by
+        player:
+          kind: actor
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: destroy
+        candidates:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: in_zone
+            zone:
+              kind: associated
+              entity:
+                kind: self
+              relation: site
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

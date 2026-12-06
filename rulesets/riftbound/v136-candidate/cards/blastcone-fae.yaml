@@ -1,0 +1,165 @@
+card: riftbound:blastcone-fae
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  concealed:
+    origin_zones:
+    - hand
+    - champion
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing:
+      kind: named
+      timing: own_main_priority
+    cover_cost:
+      stages:
+      - payments:
+        - kind: any_resource
+          payer: null
+          resources:
+          - power_body
+          - power_calm
+          - power_chaos
+          - power_fury
+          - power_mind
+          - power_order
+          amount:
+            kind: constant
+            value: 1
+    reveal_timing:
+      kind: named
+      timing: reaction
+    reveal_base_cost:
+      kind: free
+    target_scope: declared
+  targets: []
+  modes: null
+effects:
+- kind: triggered
+  id: rules-completed_play_before_observers
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: member
+    body:
+    - op: bind
+      bind: delta
+      value:
+        kind: int
+        value:
+          kind: min
+          left:
+            kind: constant
+            value: 0
+          right:
+            kind: max
+            left:
+              kind: constant
+              value: -2
+            right:
+              kind: subtract
+              left:
+                kind: constant
+                value: 1
+              right:
+                kind: max
+                left:
+                  kind: constant
+                  value: 1
+                right:
+                  kind: derived_stat
+                  entity:
+                    kind: register
+                    name: member
+                  stat: might
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: less
+        left:
+          kind: register
+          name: delta
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target:
+            kind: register
+            name: member
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation:
+              kind: add
+            amount:
+              kind: register
+              name: delta
+          duration:
+            kind: until_end_of_turn
+        bind: null
+      else: []

@@ -1,0 +1,158 @@
+card: riftbound:evelynn-entrancing
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  concealed:
+    origin_zones:
+    - hand
+    - champion
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing:
+      kind: named
+      timing: own_main_priority
+    cover_cost:
+      stages:
+      - payments:
+        - kind: any_resource
+          payer: null
+          resources:
+          - power_body
+          - power_calm
+          - power_chaos
+          - power_fury
+          - power_mind
+          - power_order
+          amount:
+            kind: constant
+            value: 1
+    reveal_timing:
+      kind: named
+      timing: reaction
+    reveal_base_cost:
+      kind: free
+    target_scope: declared
+  targets: []
+  modes: null
+effects:
+- kind: triggered
+  id: rules-completed_play_before_observers
+  active_zones:
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+      origin_zone: concealed
+      turn_player: own
+  optional: true
+  chooser:
+    kind: actor
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: not
+        filter:
+          kind: controlled_by
+          player:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: entity
+                entity:
+                  kind: self
+              - kind: all
+                filters:
+                - kind: zone_kind
+                  zone: battlefield
+                - kind: not
+                  filter:
+                    kind: in_zone
+                    zone:
+                      kind: entity_zone
+                      entity:
+                        kind: root_candidate
+        right:
+          kind: constant
+          value: 0
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: zone_kind
+        zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: target
+          bind: target
+        to:
+          kind: entity_zone
+          entity:
+            kind: self
+        position: null
+        reason: relocate
+        preserve_orientation: true
+      bind: null
+    else: []

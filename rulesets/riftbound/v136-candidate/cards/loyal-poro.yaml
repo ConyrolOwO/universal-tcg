@@ -1,0 +1,63 @@
+card: riftbound:loyal-poro
+effects:
+- kind: triggered
+  id: rules-unit_dies
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: unit_dies
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: controlled_by
+              player:
+                kind: actor
+            - kind: not
+              filter:
+                kind: entity
+                entity:
+                  kind: self
+            - kind: in_zone
+              zone:
+                kind: entity_zone
+                entity:
+                  kind: self
+      right:
+        kind: constant
+        value: 0
+    require_last_timing: false
+  capture: source_last_known
+  keyword: Deathknell
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

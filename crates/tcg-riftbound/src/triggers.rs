@@ -214,6 +214,7 @@ impl From<EvalError> for TriggerError {
 pub struct Triggers<'p> {
     pack: &'p ArchivedGamePack,
     cards: Vec<Vec<TriggerSpecRef<'p>>>,
+    death_events: [Option<EventKind>; 2],
 }
 
 impl<'p> Triggers<'p> {
@@ -253,7 +254,16 @@ impl<'p> Triggers<'p> {
                 Ok::<_, TriggerError>(triggers)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { pack, cards })
+        let death_events = ["unit_dies", "gear_dies"].map(|name| {
+            crate::pack_symbol(pack, "event", name)
+                .and_then(|id| u16::try_from(id).ok())
+                .map(EventKind)
+        });
+        Ok(Self {
+            pack,
+            cards,
+            death_events,
+        })
     }
 
     pub fn declaration(
@@ -319,11 +329,22 @@ impl<'p> Triggers<'p> {
                 self.capture_current(world, spec, host, event, origin, &mut collected)?;
             }
         }
-        for snapshot in event
-            .lki
-            .iter()
-            .filter(|snapshot| observes(snapshot.entity))
-        {
+        // Death events carry neighbouring snapshots for predicates. Only the
+        // casualty named by this event contributes its own last-known ability.
+        let dead_source = self
+            .death_events
+            .contains(&Some(event.kind))
+            .then(|| {
+                event
+                    .payload
+                    .subject
+                    .map(|subject| subject.object)
+                    .or_else(|| event.lki.first().map(|snapshot| snapshot.entity))
+            })
+            .flatten();
+        for snapshot in event.lki.iter().filter(|snapshot| {
+            observes(snapshot.entity) && dead_source.is_none_or(|source| source == snapshot.entity)
+        }) {
             for spec in self.specs(snapshot.state.definition).iter().filter(|spec| {
                 spec.capture == TriggerCapture::SourceLastKnown && dispatches(spec, event)
             }) {
@@ -750,11 +771,20 @@ impl<H> SnapshotView<'_, H> {
     fn get(&self, entity: EntityRef) -> Option<&LkiSnapshot> {
         self.data.iter().find(|snapshot| snapshot.entity == entity)
     }
+
+    fn covered(&self, entity: EntityRef) -> bool {
+        self.data
+            .iter()
+            .any(|snapshot| snapshot.entity.entity == entity.entity)
+    }
 }
 
 impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
     fn entities(&self) -> Vec<EntityRef> {
-        self.host.entities()
+        let mut entities = self.host.entities();
+        entities.retain(|&entity| !self.covered(entity));
+        entities.extend(self.data.iter().map(|snapshot| snapshot.entity));
+        entities
     }
 
     fn is_live(&self, entity: EntityRef) -> bool {
@@ -806,7 +836,21 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
     }
 
     fn zone_members(&self, zone: ZoneId) -> Option<Vec<EntityRef>> {
-        self.host.zone_members(zone)
+        let mut members = self.host.zone_members(zone)?;
+        members.retain(|&entity| !self.covered(entity));
+        let mut previous: Vec<_> = self
+            .data
+            .iter()
+            .filter(|item| item.location.zone == zone)
+            .collect();
+        previous.sort_by_key(|item| item.location.slot);
+        for item in previous {
+            members.insert(
+                usize::from(item.location.slot).min(members.len()),
+                item.entity,
+            );
+        }
+        Some(members)
     }
 
     fn owner(&self, entity: EntityRef) -> Option<SeatId> {

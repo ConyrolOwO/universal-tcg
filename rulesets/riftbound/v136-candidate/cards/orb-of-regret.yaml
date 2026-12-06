@@ -1,0 +1,117 @@
+card: riftbound:orb-of-regret
+effects:
+- kind: activated
+  id: rules-exhaust
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: card_type
+            card_type: gear
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: member
+    body:
+    - op: bind
+      bind: delta
+      value:
+        kind: int
+        value:
+          kind: min
+          left:
+            kind: constant
+            value: 0
+          right:
+            kind: max
+            left:
+              kind: constant
+              value: -1
+            right:
+              kind: subtract
+              left:
+                kind: constant
+                value: 1
+              right:
+                kind: max
+                left:
+                  kind: constant
+                  value: 1
+                right:
+                  kind: derived_stat
+                  entity:
+                    kind: register
+                    name: member
+                  stat: might
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: less
+        left:
+          kind: register
+          name: delta
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target:
+            kind: register
+            name: member
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation:
+              kind: add
+            amount:
+              kind: register
+              name: delta
+          duration:
+            kind: until_end_of_turn
+        bind: null
+      else: []

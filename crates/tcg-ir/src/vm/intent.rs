@@ -656,6 +656,7 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 PrefixSelection::LookThenOptionalRevealOne
             }
             tag if tag == symbol_tag("look_then_choose_one") => PrefixSelection::LookThenChooseOne,
+            tag if tag == symbol_tag("look_then_take_one") => PrefixSelection::LookThenTakeOne,
             _ => return Err(VmError::Malformed("invalid inspection selection policy")),
         };
         let remainder = match self.tag(args.node_id("remainder")?)? {
@@ -699,10 +700,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             });
         }
         let exclude_tokens = filter.bool("exclude_tokens")?;
-        if selection == PrefixSelection::LookThenChooseOne {
+        if selection.mandatory_private_pick() {
             if !card_types.is_empty() || exclude_tokens || !stat_bounds.is_empty() {
                 return Err(VmError::Malformed(
-                    "a mandatory private draw must consider the whole prefix",
+                    "a mandatory private pick must consider the whole prefix",
                 ));
             }
         } else if card_types.is_empty() {
