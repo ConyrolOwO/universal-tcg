@@ -32,6 +32,8 @@ mod rule_receipt_tests;
 mod spell_modal_tests;
 #[path = "stage_two_witnesses.rs"]
 mod stage_two_witnesses;
+#[path = "temporary_control_tests.rs"]
+mod temporary_control_tests;
 #[path = "time_warp_tests.rs"]
 mod time_warp_tests;
 #[path = "token_destination_integration_tests.rs"]

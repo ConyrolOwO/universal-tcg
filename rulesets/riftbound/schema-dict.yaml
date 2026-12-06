@@ -62,6 +62,9 @@ dialect_ops:
   battlefield_source_exchange:
     id: 0
     args: [bool, card]
+  borrow_unit_until_ending:
+    id: 1
+    args: []
 pack_projection:
   keyword_mask:
     payload_pointer: /keywords

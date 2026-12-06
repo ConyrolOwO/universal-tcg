@@ -27,6 +27,7 @@ mod spell_choice;
 mod spell_modal;
 mod spell_target_repair;
 pub use spell_target_repair::REPAIR_SPELL_TARGET_ACTION;
+mod temporary_control;
 #[cfg(test)]
 mod tests;
 mod token_play;
@@ -604,6 +605,7 @@ pub struct DuelRules<'p> {
     board_catalog: Arc<BoardCatalog<'p>>,
     site_relation: u32,
     battlefield_exchange_op: Option<u16>,
+    temporary_control_op: Option<u16>,
     gear_activations: GearActivations<'p>,
     move_restriction: u128,
     movement: Movement<'p>,
@@ -625,6 +627,12 @@ impl<'p> DuelRules<'p> {
             zones,
             board_catalog: BoardCatalog::from_archive(pack.body)?,
             site_relation,
+            temporary_control_op: pack_symbol(
+                pack.body,
+                "dialect_op",
+                temporary_control::OPERATION,
+            )
+            .and_then(|op| u16::try_from(op).ok()),
             battlefield_exchange_op: pack_symbol(
                 pack.body,
                 "dialect_op",
@@ -668,6 +676,7 @@ pub struct Duel<'p, R> {
     fields: [BattlefieldControl; 2],
     board_resolution: board_resolution::Resolution,
     battlefield_exchange: BattlefieldExchange,
+    borrowed_units: Vec<temporary_control::BorrowedUnit>,
     token_plays: TokenPlays,
     predict: Predict,
     prediction_request: Option<prediction::PredictionRequest>,
@@ -742,6 +751,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             fields,
             board_resolution: board_resolution::Resolution::default(),
             battlefield_exchange: BattlefieldExchange::default(),
+            borrowed_units: Vec::new(),
             token_plays: TokenPlays::default(),
             predict: Predict::new(zones),
             prediction_request: None,
@@ -1542,6 +1552,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn begin_ending(&mut self, actor: SeatId) -> Result<()> {
         self.require_no_pending_triggers()?;
         self.turn.begin_ending(actor)?;
+        self.recall_borrowed_units()?;
         self.invalidate_priority_ballot();
         for field in self.fields {
             if field.controller == Some(actor) {
@@ -2816,6 +2827,9 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         op: u16,
         arguments: &[tcg_ir::vm::Immediate],
     ) -> std::result::Result<HostStep<()>, VmError> {
+        if self.rules.temporary_control_op == Some(op) {
+            return self.borrow_declared_unit(origin, arguments);
+        }
         self.start_battlefield_exchange(origin, op, arguments)
     }
 

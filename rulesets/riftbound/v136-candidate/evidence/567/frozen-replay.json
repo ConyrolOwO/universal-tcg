@@ -1,0 +1,12 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "database_mode": "SQLite mode=ro",
+  "test_module": "tests.test_riftbound_v136_completion.PublishedRiftboundV136CompletionTests",
+  "case": "test_possession_hostile_takeover_glowstone_gangplank_and_heimerdinger_ruling",
+  "original_test_sha256": "43d2f01b859d7ac1eec4bc53ab66c9a281b43b701a9e0ec036e8e9f921613fbf",
+  "result": "ok",
+  "reviewed_scope": [
+    "Hostile Takeover changes control and readies the original unit",
+    "End-of-turn recall to the previous controller Base"
+  ]
+}
