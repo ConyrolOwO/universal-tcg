@@ -25,6 +25,8 @@ mod rule_receipts;
 mod showdown;
 mod spell_choice;
 mod spell_modal;
+mod spell_target_repair;
+pub use spell_target_repair::REPAIR_SPELL_TARGET_ACTION;
 #[cfg(test)]
 mod tests;
 mod token_play;
@@ -251,6 +253,11 @@ impl Error for MatchError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChainProgress {
     Effect(Progress),
+    RepairTargets {
+        id: ChainId,
+        request: NonZeroU32,
+        actor: SeatId,
+    },
     CleaningUp {
         id: ChainId,
         entered: Option<EnteredDeployment>,
@@ -286,6 +293,10 @@ pub enum PriorityPrompt {
         actor: SeatId,
     },
     SpellTarget {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    SpellTargetRepair {
         request: NonZeroU32,
         actor: SeatId,
     },
@@ -418,6 +429,7 @@ enum ProjectedChoice {
         window: Window,
         ballot: SpellResourceBallot,
     },
+    SpellTargetRepair(spell_target_repair::SpellTargetRepairBallot),
     SpellTarget {
         window: Window,
         ballot: SpellTargetBallot,
@@ -463,6 +475,8 @@ pub struct DuelObservation<'a> {
     deployment_object: Option<NonZeroU32>,
     spell_resources: Option<NonZeroU32>,
     spell_target: Option<NonZeroU32>,
+    spell_target_budget: Option<crate::spells::SpellTargetBudget>,
+    spell_target_repair: Option<(NonZeroU32, u32)>,
     spell_modal: Option<&'a crate::spells::SpellModalBallot>,
     spell_object: Option<NonZeroU32>,
     trigger_target: Option<(NonZeroU32, TriggerTargetStage)>,
@@ -528,6 +542,13 @@ impl<'a> DuelObservation<'a> {
     }
     pub fn spell_target_request(&self) -> Option<NonZeroU32> {
         self.spell_target
+    }
+    pub fn spell_target_budget(&self) -> Option<crate::spells::SpellTargetBudget> {
+        self.spell_target_budget
+    }
+    /// An open repair and its maximum total stat. Every accepted subset must be maximal.
+    pub fn spell_target_repair(&self) -> Option<(NonZeroU32, u32)> {
+        self.spell_target_repair
     }
     pub fn spell_modal(
         &self,
@@ -994,7 +1015,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
-        if self.exchange_election().is_some()
+        if self.spell_target_repair().is_some()
+            || self.exchange_election().is_some()
             || self.exchange_restore().is_some()
             || self.deployment_payment().is_some()
             || self.deployment_resources().is_some()
@@ -1035,6 +1057,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         deferred: &[DeferredAction],
     ) -> Result<PriorityPrompt> {
+        if let Some(ballot) = self.spell_target_repair() {
+            return Ok(ballot.prompt());
+        }
         if let Some(ballot) = self.exchange_restore() {
             return Ok(ballot.prompt());
         }
@@ -1298,10 +1323,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 })
         });
         let spell_modal = self.spell_modal().filter(|ballot| ballot.actor() == seat);
-        let spell_target = self
+        let target_ballot = self
             .spell_target()
-            .filter(|ballot| ballot.option().actor == seat)
-            .map(SpellTargetBallot::request);
+            .filter(|ballot| ballot.option().actor == seat);
+        let spell_target = target_ballot.map(SpellTargetBallot::request);
+        let spell_target_budget = target_ballot.and_then(SpellTargetBallot::budget);
+        let spell_target_repair = self
+            .spell_target_repair()
+            .and_then(|ballot| ballot.visible(seat, cache, &self.entry.world));
         let spell_resources = self
             .spell_resources()
             .filter(|ballot| ballot.option().actor == seat)
@@ -1381,6 +1410,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || deployment_object.is_some()
             || spell_resources.is_some()
             || spell_target.is_some()
+            || spell_target_repair.is_some()
             || spell_modal.is_some()
             || spell_object.is_some()
             || trigger_target.is_some()
@@ -1432,6 +1462,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             deployment_object,
             spell_resources,
             spell_target,
+            spell_target_budget,
+            spell_target_repair,
             spell_modal,
             spell_object,
             trigger_target,
@@ -2051,18 +2083,28 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     resources: None,
                     facts: &self.facts,
                 });
-                let vm = self.rules.spells.start_resolution(
-                    &SpellContext {
-                        world: &mut self.entry.world,
-                        pools: &mut self.resources,
-                        rune_rules: &self.rules.runes,
-                        board: &board,
-                    },
-                    priority,
-                    id,
-                    &spell,
-                    fizzle,
-                )?;
+                let context = SpellContext {
+                    world: &mut self.entry.world,
+                    pools: &mut self.resources,
+                    rune_rules: &self.rules.runes,
+                    board: &board,
+                };
+                let vm = match self
+                    .rules
+                    .spells
+                    .prepare_execution(&context, priority, id, &spell, 0, fizzle)?
+                {
+                    crate::spells::SpellExecutionStart::Fizzled => None,
+                    crate::spells::SpellExecutionStart::Ready(prepared) => Some(
+                        self.rules
+                            .spells
+                            .start_prepared_execution(&context, priority, id, &spell, prepared)?,
+                    ),
+                    crate::spells::SpellExecutionStart::Repair(repair) => {
+                        drop(board);
+                        return self.publish_spell_target_repair(repair);
+                    }
+                };
                 priority.begin_resolution(id)?;
                 drop(board);
                 self.repeat_execution =
@@ -2137,6 +2179,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn advance_effect(&mut self, steps: usize) -> Result<ChainProgress> {
+        if let Some(ballot) = self.spell_target_repair() {
+            return Ok(ballot.progress());
+        }
         if self.resolving.is_none()
             && let Some(execution) = self.repeat_execution
         {

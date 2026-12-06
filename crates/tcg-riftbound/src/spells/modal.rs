@@ -592,14 +592,13 @@ impl<'p> Spells<'p> {
         self.commit_cast(context, priority, &plan, ballot.selected.len() as u16)
     }
 
-    pub(super) fn start_modal_execution(
+    pub(super) fn prepare_modal_execution(
         &self,
         context: &SpellContext<'_, impl SpellState>,
-        id: ChainId,
         item: &CastSpell,
         spec: &PlaySpecRef<'_>,
         index: u16,
-    ) -> Result<Option<Vm<'p>>, SpellError> {
+    ) -> Result<SpellExecutionStart, SpellError> {
         let modes = &spec
             .modes
             .as_ref()
@@ -618,11 +617,6 @@ impl<'p> Spells<'p> {
             .collect::<Result<Vec<_>, _>>()?;
         let selected = spec.resolution_modes(&item.paid.receipt, &mode_ids)?;
         let mode = selected[usize::from(index)];
-        let origin = Origin {
-            actor: item.paid.actor,
-            source: item.paid.source,
-            chain_item: Some(id.get()),
-        };
         let mut targets = TargetBindings::new();
         if let [rule] = mode.targets.as_slice() {
             let offset = selected[..usize::from(index)]
@@ -650,19 +644,16 @@ impl<'p> Spells<'p> {
                 FizzlePolicy::LoseItemIfAllTargetsFail,
                 GroupInvalidPolicy::LoseGroup,
             ) else {
-                return Ok(None);
+                return Ok(SpellExecutionStart::Fizzled);
             };
             let [CheckedGroup::Targets(valid)] = groups.as_slice() else {
                 return Err(SpellError::WrongTargetShape);
             };
             targets.insert(rule.bind.index, valid.clone());
         }
-        Ok(Some(Vm::new_play_mode(
-            self.pack,
-            item.definition,
-            mode.id.index,
-            origin,
+        Ok(SpellExecutionStart::Ready(PreparedSpellExecution {
+            mode: Some(mode.id.index),
             targets,
-        )?))
+        }))
     }
 }

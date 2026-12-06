@@ -71,6 +71,8 @@ impl<'p> Spells<'p> {
                 schema: ChoiceSchema::Set { min: 1, max: 1 },
                 candidates,
                 deflect,
+                weights: Vec::new(),
+                budget: None,
             }),
             payment,
         })
@@ -101,7 +103,7 @@ impl<'p> Spells<'p> {
             .ok_or(SpellError::Unaffordable)
     }
 
-    fn deflect_quote<'a>(
+    pub(super) fn deflect_quote<'a>(
         &'a self,
         context: &'a SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,

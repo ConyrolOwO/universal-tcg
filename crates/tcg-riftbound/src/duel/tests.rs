@@ -8,6 +8,8 @@ mod combat_role_receipts_tests;
 mod controlled_unit_tests;
 #[path = "death_site_tests.rs"]
 mod death_site_tests;
+#[path = "decree_tests.rs"]
+mod decree_tests;
 #[path = "gear_activation_tests.rs"]
 mod gear_activation_tests;
 #[path = "hand_spell_tests.rs"]
