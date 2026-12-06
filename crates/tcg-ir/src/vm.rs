@@ -511,15 +511,7 @@ impl<'p> Frame<'p> {
             }
             (inputs, return_kind)
         } else {
-            let input = trigger_zone_input(pack, program)?;
-            let inputs = match (input, arguments.as_slice()) {
-                (None, []) => Bindings::new(),
-                (Some(name), [VmValue::Zone(zone)]) => {
-                    Bindings::from([(name, VmValue::Zone(*zone))])
-                }
-                _ => return Err(VmError::InvalidArguments(slot)),
-            };
-            (inputs, None)
+            (trigger_inputs(pack, program, slot, arguments)?, None)
         };
         let initial = Block::new(
             fields.list("body")?,
@@ -1602,6 +1594,38 @@ fn choice_range(fields: Fields<'_>) -> Result<(u16, u16), VmError> {
         return Err(VmError::Malformed("choice count bounds are reversed"));
     }
     Ok((min, max))
+}
+
+fn trigger_inputs(
+    pack: &ArchivedGamePack,
+    program: RuleProgram<'_>,
+    slot: u32,
+    arguments: Vec<VmValue>,
+) -> Result<Bindings, VmError> {
+    use crate::trigger_spec::{PlayerTargetSpecRef, read_player_target};
+
+    let mut inputs = Bindings::new();
+    let mut arguments = arguments.into_iter();
+    if let Some(name) = trigger_zone_input(pack, program)? {
+        let Some(value @ VmValue::Zone(_)) = arguments.next() else {
+            return Err(VmError::InvalidArguments(slot));
+        };
+        inputs.insert(name, value);
+    }
+    if let Some(PlayerTargetSpecRef::Opponent { bind }) = read_player_target(pack, program)
+        .map_err(|_| VmError::Malformed("invalid trigger player declaration"))?
+    {
+        let Some(value @ VmValue::Player(_)) = arguments.next() else {
+            return Err(VmError::InvalidArguments(slot));
+        };
+        if inputs.insert(bind.index, value).is_some() {
+            return Err(VmError::InvalidArguments(slot));
+        }
+    }
+    if arguments.next().is_some() {
+        return Err(VmError::InvalidArguments(slot));
+    }
+    Ok(inputs)
 }
 
 fn trigger_zone_input(

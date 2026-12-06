@@ -331,6 +331,7 @@ impl Profile {
             keyword: None,
             optional,
             chooser: optional.then_some(PlayerExpr::Actor {}),
+            player_target: None,
             finalization_cost: None,
             targets,
             condition: None,

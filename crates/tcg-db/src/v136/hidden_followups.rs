@@ -194,6 +194,7 @@ fn windsinger() -> Effect {
         keyword: None,
         optional: true,
         chooser: None,
+        player_target: None,
         finalization_cost: None,
         targets: vec![TargetSpec {
             bind: TARGET.into(),
@@ -243,6 +244,7 @@ fn pyke_returned() -> Effect {
         keyword: None,
         optional: false,
         chooser: None,
+        player_target: None,
         finalization_cost: None,
         targets: Vec::new(),
         condition: None,

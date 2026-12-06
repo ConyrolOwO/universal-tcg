@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 540,
-  "exported_slots": 540,
-  "exported_executable_slots": 508,
+  "lowered_slots": 543,
+  "exported_slots": 543,
+  "exported_executable_slots": 511,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 836,
-  "exported_cards": 518,
+  "archived_candidate_slots": 840,
+  "exported_cards": 521,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 502,
+  "exported_executable_cards": 505,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -354,7 +354,7 @@
     "metadata.burn_sequence_profile": 4,
     "metadata.champion_recovery_profile": 2,
     "metadata.choice_spell": 1,
-    "metadata.chosen_player_target": 8,
+    "metadata.chosen_player_target": 5,
     "metadata.combat_assignment_observer": 1,
     "metadata.combat_board_deploy": 1,
     "metadata.combat_board_empower": 2,
@@ -10441,12 +10441,12 @@
       "slot": "rules",
       "revision": "3e922e29e62d7e96cc277fe2c17a344b73e186eed2f98bca00d7a7de2c377c63",
       "source_program_sha256": "d9379dfacffc6da17e5f2f351969ca83ff697e959143a8700bb081d0cb5da3e1",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.chosen_player_target",
-        "detail": "chosen_player_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-deathknell",
+        "effect:rules-play-draw"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sea-monkey",
@@ -11873,12 +11873,11 @@
       "slot": "rules",
       "revision": "298df5e67894112a2b409db8994945726628489f92d5f41102150de1b55a62e4",
       "source_program_sha256": "dd3b3332834f636f1f21c1cdf4737c5f55c0491c14ac2c4c759e245a9527014e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.chosen_player_target",
-        "detail": "chosen_player_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-choose-opponent"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sudden-storm",
@@ -13405,12 +13404,11 @@
       "slot": "rules",
       "revision": "c16846fa27355930b6fd9912b37da2708bb0b7fd080115074103c97f7aa2f3d4",
       "source_program_sha256": "222118c4375e57a538ae50251855d53a249e60f330b72a90078768f40e7fbdda",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.chosen_player_target",
-        "detail": "chosen_player_target, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-choose-opponent"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:wallop",

@@ -305,6 +305,10 @@ pub enum BoolExpr {
         left: IntExpr,
         right: IntExpr,
     },
+    /// Check whether this player currently holds the turn.
+    IsActivePlayer {
+        player: PlayerExpr,
+    },
     ZoneEquals {
         left: ZoneExpr,
         right: ZoneExpr,

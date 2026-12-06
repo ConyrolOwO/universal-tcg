@@ -70,7 +70,8 @@ const EFFECT_FIELDS: &[&str] = &[
     "body",
 ];
 const TRIGGERED_FIELDS: &[&str] = &["event", "optional", "chooser"];
-const TRIGGERED_OPTIONAL_FIELDS: &[&str] = &["capture", "keyword", "finalization_cost"];
+const TRIGGERED_OPTIONAL_FIELDS: &[&str] =
+    &["capture", "keyword", "finalization_cost", "player_target"];
 const ACTIVATED_FIELDS: &[&str] = &["timing", "cost"];
 const ACTIVATED_OPTIONAL_FIELDS: &[&str] = &["allow_consumed_source", "objects_before_targets"];
 const EVENT_FIELDS: &[&str] = &[

@@ -1980,6 +1980,10 @@ macro_rules! delegate_view {
 }
 
 impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
+    fn active_player(&self) -> Option<SeatId> {
+        Some(self.turn.active())
+    }
+
     delegate_view! {
         fn entities() -> Vec<EntityRef>;
         fn is_live(entity: EntityRef) -> bool;

@@ -1,0 +1,46 @@
+card: riftbound:walking-roost
+effects:
+- kind: triggered
+  id: rules-choose-opponent
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  player_target:
+    kind: opponent
+    bind: target_player
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: play_unit_tokens
+      player:
+        kind: input
+        name: target_player
+      token_card: riftbound:bird
+      count:
+        kind: constant
+        value: 1
+    bind: null

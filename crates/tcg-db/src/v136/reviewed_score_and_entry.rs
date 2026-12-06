@@ -365,6 +365,7 @@ impl Trigger {
             keyword: self.keyword.map(str::to_owned),
             optional,
             chooser: optional.then_some(PlayerExpr::Actor {}),
+            player_target: None,
             finalization_cost: self.cost,
             targets: self.targets,
             condition: None,

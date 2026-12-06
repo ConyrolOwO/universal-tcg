@@ -329,6 +329,18 @@ pub enum VmIntent {
         cards: Vec<EntityRef>,
         audience: Audience,
     },
+    /// Reveal only the current occupants and close the display with this item.
+    RevealZoneForResolution {
+        zone: ZoneId,
+        audience: Audience,
+    },
+    /// Grant an audience member a live view of eligible controlled cards for
+    /// the current turn, including cards that subsequently enter the zone.
+    GrantControlledZoneVisibilityUntilTurnEnd {
+        zone_kind: u32,
+        controller: SeatId,
+        viewer: SeatId,
+    },
     Shuffle {
         zone: ZoneId,
     },
@@ -615,6 +627,19 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 cards: self.context.set(args.node_id("cards")?)?,
                 audience: self.audience(args.node_id("audience")?)?,
             },
+            t if t == symbol_tag("reveal_zone_for_resolution") => {
+                VmIntent::RevealZoneForResolution {
+                    zone: self.context.zone(args.node_id("zone")?)?,
+                    audience: self.audience(args.node_id("audience")?)?,
+                }
+            }
+            t if t == symbol_tag("grant_controlled_zone_visibility_until_turn_end") => {
+                VmIntent::GrantControlledZoneVisibilityUntilTurnEnd {
+                    zone_kind: self.symbol(args, "zone", "zone")?,
+                    controller: self.context.player(args.node_id("controller")?)?,
+                    viewer: self.context.player(args.node_id("viewer")?)?,
+                }
+            }
             t if t == symbol_tag("shuffle") => VmIntent::Shuffle {
                 zone: self.context.zone(args.node_id("zone")?)?,
             },

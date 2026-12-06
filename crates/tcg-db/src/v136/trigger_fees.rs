@@ -329,6 +329,7 @@ impl Profile {
             keyword: None,
             optional: true,
             chooser: Some(PlayerExpr::Actor {}),
+            player_target: None,
             finalization_cost: Some(bundle(vec![cost])),
             targets: Vec::new(),
             condition,

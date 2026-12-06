@@ -487,15 +487,32 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
         Intent::SetGroupOrientation { targets, .. } => check_set(ctx, scope, targets),
         Intent::Reveal { cards, audience } => {
             check_set(ctx, scope, cards)?;
-            if let RevealAudience::Players { players } = audience {
-                for player in players {
-                    check_player(ctx, scope, player)?;
-                }
-            }
-            Ok(())
+            check_audience(ctx, scope, audience)
+        }
+        Intent::RevealZoneForResolution { zone, audience } => {
+            check_zone(ctx, scope, zone)?;
+            check_audience(ctx, scope, audience)
+        }
+        Intent::GrantControlledZoneVisibilityUntilTurnEnd {
+            zone,
+            controller,
+            viewer,
+        } => {
+            ctx.require("zone", zone)?;
+            check_player(ctx, scope, controller)?;
+            check_player(ctx, scope, viewer)
         }
         Intent::Shuffle { zone } => check_zone(ctx, scope, zone),
     }
+}
+
+fn check_audience(ctx: &Context<'_>, scope: &Scope, audience: &RevealAudience) -> Check {
+    if let RevealAudience::Players { players } = audience {
+        for player in players {
+            check_player(ctx, scope, player)?;
+        }
+    }
+    Ok(())
 }
 
 fn check_printed_card_filter(ctx: &Context<'_>, filter: &PrintedCardFilter) -> Check {

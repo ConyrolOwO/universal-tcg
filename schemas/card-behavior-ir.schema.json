@@ -225,6 +225,24 @@
           ]
         },
         {
+          "description": "Check whether this player currently holds the turn.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "is_active_player"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "kind": {
@@ -1256,6 +1274,16 @@
             "optional": {
               "type": "boolean",
               "default": false
+            },
+            "player_target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayerTargetSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "targets": {
               "type": "array",
@@ -4265,6 +4293,54 @@
           ]
         },
         {
+          "description": "Reveal a zone's current members while this chain item resolves.",
+          "type": "object",
+          "properties": {
+            "audience": {
+              "$ref": "#/$defs/RevealAudience"
+            },
+            "kind": {
+              "type": "string",
+              "const": "reveal_zone_for_resolution"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone",
+            "audience"
+          ]
+        },
+        {
+          "description": "Let the viewer see current and future cards in the specified controlled\nzone kind until the current turn ends. The host checks eligible cards.",
+          "type": "object",
+          "properties": {
+            "controller": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "grant_controlled_zone_visibility_until_turn_end"
+            },
+            "viewer": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "zone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone",
+            "controller",
+            "viewer"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "kind": {
@@ -5504,6 +5580,28 @@
           "required": [
             "kind",
             "outcome"
+          ]
+        }
+      ]
+    },
+    "PlayerTargetSpec": {
+      "description": "Player declared by the controller before a triggered effect enters the chain.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "opponent"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "bind"
           ]
         }
       ]

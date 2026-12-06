@@ -509,6 +509,7 @@ fn activated(
 
 fn trigger(index: usize, event: &str, targets: Vec<TargetSpec>, body: Vec<Instruction>) -> Effect {
     Effect::Triggered {
+        player_target: None,
         finalization_cost: None,
         id: format!("rules-{index}"),
         active_zones: board_zones(),

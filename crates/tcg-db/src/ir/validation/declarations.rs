@@ -6,9 +6,9 @@ use super::super::{
     CardBehaviorIR,
     declarations::{
         ChainEntryKind, ChainTarget, Cost, CostBundle, CostOverride, Effect, EventFilter,
-        GrantDuration, Modifier, ObjectCostAction, PlayGrant, PlayMode, PlaySpec, Replacement,
-        Restriction, StaticAbility, Subroutine, TargetSpec, TimingOverride, TriggerCapture,
-        UsageLimit, UsageReset,
+        GrantDuration, Modifier, ObjectCostAction, PlayGrant, PlayMode, PlaySpec, PlayerTargetSpec,
+        Replacement, Restriction, StaticAbility, Subroutine, TargetSpec, TimingOverride,
+        TriggerCapture, UsageLimit, UsageReset,
     },
     expr::{BoolExpr, PlayerExpr},
     instructions::RegisterType,
@@ -621,6 +621,7 @@ fn effect_id(effect: &Effect) -> &str {
 
 fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check {
     let mut scope = Scope::default();
+    let mut declared_player = None;
     let (zones, targets, condition, usage_limit, cost, body) = match effect {
         Effect::Resolve {
             active_zones,
@@ -641,6 +642,7 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             optional,
             chooser,
             finalization_cost,
+            player_target,
             targets,
             condition,
             usage_limit,
@@ -666,6 +668,9 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             }
             scope.candidate = event.subject.is_some();
             check_choice(ctx, &scope, *optional, chooser.as_ref())?;
+            if let Some(PlayerTargetSpec::Opponent { bind }) = player_target {
+                declared_player = Some(bind);
+            }
             (
                 active_zones,
                 targets,
@@ -717,6 +722,19 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
     }
     if let Some(cost) = cost {
         check_cost(ctx, &mut scope, cost)?;
+    }
+    if let Some(bind) = declared_player {
+        require_name(bind, "declared player")?;
+        if scope.targets.contains_key(bind)
+            || scope
+                .inputs
+                .insert(bind.clone(), RegisterType::Player)
+                .is_some()
+        {
+            return Err(invalid(
+                "declared player shadows an existing trigger binding",
+            ));
+        }
     }
     check_body(ctx, &mut scope, body)
 }

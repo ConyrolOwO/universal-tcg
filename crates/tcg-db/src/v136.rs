@@ -61,6 +61,7 @@ mod reviewed_burn;
 mod reviewed_checked_costs;
 mod reviewed_control;
 mod reviewed_deploy_gear;
+mod reviewed_hand_visibility;
 mod reviewed_legend_resources;
 mod reviewed_local_quote;
 mod reviewed_play_phase;
@@ -700,6 +701,7 @@ fn lower_slot(
         || reviewed_source_routes::lower(slot, gameplay, card)?
         || reviewed_strikes_and_runes::lower(slot, gameplay, card)?
         || reviewed_stun::lower(slot, gameplay, card)?
+        || reviewed_hand_visibility::lower(slot, gameplay, token_templates, card)?
     {
         return Ok(SlotState::GenericIr);
     }

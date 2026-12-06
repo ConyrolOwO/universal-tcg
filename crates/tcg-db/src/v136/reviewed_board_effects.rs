@@ -566,6 +566,7 @@ fn unit_effects(slot: &LegacySlot) -> Result<Vec<Effect>, Unsupported> {
             keyword: keyword.map(str::to_owned),
             optional: false,
             chooser: None,
+            player_target: None,
             finalization_cost: None,
             targets: target
                 .clone()

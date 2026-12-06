@@ -367,6 +367,7 @@ impl Observer {
             keyword: None,
             optional,
             chooser: optional.then_some(PlayerExpr::Actor {}),
+            player_target: None,
             finalization_cost: self.finalization_cost,
             targets: self.targets,
             condition: None,

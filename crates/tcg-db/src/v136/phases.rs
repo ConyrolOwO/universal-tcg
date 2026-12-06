@@ -84,6 +84,7 @@ pub(in crate::v136) fn lower_verified_beginning(
     spells::check_metadata(&Value::Object(base_metadata), false)?;
 
     Ok(Some(Effect::Triggered {
+        player_target: None,
         finalization_cost: None,
         id,
         active_zones: vec!["legend".into()],

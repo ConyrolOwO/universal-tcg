@@ -226,6 +226,7 @@ fn local_ganking() -> StaticAbility {
 
 fn on_play(intent: Intent) -> Effect {
     Effect::Triggered {
+        player_target: None,
         id: "rules-on-play".into(),
         active_zones: zones(),
         event: Box::new(EventFilter {

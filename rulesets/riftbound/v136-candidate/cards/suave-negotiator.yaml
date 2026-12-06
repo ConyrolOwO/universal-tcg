@@ -1,0 +1,80 @@
+card: riftbound:suave-negotiator
+effects:
+- kind: triggered
+  id: rules-choose-opponent
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  player_target:
+    kind: opponent
+    bind: target_player
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: is_active_player
+      player:
+        kind: actor
+    then:
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: actor
+        count:
+          kind: constant
+          value: 1
+      bind: null
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: input
+          name: target_player
+        count:
+          kind: constant
+          value: 1
+      bind: null
+    else:
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: input
+          name: target_player
+        count:
+          kind: constant
+          value: 1
+      bind: null
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: actor
+        count:
+          kind: constant
+          value: 1
+      bind: null

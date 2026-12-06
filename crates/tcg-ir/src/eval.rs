@@ -72,6 +72,11 @@ pub trait ExprHost {
         self.controller(entity).map(|actual| actual == player)
     }
 
+    /// The seat currently holding the turn, independent of action priority.
+    fn active_player(&self) -> Option<SeatId> {
+        None
+    }
+
     fn opponent(&self, _player: SeatId) -> Option<SeatId> {
         None
     }
@@ -627,6 +632,15 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 this.predicates(node, "conditions", node.tag == tag::ALL, Self::bool)
             }
             tag::COMPARE => this.compare(node),
+            tag::IS_ACTIVE_PLAYER => {
+                let player = this.player(node.child("player")?)?;
+                let active = this
+                    .context
+                    .host
+                    .active_player()
+                    .ok_or(EvalError::Unavailable("active player"))?;
+                Ok(player == active)
+            }
             tag::ZONE_HAS_KIND => {
                 let zone = this.zone(node.child("zone")?)?;
                 let expected = this.symbol(node, "zone_kind", "zone")?;
@@ -1083,7 +1097,7 @@ mod tag {
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
         COMPARE = "compare", ZONE_EQUALS = "zone_equals", ZONE_HAS_KIND = "zone_has_kind", MATCHES = "matches",
-        HAS_PLAYER_HISTORY = "has_player_history",
+        HAS_PLAYER_HISTORY = "has_player_history", IS_ACTIVE_PLAYER = "is_active_player",
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",

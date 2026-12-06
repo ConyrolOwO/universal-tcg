@@ -1,0 +1,100 @@
+card: riftbound:scuttle-crab
+effects:
+- kind: triggered
+  id: rules-play-draw
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null
+- kind: triggered
+  id: rules-deathknell
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: unit_dies
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  capture: source_last_known
+  keyword: Deathknell
+  optional: false
+  chooser: null
+  player_target:
+    kind: opponent
+    bind: target_player
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: reveal_zone_for_resolution
+      zone:
+        kind: owned
+        zone: hand
+        owner:
+          kind: input
+          name: target_player
+      audience:
+        kind: all
+    bind: null
+  - op: emit_intent
+    intent:
+      kind: grant_controlled_zone_visibility_until_turn_end
+      zone: concealed
+      controller:
+        kind: input
+        name: target_player
+      viewer:
+        kind: actor
+    bind: null
+  - op: emit_intent
+    intent:
+      kind: add_resource
+      player:
+        kind: actor
+      resource: experience
+      count:
+        kind: constant
+        value: 1
+    bind: null

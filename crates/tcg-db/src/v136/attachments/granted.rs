@@ -342,6 +342,7 @@ impl Profile {
             Vec::new()
         };
         Ok(Effect::Triggered {
+            player_target: None,
             id: format!("effect-{event}"),
             active_zones: zones(),
             event: Box::new(EventFilter {

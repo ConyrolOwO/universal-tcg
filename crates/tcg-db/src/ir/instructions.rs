@@ -395,6 +395,18 @@ pub enum Intent {
         cards: EntitySetExpr,
         audience: RevealAudience,
     },
+    /// Reveal a zone's current members while this chain item resolves.
+    RevealZoneForResolution {
+        zone: ZoneExpr,
+        audience: RevealAudience,
+    },
+    /// Let the viewer see current and future cards in the specified controlled
+    /// zone kind until the current turn ends. The host checks eligible cards.
+    GrantControlledZoneVisibilityUntilTurnEnd {
+        zone: String,
+        controller: PlayerExpr,
+        viewer: PlayerExpr,
+    },
     Shuffle {
         zone: ZoneExpr,
     },

@@ -80,6 +80,11 @@ pub enum TriggerCapture {
     SubjectAsSource,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlayerTargetSpecRef<'a> {
+    Opponent { bind: TextRef<'a> },
+}
+
 pub struct TriggerSpecRef<'a> {
     pub card: CardDefId,
     pub slot_index: u32,
@@ -93,6 +98,7 @@ pub struct TriggerSpecRef<'a> {
     /// The host quotes these costs before offering payment and commits them
     /// before the trigger enters the queue. Passing priority cannot occur between them.
     pub finalization_cost: Option<CostBundleRef<'a>>,
+    pub player_target: Option<PlayerTargetSpecRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub condition: Option<ExprRef>,
     pub usage_limit: Option<UsageLimit>,
@@ -319,6 +325,7 @@ pub fn read_trigger_spec(
         "optional",
         "chooser",
         "finalization_cost",
+        "player_target",
         "targets",
         "condition",
         "usage_limit",
@@ -347,6 +354,12 @@ pub fn read_trigger_spec(
     if capture == TriggerCapture::SubjectAsSource && event.subject.is_none() {
         return Err(PlaySpecError::InvalidField("event.subject").into());
     }
+    let player_target = read_player_target(pack, program)?;
+    if player_target
+        .is_some_and(|PlayerTargetSpecRef::Opponent { bind }| Some(bind.index) == zone_binding)
+    {
+        return Err(PlaySpecError::InvalidField("player_target.bind").into());
+    }
     Ok(Some(TriggerSpecRef {
         card,
         slot_index,
@@ -361,10 +374,35 @@ pub fn read_trigger_spec(
         finalization_cost: fields.optional_extension("finalization_cost", |value| {
             reader.cost(value, "finalization_cost")
         })?,
+        player_target,
         targets: fields.targets()?,
         condition: fields.optional_expr("condition", ExprKind::Boolean)?,
         usage_limit: read_usage_limit(pack, slot_index)?,
         body: fields.body()?,
         program,
     }))
+}
+
+pub(crate) fn read_player_target<'a>(
+    pack: &'a ArchivedGamePack,
+    program: RuleProgram<'a>,
+) -> Result<Option<PlayerTargetSpecRef<'a>>, PlaySpecError> {
+    let Some(root) = program
+        .root()
+        .filter(|root| root.tag.to_native() == symbol_tag("triggered"))
+    else {
+        return Ok(None);
+    };
+    let reader = Reader { pack, program };
+    reader
+        .fields(root)?
+        .optional_extension("player_target", |value| {
+            let fields = reader
+                .node(value, "player_target")?
+                .expect_tag("opponent")?
+                .shape(&["bind"])?;
+            Ok(PlayerTargetSpecRef::Opponent {
+                bind: fields.text("bind")?,
+            })
+        })
 }

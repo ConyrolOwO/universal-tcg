@@ -209,6 +209,7 @@ pub(super) fn check_bool(ctx: &Context<'_>, scope: &Scope, expr: &BoolExpr) -> C
             check_int(ctx, scope, left)?;
             check_int(ctx, scope, right)
         }
+        BoolExpr::IsActivePlayer { player } => check_player(ctx, scope, player),
         BoolExpr::ZoneEquals { left, right } => {
             check_zone(ctx, scope, left)?;
             check_zone(ctx, scope, right)

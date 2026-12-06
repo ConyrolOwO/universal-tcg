@@ -417,6 +417,7 @@ fn trigger(
         optional: false,
         chooser: None,
         targets: Vec::new(),
+        player_target: None,
         finalization_cost: None,
         condition: None,
         usage_limit: None,
