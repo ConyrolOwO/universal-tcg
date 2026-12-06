@@ -1,4 +1,4 @@
-//! Signed alternate spell routes with a fixed cost and an owned Banish exit.
+//! Signed alternate spell routes and spell exits to the physical owner's Banish.
 
 use tcg_ir::play_spec::CostBundleRef;
 
@@ -34,9 +34,25 @@ impl Spells<'_> {
         {
             return Err(SpellError::Unsupported(spec.card));
         }
-        let (Some(condition), Some(exit)) = (route.condition, route.exit_replacement) else {
+        if route.condition.is_none() {
             return Err(SpellError::Unsupported(spec.card));
-        };
+        }
+        let destination = self.owned_banish_exit(context, spec, route, actor, source, owner)?;
+        Ok((index, route, destination))
+    }
+
+    pub(super) fn owned_banish_exit(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        spec: &PlaySpecRef<'_>,
+        route: &PlayGrantRef<'_>,
+        actor: SeatId,
+        source: EntityRef,
+        owner: SeatId,
+    ) -> Result<ZoneId, SpellError> {
+        let exit = route
+            .exit_replacement
+            .ok_or(SpellError::Unsupported(spec.card))?;
         let view = context.board.expressions(context.world);
         let empty = Bindings::new();
         let targets = TargetBindings::new();
@@ -50,14 +66,16 @@ impl Spells<'_> {
             actor,
             source,
         };
-        if !eval.bool(condition.index).map_err(VmError::from)? {
+        if let Some(condition) = route.condition
+            && !eval.bool(condition.index).map_err(VmError::from)?
+        {
             return Err(SpellError::InvalidSource);
         }
         let destination = eval.zone(exit.index).map_err(VmError::from)?;
         if self.zones.owned(owner, SeatZone::Banish) != Some(destination) {
             return Err(SpellError::Unsupported(spec.card));
         }
-        Ok((index, route, destination))
+        Ok(destination)
     }
 
     pub(super) fn alternate_box(

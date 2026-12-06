@@ -311,13 +311,27 @@ pub struct CastSpell {
     pub definition: CardDefId,
     pub paid: PaidPlay,
     origin: SpellOrigin,
-    exit_replacement: Option<ZoneId>,
+    exit_replacement: Option<SpellExit>,
     object_cost: Option<PaidSpellObject>,
     resolve_slot: u32,
     declared_player: Option<SeatId>,
     chain_target: Option<ChainTargetChoice>,
     execution_count: u16,
     declared_objects: Vec<EntityRef>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SpellExit {
+    Resolution(ZoneId),
+    LeavesChain(ZoneId),
+}
+
+impl SpellExit {
+    fn destination(self) -> ZoneId {
+        match self {
+            Self::Resolution(zone) | Self::LeavesChain(zone) => zone,
+        }
+    }
 }
 
 impl CastSpell {
@@ -349,7 +363,7 @@ pub trait SpellChainItem: From<CastSpell> {
     /// The physical object of a Card entry. Activated and triggered entries have no exit.
     fn physical_card(&self) -> Option<EntityRef>;
 
-    /// Physical exit retained from the paid route, including on a counter.
+    /// Physical exit retained from the paid route when a counter ends it.
     fn exit_replacement(&self) -> Option<ZoneId> {
         None
     }
@@ -371,7 +385,10 @@ impl SpellChainItem for CastSpell {
     }
 
     fn exit_replacement(&self) -> Option<ZoneId> {
-        self.exit_replacement
+        match self.exit_replacement {
+            Some(SpellExit::LeavesChain(zone)) => Some(zone),
+            _ => None,
+        }
     }
 }
 
@@ -1156,7 +1173,8 @@ impl<'p> Spells<'p> {
             return Ok(None);
         }
         let destination = item
-            .exit_replacement()
+            .exit_replacement
+            .map(SpellExit::destination)
             .or_else(|| self.zones.owned(entity.owner, SeatZone::Trash))
             .ok_or(SpellError::InvalidSource)?;
         let slot = world
@@ -1446,7 +1464,6 @@ impl<'p> Spells<'p> {
             SpellOrigin::Hand => {
                 let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
                 if route.condition.is_some()
-                    || route.exit_replacement.is_some()
                     || !matches!(
                         route.cost_override,
                         CostOverrideRef::Base | CostOverrideRef::Discount(_)
@@ -1454,12 +1471,19 @@ impl<'p> Spells<'p> {
                 {
                     return Err(SpellError::Unsupported(card));
                 }
-                (None, route, None)
+                let exit = route
+                    .exit_replacement
+                    .map(|_| {
+                        self.owned_banish_exit(context, &spec, route, actor, source, entity.owner)
+                            .map(SpellExit::Resolution)
+                    })
+                    .transpose()?;
+                (None, route, exit)
             }
             SpellOrigin::Trash => {
                 let (index, route, exit) =
                     self.trash_grant(context, &spec, actor, source, entity.owner)?;
-                (Some(index), route, Some(exit))
+                (Some(index), route, Some(SpellExit::LeavesChain(exit)))
             }
         };
         if spec.declared_zone.is_some()
@@ -1633,7 +1657,7 @@ struct SelectedSpell<'p> {
     origin: SpellOrigin,
     origin_kind: u8,
     alt_index: Option<usize>,
-    exit_replacement: Option<ZoneId>,
+    exit_replacement: Option<SpellExit>,
 }
 
 impl<'p> SelectedSpell<'p> {
@@ -1746,7 +1770,7 @@ struct SpellPlan<'p> {
     resolve_slot: u32,
     declared_player: Option<SeatId>,
     origin: SpellOrigin,
-    exit_replacement: Option<ZoneId>,
+    exit_replacement: Option<SpellExit>,
     object_cost: Option<PaidSpellObject>,
     prepaid_resources: Option<PaymentReceipt>,
     request: PlayRequest,
