@@ -4,7 +4,7 @@
 
 `tcg-db migrate-v136` 用于从冻结旧库提取建议到独立输出目录。批量提取后的 YAML 可按机制核对并合入。旧版导入代码保留给历史候选复现。
 
-`coverage.json` 记录 564 槽基线的来源与覆盖证据。该报告可通过 `audit-v136-yaml` 与同一 Git 树编译出的实包复核。命令的最后两个参数是从先前验证结果独立取得的覆盖报告与卡包摘要。审计会复核冻结来源修订、编译后的槽位归属与覆盖分母，退出码 3 表示复核通过且覆盖尚未达到发布要求。
+`coverage.json` 记录 564 槽基线的来源与覆盖证据。在 `5ccc522` 的干净 Git 导出中运行 `audit-v136-yaml`，可结合从该导出编译的实包复核。命令的最后两个参数是从先前验证结果独立取得的覆盖报告与卡包摘要。审计会复核冻结来源修订、编译后的槽位归属与覆盖分母，退出码 3 表示复核通过且覆盖尚未达到发布要求。
 
 ```text
 tcg-db audit-v136-yaml <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> rulesets/riftbound/schema-dict.yaml rulesets/riftbound/v136-candidate/cards rulesets/riftbound/v136-candidate/coverage.json <attested-coverage-sha256> <attested-pack-sha256>
@@ -37,3 +37,40 @@ claims:
       legacy: {path: <relative-fixture-path>, sha256: <file-sha256>, case: <replay-id>}
       native: {path: <relative-fixture-path>, sha256: <file-sha256>, case: <replay-id>}
 ```
+
+## 独立核验原生 DialectOp
+
+使用原生算子的来源槽在审阅清单中声明 `kind: dialect_ir`。在 `audit-v136-editorial` 命令末尾传入 `--dialect-capabilities <native-capabilities.yaml> <attested-capabilities-sha256>`。原生能力清单使用独立审阅的摘要，记录冻结发行、快照、字典摘要和原生回放测试过的实包摘要。每个算子记录其归档名称、数字 ID、参数顺序、原生绑定证据和冻结 V1 与原生回放证据。
+
+审计逐个核对归档签名。经子程序触达原生算子的来源槽计入 DialectOp 槽，用到的数字 ID 去重后限制为 40 个。纯通用覆盖率继续只计 `generic_ir` 来源槽。
+
+```yaml
+version: 1
+source_release: <frozen-legacy-release>
+snapshot: <frozen-snapshot>
+schema_sha256: <compiled-dictionary-sha256>
+native_tested_pack_sha256: <pack-sha256-used-for-native-replays>
+capabilities:
+  - name: <archived-dialect-name>
+    id: <archived-numeric-id>
+    args: [bool, card]
+    native_binding: {path: <native-source-file>, sha256: <file-sha256>, case: <binding-id>}
+    witnesses:
+      legacy: {path: <relative-fixture-path>, sha256: <file-sha256>, case: <replay-id>}
+      native: {path: <relative-fixture-path>, sha256: <file-sha256>, case: <replay-id>}
+```
+
+继承旧账本时，可在原生能力清单中附加 `historical_compatibility: {previous_schema_sha256: <old-dictionary-sha256>, added_traits: [<new-trait>]}`。审计移除新增的算子注册及列出的特征后，复算旧字典摘要以核对历史证据的适用范围。
+
+## 566 槽验证包
+
+[覆盖凭证](evidence/566/coverage.json) 记录本次审核。经冻结回放与原生回放核对的两个槽位共用一个方言算子。
+
+以 Git 导出目录作为 `witness-root`，保留原生测试和分发源码的字节。先在 `5ccc522` 的导出目录运行历史审计示例，将 `audit-v136-yaml` 换成 `export-v136-yaml-ledger` 并将标准输出以 UTF-8 写入 `ledger.json`。核对以下摘要后，再在当前导出目录运行 `audit-v136-editorial`。
+
+| 输入 | SHA-256 |
+| --- | --- |
+| `ledger.json` | `45316365b22fd28e7489067cf55057788287d010d9bd140ddc503e72af3ec555` |
+| [审阅清单](evidence/566/reviewed.yaml) | `48e57235e804c6058c455d0e4c1ef1992109991e017cb531b5067b8fbce0d5da` |
+| [原生能力清单](evidence/566/native-capabilities.yaml) | `2b89d309f762c30e79473f2d1759a655c4fb2778b3681229bee9ddc3f127c204` |
+| 实包 | `7cdb11f05ae68416ea3ecef6cb71e2a76e59a51e28bc4eb830c10c7665714f55` |

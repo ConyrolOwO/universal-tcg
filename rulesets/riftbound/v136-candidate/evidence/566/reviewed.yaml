@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "schema_sha256": "bf4f9368487893c545482b6a1ceceba54e5b8b09f4a82d4325bc431e82012533",
+  "claims": [
+    {
+      "card": "riftbound:brush",
+      "slot": "rules",
+      "revision": "fb47bd620b78a97d24bc048ec9284e52f75b72bb3bd41e0e281d68ea4c886e12",
+      "program_sha256": "c1b4f07cc07a91d0a296474295f139369edb74de579920d7e2c75c50b427b218",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-conquer",
+          "ast_sha256": "f96db292fd5b91822776562f0f5b0644fd58c3b91d239421e1408990d50d6698"
+        },
+        {
+          "slot": "effect:rules-hold",
+          "ast_sha256": "c0b1c4205df62508e178b3e3e06c9b293b78a93fccb51158ad647f9fcd2ee594"
+        },
+        {
+          "slot": "static:rules-site-might",
+          "ast_sha256": "fb5679cc3bc336ac58135627e519a298d447ee8a08d4ce134a73d17694143e22"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/566/frozen-replay.json",
+          "sha256": "8d587899fe462be13c733416b256f2f5708aca51b26d445fb351d501bd6db729",
+          "case": "run_witness"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/battlefield_exchange_tests.rs",
+          "sha256": "6fc8b1faa5acba8d4710bd0b17d7ac19eb7746440e6e609af5219beb08ab6bca",
+          "case": "v136_battlefield_exchange_authenticates_ordered_restore_and_resumes_vm_snapshot"
+        }
+      }
+    },
+    {
+      "card": "riftbound:green-father",
+      "slot": "rules",
+      "revision": "185b7371ca0affca233b4f927548bdbd71300e8867a53d3e6565969281f48a53",
+      "program_sha256": "46a92c507e032e6f7874d3d5ec074aba085ef37bf42418333d62f2602e47d8b6",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-conquer",
+          "ast_sha256": "e4cac6c8f99f6e230e0be4391ee6f31b2468d46f88e590fe24254fc6ee7e8904"
+        },
+        {
+          "slot": "effect:rules-hold",
+          "ast_sha256": "fc733b67d23320f5a2208452c18a91b3c416452f82dc92445f4591bb25bb2ca2"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/566/frozen-replay.json",
+          "sha256": "8d587899fe462be13c733416b256f2f5708aca51b26d445fb351d501bd6db729",
+          "case": "test_aspirants_climb_green_father_brush_star_spring_and_emperors_dais"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/battlefield_exchange_tests.rs",
+          "sha256": "6fc8b1faa5acba8d4710bd0b17d7ac19eb7746440e6e609af5219beb08ab6bca",
+          "case": "v136_battlefield_exchange_pays_before_chain_then_restores_the_same_physical_source"
+        }
+      }
+    }
+  ]
+}

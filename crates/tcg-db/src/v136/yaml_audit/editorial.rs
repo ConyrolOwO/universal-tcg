@@ -9,7 +9,7 @@ use tcg_pack::game_pack::SlotStatus;
 
 use super::{
     ComponentEvidence, CoverageCounts, Declarations, HistoricalLedger, MigrationError, SlotState,
-    SourceClaim, compiled_declarations, dialect_ops, invalid, reconcile, sha256,
+    SourceClaim, compiled_declarations, dialect, dialect_ops, invalid, reconcile, sha256,
 };
 use crate::{
     catalog::open_catalog_read_only,
@@ -29,6 +29,7 @@ pub struct EditorialAuditInputs<'a> {
     pub reviewed_manifest_sha256: &'a str,
     pub witness_root: &'a Path,
     pub historical_ledger: Option<(&'a Path, &'a str)>,
+    pub dialect_capabilities: Option<(&'a Path, &'a str)>,
 }
 
 /// Coverage of the reviewed source mappings. Witness content is pinned for the separate replay gate.
@@ -38,9 +39,13 @@ pub struct EditorialAuditReport {
     snapshot: String,
     reviewed_manifest_sha256: String,
     historical_ledger_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_capability_ledger_sha256: Option<String>,
     pack_sha256: String,
     schema_sha256: String,
     reviewed_generic_source_slots: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    reviewed_dialect_source_slots: usize,
     inherited_source_slots: usize,
     #[serde(flatten)]
     counts: CoverageCounts,
@@ -57,6 +62,18 @@ struct Manifest {
     claims: Vec<EditorialClaim>,
 }
 
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ClaimKind {
+    #[default]
+    GenericIr,
+    DialectIr,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditorialClaim {
@@ -66,18 +83,20 @@ struct EditorialClaim {
     program_sha256: String,
     declarations: Vec<ComponentEvidence>,
     witnesses: ReplayWitnesses,
+    #[serde(default)]
+    kind: ClaimKind,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReplayWitnesses {
-    legacy: Witness,
-    native: Witness,
+pub(super) struct ReplayWitnesses {
+    pub(super) legacy: Witness,
+    pub(super) native: Witness,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Witness {
+pub(super) struct Witness {
     path: PathBuf,
     sha256: String,
     case: String,
@@ -118,13 +137,33 @@ pub fn audit_v136_editorial(
             "reviewed manifest schema differs from the editorial pack",
         ));
     }
+    let declarations = compiled_declarations(&pack);
+    let approved_dialect = inputs
+        .dialect_capabilities
+        .map(|(path, digest)| {
+            dialect::audit(
+                path,
+                digest,
+                inputs.witness_root,
+                inputs.dictionary,
+                &release,
+                &pack,
+                &declarations,
+            )
+        })
+        .transpose()?;
     let history = if let Some((path, digest)) = inputs.historical_ledger {
         let ledger: HistoricalLedger =
             serde_json::from_slice(&read_attested(path, digest, "historical ledger")?)?;
+        let schema_agrees = ledger.schema_sha256 == pack.schema_sha256
+            || approved_dialect
+                .as_ref()
+                .and_then(|dialect| dialect.historical_schema_sha256.as_deref())
+                == Some(ledger.schema_sha256.as_str());
         if ledger.version != 1
             || ledger.source_release != release.release_id
             || ledger.snapshot != release.snapshot_id
-            || ledger.schema_sha256 != pack.schema_sha256
+            || !schema_agrees
         {
             return Err(invalid(
                 "historical ledger identity or schema differs from the editorial pack",
@@ -134,7 +173,12 @@ pub fn audit_v136_editorial(
     } else {
         Vec::new()
     };
-    let reviewed_generic_source_slots = manifest.claims.len();
+    let reviewed_dialect_source_slots = manifest
+        .claims
+        .iter()
+        .filter(|claim| claim.kind == ClaimKind::DialectIr)
+        .count();
+    let reviewed_generic_source_slots = manifest.claims.len() - reviewed_dialect_source_slots;
     let (claims, inherited_source_slots) =
         merge_claims(history, manifest.claims, inputs.witness_root)?;
     let counts = reconcile(
@@ -142,16 +186,21 @@ pub fn audit_v136_editorial(
         &release,
         &claims,
         &pack,
-        compiled_declarations(&pack),
+        declarations,
+        approved_dialect.as_ref(),
     )?;
     Ok(EditorialAuditReport {
         source_release: release.release_id,
         snapshot: release.snapshot_id,
         reviewed_manifest_sha256: inputs.reviewed_manifest_sha256.into(),
         historical_ledger_sha256: inputs.historical_ledger.map(|(_, digest)| digest.into()),
+        native_capability_ledger_sha256: inputs
+            .dialect_capabilities
+            .map(|(_, digest)| digest.into()),
         pack_sha256: pack.sha256,
         schema_sha256: pack.schema_sha256,
         reviewed_generic_source_slots,
+        reviewed_dialect_source_slots,
         inherited_source_slots,
         meets_coverage_gate: counts.meets_gate(),
         counts,
@@ -209,7 +258,10 @@ fn merge_claims(
                 slot: row.slot,
                 revision: row.revision,
                 program_sha256: Some(row.program_sha256),
-                state: SlotState::GenericIr,
+                state: match row.kind {
+                    ClaimKind::GenericIr => SlotState::GenericIr,
+                    ClaimKind::DialectIr => SlotState::DialectIr,
+                },
                 declarations: row.declarations,
             },
         );
@@ -217,7 +269,7 @@ fn merge_claims(
     Ok((claims.into_values().collect(), inherited))
 }
 
-fn verify_witness(
+pub(super) fn verify_witness(
     root: &Path,
     witness: &Witness,
     files: &mut BTreeMap<PathBuf, String>,
@@ -260,7 +312,11 @@ fn verify_witness(
     Ok(())
 }
 
-fn read_attested(path: &Path, expected: &str, label: &str) -> Result<Vec<u8>, MigrationError> {
+pub(super) fn read_attested(
+    path: &Path,
+    expected: &str,
+    label: &str,
+) -> Result<Vec<u8>, MigrationError> {
     let bytes = fs::read(path)?;
     if sha256(&bytes) != expected {
         return Err(invalid(format!(

@@ -1,0 +1,46 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "database_mode": "SQLite mode=ro",
+  "original_test": "tests.test_riftbound_v136_completion.PublishedRiftboundV136CompletionTests.test_aspirants_climb_green_father_brush_star_spring_and_emperors_dais",
+  "original_test_sha256": "43d2f01b859d7ac1eec4bc53ab66c9a281b43b701a9e0ec036e8e9f921613fbf",
+  "original_test_result": "ok",
+  "multi_restore_case": "run_witness",
+  "multi_restore_script_sha256": "f1b8594dd6603786c3ce82270111f1a0d864f246ccdd243da1df28a7c2e605a9",
+  "multi_restore_result": "ordered valid owner-Banish restores, same physical second selected, field control and occupant preserved",
+  "multi_restore_options": [
+    {
+      "action": "choose_replaced_battlefield",
+      "attributes": {},
+      "card_id": "riftbound:aspirant-s-climb",
+      "controller": "B",
+      "counters": {},
+      "handle": "o12",
+      "orientation": "up",
+      "owner": "B",
+      "traits": {
+        "kind": "battlefield"
+      },
+      "zone": "B.banish",
+      "id": "option-1"
+    },
+    {
+      "action": "choose_replaced_battlefield",
+      "attributes": {},
+      "card_id": "riftbound:emperor-s-dais",
+      "controller": "A",
+      "counters": {},
+      "handle": "o14",
+      "orientation": "up",
+      "owner": "A",
+      "traits": {
+        "kind": "battlefield"
+      },
+      "zone": "A.banish",
+      "id": "option-2"
+    }
+  ],
+  "reviewed_scope": [
+    "Green Father and Brush source replacement",
+    "ordered recovery from owner Banish zones"
+  ]
+}

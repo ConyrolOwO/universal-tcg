@@ -39,7 +39,7 @@ const USAGE: &str = "用法:
   tcg-db audit-v136-yaml <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <historical-coverage.json> <attested-coverage-sha256> <attested-pack-sha256>
   tcg-db export-v136-yaml-ledger <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <historical-coverage.json> <attested-coverage-sha256> <attested-pack-sha256>
   tcg-db describe-v136-yaml <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <card-id>
-  tcg-db audit-v136-editorial <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <reviewed-manifest.yaml> <reviewed-manifest-sha256> <witness-root> [<historical-ledger.json> <attested-ledger-sha256>]
+  tcg-db audit-v136-editorial <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <reviewed-manifest.yaml> <reviewed-manifest-sha256> <witness-root> [<historical-ledger.json> <attested-ledger-sha256>] [--dialect-capabilities <native-capabilities.yaml> <attested-capabilities-sha256>]
   tcg-db migrate-v136 <legacy.sqlite3> <legacy-release-id> <legacy-project> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output-directory>";
 
 fn main() -> ExitCode {
@@ -177,9 +177,14 @@ fn main() -> ExitCode {
             manifest,
             manifest_sha,
             witness_root,
-            history @ ..,
+            optional @ ..,
         ] if command == "audit-v136-editorial" => {
             let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
+                let separator = optional
+                    .iter()
+                    .position(|arg| arg == "--dialect-capabilities")
+                    .unwrap_or(optional.len());
+                let (history, capability) = optional.split_at(separator);
                 let historical_ledger = match history {
                     [] => None,
                     [ledger, digest] => Some((
@@ -189,6 +194,20 @@ fn main() -> ExitCode {
                             .ok_or("historical ledger SHA-256 must be UTF-8")?,
                     )),
                     _ => return Err("specify a historical ledger with its attested SHA-256".into()),
+                };
+                let dialect_capabilities = match capability {
+                    [] => None,
+                    [_, ledger, digest] => Some((
+                        Path::new(ledger),
+                        digest
+                            .to_str()
+                            .ok_or("native capability SHA-256 must be UTF-8")?,
+                    )),
+                    _ => {
+                        return Err(
+                            "specify a native capability ledger with its attested SHA-256".into(),
+                        );
+                    }
                 };
                 let report = audit_v136_editorial(&EditorialAuditInputs {
                     legacy_db: Path::new(source),
@@ -203,6 +222,7 @@ fn main() -> ExitCode {
                         .ok_or("reviewed manifest SHA-256 must be UTF-8")?,
                     witness_root: Path::new(witness_root),
                     historical_ledger,
+                    dialect_capabilities,
                 })?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 Ok(report.meets_coverage_gate)

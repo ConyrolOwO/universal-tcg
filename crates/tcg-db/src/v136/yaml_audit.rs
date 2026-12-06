@@ -1,3 +1,4 @@
+mod dialect;
 mod editorial;
 
 pub use editorial::{
@@ -192,7 +193,7 @@ fn verify_history(
         ));
     }
     let claims = historical_claims(evidence.slot_results, &declarations)?;
-    let counts = reconcile(&catalog, &release, &claims, &pack, declarations)?;
+    let counts = reconcile(&catalog, &release, &claims, &pack, declarations, None)?;
     let meets_coverage_gate = counts.meets_gate();
     if counts != evidence.counts || meets_coverage_gate != evidence.meets_coverage_gate {
         return Err(invalid(format!(
@@ -289,6 +290,7 @@ fn reconcile<'a>(
     claims: &'a [SourceClaim],
     pack: &CompiledPack,
     mut declared: Declarations<'a>,
+    approved_dialect: Option<&dialect::DialectCoverage>,
 ) -> Result<CoverageCounts, MigrationError> {
     let sources = group_slots(&release.slots);
     let gameplay: BTreeMap<_, _> = pack
@@ -296,12 +298,14 @@ fn reconcile<'a>(
         .iter()
         .map(|slot| (slot.card_id.as_str(), slot.gameplay_sha256.as_str()))
         .collect();
-    let ops = dialect_ops(&declared)?;
-    if !ops.is_empty() {
-        return Err(invalid(format!(
-            "unattested DialectOps in compiled archive ({} distinct, maximum 40): {ops:?}",
-            ops.len(),
-        )));
+    if approved_dialect.is_none() {
+        let ops = dialect_ops(&declared)?;
+        if !ops.is_empty() {
+            return Err(invalid(format!(
+                "unattested DialectOps in compiled archive ({} distinct, maximum 40): {ops:?}",
+                ops.len(),
+            )));
+        }
     }
     if pack.identity.game_id != "riftbound"
         || !gameplay.keys().eq(sources.keys())
@@ -325,6 +329,7 @@ fn reconcile<'a>(
         cards: sources.len(),
         slots: release.slots.len(),
         archived_candidate_slots: declared.len(),
+        exported_dialect_ops: approved_dialect.map_or(0, |dialect| dialect.op_count),
         ..CoverageCounts::default()
     };
     let mut revision = catalog.prepare(
@@ -366,6 +371,10 @@ fn reconcile<'a>(
                     counts.exported_executable_slots += 1;
                     SlotStatus::Executable
                 }
+                SlotState::DialectIr if executable && approved_dialect.is_some() => {
+                    counts.exported_dialect_slots += 1;
+                    SlotStatus::Executable
+                }
                 _ => {
                     return Err(invalid(format!(
                         "unsupported coverage claim {:?} for {card}/{name}",
@@ -378,6 +387,7 @@ fn reconcile<'a>(
                     "exported source has no archive slot for {card}/{name}"
                 )));
             }
+            let mut reaches_dialect = false;
             for reference in &row.declarations {
                 let target = reference.slot.as_str();
                 let Some(compiled) = declared
@@ -393,6 +403,14 @@ fn reconcile<'a>(
                         "canonical AST SHA-256 differs for {card}/{target} mapped from {name}"
                     )));
                 }
+                reaches_dialect |=
+                    approved_dialect.is_some_and(|dialect| dialect.reaches_operator(card, target));
+            }
+            if reaches_dialect != (row.state == SlotState::DialectIr) {
+                return Err(invalid(format!(
+                    "coverage kind {:?} disagrees with reachable native operators for {card}/{name}",
+                    row.state
+                )));
             }
         }
         if covered != 0 && covered != slots.len() {
