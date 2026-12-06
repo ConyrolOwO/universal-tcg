@@ -1,0 +1,56 @@
+# Stage 1 通用冷启动全局风格人格配置（替代 36 份单卡组静态 deck_plan.yaml）
+# 设计原则：零单卡特判，只定义 4 种正交战术倾向，由 Rust 通用底层引擎按对局随机分配，
+# 叠加 Softmax 温度与 ε 均匀探索，确保 Stage 1 轨迹覆盖全部核心机制且保持高策略熵。
+
+personas:
+  - name: tempo_aggro
+    unit_weight: 1.45
+    spell_weight: 0.95
+    hide_weight: 0.65
+    gear_weight: 1.00
+    legend_weight: 1.05
+    move_weight: 1.55
+    pass_weight: 0.70
+    hold_reaction_bonus: 0.00
+    use_clone_lookahead: false
+    lookahead_weight: 0.00
+    mulligan_max_cost: 3
+
+  - name: reactive_hold
+    unit_weight: 0.95
+    spell_weight: 1.25
+    hide_weight: 0.95
+    gear_weight: 1.05
+    legend_weight: 1.25
+    move_weight: 1.05
+    pass_weight: 1.30
+    hold_reaction_bonus: 1.60
+    use_clone_lookahead: false
+    lookahead_weight: 0.00
+    mulligan_max_cost: 3
+
+  - name: ability_hidden
+    unit_weight: 1.00
+    spell_weight: 1.00
+    hide_weight: 1.75
+    gear_weight: 1.45
+    legend_weight: 1.55
+    move_weight: 1.15
+    pass_weight: 0.95
+    hold_reaction_bonus: 0.80
+    use_clone_lookahead: false
+    lookahead_weight: 0.00
+    mulligan_max_cost: 3
+
+  - name: balanced_lookahead
+    unit_weight: 1.15
+    spell_weight: 1.10
+    hide_weight: 1.10
+    gear_weight: 1.15
+    legend_weight: 1.20
+    move_weight: 1.25
+    pass_weight: 0.90
+    hold_reaction_bonus: 0.60
+    use_clone_lookahead: true
+    lookahead_weight: 1.20
+    mulligan_max_cost: 3

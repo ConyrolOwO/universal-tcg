@@ -46,9 +46,11 @@ def test_bridge_e2e_bc_rnad_analysis_and_export(tmp_path: Path) -> None:
     assert len(pool.deck_ids()) == 36
     assert len(pool.card_ids()) > 600
 
-    # 加载模板 deck_plan.yaml 并验证 Rust 解析
-    template_yaml = (AI_DIR / "configs" / "deck_plans" / "_template.yaml").read_text(encoding="utf-8")
-    assert pool.load_deck_plan_yaml(template_yaml) == "template-deck"
+    # 加载全局 Stage 1 风格人格配置并验证 Rust 解析
+    personas_yaml = (AI_DIR / "configs" / "stage1_personas.yaml").read_text(encoding="utf-8")
+    persona_names = pool.load_personas_yaml(personas_yaml)
+    assert len(persona_names) == 4
+    pool.set_slot_personas([(i % 4, (i + 1) % 4) for i in range(num_envs)])
 
     # 对齐真实外置 .safetensors 向量（要求 100% 全量命中）
     card_table = load_aligned_card_features(pool.card_ids(), safetensors_path=EMB_PATH if EMB_PATH.exists() else None)

@@ -60,18 +60,24 @@ def compute_vtrace_targets(
     gamma: float = 1.0,
     rho_bar: float = 1.0,
     c_bar: float = 1.0,
+    acting_seats: torch.Tensor | None = None,
+    bootstrap_values: torch.Tensor | None = None,
+    bootstrap_seats: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """计算截断重要性采样的 V-trace 价值目标与非对称优势估计
+    """计算截断重要性采样的双人零和交替席位 V-trace 价值目标与非对称优势估计
 
     Args:
         behavior_logp: 行为策略采样时的对数概率 `[T, B]`。
         target_logp: 当前学习策略的对数概率 `[T, B]`。
-        rewards: 逐步或正则化后奖励 `[T, B]`。
-        values: 特权 Critic 状态价值估计 `[T, B]`。
+        rewards: 逐步或正则化后奖励 `[T, B]`（相对当前行动席位视角）。
+        values: 特权 Critic 状态价值估计 `[T, B]`（相对当前行动席位视角）。
         dones: 终止布尔掩码 `[T, B]`（`True` 表示该步结束后终局）。
         gamma: 折扣因子。
         rho_bar: 瞬时 TD 误差重要性权重截断上限。
         c_bar: 多步回传跟踪权重截断上限。
+        acting_seats: 可选每步行动席位 `[T, B]`（`0` 或 `1`）；相邻步换手时自动翻转后续价值符号。
+        bootstrap_values: 可选切片末尾下一帧 `s_T` 的 Critic 自举估值 `[B]`。
+        bootstrap_seats: 可选切片末尾下一帧 `s_T` 的行动席位 `[B]`。
 
     Returns:
         `(vtrace_targets, advantages)`，形状均为 `[T, B]`，均已 `detach`。
@@ -86,20 +92,35 @@ def compute_vtrace_targets(
         next_values = torch.zeros_like(values)
         if seq_len > 1:
             next_values[:-1] = values[1:]
+        if bootstrap_values is not None:
+            next_values[-1] = bootstrap_values.to(dtype=values.dtype, device=device)
+
+        # 双人零和博弈符号翻转：若 t+1 换由对手行动，则对方视角的价值对我方取负
+        signs = torch.ones_like(values)
+        if acting_seats is not None:
+            if seq_len > 1:
+                same_next = acting_seats[:-1] == acting_seats[1:]
+                signs[:-1] = torch.where(same_next, 1.0, -1.0)
+            if bootstrap_seats is not None:
+                same_boot = acting_seats[-1] == bootstrap_seats.to(device=device)
+                signs[-1] = torch.where(same_boot, 1.0, -1.0)
+
         not_done = (~dones).to(dtype=values.dtype)
-        deltas = rhos * (rewards + gamma * not_done * next_values - values)
+        deltas = rhos * (rewards + gamma * not_done * signs * next_values - values)
 
         vs_minus_v = torch.zeros_like(values)
         acc = torch.zeros((bsz,), dtype=values.dtype, device=device)
         for t in range(seq_len - 1, -1, -1):
-            acc = deltas[t] + gamma * not_done[t] * cs[t] * acc
+            acc = deltas[t] + gamma * not_done[t] * signs[t] * cs[t] * acc
             vs_minus_v[t] = acc
 
-        vs = values + vs_minus_v
+        vs = (values + vs_minus_v).clamp(-1.5, 1.5)
         next_vs = torch.zeros_like(vs)
         if seq_len > 1:
             next_vs[:-1] = vs[1:]
-        advantages = rhos * (rewards + gamma * not_done * next_vs - values)
+        if bootstrap_values is not None:
+            next_vs[-1] = bootstrap_values.to(dtype=values.dtype, device=device)
+        advantages = rhos * (rewards + gamma * not_done * signs * next_vs - values)
         return vs.detach(), advantages.detach()
 
 
@@ -113,13 +134,17 @@ def compute_rnad_loss(
     dones: torch.Tensor,
     v_priv: torch.Tensor,
     v_pub: torch.Tensor,
-    terminal_outcomes: torch.Tensor,
+    terminal_outcomes: torch.Tensor | None,
     belief_logits: torch.Tensor,
     belief_targets: torch.Tensor,
     belief_mask: torch.Tensor,
     config: RNaDConfig,
+    acting_seats: torch.Tensor | None = None,
+    bootstrap_values: torch.Tensor | None = None,
+    bootstrap_seats: torch.Tensor | None = None,
+    policy_mask: torch.Tensor | None = None,
 ) -> LossBreakdown:
-    """计算非对称 R-NaD（奖励正则化 + V-trace 特权优势 + NeuRD 策略更新）联合损失
+    """计算非对称 R-NaD（奖励正则化 + 双人零和 V-trace 特权优势 + NeuRD 策略更新）联合损失
 
     Args:
         logits: 当前策略动作 logits `[T, B, M]`。
@@ -127,15 +152,19 @@ def compute_rnad_loss(
         actions: 实际执行动作索引 `[T, B]`。
         cand_mask: 合法候选布尔掩码 `[T, B, M]`。
         behavior_logp: 采样行为策略的对数概率 `[T, B]`。
-        raw_rewards: 环境原始纯终局奖励 `[T, B]`。
+        raw_rewards: 环境原始纯终局奖励 `[T, B]`（相对当前行动席位视角）。
         dones: 终局布尔掩码 `[T, B]`。
         v_priv: 训练期特权 Critic 输出 `[T, B]`。
         v_pub: 公开价值头输出 `[T, B]`。
-        terminal_outcomes: 每步对应对局最终胜负标签 `{-1, +1}` `[T, B]`。
+        terminal_outcomes: 可选整局胜负标签 `[T, B]`；为 `None` 时用特权 V-trace 回报目标自举训练 `v_pub`。
         belief_logits: 信念头 logits `[T, B, 24]`。
         belief_targets: 信念头真实在手标签 `[T, B, 24]`。
         belief_mask: 对手未知池有效槽掩码 `[T, B, 24]`。
         config: R-NaD 超参数配置。
+        acting_seats: 可选每步行动席位 `[T, B]`。
+        bootstrap_values: 可选切片末尾下一帧特权 Critic 估值 `[B]`。
+        bootstrap_seats: 可选切片末尾下一帧行动席位 `[B]`。
+        policy_mask: 可选布尔掩码 `[T, B]`，仅在有效 `Option` 决策步计算 `option_head` 策略梯度。
 
     Returns:
         包含总损失及各分项的 `LossBreakdown`。
@@ -153,17 +182,26 @@ def compute_rnad_loss(
 
     # R-NaD 奖励正则化：r'_t = r_t - eta * (log pi(a_t|o_t) - log pi_reg(a_t|o_t))
     reg_penalty = (chosen_logp.detach() - chosen_reg_logp).clamp(-5.0, 5.0)
+    if policy_mask is not None:
+        reg_penalty = torch.where(policy_mask, reg_penalty, torch.zeros_like(reg_penalty))
     shaped_rewards = raw_rewards - config.eta * reg_penalty
+
+    target_logp = chosen_logp.detach()
+    if policy_mask is not None:
+        target_logp = torch.where(policy_mask, target_logp, behavior_logp)
 
     vtrace_targets, advantages = compute_vtrace_targets(
         behavior_logp=behavior_logp,
-        target_logp=chosen_logp.detach(),
+        target_logp=target_logp,
         rewards=shaped_rewards,
         values=v_priv.detach(),
         dones=dones,
         gamma=config.gamma,
         rho_bar=config.vtrace_rho_bar,
         c_bar=config.vtrace_c_bar,
+        acting_seats=acting_seats,
+        bootstrap_values=bootstrap_values,
+        bootstrap_seats=bootstrap_seats,
     )
 
     # NeuRD：在合法动作中心化 logit 空间做裁剪优势更新
@@ -173,10 +211,15 @@ def compute_rnad_loss(
     mean_valid_logit = safe_logits.sum(dim=-1, keepdim=True) / valid_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
     centered_logits = torch.where(cand_mask, safe_logits - mean_valid_logit, torch.zeros_like(safe_logits))
     chosen_centered = centered_logits.gather(dim=-1, index=actions.unsqueeze(-1)).squeeze(-1)
-    policy_loss = -(chosen_centered * clipped_adv).mean()
+    if policy_mask is not None:
+        pm_f = policy_mask.to(dtype=torch.float32)
+        policy_loss = -((chosen_centered * clipped_adv) * pm_f).sum() / pm_f.sum().clamp(min=1.0)
+    else:
+        policy_loss = -(chosen_centered * clipped_adv).mean()
 
     priv_v_loss = F.mse_loss(v_priv.float(), vtrace_targets.float())
-    pub_v_loss = F.mse_loss(v_pub.float(), terminal_outcomes.float())
+    pub_target = vtrace_targets.float() if terminal_outcomes is None else terminal_outcomes.float()
+    pub_v_loss = F.mse_loss(v_pub.float(), pub_target)
 
     belief_bce = F.binary_cross_entropy_with_logits(
         belief_logits.float(),
@@ -186,7 +229,12 @@ def compute_rnad_loss(
     bmask_f = belief_mask.to(dtype=belief_bce.dtype)
     belief_loss = (belief_bce * bmask_f).sum() / bmask_f.sum().clamp(min=1.0)
 
-    entropy = -(safe_probs * safe_log_probs).sum(dim=-1).mean()
+    ent_per_step = -(safe_probs * safe_log_probs).sum(dim=-1)
+    if policy_mask is not None:
+        pm_f = policy_mask.to(dtype=torch.float32)
+        entropy = (ent_per_step * pm_f).sum() / pm_f.sum().clamp(min=1.0)
+    else:
+        entropy = ent_per_step.mean()
 
     total = (
         policy_loss

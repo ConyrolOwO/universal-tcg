@@ -26,6 +26,7 @@ from tcg_ai.contracts import (
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.model.network import TcgPolicyValueNet
 from tcg_ai.model.privileged import PrivilegedCriticHead
+from tcg_ai.training.rnad import compute_vtrace_targets
 
 
 def _make_synthetic_batch(batch_size: int, device: torch.device) -> tuple[PublicObsBatch, PrivilegedObsBatch]:
@@ -176,3 +177,40 @@ def test_v2_base_parameter_scale_and_bf16_forward() -> None:
         out = net(pub)
     assert torch.isfinite(out.public_value).all()
     assert torch.isfinite(out.belief_logits).all()
+
+
+def test_vtrace_alternating_seat_sign_flip() -> None:
+    """验证双人零和交替席位 V-trace 换手符号翻转与切片末尾自举语义"""
+    # 轨迹长度 T=2, B=2：
+    # 槽 0：t=0(seat 0) -> t=1(seat 1) -> boot(seat 0, v=+0.6)
+    #   若全程无即时奖且在策略上(rho=c=1)：
+    #   t=1(seat 1) 望向 boot(seat 0, +0.6) 换手取反 -> vs[1] = -0.6
+    #   t=0(seat 0) 望向 t=1(seat 1, vs=-0.6) 再次换手取反 -> vs[0] = +0.6
+    # 槽 1：t=0(seat 0) -> t=1(seat 1, done=True, reward=+1.0)
+    #   t=1(seat 1) 终局赢 -> vs[1] = +1.0
+    #   t=0(seat 0) 换手望向对手终局赢 -> vs[0] = -1.0, adv[0] = -1.0 - 0.0 = -1.0
+    logp = torch.zeros((2, 2), dtype=torch.float32)
+    rewards = torch.tensor([[0.0, 0.0], [0.0, 1.0]], dtype=torch.float32)
+    values = torch.tensor([[0.0, 0.0], [0.2, 0.2]], dtype=torch.float32)
+    dones = torch.tensor([[False, False], [False, True]], dtype=torch.bool)
+    seats = torch.tensor([[0, 0], [1, 1]], dtype=torch.long)
+    boot_v = torch.tensor([0.6, 0.9], dtype=torch.float32)
+    boot_s = torch.tensor([0, 0], dtype=torch.long)
+
+    vs, adv = compute_vtrace_targets(
+        behavior_logp=logp,
+        target_logp=logp,
+        rewards=rewards,
+        values=values,
+        dones=dones,
+        gamma=1.0,
+        rho_bar=1.0,
+        c_bar=1.0,
+        acting_seats=seats,
+        bootstrap_values=boot_v,
+        bootstrap_seats=boot_s,
+    )
+    assert torch.allclose(vs[:, 0], torch.tensor([0.6, -0.6]), atol=1e-5)
+    assert torch.allclose(vs[:, 1], torch.tensor([-1.0, 1.0]), atol=1e-5)
+    assert torch.allclose(adv[0, 1], torch.tensor(-1.0), atol=1e-5)
+    assert torch.allclose(adv[1, 1], torch.tensor(0.8), atol=1e-5)

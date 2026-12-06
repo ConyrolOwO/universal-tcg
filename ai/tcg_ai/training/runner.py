@@ -97,11 +97,15 @@ class TrainingBundle:
         behavior_logp: torch.Tensor,
         raw_rewards: torch.Tensor,
         dones: torch.Tensor,
-        terminal_outcomes: torch.Tensor,
+        terminal_outcomes: torch.Tensor | None,
         reg_net: TcgPolicyValueNet,
         rnad_cfg: RNaDConfig,
         use_amp: bool = True,
         use_checkpoint: bool = False,
+        acting_seats: torch.Tensor | None = None,
+        bootstrap_pub: PublicObsBatch | None = None,
+        bootstrap_priv: PrivilegedObsBatch | None = None,
+        policy_mask: torch.Tensor | None = None,
     ) -> LossBreakdown:
         """在长度为 `T` 的并发轨迹切片上执行一次非对称 R-NaD 梯度更新"""
         self.policy_net.train()
@@ -156,6 +160,14 @@ class TrainingBundle:
                 belief_mask_seq.append(pub.deck_tracker_mask[:, -24:])
                 cand_mask_seq.append(pub.cand_mask)
 
+            bootstrap_values: torch.Tensor | None = None
+            bootstrap_seats: torch.Tensor | None = None
+            if bootstrap_pub is not None and bootstrap_priv is not None:
+                with torch.no_grad():
+                    boot_out = self.policy_net(bootstrap_pub)
+                    bootstrap_values = self.priv_critic(boot_out.h_cls, bootstrap_priv, self.policy_net)
+                    bootstrap_seats = bootstrap_pub.acting_seat
+
             loss = compute_rnad_loss(
                 logits=torch.stack(logits_seq, dim=0),
                 reg_logits=torch.stack(reg_logits_seq, dim=0),
@@ -171,6 +183,10 @@ class TrainingBundle:
                 belief_targets=torch.stack(belief_targets_seq, dim=0),
                 belief_mask=torch.stack(belief_mask_seq, dim=0),
                 config=rnad_cfg,
+                acting_seats=acting_seats,
+                bootstrap_values=bootstrap_values,
+                bootstrap_seats=bootstrap_seats,
+                policy_mask=policy_mask,
             )
         loss.total.backward()
         torch.nn.utils.clip_grad_norm_(
