@@ -6,6 +6,7 @@ mod opponent;
 mod ordered_strikes;
 mod repeat_choice;
 mod resource_choice;
+mod target_origin;
 #[cfg(test)]
 mod tests;
 
@@ -923,7 +924,16 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
     ) -> Result<Vec<EntityRef>, SpellError> {
-        let targets = self.matching_targets(world, eval, rule)?;
+        let explicit_trash = self
+            .zones
+            .owned(eval.actor, SeatZone::Trash)
+            .filter(|&trash| {
+                target_origin::requires_owned_zone(eval, rule.item_filter.index, trash)
+            });
+        let targets = self.matching_targets(world, eval, rule, explicit_trash)?;
+        if explicit_trash.is_some() {
+            return Ok(targets);
+        }
         for &object in &targets {
             let state = world
                 .resolve_entity(object)
@@ -945,14 +955,17 @@ impl<'p> Spells<'p> {
         world: &WorldState,
         eval: &EvalContext<'_, '_, impl ExprHost>,
         rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
+        explicit_zone: Option<ZoneId>,
     ) -> Result<Vec<EntityRef>, SpellError> {
-        // V136 orders the two Bases ahead of the Battlefields, then keeps the
-        // committed order within each location.
-        let bases = (0..world.seat_count())
+        // V136 scans Bases before Battlefields and keeps the committed order
+        // within each location. A signed fixed Trash filter has its own roster.
+        let board_zones = (0..world.seat_count())
             .filter_map(SeatId::new)
-            .filter_map(|seat| self.zones.owned(seat, SeatZone::Base));
+            .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
+            .chain(self.zones.fields)
+            .filter(|_| explicit_zone.is_none());
         let mut targets = Vec::new();
-        for zone in bases.chain(self.zones.fields) {
+        for zone in explicit_zone.into_iter().chain(board_zones) {
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
             for &id in members {
                 let object = world.bind_entity(id).ok_or(WorldError::NoEntity(id))?;

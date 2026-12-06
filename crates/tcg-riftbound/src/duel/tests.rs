@@ -10,10 +10,16 @@ mod gear_activation_tests;
 mod hand_spell_tests;
 #[path = "mask_of_foresight_tests.rs"]
 mod mask_of_foresight_tests;
+#[path = "morbid_return_tests.rs"]
+mod morbid_return_tests;
 #[path = "player_information_tests.rs"]
 mod player_information_tests;
+#[path = "ravenbloom_tests.rs"]
+mod ravenbloom_tests;
 #[path = "rule_receipt_tests.rs"]
 mod rule_receipt_tests;
+#[path = "stage_two_witnesses.rs"]
+mod stage_two_witnesses;
 #[path = "time_warp_tests.rs"]
 mod time_warp_tests;
 #[path = "token_destination_integration_tests.rs"]

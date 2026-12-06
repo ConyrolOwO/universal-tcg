@@ -484,7 +484,7 @@ impl<'p> Spells<'p> {
         let mut roles = Vec::with_capacity(spec.targets.len());
         for rule in &spec.targets {
             let candidates = self
-                .matching_targets(context.world, eval, rule)?
+                .matching_targets(context.world, eval, rule, None)?
                 .into_iter()
                 .map(|object| self.strike_pick(context, eval, object))
                 .collect::<Result<Vec<_>, _>>()?;

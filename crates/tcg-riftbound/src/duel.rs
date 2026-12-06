@@ -2069,11 +2069,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .chain()
             .last()
             .expect("resolving item exists");
-        if let Item::Spell(spell) = &item.payload {
-            self.spells.discard_resolved(&mut self.entry.world, spell)?;
-        }
-        self.turn.priority_mut().finish_resolution(id)?;
+        let arrived = if let Item::Spell(spell) = &item.payload {
+            self.spells.discard_resolved(&mut self.entry.world, spell)?
+        } else {
+            None
+        };
+        let finished = self.turn.priority_mut().finish_resolution(id)?;
         self.close_resolving_information()?;
+        if let (Some(arrived), Item::Spell(spell)) = (arrived, finished.payload) {
+            self.capture_completed_spell(&spell, arrived)?;
+        }
         Ok(ChainProgress::CleaningUp { id, entered: None })
     }
 

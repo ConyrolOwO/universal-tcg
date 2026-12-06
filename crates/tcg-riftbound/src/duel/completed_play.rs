@@ -1,7 +1,10 @@
 use tcg_ir::play_spec::completed_play::{PlayFacts, ReceiptPlacement};
 
 use super::*;
-use crate::triggers::Completed;
+use crate::{
+    spells::{SpellError, SpellOrigin},
+    triggers::Completed,
+};
 
 impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn capture_completed_deployment(
@@ -30,7 +33,66 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         entered: EnteredDeployment,
         placement: Option<ReceiptPlacement>,
     ) -> Result<()> {
-        let actor = entered.actor;
+        let origin = placement.map_or(entered.from, |receipt| receipt.origin);
+        let captured =
+            self.completed_play_captures(play, origin, entered.destination, placement)?;
+        self.pending_triggers.extend(captured);
+        Ok(())
+    }
+
+    /// A successfully resolved physical Spell observes completion only after its Chain exit.
+    pub(super) fn capture_completed_spell(
+        &mut self,
+        spell: &CastSpell,
+        arrived: EntityRef,
+    ) -> Result<()> {
+        let actor = spell.paid.actor;
+        let index = usize::from(actor.index());
+        let ordinal = self.completed_ordinals[index]
+            .checked_add(1)
+            .and_then(NonZeroU16::new)
+            .ok_or(MatchError::OrdinalOverflow)?;
+        let from = match spell.origin() {
+            SpellOrigin::Hand => SeatZone::Hand,
+            SpellOrigin::Trash => SeatZone::Trash,
+        };
+        let origin = self
+            .zones()
+            .owned(actor, from)
+            .ok_or(SpellError::InvalidSource)?;
+        let destination = self
+            .entry
+            .world
+            .locate(arrived.entity)
+            .ok_or(WorldError::NoEntity(arrived.entity))?
+            .zone;
+        let play = CompletedPlay {
+            actor,
+            object: arrived,
+            definition: spell.definition,
+            kind: CompletedPlayKind::Card {
+                ordinal,
+                payment: &spell.paid.receipt,
+            },
+        };
+        let placement = ReceiptPlacement {
+            origin,
+            turn_player: self.turn.active(),
+        };
+        let captured = self.completed_play_captures(play, origin, destination, Some(placement))?;
+        self.append_trigger_captures(captured)?;
+        self.completed_ordinals[index] = ordinal.get();
+        Ok(())
+    }
+
+    fn completed_play_captures(
+        &self,
+        play: CompletedPlay<'_>,
+        origin: ZoneId,
+        destination: ZoneId,
+        placement: Option<ReceiptPlacement>,
+    ) -> Result<Vec<CapturedTrigger>> {
+        let actor = play.actor;
         let mut facts = PlayFacts::default();
         if self.turn.priority().showdown().is_some()
             && let Some(symbol) = pack_symbol(self.pack, "play_fact", "during_showdown")
@@ -39,8 +101,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             facts = known;
         }
         let subject = TriggerSubject {
-            object: entered.object,
-            controller: self.controller(entered.object).unwrap_or(actor),
+            object: play.object,
+            controller: self.controller(play.object).unwrap_or(actor),
         };
         let mut captured = Vec::new();
         for name in [
@@ -56,8 +118,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let event = Event {
                 payload: Committed {
                     subject: Some(subject),
-                    from: Some(placement.map_or(entered.from, |original| original.origin)),
-                    to: Some(entered.destination),
+                    from: Some(origin),
+                    to: Some(destination),
                     completed: Some(Completed {
                         play,
                         placement,
@@ -74,7 +136,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 |_, _| 0,
             )?);
         }
-        self.pending_triggers.extend(captured);
-        Ok(())
+        Ok(captured)
     }
 }
