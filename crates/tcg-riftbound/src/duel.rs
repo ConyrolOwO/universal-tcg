@@ -18,6 +18,7 @@ mod spell_choice;
 #[cfg(test)]
 mod tests;
 mod token_play;
+mod trigger_actions;
 
 use std::{
     collections::VecDeque,
@@ -58,6 +59,7 @@ pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
 pub use legend_actions::CONTINUE_DEPLOYMENT_PAYMENT;
 use legend_actions::DeploymentResourceBallot;
 use token_play::{QueuedTokenPlay, TokenPlays, TokenRequest};
+pub use trigger_actions::{TriggerTargetPrompt, TriggerTargetSubmission};
 
 use crate::{
     ballots::{
@@ -98,6 +100,7 @@ use crate::{
     triggers::{
         Announcement, CapturedTrigger, Committed, PreparedTrigger, TriggerSubject, Triggers,
         placement_options,
+        target_ballot::{TriggerTargetBallot, TriggerTargetStage},
     },
     turn::{RuneChannel, TurnFlow, TurnPhase},
 };
@@ -228,6 +231,7 @@ pub enum PriorityPrompt {
     SpellTarget { request: NonZeroU32, actor: SeatId },
     SpellObject { request: NonZeroU32, actor: SeatId },
     SpellCostReplacement { request: NonZeroU32, actor: SeatId },
+    TriggerTarget(TriggerTargetPrompt),
     OrderedStrike { request: NonZeroU32, actor: SeatId },
     SpellRepeat { request: NonZeroU32, actor: SeatId },
     SpellRepeatTarget { request: NonZeroU32, actor: SeatId },
@@ -269,6 +273,7 @@ pub enum SpellRepeatSubmission {
 enum ProjectedChoice {
     None,
     External,
+    TriggerTarget(TriggerTargetBallot),
     Priority {
         turn: u32,
         ballot: PriorityBallot,
@@ -317,6 +322,7 @@ pub struct DuelObservation<'a> {
     spell_resources: Option<NonZeroU32>,
     spell_target: Option<NonZeroU32>,
     spell_object: Option<NonZeroU32>,
+    trigger_target: Option<(NonZeroU32, TriggerTargetStage)>,
     ordered_strike: Option<&'a OrderedStrikeBallot>,
     spell_repeat: Option<(NonZeroU32, &'a [RepeatDecision])>,
     spell_repeat_target: Option<NonZeroU32>,
@@ -374,6 +380,9 @@ impl<'a> DuelObservation<'a> {
     }
     pub fn spell_object_request(&self) -> Option<NonZeroU32> {
         self.spell_object
+    }
+    pub fn trigger_target(&self) -> Option<(NonZeroU32, TriggerTargetStage)> {
+        self.trigger_target
     }
     pub fn ordered_strike(&self) -> Option<(NonZeroU32, &'a str, &'a [OrderedStrikeOption])> {
         let ballot = self.ordered_strike?;
@@ -657,6 +666,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             None
         };
         self.pending_triggers.remove(index);
+        if matches!(self.projected_choice, ProjectedChoice::TriggerTarget(_)) {
+            self.invalidate_priority_ballot();
+        }
         Ok(placed)
     }
 
@@ -674,6 +686,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || self.spell_resources().is_some()
             || self.spell_target().is_some()
             || self.spell_object().is_some()
+            || self.targeted_trigger().is_some()
             || self.ordered_strike().is_some()
             || self.spell_repeat().is_some()
             || self.spell_repeat_target().is_some()
@@ -730,6 +743,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 actor: pending.chooser(),
             });
         }
+        if let Some(ballot) = self.targeted_trigger() {
+            return Ok(trigger_actions::trigger_prompt(ballot));
+        }
         if let Some(ballot) = self.deployment_resources() {
             return Ok(PriorityPrompt::DeploymentResources {
                 request: ballot.request(),
@@ -785,6 +801,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             });
         }
         self.open_queued_move_contest()?;
+        if self.turn.priority().window() == Window::PlacingTriggers
+            && let Some(prompt) = self.open_sole_trigger_target()?
+        {
+            return Ok(prompt);
+        }
         let window = self.turn.priority().window();
         let Some(actor) = window.seat() else {
             self.project(None)?;
@@ -910,6 +931,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .spell_object()
             .filter(|ballot| ballot.option().actor == seat)
             .map(crate::spells::SpellObjectBallot::request);
+        let trigger_target = self
+            .targeted_trigger()
+            .filter(|ballot| {
+                ballot.request().chooser == seat && cache.is_current(&self.entry.world)
+            })
+            .map(|ballot| (ballot.request().request, ballot.stage()));
         let ordered_strike = self
             .ordered_strike()
             .filter(|ballot| ballot.option().actor == seat);
@@ -945,6 +972,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || spell_resources.is_some()
             || spell_target.is_some()
             || spell_object.is_some()
+            || trigger_target.is_some()
             || ordered_strike.is_some()
             || spell_repeat.is_some()
             || spell_repeat_target.is_some()
@@ -962,6 +990,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             spell_resources,
             spell_target,
             spell_object,
+            trigger_target,
             ordered_strike,
             spell_repeat,
             spell_repeat_target,
@@ -1852,11 +1881,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let mut observers = self.entry.observers.clone();
         for cache in &mut observers {
             cache.rebuild(&self.entry.world, ballot, |seat, entity, location, zone| {
-                self.deck_inspection
-                    .as_ref()
-                    .and_then(|inspection| inspection.visibility(seat, entity, location.zone))
-                    .or_else(|| self.hidden.visibility(seat, entity, location, zone))
-                    .or_else(|| self.predict.visibility(seat, entity, location, zone))
+                self.private_visibility(seat, entity, location, zone)
             })?;
         }
         self.entry.observers = observers;
@@ -1905,6 +1930,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 | ProjectedChoice::SpellResources { .. }
                 | ProjectedChoice::SpellTarget { .. }
                 | ProjectedChoice::SpellObject { .. }
+                | ProjectedChoice::TriggerTarget(_)
                 | ProjectedChoice::OrderedStrike { .. }
                 | ProjectedChoice::SpellRepeat { .. }
                 | ProjectedChoice::SpellRepeatTargets { .. }

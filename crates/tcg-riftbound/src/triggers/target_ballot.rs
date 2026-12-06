@@ -1,0 +1,342 @@
+//! Seat-local choices for an ordinary captured trigger with one required target.
+
+use std::{fmt, num::NonZeroU32};
+
+use tcg_core::{
+    EntityRef, Location, SeatId, WorldState, ZoneSpec,
+    choice::ChoiceSchema,
+    observation::{ActionSpec, Ballot, ObservationCache, entity_visible_to},
+};
+use tcg_ir::{eval::ExprHost, vm::TargetBindings};
+
+use crate::priority::Window;
+
+use super::{Announcement, CapturedTrigger, TriggerError, Triggers, placement_options};
+
+#[cfg(test)]
+#[path = "target_ballot_tests.rs"]
+mod tests;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum TriggerActionKind {
+    Accept = 0x270,
+    Decline,
+    Target,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TriggerTargetStage {
+    Optional,
+    Target,
+}
+
+#[derive(Clone, Copy)]
+pub struct TriggerPlacementWindow<'a> {
+    pub pending: &'a [CapturedTrigger],
+    pub active: SeatId,
+    pub window: Window,
+}
+
+pub struct TriggerTargetContext<'a, H> {
+    pub world: &'a WorldState,
+    pub host: &'a H,
+    pub placement: TriggerPlacementWindow<'a>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TriggerTargetRequest {
+    pub request: NonZeroU32,
+    pub index: usize,
+    pub chooser: SeatId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TriggerTargetResponse {
+    pub request: NonZeroU32,
+    pub option: u16,
+}
+
+#[derive(Debug)]
+pub enum TriggerTargetError {
+    WrongWindow,
+    Ineligible,
+    WrongSeat,
+    StaleRequest,
+    StaleProjection,
+    InvalidOption,
+    Unsupported,
+    Rules(TriggerError),
+}
+
+impl fmt::Display for TriggerTargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongWindow => f.write_str("trigger placement is unavailable in this window"),
+            Self::Ineligible => f.write_str("that trigger is outside the current placement order"),
+            Self::WrongSeat => f.write_str("the trigger choice belongs to another seat"),
+            Self::StaleRequest => f.write_str("the trigger choice is no longer pending"),
+            Self::StaleProjection => f.write_str("the trigger choice projection is stale"),
+            Self::InvalidOption => {
+                f.write_str("the response is outside the offered trigger choice")
+            }
+            Self::Unsupported => f.write_str("the trigger requires a different declaration flow"),
+            Self::Rules(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for TriggerTargetError {}
+
+impl From<TriggerError> for TriggerTargetError {
+    fn from(error: TriggerError) -> Self {
+        Self::Rules(error)
+    }
+}
+
+pub enum TriggerTargetChoice {
+    Accepted(AcceptedTriggerTarget),
+    Announce(Announcement),
+}
+
+pub struct AcceptedTriggerTarget {
+    request: TriggerTargetRequest,
+    capture: CapturedTrigger,
+}
+
+impl AcceptedTriggerTarget {
+    /// An accepted optional trigger starts a new private target request.
+    /// No legal target leaves the host to remove this capture unannounced.
+    pub fn target_ballot(
+        self,
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        request: NonZeroU32,
+        visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    ) -> Result<Option<TriggerTargetBallot>, TriggerTargetError> {
+        if request <= self.request.request {
+            return Err(TriggerTargetError::StaleRequest);
+        }
+        validate_capture(context.placement, self.request, &self.capture)?;
+        TriggerTargetBallot::target_ballot(
+            triggers,
+            context,
+            TriggerTargetRequest {
+                request,
+                ..self.request
+            },
+            self.capture,
+            visibility,
+        )
+    }
+}
+
+pub struct TriggerTargetBallot {
+    request: TriggerTargetRequest,
+    capture: CapturedTrigger,
+    stage: TriggerTargetStage,
+    actions: Vec<ActionSpec>,
+}
+
+impl TriggerTargetBallot {
+    /// Mandatory triggers go directly to their targets. Optional triggers first
+    /// ask their chooser whether to announce, as a separate protected request.
+    pub fn offer(
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        request: TriggerTargetRequest,
+        visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    ) -> Result<Option<Self>, TriggerTargetError> {
+        let capture = pending_capture(context.placement, request)?.clone();
+        let spec = triggers.declaration(&capture)?;
+        if spec.finalization_cost.is_some()
+            || !matches!(spec.targets.as_slice(), [target] if target.count == [1, 1])
+        {
+            return Err(TriggerTargetError::Unsupported);
+        }
+        if spec.optional {
+            return Ok(Some(Self {
+                request,
+                capture,
+                stage: TriggerTargetStage::Optional,
+                actions: [TriggerActionKind::Accept, TriggerActionKind::Decline]
+                    .into_iter()
+                    .map(|kind| action(kind, None))
+                    .collect(),
+            }));
+        }
+        Self::target_ballot(triggers, context, request, capture, visibility)
+    }
+
+    pub const fn request(&self) -> TriggerTargetRequest {
+        self.request
+    }
+
+    pub const fn stage(&self) -> TriggerTargetStage {
+        self.stage
+    }
+
+    pub fn projection(&self) -> Ballot<'_> {
+        Ballot {
+            active: self.request.chooser,
+            schema: ChoiceSchema::Option,
+            actions: &self.actions,
+        }
+    }
+
+    pub fn bind(
+        &self,
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        cache: &ObservationCache,
+        chooser: SeatId,
+        response: TriggerTargetResponse,
+    ) -> Result<TriggerTargetChoice, TriggerTargetError> {
+        let view = cache.observe_view();
+        if chooser != self.request.chooser || view.viewer != chooser {
+            return Err(TriggerTargetError::WrongSeat);
+        }
+        if response.request != self.request.request {
+            return Err(TriggerTargetError::StaleRequest);
+        }
+        validate_capture(context.placement, self.request, &self.capture)?;
+        if !cache.is_current(context.world) {
+            return Err(TriggerTargetError::StaleProjection);
+        }
+        let index = usize::from(response.option);
+        let expected = self
+            .actions
+            .get(index)
+            .ok_or(TriggerTargetError::InvalidOption)?;
+        let selected = view
+            .candidates
+            .filter(|choices| {
+                choices.len() == self.actions.len()
+                    && view.choice_schema == Some(ChoiceSchema::Option)
+            })
+            .and_then(|choices| choices.get(index))
+            .filter(|selected| {
+                selected.kind == expected.kind
+                    && selected.target.is_none()
+                    && selected.aux == 0
+                    && selected.flags == 0
+                    && selected.cost_ref == 0
+            })
+            .ok_or(TriggerTargetError::StaleProjection)?;
+        match (selected.subject, expected.subject) {
+            (Some(handle), Some(target))
+                if cache.resolve_handle(context.world, handle) == Some(target) =>
+            {
+                let spec = triggers.declaration(&self.capture)?;
+                let [role] = spec.targets.as_slice() else {
+                    return Err(TriggerTargetError::StaleRequest);
+                };
+                let announcement = single_target(role.bind.index, target);
+                triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
+                Ok(TriggerTargetChoice::Announce(announcement))
+            }
+            (None, None) if expected.kind == TriggerActionKind::Accept as u16 => {
+                Ok(TriggerTargetChoice::Accepted(AcceptedTriggerTarget {
+                    request: self.request,
+                    capture: self.capture.clone(),
+                }))
+            }
+            (None, None) if expected.kind == TriggerActionKind::Decline as u16 => {
+                let announcement = Announcement {
+                    accepted: false,
+                    targets: TargetBindings::new(),
+                    payment: None,
+                };
+                triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
+                Ok(TriggerTargetChoice::Announce(announcement))
+            }
+            _ => Err(TriggerTargetError::StaleProjection),
+        }
+    }
+
+    fn target_ballot(
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        request: TriggerTargetRequest,
+        capture: CapturedTrigger,
+        mut visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    ) -> Result<Option<Self>, TriggerTargetError> {
+        let offers = triggers.target_offers(&capture, context.host, &TargetBindings::new())?;
+        let [offer] = offers.as_slice() else {
+            return Err(TriggerTargetError::Unsupported);
+        };
+        let mut actions = Vec::new();
+        for &target in &offer.candidates {
+            if !entity_visible_to(context.world, request.chooser, target, &mut visibility) {
+                continue;
+            }
+            // Individual legal targets can still fail an archived group predicate.
+            if offer.group_constraint.is_some() {
+                match triggers.prepare(
+                    capture.clone(),
+                    context.host,
+                    single_target(offer.bind, target),
+                ) {
+                    Err(TriggerError::InvalidTargets) => continue,
+                    result => {
+                        result?;
+                    }
+                }
+            }
+            actions.push(action(TriggerActionKind::Target, Some(target)));
+        }
+        Ok((!actions.is_empty()).then_some(Self {
+            request,
+            capture,
+            stage: TriggerTargetStage::Target,
+            actions,
+        }))
+    }
+}
+
+fn single_target(bind: u32, target: EntityRef) -> Announcement {
+    Announcement {
+        accepted: true,
+        targets: TargetBindings::from([(bind, vec![target])]),
+        payment: None,
+    }
+}
+
+fn action(kind: TriggerActionKind, subject: Option<EntityRef>) -> ActionSpec {
+    ActionSpec {
+        kind: kind as u16,
+        subject,
+        ..ActionSpec::default()
+    }
+}
+
+fn pending_capture(
+    placement: TriggerPlacementWindow<'_>,
+    request: TriggerTargetRequest,
+) -> Result<&CapturedTrigger, TriggerTargetError> {
+    if placement.window != Window::PlacingTriggers {
+        return Err(TriggerTargetError::WrongWindow);
+    }
+    let capture = placement
+        .pending
+        .get(request.index)
+        .ok_or(TriggerTargetError::StaleRequest)?;
+    if !placement_options(placement.pending, placement.active).any(|index| index == request.index) {
+        return Err(TriggerTargetError::Ineligible);
+    }
+    if capture.chooser != request.chooser {
+        return Err(TriggerTargetError::WrongSeat);
+    }
+    Ok(capture)
+}
+
+fn validate_capture(
+    placement: TriggerPlacementWindow<'_>,
+    request: TriggerTargetRequest,
+    capture: &CapturedTrigger,
+) -> Result<(), TriggerTargetError> {
+    if pending_capture(placement, request)? != capture {
+        return Err(TriggerTargetError::StaleRequest);
+    }
+    Ok(())
+}

@@ -1,5 +1,7 @@
 //! Capture archived triggered abilities at committed Riftbound event boundaries.
 
+pub mod target_ballot;
+
 #[cfg(test)]
 mod tests;
 

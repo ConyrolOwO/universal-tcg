@@ -429,9 +429,14 @@ impl ObservationCache {
         })
     }
 
+    /// Verify that the cache describes this committed world revision.
+    pub fn is_current(&self, world: &WorldState) -> bool {
+        !world.has_savepoint() && self.world_key == Some(world.cache_key())
+    }
+
     /// Resolve a response's handle only against the world revision observed.
     pub fn resolve_handle(&self, world: &WorldState, handle: OpaqueHandle) -> Option<EntityRef> {
-        if world.has_savepoint() || self.world_key != Some(world.cache_key()) {
+        if !self.is_current(world) {
             return None;
         }
         self.tracked
