@@ -22,6 +22,8 @@ mod spell_choice;
 mod tests;
 mod token_play;
 mod trigger_actions;
+#[cfg(test)]
+mod unit_destinations_tests;
 mod zone_trigger_actions;
 
 use std::{
@@ -1755,6 +1757,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 priority.finish_resolution(id)?;
                 self.register_entry_for_board_effects(entered);
                 self.observe_showdown_move(entered.from, entered.destination)?;
+                if entered.kind == crate::deployment::DeploymentKind::Unit {
+                    self.queue_move_contest(entered.actor, entered.destination);
+                }
                 self.capture_completed_deployment(&item, entered)?;
                 Ok(ChainProgress::CleaningUp {
                     id,

@@ -237,7 +237,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(applied(i32::try_from(moves.len())?, destination))
     }
 
-    fn queue_move_contest(&mut self, actor: SeatId, site: ZoneId) {
+    pub(super) fn queue_move_contest(&mut self, actor: SeatId, site: ZoneId) {
         if self
             .turn
             .priority()

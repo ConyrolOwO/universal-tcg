@@ -13,7 +13,8 @@ use tcg_ir::{
     RuleProgram,
     eval::{EvalContext, ExprHost},
     play_spec::{
-        CostOverrideRef, GrantDurationRef, PaymentRef, PlaySpecError, PlaySpecRef, TimingRef,
+        CostOverrideRef, ExtraDestinationRule, ExtraPlayDestinationRef, GrantDurationRef,
+        PaymentRef, PlaySpecError, PlaySpecRef, TimingRef,
         completed_play::{CompletedPlay, CompletedPlayKind, ReceiptPlacement},
         read_play_spec,
     },
@@ -436,6 +437,7 @@ impl<'p> Deployments<'p> {
                     continue;
                 };
                 for accelerate in [false, true].into_iter().take(if main { 2 } else { 1 }) {
+                    let mut extra_destinations = Vec::new();
                     for &destination in &destinations {
                         let choice = DeploymentChoice {
                             actor,
@@ -451,6 +453,9 @@ impl<'p> Deployments<'p> {
                             ScopedQuote::Preview,
                         ) {
                             let list = match plan.kind {
+                                DeploymentKind::Unit if plan.extra_destination => {
+                                    &mut extra_destinations
+                                }
                                 DeploymentKind::Unit => &mut units,
                                 DeploymentKind::Gear if plan.equipment => &mut equipment,
                                 DeploymentKind::Gear => &mut gear,
@@ -464,6 +469,7 @@ impl<'p> Deployments<'p> {
                             });
                         }
                     }
+                    units.extend(extra_destinations);
                 }
             }
         }
@@ -834,20 +840,34 @@ impl<'p> Deployments<'p> {
         let at_base = Some(destination) == self.zones.owned(actor, SeatZone::Base);
         let at_field = self.zones.fields.contains(&destination);
         let deploy_gear = kind == DeploymentKind::Gear && deploy;
-        let legal_destination = match kind {
-            DeploymentKind::Unit => {
-                at_base
-                    || (at_field
-                        && context.board.battlefield_controller(world, destination) == Some(actor))
-            }
+        let spec = read_play_spec(self.pack, id)?;
+        let extra = spec.as_ref().and_then(|spec| spec.extra_destination);
+        if kind != DeploymentKind::Unit && extra.is_some() {
+            return Err(DeploymentError::Unsupported(id));
+        }
+        let controller = at_field
+            .then(|| context.board.battlefield_controller(world, destination))
+            .flatten();
+        let normal_destination = match kind {
+            DeploymentKind::Unit => at_base || (at_field && controller == Some(actor)),
             DeploymentKind::Gear if deploy_gear => at_field,
             DeploymentKind::Gear => at_base,
         };
-        if !legal_destination {
+        let extra_destination = !normal_destination
+            && at_field
+            && extra.is_some_and(|grant| {
+                extra_unit_destination(
+                    world,
+                    &context.board.expressions(world),
+                    choice,
+                    controller,
+                    grant,
+                )
+            });
+        if !normal_destination && !extra_destination {
             return Err(DeploymentError::InvalidDestination);
         }
 
-        let spec = read_play_spec(self.pack, id)?;
         let (can_inherit_default, equipment) = self.check_slots(
             id,
             archived.slots.start.to_native(),
@@ -1016,6 +1036,7 @@ impl<'p> Deployments<'p> {
             },
             origin,
             kind,
+            extra_destination,
             equipment,
             timing,
             definition: id,
@@ -1122,6 +1143,7 @@ struct DeploymentPlan {
     request: PlayRequest,
     origin: ZoneId,
     kind: DeploymentKind,
+    extra_destination: bool,
     equipment: bool,
     timing: Timing,
     definition: CardDefId,
@@ -1132,6 +1154,36 @@ struct DeploymentPlan {
     optional_calm: Option<OptionalCalm>,
     optional_calm_paid: Option<u32>,
     object_cost: Option<Vec<EntityRef>>,
+}
+
+fn extra_unit_destination(
+    world: &WorldState,
+    view: &impl ExprHost,
+    choice: DeploymentChoice,
+    controller: Option<SeatId>,
+    grant: ExtraPlayDestinationRef<'_>,
+) -> bool {
+    if world
+        .zone(choice.destination)
+        .is_none_or(|zone| u32::from(zone.kind) != grant.zone_kind.id)
+    {
+        return false;
+    }
+    let Some(occupied) = world.members(choice.destination).and_then(|members| {
+        members.iter().try_fold(false, |occupied, &id| {
+            let entity = world.bind_entity(id)?;
+            view.has_card_type(entity, grant.card_type.id)
+                .map(|matches| occupied || matches)
+        })
+    }) else {
+        return false;
+    };
+    match grant.rule {
+        ExtraDestinationRule::UncontrolledWithout => controller.is_none() && !occupied,
+        ExtraDestinationRule::OpponentWith => {
+            controller.is_some_and(|seat| seat != choice.actor) && occupied
+        }
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
