@@ -331,6 +331,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             pack_symbol(pack.body, "relation", "site").ok_or(MatchError::MissingSymbol("site"))?;
         for field in entry.battlefields {
             facts.set_associated_zone(field.card, relation, Some(field.site));
+            facts.set_site_controller(field.card, None);
         }
         let fields = zones.fields.map(|site| BattlefieldControl {
             site,
@@ -950,7 +951,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: &mut self.resources,
             fields: &mut self.fields,
         };
-        Ok(self.movement.commit(&mut state, request, picks, rules)?)
+        let result = self.movement.commit(&mut state, request, picks, rules)?;
+        self.sync_site_controllers();
+        Ok(result)
     }
 
     /// Called after the Move's successful events and their triggers are processed.
@@ -1060,6 +1063,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         };
         let control = self.combat.control_change(&state, self.fields[index])?;
         self.fields[index] = control.next;
+        self.sync_site_controllers();
         Ok(control)
     }
 
@@ -1446,6 +1450,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )
     }
 
+    fn sync_site_controllers(&mut self) {
+        for (site, field) in self.entry.battlefields.into_iter().zip(self.fields) {
+            debug_assert_eq!(site.site, field.site);
+            self.facts.set_site_controller(site.card, field.controller);
+        }
+    }
+
     fn rebuild_observers(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
         let mut observers = self.entry.observers.clone();
         for cache in &mut observers {
@@ -1547,6 +1558,7 @@ impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
         fn zone_members(zone: ZoneId) -> Option<Vec<EntityRef>>;
         fn owner(entity: EntityRef) -> Option<SeatId>;
         fn controller(entity: EntityRef) -> Option<SeatId>;
+        fn controlled_by(entity: EntityRef, player: SeatId) -> Option<bool>;
         fn opponent(player: SeatId) -> Option<SeatId>;
         fn derived_stat(entity: EntityRef, stat: u32) -> Option<i32>;
         fn counter(entity: EntityRef, counter: u32) -> Option<i32>;

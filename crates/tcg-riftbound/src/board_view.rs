@@ -78,6 +78,7 @@ struct Printed<'p> {
 pub struct BoardFacts {
     counters: BTreeMap<(EntityRef, u32), i32>,
     associated: BTreeMap<(EntityRef, u32), ZoneId>,
+    site_controllers: BTreeMap<EntityRef, Option<SeatId>>,
     related: BTreeSet<(u32, EntityRef, EntityRef)>,
     runtime_stats: BTreeSet<(EntityRef, u32)>,
     traits: BTreeMap<(EntityRef, u32), bool>,
@@ -98,6 +99,10 @@ impl BoardFacts {
         } else {
             self.associated.remove(&(entity, relation));
         }
+    }
+
+    pub(crate) fn set_site_controller(&mut self, site: EntityRef, controller: Option<SeatId>) {
+        self.site_controllers.insert(site, controller);
     }
 
     pub fn set_relation(
@@ -139,6 +144,7 @@ impl BoardFacts {
         self.counters.retain(|&(entity, _), _| live(entity));
         self.associated
             .retain(|&(entity, _), &mut zone| live(entity) && world.zone(zone).is_some());
+        self.site_controllers.retain(|&site, _| live(site));
         self.related.retain(|&(_, from, to)| live(from) && live(to));
         self.runtime_stats.retain(|&(entity, _)| live(entity));
         self.traits.retain(|&(entity, _), _| live(entity));
@@ -382,7 +388,20 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn controller(&self, entity: EntityRef) -> Option<SeatId> {
+        if let Some(controller) = self.services.facts.site_controllers.get(&entity) {
+            self.world.resolve_entity(entity)?;
+            return *controller;
+        }
         self.effective(entity).map(|card| card.controller)
+    }
+
+    fn controlled_by(&self, entity: EntityRef, player: SeatId) -> Option<bool> {
+        if let Some(controller) = self.services.facts.site_controllers.get(&entity) {
+            self.world.resolve_entity(entity)?;
+            return Some(*controller == Some(player));
+        }
+        self.controller(entity)
+            .map(|controller| controller == player)
     }
 
     fn opponent(&self, player: SeatId) -> Option<SeatId> {

@@ -869,6 +869,15 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
             .or_else(|| self.host.controller(entity))
     }
 
+    fn controlled_by(&self, entity: EntityRef, player: SeatId) -> Option<bool> {
+        if self.get(entity).is_some() {
+            return self
+                .controller(entity)
+                .map(|controller| controller == player);
+        }
+        self.host.controlled_by(entity, player)
+    }
+
     fn opponent(&self, player: SeatId) -> Option<SeatId> {
         self.host.opponent(player)
     }

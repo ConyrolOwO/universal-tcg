@@ -66,6 +66,12 @@ pub trait ExprHost {
         None
     }
 
+    /// An object may be known to have no controller. Such an object fails a
+    /// controller predicate, while a missing host answer remains unavailable.
+    fn controlled_by(&self, entity: EntityRef, player: SeatId) -> Option<bool> {
+        self.controller(entity).map(|actual| actual == player)
+    }
+
     fn opponent(&self, _player: SeatId) -> Option<SeatId> {
         None
     }
@@ -774,15 +780,12 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 }
                 tag::CONTROLLED_BY | tag::OWNED_BY => {
                     let expected = this.player(node.child("player")?)?;
-                    let actual = if node.tag == tag::CONTROLLED_BY {
-                        host.controller(entity)
+                    if node.tag == tag::CONTROLLED_BY {
+                        host.controlled_by(entity, expected)
                     } else {
-                        host.owner(entity)
-                    };
-                    Ok(
-                        actual.ok_or(EvalError::Unavailable("entity owner or controller"))?
-                            == expected,
-                    )
+                        host.owner(entity).map(|actual| actual == expected)
+                    }
+                    .ok_or(EvalError::Unavailable("entity owner or controller"))
                 }
                 tag::RELATED_TO | tag::RELATED_FROM => {
                     let relation = this.symbol(node, "relation", "relation")?;
