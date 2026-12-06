@@ -16,7 +16,7 @@ fn corpus() -> Vec<u8> {
 }
 
 fn fixture<'p>(pack: &PackView<'p>) -> Duel<'p, Xoshiro256PlusPlus> {
-    setup_duel(
+    setup_duel_without_abandoned_hall(
         pack,
         include_str!("../../../../decks/reference/tournament/budapest-04.json"),
     )
@@ -116,7 +116,10 @@ fn v136_frigid_jewel_observes_turn_draw_and_one_later_physical_draw() {
     let pack = read_pack(&bytes).unwrap();
     let might = pack_symbol(pack.body, "stat", "might").unwrap();
     for mode in ["batch", "selected", "declined"] {
-        let mut duel = fixture(&pack);
+        let mut duel = setup_duel_without_abandoned_hall(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        );
         let zones = duel.zones();
         let home = zones.owned(A, SeatZone::Base).unwrap();
         let hand = zones.owned(A, SeatZone::Hand).unwrap();

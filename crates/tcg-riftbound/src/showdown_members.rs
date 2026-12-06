@@ -36,6 +36,7 @@ pub struct ShowdownMembers {
     combat: bool,
     members: Vec<EntityRef>,
     role_designations: Option<[Vec<EntityRef>; 2]>,
+    attacking_conquer: Option<(u32, Vec<EntityRef>)>,
 }
 
 impl ShowdownMembers {
@@ -57,6 +58,25 @@ impl ShowdownMembers {
 
     pub fn participants(&self) -> &[EntityRef] {
         &self.members
+    }
+
+    pub(crate) fn record_assignment(&mut self, receipt: &crate::combat_apply::CombatReceipt) {
+        if self.combat
+            && self.field == receipt.showdown.battlefield
+            && self.attacker == receipt.showdown.attacker
+        {
+            self.attacking_conquer = (receipt.attack_excess > 0)
+                .then(|| (receipt.attack_excess, receipt.attacking_members.clone()));
+        }
+    }
+
+    pub(crate) fn attacking_conquer(
+        &self,
+        actor: SeatId,
+        site: ZoneId,
+    ) -> Option<(u32, &[EntityRef])> {
+        let (excess, units) = self.attacking_conquer.as_ref()?;
+        (self.attacker == actor && self.field == site).then_some((*excess, units.as_slice()))
     }
 }
 
@@ -147,7 +167,7 @@ impl<'p> ShowdownMemberRules<'p> {
         opened: ShowdownStart,
     ) -> Result<ShowdownMembers, ShowdownMemberError> {
         let field = opened.battlefield;
-        if !self.zones.fields.contains(&field) {
+        if !self.is_field(board, field) {
             return Err(ShowdownMemberError::InvalidField(field));
         }
         let attacker = opened.attacker;
@@ -161,6 +181,7 @@ impl<'p> ShowdownMemberRules<'p> {
             combat: false,
             members: Vec::new(),
             role_designations: None,
+            attacking_conquer: None,
         };
         if opened.combat {
             self.begin_combat(&mut ledger, board)?;
@@ -197,11 +218,11 @@ impl<'p> ShowdownMemberRules<'p> {
         if to == ledger.field {
             self.join_field(ledger, board)?;
         }
-        if self.is_board(from) && !self.is_board(to) {
+        if self.is_board(board, from) && !self.is_board(board, to) {
             ledger.members.retain(|&member| {
                 board
                     .entity_zone(member)
-                    .is_some_and(|zone| self.is_board(zone))
+                    .is_some_and(|zone| self.is_board(board, zone))
             });
         }
         Ok(())
@@ -412,12 +433,19 @@ impl<'p> ShowdownMemberRules<'p> {
     fn is_live_board_unit(&self, board: &impl ExprHost, object: EntityRef) -> bool {
         board
             .entity_zone(object)
-            .is_some_and(|zone| self.is_board(zone))
+            .is_some_and(|zone| self.is_board(board, zone))
             && board.has_card_type(object, self.unit) == Some(true)
     }
 
-    fn is_board(&self, zone: ZoneId) -> bool {
+    fn is_field(&self, board: &impl ExprHost, zone: ZoneId) -> bool {
         self.zones.fields.contains(&zone)
+            || board
+                .zone_kind(self.zones.fields[0])
+                .is_some_and(|kind| board.zone_kind(zone) == Some(kind))
+    }
+
+    fn is_board(&self, board: &impl ExprHost, zone: ZoneId) -> bool {
+        self.is_field(board, zone)
             || (0..2).any(|seat| {
                 SeatId::new(seat).and_then(|seat| self.zones.owned(seat, SeatZone::Base))
                     == Some(zone)

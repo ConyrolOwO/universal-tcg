@@ -51,7 +51,13 @@ impl<'p> Spells<'p> {
         record: ConcealedRecord,
     ) -> Result<SpellDeclaration, SpellError> {
         let preview = self.preview_concealed(context, priority, record)?;
-        Self::open_preview(preview, option, request, priority.window())
+        let declaration = Self::open_preview(preview, option, request, priority.window())?;
+        Ok(match declaration {
+            SpellDeclaration::Ordered(ballot) => {
+                SpellDeclaration::Ordered(ballot.with_concealed(Some(record)))
+            }
+            declaration => declaration,
+        })
     }
 
     pub(crate) fn declare_concealed_target(
@@ -114,14 +120,20 @@ impl<'p> Spells<'p> {
         Ok(preview)
     }
 
-    fn select_concealed(
+    pub(super) fn select_concealed(
         &self,
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
         record: ConcealedRecord,
     ) -> Result<SelectedSpell<'p>, SpellError> {
         let world = &context.world;
-        if !crate::hidden::current(world, record) {
+        if !crate::hidden::current(world, record)
+            || !context.board.allows_hidden_reveal(
+                world,
+                record.actor,
+                record.placement.locked_zone,
+            )
+        {
             return Err(SpellError::InvalidSource);
         }
         priority.check_announcement(record.actor, Timing::Reaction)?;
@@ -143,6 +155,9 @@ impl<'p> Spells<'p> {
         let supported_targets = match spec.targets.as_slice() {
             [] => !reveal.reveal_requires_target_candidate,
             [target] => target.count == [1, 1] && target.stat_budget.is_none(),
+            [_, _] => {
+                spec.ordered_pair.is_some() && reveal.target_scope == RevealTargetScope::Declared
+            }
             _ => false,
         };
         if !matches!(reveal.reveal_timing, TimingRef::Named(timing) if timing.name == "reaction")
@@ -152,7 +167,6 @@ impl<'p> Spells<'p> {
             || !spec.repeat_costs.is_empty()
             || spec.declared_zone.is_some()
             || spec.chain_target.is_some()
-            || spec.ordered_pair.is_some()
             || spec.modes.is_some()
         {
             return Err(unsupported());

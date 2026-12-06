@@ -27,7 +27,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let request = self.next_priority_request()?;
         let board = DeploymentBoard {
             board: &self.board,
-            fields: &self.fields,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
             services: BoardServices {
                 history: self.turn.history(),
                 resources: None,
@@ -69,14 +69,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
         self.next_priority_request()?;
-        self.next_ordinal(actor)?;
-        let pools_before = self.resources.clone();
-        let priority = self.turn.priority();
+        let ordinal = self.next_ordinal(actor)?;
+        let (history, priority) = self.turn.history_and_priority();
         let board = DeploymentBoard {
             board: &self.board,
-            fields: &self.fields,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
             services: BoardServices {
-                history: self.turn.history(),
+                history,
                 resources: None,
                 facts: &self.facts,
             },
@@ -87,10 +86,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             runes: &self.rules.runes,
             board: &board,
         };
-        let prepared = self
+        let Some(prepared) = self
             .rules
             .deployment
-            .declare_deployment_object(&context, priority, ballot, cache, answer)?;
+            .select_deployment_object(&context, priority, ballot, cache, answer)?
+        else {
+            let id = self.rules.deployment.announce_skipped_deployment_object(
+                &mut context,
+                priority,
+                ballot.choice(),
+            )?;
+            self.record_announced(actor, id, ordinal)?;
+            self.invalidate_priority_ballot();
+            return Ok(PrioritySubmission::Deployment(id));
+        };
+        let pools_before = context.pools.clone();
         let paid =
             self.rules
                 .deployment
@@ -108,7 +118,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let (history, priority) = self.turn.history_and_priority();
         let board = DeploymentBoard {
             board: &self.board,
-            fields: &self.fields,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
             services: BoardServices {
                 history,
                 resources: None,

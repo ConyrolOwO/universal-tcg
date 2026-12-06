@@ -70,7 +70,7 @@ pub type HiddenUnitOption = HiddenPermanentOption;
 
 pub struct HiddenUnitWindow<'a> {
     pub turn: u32,
-    pub sites: &'a [HiddenSite; 2],
+    pub sites: &'a [HiddenSite],
     /// Apply live site and Unit play restrictions before offering a choice.
     pub allows_unit: &'a dyn Fn(&WorldState, HiddenUnitChoice) -> bool,
 }

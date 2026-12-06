@@ -99,6 +99,36 @@ impl<'p> LocalPlayCosts<'p> {
         Ok(apply_play_discounts(price, &mut discounts))
     }
 
+    /// Each distinct targeted site contributes its own discount once, even
+    /// when several of its friendly units were selected for this spell.
+    pub(crate) fn quote_targeted(
+        &self,
+        board: &impl ExprHost,
+        (actor, active, spell): (SeatId, SeatId, EntityRef),
+        friendly_sites: &[ZoneId],
+        resource: u32,
+        price: u32,
+    ) -> Result<u32, LocalPlayCostError> {
+        let mut discounts = Vec::new();
+        for &destination in friendly_sites {
+            self.visit(
+                board,
+                PlayCostDestination {
+                    actor,
+                    active,
+                    object: spell,
+                    destination,
+                },
+                |_, resource_id, discount, _| {
+                    if resource_id == resource {
+                        discounts.push(discount);
+                    }
+                },
+            )?;
+        }
+        Ok(apply_play_discounts(price, &mut discounts))
+    }
+
     /// Record the source of the first matching play at the declared site
     /// independently of whether enough of its original price remained.
     pub fn matching_first_play_sources(
@@ -162,7 +192,7 @@ impl<'p> LocalPlayCosts<'p> {
                     else {
                         return Err(LocalPlayCostError::InvalidModifier(card));
                     };
-                    if destination == request.destination
+                    if destination.is_none_or(|destination| destination == request.destination)
                         && (!active_turn_only || request.actor == request.active)
                     {
                         collect(source, resource, discount, first_matching_play_each_turn);

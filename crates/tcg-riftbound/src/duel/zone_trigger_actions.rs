@@ -140,7 +140,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             chooser,
         };
         let view = self.view();
-        let context = self.zone_trigger_context(&view);
+        let fields = self.zone_trigger_fields();
+        let context = self.zone_trigger_context(&view, &fields[..self.field_count()]);
         let ballot = ZoneTriggerBallot::offer(
             &self.rules.triggers,
             &context,
@@ -171,11 +172,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .get(usize::from(chooser.index()))
             .ok_or(TriggerTargetError::WrongSeat)?;
         let view = self.view();
-        let context = self.zone_trigger_context(&view);
+        let fields = self.zone_trigger_fields();
+        let context = self.zone_trigger_context(&view, &fields[..self.field_count()]);
+        let deflect = pack_symbol(self.pack, "keyword", "Deflect");
         let funds = DeflectFunds {
             runes: &self.rules.runes,
             pools: &self.resources,
-            effective_amount: &|_, _| None,
+            effective_amount: &|_, target| view.effective_deflect(target, deflect?),
         };
         match choice {
             ZoneTriggerChoice::Declare(ballot) => {
@@ -284,7 +287,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     pub(super) fn zone_trigger_has_targets(&self, capture: &CapturedTrigger) -> Result<bool> {
         let view = self.view();
-        for field in self.entry.battlefields.into_iter().map(DeclaredField::from) {
+        for field in self.battlefield_sources().map(DeclaredField::from) {
             let targets = self
                 .rules
                 .triggers
@@ -355,7 +358,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
-    fn zone_trigger_context<'a, H>(&'a self, host: &'a H) -> ZoneTriggerContext<'a, H> {
+    fn zone_trigger_fields(&self) -> [crate::setup::SelectedBattlefield; 3] {
+        let [first, second] = self.entry.battlefields;
+        [first, second, self.additional_battlefield.unwrap_or(first)]
+    }
+
+    fn zone_trigger_context<'a, H>(
+        &'a self,
+        host: &'a H,
+        fields: &'a [crate::setup::SelectedBattlefield],
+    ) -> ZoneTriggerContext<'a, H> {
         ZoneTriggerContext {
             world: &self.entry.world,
             host,
@@ -365,7 +377,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 window: self.turn.priority().window(),
             },
             zones: self.zones(),
-            fields: &self.entry.battlefields,
+            fields,
         }
     }
 

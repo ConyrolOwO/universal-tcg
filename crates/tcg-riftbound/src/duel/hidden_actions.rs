@@ -1,4 +1,5 @@
 use tcg_core::concealed::ConcealedRecord;
+use tcg_ir::vm::Immediate;
 
 use crate::{
     deployment::DeploymentKind,
@@ -11,9 +12,38 @@ use crate::{
 
 use super::*;
 
+pub(super) const DRAW_FROM_ORIGIN: &str = "draw_if_cast_from";
+pub(super) const HIDDEN_CAPACITY_BONUS: &str = "hidden_capacity_bonus";
+const HIDE_AT_BATTLEFIELD: &str = "hide_at_battlefield";
+
 impl<R: RngSource + Clone> Duel<'_, R> {
+    fn hidden_sites(&self) -> [HiddenSite; 3] {
+        let mut sites = self.fields.map(HiddenSite::from);
+        let Some(stat) = self.rules.hidden_capacity_bonus else {
+            return sites;
+        };
+        let board = self.view();
+        for (site, origin) in sites.iter_mut().zip(self.battlefield_sources()) {
+            let bonus = board.derived_stat(origin.card, stat).unwrap_or_default();
+            site.capacity =
+                u16::try_from((i32::from(site.capacity) + bonus).max(0)).unwrap_or(u16::MAX);
+        }
+        sites
+    }
+
+    fn hidden_reveal_sites(&self, actor: SeatId) -> [HiddenSite; 3] {
+        let mut sites = self.hidden_sites();
+        let view = self.view();
+        for site in sites.iter_mut().take(self.field_count()) {
+            site.can_reveal =
+                !view.restricts_local_unit_site_action(actor, site.control.site, "reveal_hidden");
+        }
+        sites
+    }
+
     pub(super) fn discover_hide_placements(&mut self, actor: SeatId) -> Vec<HideOption> {
-        let sites = self.fields.map(HiddenSite::from);
+        let sites = self.hidden_sites();
+        let sites = &sites[..self.field_count()];
         self.hidden.options(
             &HideContext {
                 world: &mut self.entry.world,
@@ -23,14 +53,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &HideWindow {
                 priority: self.turn.priority(),
                 turn: self.turn.turn(),
-                sites: &sites,
+                sites,
             },
             actor,
         )
     }
 
     pub(super) fn hide(&mut self, choice: HideChoice) -> Result<HideReceipt> {
-        let sites = self.fields.map(HiddenSite::from);
+        let sites = self.hidden_sites();
+        let sites = &sites[..self.field_count()];
         let opponent = self
             .entry
             .observers
@@ -44,24 +75,73 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &HideWindow {
                 priority: self.turn.priority(),
                 turn: self.turn.turn(),
-                sites: &sites,
+                sites,
             },
             choice,
             opponent,
         )?;
         self.rebuild_observers(None)?;
+        if let Some(kind) = self.event_kind(HIDE_AT_BATTLEFIELD)
+            && let Some(site) = self
+                .battlefield_sources()
+                .find(|site| site.site == choice.site)
+        {
+            // The printed battlefield is the public subject. The covered card
+            // stays in its owner's private view.
+            self.capture_event(&board_event(kind, choice.actor, Some(site.card)), |_, _| 0)?;
+        }
         Ok(receipt)
     }
 
+    pub(super) fn draw_if_cast_from(
+        &mut self,
+        origin: Origin,
+        arguments: &[Immediate],
+    ) -> std::result::Result<HostStep<()>, VmError> {
+        let invalid = || VmError::HostFailure("invalid cast origin draw".into());
+        let [Immediate::Zone(expected), Immediate::Int(count)] = arguments else {
+            return Err(invalid());
+        };
+        let count = u32::try_from(*count).map_err(|_| invalid())?;
+        let Window::Resolving(id) = self.turn.priority().window() else {
+            return Err(invalid());
+        };
+        let Some(Item::Spell(spell)) = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .filter(|entry| entry.id == id && origin.chain_item == Some(id.get()))
+            .map(|entry| &entry.payload)
+        else {
+            return Err(invalid());
+        };
+        if spell.paid.source != origin.source || spell.paid.actor != origin.actor {
+            return Err(invalid());
+        }
+        let zone = match spell.origin() {
+            crate::spells::SpellOrigin::Hand => self.zones().owned(origin.actor, SeatZone::Hand),
+            crate::spells::SpellOrigin::Trash | crate::spells::SpellOrigin::InstructedTrash => {
+                self.zones().owned(origin.actor, SeatZone::Trash)
+            }
+            crate::spells::SpellOrigin::Concealed { private_zone, .. } => Some(private_zone),
+        };
+        if zone.and_then(|zone| self.view().zone_kind(zone)) == Some(*expected) {
+            self.take_cards(origin.actor, DeckAction::Draw, count)
+                .map_err(|error| VmError::HostFailure(error.to_string()))?;
+        }
+        Ok(HostStep::Complete(()))
+    }
+
     pub(super) fn concealed_records(&self, actor: SeatId) -> Vec<ConcealedRecord> {
-        let sites = self.fields.map(HiddenSite::from);
+        let sites = self.hidden_reveal_sites(actor);
         self.hidden
             .ready_to_reveal(
                 &self.entry.world,
                 &HideWindow {
                     priority: self.turn.priority(),
                     turn: self.turn.turn(),
-                    sites: &sites,
+                    sites: &sites[..self.field_count()],
                 },
                 actor,
             )
@@ -69,21 +149,31 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn discover_revealed_units(&self, actor: SeatId) -> Vec<HiddenUnitOption> {
-        let sites = self.fields.map(HiddenSite::from);
+        let sites = self.hidden_reveal_sites(actor);
+        let allowed = |world: &WorldState, choice: HiddenUnitChoice| {
+            has_capacity(world, choice)
+                && !self
+                    .view()
+                    .restricts_site_action(actor, choice.destination, "play_unit")
+        };
         self.hidden.unit_options(
             &self.entry.world,
             self.turn.priority(),
-            &unit_window(self.turn.turn(), &sites),
+            &unit_window(self.turn.turn(), &sites[..self.field_count()], &allowed),
             actor,
         )
     }
 
     pub(super) fn discover_revealed_gear(&self, actor: SeatId) -> Vec<HiddenPermanentOption> {
-        let sites = self.fields.map(HiddenSite::from);
+        let sites = self.hidden_reveal_sites(actor);
         self.hidden.permanent_options(
             &self.entry.world,
             self.turn.priority(),
-            &unit_window(self.turn.turn(), &sites),
+            &unit_window(
+                self.turn.turn(),
+                &sites[..self.field_count()],
+                &has_capacity,
+            ),
             actor,
             DeploymentKind::Gear,
         )
@@ -106,9 +196,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         kind: DeploymentKind,
     ) -> Result<RevealedPermanent> {
         self.require_no_pending_triggers()?;
-        let sites = self.fields.map(HiddenSite::from);
+        let sites = self.hidden_reveal_sites(choice.actor);
         let ordinal = self.next_ordinal(choice.actor)?;
-        let window = unit_window(self.turn.turn(), &sites);
+        let restricted = kind == DeploymentKind::Unit
+            && self
+                .view()
+                .restricts_site_action(choice.actor, choice.destination, "play_unit");
+        let allowed = |world: &WorldState, choice| !restricted && has_capacity(world, choice);
+        let window = unit_window(self.turn.turn(), &sites[..self.field_count()], &allowed);
         let revealed = self.hidden.announce_permanent(
             &mut self.entry.world,
             &mut self.resources,
@@ -129,7 +224,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<()> {
         let zones = self.zones();
         if entered.kind != DeploymentKind::Gear
-            || !zones.concealed.contains(&announced.placement.origin)
+            || !zones.is_concealed(self.world(), announced.placement.origin)
         {
             return Ok(());
         }
@@ -151,14 +246,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 }
 
-fn unit_window(turn: u32, sites: &[HiddenSite; 2]) -> HiddenUnitWindow<'_> {
+fn unit_window<'a>(
+    turn: u32,
+    sites: &'a [HiddenSite],
+    allows_unit: &'a dyn Fn(&WorldState, HiddenUnitChoice) -> bool,
+) -> HiddenUnitWindow<'a> {
     HiddenUnitWindow {
         turn,
         sites,
-        allows_unit: &|world, choice| {
-            world
-                .members(choice.destination)
-                .is_some_and(|members| members.len() < usize::from(u16::MAX))
-        },
+        allows_unit,
     }
+}
+
+fn has_capacity(world: &WorldState, choice: HiddenUnitChoice) -> bool {
+    world
+        .members(choice.destination)
+        .is_some_and(|members| members.len() < usize::from(u16::MAX))
 }

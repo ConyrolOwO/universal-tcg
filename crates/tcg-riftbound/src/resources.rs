@@ -84,7 +84,7 @@ pub struct RuneAction {
 }
 
 impl RuneAction {
-    fn as_payment(self) -> Payment {
+    pub(crate) fn as_payment(self) -> Payment {
         Payment::Produce {
             ability: self.kind as u16,
             source: self.source,
@@ -108,6 +108,95 @@ pub enum PowerRequirement {
         amount: u32,
         domains: Vec<RuneDomain>,
     },
+    Adjusted {
+        printed: u32,
+        domains: Vec<RuneDomain>,
+        rainbow: u32,
+        deflect_credit: u32,
+    },
+}
+
+impl PowerRequirement {
+    pub(crate) fn printed(&self) -> (u32, &[RuneDomain]) {
+        match self {
+            Self::None => (0, &[]),
+            Self::OneOf { amount, domains } => (*amount, domains),
+            Self::Adjusted {
+                printed, domains, ..
+            } => (*printed, domains),
+        }
+    }
+
+    pub(crate) fn rainbow(&self) -> u32 {
+        match self {
+            Self::Adjusted { rainbow, .. } => *rainbow,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn deflect_credit(&self) -> u32 {
+        match self {
+            Self::Adjusted { deflect_credit, .. } => *deflect_credit,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn total(&self) -> u32 {
+        self.printed().0.saturating_add(self.rainbow())
+    }
+
+    pub(crate) fn with_printed(&self, printed: u32, domains: Vec<RuneDomain>) -> Self {
+        match self {
+            Self::Adjusted {
+                rainbow,
+                deflect_credit,
+                ..
+            } => Self::Adjusted {
+                printed,
+                domains,
+                rainbow: *rainbow,
+                deflect_credit: *deflect_credit,
+            },
+            _ if printed == 0 => Self::None,
+            _ => Self::OneOf {
+                amount: printed,
+                domains,
+            },
+        }
+    }
+
+    pub(crate) fn reduce(&mut self, amount: u32) -> u32 {
+        if amount == 0 {
+            return 0;
+        }
+        let (printed, domains) = self.printed();
+        let paid = printed.min(amount);
+        let rainbow_paid = self.rainbow().min(amount - paid);
+        let rainbow = self.rainbow() - rainbow_paid;
+        let mut next = self.with_printed(printed - paid, domains.to_vec());
+        if let Self::Adjusted {
+            rainbow: remaining, ..
+        } = &mut next
+        {
+            *remaining = rainbow;
+        }
+        *self = next;
+        paid + rainbow_paid
+    }
+
+    pub(crate) fn adjust_rainbow(&mut self, increase: u32, discount: u32) {
+        let (printed, domains) = self.printed();
+        *self = Self::Adjusted {
+            printed,
+            domains: domains.to_vec(),
+            rainbow: self.rainbow().saturating_add(increase),
+            deflect_credit: self.deflect_credit(),
+        };
+        let used = self.reduce(discount);
+        if let Self::Adjusted { deflect_credit, .. } = self {
+            *deflect_credit = deflect_credit.saturating_add(discount - used);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,6 +243,13 @@ struct RuneZones {
 
 impl RuneRules {
     pub fn read(pack: &PackView<'_>, zones: Zones) -> Result<Self, ResourceError> {
+        Self::read_archived(pack.body, zones)
+    }
+
+    pub(crate) fn read_archived(
+        pack: &ArchivedGamePack,
+        zones: Zones,
+    ) -> Result<Self, ResourceError> {
         let rune_zones = [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()].map(|seat| RuneZones {
             board: zones
                 .owned(seat, SeatZone::Runes)
@@ -162,7 +258,7 @@ impl RuneRules {
                 .owned(seat, SeatZone::RuneDeck)
                 .expect("duel layout has a rune deck for each seat"),
         });
-        Self::read_zones(pack.body, rune_zones)
+        Self::read_zones(pack, rune_zones)
     }
 
     fn read_zones(pack: &ArchivedGamePack, zones: [RuneZones; 2]) -> Result<Self, ResourceError> {
@@ -235,6 +331,15 @@ impl RuneRules {
         if !priority.allows(actor, Timing::Resource) {
             return;
         }
+        self.payment_actions(world, actor, out);
+    }
+
+    pub(crate) fn payment_actions(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        out: &mut Vec<ActionSpec>,
+    ) {
         for rune in self.live_runes(world, actor) {
             if rune.ready {
                 out.push(
@@ -363,9 +468,12 @@ impl RuneRules {
             recycle: Vec::new(),
             spend: Vec::new(),
         };
-        match &cost.power {
-            PowerRequirement::None => (),
-            PowerRequirement::OneOf { amount, domains } => power_plan.one_of(*amount, domains)?,
+        let (printed, domains) = cost.power.printed();
+        if printed != 0 {
+            power_plan.one_of(printed, domains)?;
+        }
+        if cost.power.rainbow() != 0 {
+            power_plan.one_of(cost.power.rainbow(), &RuneDomain::ALL)?;
         }
         let mut stage: Vec<_> = exhausted
             .iter()
@@ -415,6 +523,27 @@ impl RuneRules {
         costs: &CostBundle,
     ) -> Result<PaymentReceipt, PlayError> {
         pay_trigger_payment(
+            world,
+            pools,
+            &ImmediateRune(self),
+            &TriggerPaymentRequest {
+                actor,
+                source,
+                targets: &[],
+                costs,
+            },
+        )
+    }
+
+    pub(crate) fn stage_trigger_cost(
+        &self,
+        world: &mut WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        source: EntityRef,
+        costs: &CostBundle,
+    ) -> Result<ResourcePools, PlayError> {
+        tcg_core::play::stage_trigger_payment(
             world,
             pools,
             &ImmediateRune(self),
@@ -517,7 +646,16 @@ struct PowerPlan<'a> {
 
 impl PowerPlan<'_> {
     fn take_stored(&mut self, resource: ResourceId, missing: u32) -> Option<u32> {
-        let amount = missing.min(self.pools.amount(self.actor, resource)?);
+        let reserved = self
+            .spend
+            .iter()
+            .find_map(|&(id, amount)| (id == resource).then_some(amount))
+            .unwrap_or(0);
+        let amount = missing.min(
+            self.pools
+                .amount(self.actor, resource)?
+                .saturating_sub(reserved),
+        );
         self.record_spend(resource, amount);
         Some(missing - amount)
     }
@@ -543,7 +681,10 @@ impl PowerPlan<'_> {
         for prioritize_ready in [false, true] {
             for rune in self.runes {
                 let unused_ready = rune.ready && !self.exhausted.contains(&rune.source);
-                if missing > 0 && unused_ready == prioritize_ready && domains.contains(&rune.domain)
+                if missing > 0
+                    && unused_ready == prioritize_ready
+                    && domains.contains(&rune.domain)
+                    && !self.recycle.contains(&rune.source)
                 {
                     self.recycle.push(rune.source);
                     self.record_spend(self.rules.power(rune.domain), 1);

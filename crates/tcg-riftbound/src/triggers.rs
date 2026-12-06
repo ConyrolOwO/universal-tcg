@@ -1,6 +1,7 @@
 //! Capture archived triggered abilities at committed Riftbound event boundaries.
 
 pub mod target_ballot;
+pub(crate) mod target_group;
 pub mod zone_ballot;
 
 #[cfg(test)]
@@ -8,7 +9,11 @@ mod tests;
 
 pub mod opponent_ballot;
 
-use std::{collections::VecDeque, fmt, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fmt,
+    sync::Arc,
+};
 
 use crate::combat_apply::UnitBeforeCombatEvent;
 
@@ -22,7 +27,7 @@ use tcg_ir::{
     RuleProgram,
     eval::{EvalContext, EvalError, ExprHost},
     play_spec::{
-        PlaySpecError,
+        EventFilterRef, PlaySpecError,
         completed_play::{CompletedPlay, PlayFacts, ReceiptPlacement},
         trigger_spec::{
             PlayerTargetSpecRef, TriggerCapture, TriggerSpecError, TriggerSpecRef,
@@ -30,9 +35,10 @@ use tcg_ir::{
         },
     },
     schedule::{ReadyTrigger, TriggerQueue},
+    static_spec::{StaticSpecRef, read_static_spec},
     vm::{
         Bindings, Orientation, Origin, TargetBindings, TriggerRequest, TriggerSchedule, Vm,
-        VmError, VmValue,
+        VmError, VmModifier, VmValue,
     },
 };
 use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
@@ -60,6 +66,7 @@ pub struct Committed<'a> {
     pub from: Option<ZoneId>,
     pub to: Option<ZoneId>,
     pub completed: Option<Completed<'a>>,
+    pub amount: Option<i32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,9 +85,40 @@ pub struct CapturedTrigger {
     pub ordinal: u16,
     pub total: u16,
     completed_zone_lock: Option<ZoneId>,
+    reflexive: bool,
 }
 
 impl CapturedTrigger {
+    // Reflexive invocations are emitted by a VM, rather than observed as a dictionary event.
+    const REFLEXIVE: EventKind = EventKind(u16::MAX);
+
+    pub(crate) fn from_reflexive(
+        donor: EntityRef,
+        definition: CardDefId,
+        ready: ReadyTrigger,
+    ) -> Self {
+        Self {
+            event: Self::REFLEXIVE,
+            donor,
+            donor_definition: definition,
+            origin: ready.origin,
+            chooser: ready.origin.actor,
+            slot: ready.body_slot,
+            captures: ready.captures,
+            last_known: None,
+            optional: ready.optional,
+            usage: None,
+            payment_required: false,
+            ordinal: 1,
+            total: 1,
+            completed_zone_lock: None,
+            reflexive: true,
+        }
+    }
+
+    pub(crate) fn is_reflexive(&self) -> bool {
+        self.reflexive
+    }
     fn lki(&self) -> &[LkiSnapshot] {
         self.last_known
             .as_deref()
@@ -111,9 +149,19 @@ pub struct PreparedTrigger {
     pub payment: Option<PaymentReceipt>,
     player_target: Option<SeatId>,
     declared_field: Option<DeclaredField>,
+    locked_locations: Vec<(u32, EntityRef, ZoneId)>,
+    selected_mode: Option<u16>,
 }
 
 impl PreparedTrigger {
+    pub(crate) fn select_mode(&mut self, mode: u16) {
+        self.selected_mode = Some(mode);
+    }
+
+    pub(crate) fn selected_mode(&self) -> Option<u16> {
+        self.selected_mode
+    }
+
     pub fn player_target(&self) -> Option<SeatId> {
         self.player_target
     }
@@ -252,10 +300,14 @@ pub struct Triggers<'p> {
     pack: &'p ArchivedGamePack,
     cards: Arc<[Vec<TriggerSpecRef<'p>>]>,
     death_events: [Option<EventKind>; 2],
+    deathknell: Option<u32>,
+    additional_deathknell: Option<u32>,
+    deathknell_rules: Arc<BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>>,
 }
 
 impl<'p> Triggers<'p> {
     pub fn from_archive(pack: &'p ArchivedGamePack) -> Result<Self, TriggerError> {
+        let mut deathknell_rules = BTreeMap::<_, Vec<_>>::new();
         let cards = pack
             .cards
             .iter()
@@ -272,6 +324,15 @@ impl<'p> Triggers<'p> {
                         .slots
                         .get(index_slot as usize)
                         .ok_or(TriggerSpecError::InvalidSlot(index_slot))?;
+                    if matches!(slot.kind, ArchivedSlotKind::StaticAbility)
+                        && matches!(slot.status, ArchivedSlotStatus::Executable)
+                    {
+                        let card = CardDefId(index as u32);
+                        let static_rule = read_static_spec(pack, card, index_slot)?;
+                        if static_rule.layer.name == "deathknell_policy" {
+                            deathknell_rules.entry(card).or_default().push(static_rule);
+                        }
+                    }
                     if !matches!(slot.kind, ArchivedSlotKind::Effect)
                         || !matches!(slot.status, ArchivedSlotStatus::Executable)
                     {
@@ -300,6 +361,9 @@ impl<'p> Triggers<'p> {
             pack,
             cards,
             death_events,
+            deathknell: crate::pack_symbol(pack, "keyword", "Deathknell"),
+            additional_deathknell: crate::pack_symbol(pack, "trait", "additional_deathknell"),
+            deathknell_rules: Arc::new(deathknell_rules),
         })
     }
 
@@ -311,6 +375,18 @@ impl<'p> Triggers<'p> {
             .iter()
             .find(|spec| spec.slot_index == capture.slot)
             .ok_or(TriggerError::InvalidCapture)
+    }
+
+    pub(crate) fn card_observes(&self, card: CardDefId, event: EventKind) -> bool {
+        self.specs(card)
+            .iter()
+            .any(|spec| spec.event.event.id == u32::from(event.0))
+    }
+
+    pub(crate) fn has_event(&self, card: CardDefId, event: EventKind) -> bool {
+        self.specs(card)
+            .iter()
+            .any(|spec| spec.event.event.id == u32::from(event.0))
     }
 
     /// Capture using the state immediately after the event commits. The host
@@ -359,7 +435,58 @@ impl<'p> Triggers<'p> {
             data: &event.lki,
             subject_traits: Some((before.lki.entity, before.traits)),
         };
-        self.capture_in_view(world, &view, event, active, |_, _| 0, |_| true)
+        let additional = if self.death_events[0] == Some(event.kind) {
+            self.additional_deathknells(&view, before.lki.entity)?
+        } else {
+            0
+        };
+        self.capture_in_view(
+            world,
+            &view,
+            event,
+            active,
+            |keyword, _| {
+                if Some(keyword) == self.deathknell {
+                    additional
+                } else {
+                    0
+                }
+            },
+            |_| true,
+        )
+    }
+
+    fn additional_deathknells(
+        &self,
+        view: &SnapshotView<'_, impl ExprHost>,
+        casualty: EntityRef,
+    ) -> Result<u16, TriggerError> {
+        let Some(grant) = self.additional_deathknell else {
+            return Ok(0);
+        };
+        if self.deathknell_rules.is_empty() {
+            return Ok(0);
+        }
+        let mut instances = 0u16;
+        for source in view.entities() {
+            let Some(rules) = view
+                .card_definition(source)
+                .and_then(|card| self.deathknell_rules.get(&card))
+            else {
+                continue;
+            };
+            for rule in rules {
+                let modifiers = rule
+                    .modifiers_for(view, source, casualty)
+                    .map_err(|_| TriggerError::InvalidCapture)?;
+                for modifier in modifiers {
+                    if matches!(modifier, VmModifier::AddTrait(id) if id == grant) {
+                        instances = instances.saturating_add(1);
+                    }
+                }
+            }
+        }
+        Ok(instances)
     }
 
     fn capture_in_view(
@@ -385,12 +512,16 @@ impl<'p> Triggers<'p> {
                 if !host.is_live(donor) || !active_source(host, spec, donor) {
                     continue;
                 }
-                let controller = event
-                    .payload
-                    .subject
-                    .filter(|subject| subject.object == donor)
-                    .map(|subject| subject.controller)
-                    .or_else(|| host.controller(donor));
+                let controller = if spec.capture.uses_event_actor() {
+                    event.actor
+                } else {
+                    event
+                        .payload
+                        .subject
+                        .filter(|subject| subject.object == donor)
+                        .map(|subject| subject.controller)
+                        .or_else(|| host.controller(donor))
+                };
                 let Some(controller) = controller else {
                     continue;
                 };
@@ -492,15 +623,31 @@ impl<'p> Triggers<'p> {
             TriggerCapture::EventDestination => {
                 spec.capture_event_destination(event, |payload| payload.to)
             }
-            TriggerCapture::EventSubject => spec.capture_event_subject(event, |payload| {
-                payload.subject.map(|subject| subject.object)
-            }),
+            TriggerCapture::EventAmount => event.payload.amount.map(VmValue::Int),
+            TriggerCapture::EventSubject | TriggerCapture::EventActorSubject => spec
+                .capture_event_subject(event, |payload| {
+                    payload.subject.map(|subject| subject.object)
+                }),
             _ => None,
         };
         if spec.capture_binding().is_some() && captures.is_none() {
             return Ok(());
         }
-        let captures = captures.into_iter().collect::<Vec<_>>();
+        let captures = match spec.capture {
+            TriggerCapture::EventRoute => {
+                let (Some(from), Some(to)) = (event.payload.from, event.payload.to) else {
+                    return Ok(());
+                };
+                vec![VmValue::Zone(from), VmValue::Zone(to)]
+            }
+            TriggerCapture::EventDestinationSubject => {
+                let (Some(subject), Some(to)) = (event.payload.subject, event.payload.to) else {
+                    return Ok(());
+                };
+                vec![VmValue::Entity(subject.object), VmValue::Zone(to)]
+            }
+            _ => captures.into_iter().collect::<Vec<_>>(),
+        };
         let inputs = bindings(spec, &captures);
         let donor_context = context(self.pack, spec, host, donor, &inputs);
         let origin = if spec.capture == TriggerCapture::SubjectAsSource {
@@ -553,50 +700,13 @@ impl<'p> Triggers<'p> {
         context: &EvalContext<'_, 'p, impl ExprHost>,
         event: &Event<Committed<'_>>,
     ) -> Result<bool, TriggerError> {
-        let filter = &spec.event;
-        let payload = &event.payload;
-        if let Some(player) = filter.player
-            && event.actor != Some(context.player(player.index)?)
-        {
-            return Ok(false);
-        }
-        if spec.capture != TriggerCapture::SubjectAsSource
-            && let Some(predicate) = filter.subject
-        {
-            let Some(subject) = payload.subject else {
-                return Ok(false);
-            };
-            if !context.filter(predicate.index, subject.object)? {
-                return Ok(false);
-            }
-        }
-        for (expected, actual) in [(filter.from, payload.from), (filter.to, payload.to)] {
-            if let Some(expected) = expected
-                && actual != Some(context.zone(expected.index)?)
-            {
-                return Ok(false);
-            }
-        }
-        if let Some(completed) = &filter.completed_play {
-            let Some(played) = payload.completed else {
-                return Ok(false);
-            };
-            if !completed.matches_with_facts(
-                self.pack,
-                world,
-                context.source,
-                &played.play,
-                played.placement,
-                played.facts,
-            )? {
-                return Ok(false);
-            }
-        }
-        Ok(filter
-            .condition
-            .map(|condition| context.bool(condition.index))
-            .transpose()?
-            .unwrap_or(true))
+        matches_event_filter(
+            world,
+            &spec.event,
+            context,
+            event,
+            spec.capture == TriggerCapture::SubjectAsSource,
+        )
     }
 
     /// Validate a controller's announcement. Usage claims and nonzero fees
@@ -668,6 +778,27 @@ impl<'p> Triggers<'p> {
         player_target: Option<SeatId>,
         declared_field: Option<DeclaredField>,
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
+        if captured.is_reflexive() {
+            if !announcement.targets.is_empty()
+                || announcement.payment.is_some()
+                || player_target.is_some()
+                || declared_field.is_some()
+            {
+                return Err(TriggerError::InvalidTargets);
+            }
+            if !announcement.accepted && !captured.optional {
+                return Err(TriggerError::Mandatory);
+            }
+            return Ok(announcement.accepted.then_some(PreparedTrigger {
+                capture: captured,
+                targets: announcement.targets,
+                payment: None,
+                player_target: None,
+                declared_field: None,
+                locked_locations: Vec::new(),
+                selected_mode: None,
+            }));
+        }
         let spec = self.declaration(&captured)?;
         if !announcement.accepted {
             if !spec.optional {
@@ -714,6 +845,7 @@ impl<'p> Triggers<'p> {
         {
             return Err(TriggerError::InvalidTargets);
         }
+        let mut locked_locations = Vec::new();
         for target in &spec.targets {
             let selected = announcement
                 .targets
@@ -731,6 +863,15 @@ impl<'p> Triggers<'p> {
                 {
                     return Err(TriggerError::InvalidTargets);
                 }
+                if target
+                    .distinct_zones
+                    .is_some_and(|rule| rule.lock_at_announcement)
+                {
+                    let zone = host
+                        .entity_zone(entity)
+                        .ok_or(TriggerError::InvalidTargets)?;
+                    locked_locations.push((target.bind.index, entity, zone));
+                }
             }
             if let Some(group) = target.group_constraint
                 && !context.group(group.index, selected)?
@@ -744,6 +885,8 @@ impl<'p> Triggers<'p> {
             payment: announcement.payment,
             player_target,
             declared_field,
+            locked_locations,
+            selected_mode: None,
         }))
     }
 
@@ -891,6 +1034,9 @@ impl<'p> Triggers<'p> {
         fizzle: FizzlePolicy,
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
         let capture = &prepared.capture;
+        if capture.is_reflexive() {
+            return Ok(Some(prepared));
+        }
         let spec = self.declaration(capture)?;
         let invalid_field = !self.declared_field_valid(&prepared, host)?;
         let inputs = announcement_bindings(spec, capture, prepared.declared_field);
@@ -918,6 +1064,14 @@ impl<'p> Triggers<'p> {
                     || prepared
                         .declared_field
                         .is_some_and(|field| host.entity_zone(entity) != Some(field.zone))
+                    || prepared
+                        .locked_locations
+                        .iter()
+                        .any(|&(role, locked, zone)| {
+                            role == group.bind.index
+                                && locked == entity
+                                && host.entity_zone(entity) != Some(zone)
+                        })
                 {
                     continue;
                 }
@@ -952,6 +1106,61 @@ impl<'p> Triggers<'p> {
     }
 }
 
+pub(crate) fn matches_event_filter(
+    world: &WorldState,
+    filter: &EventFilterRef<'_>,
+    context: &EvalContext<'_, '_, impl ExprHost>,
+    event: &Event<Committed<'_>>,
+    subject_already_checked: bool,
+) -> Result<bool, TriggerError> {
+    if u32::from(event.kind.0) != filter.event.id
+        || (filter.require_last_timing && event.timing != TimingFlag::Last)
+    {
+        return Ok(false);
+    }
+    let payload = &event.payload;
+    if let Some(player) = filter.player
+        && event.actor != Some(context.player(player.index)?)
+    {
+        return Ok(false);
+    }
+    if !subject_already_checked && let Some(predicate) = filter.subject {
+        let Some(subject) = payload.subject else {
+            return Ok(false);
+        };
+        if !context.filter(predicate.index, subject.object)? {
+            return Ok(false);
+        }
+    }
+    for (expected, actual) in [(filter.from, payload.from), (filter.to, payload.to)] {
+        if let Some(expected) = expected
+            && actual != Some(context.zone(expected.index)?)
+        {
+            return Ok(false);
+        }
+    }
+    if let Some(completed) = &filter.completed_play {
+        let Some(played) = payload.completed else {
+            return Ok(false);
+        };
+        if !completed.matches_with_facts(
+            context.pack,
+            world,
+            context.source,
+            &played.play,
+            played.placement,
+            played.facts,
+        )? {
+            return Ok(false);
+        }
+    }
+    Ok(filter
+        .condition
+        .map(|condition| context.bool(condition.index))
+        .transpose()?
+        .unwrap_or(true))
+}
+
 fn record(
     spec: &TriggerSpecRef<'_>,
     event: EventKind,
@@ -976,6 +1185,7 @@ fn record(
         ordinal: 1,
         total: 1,
         completed_zone_lock: None,
+        reflexive: false,
     }
 }
 
@@ -993,6 +1203,9 @@ fn active_source(host: &impl ExprHost, spec: &TriggerSpecRef<'_>, donor: EntityR
 }
 
 fn bindings(spec: &TriggerSpecRef<'_>, captures: &[VmValue]) -> Bindings {
+    if let Some(names) = spec.pair_bindings() {
+        return names.into_iter().zip(captures.iter().cloned()).collect();
+    }
     spec.capture_binding()
         .zip(captures.first().cloned())
         .into_iter()

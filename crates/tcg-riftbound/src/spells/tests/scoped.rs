@@ -199,7 +199,10 @@ fn v136_scoped_daughter_and_fire_default_spell_payment() {
                 )
                 .unwrap()
         };
-        let SpellResourceSelection::Continue(SpellDeclaration::Repeat(repeat)) = repeat else {
+        let SpellResourceSelection::Continue(declaration) = repeat else {
+            panic!("the signed Repeat fee follows Resource Payment");
+        };
+        let SpellDeclaration::Repeat(repeat) = *declaration else {
             panic!("the signed Repeat fee follows Resource Payment");
         };
         assert_eq!(repeat.options_for(A), [RepeatDecision::Skip]);
@@ -363,7 +366,7 @@ fn v136_scoped_scorn_funds_only_the_showdown_spell() {
         .unwrap();
     assert_eq!(refreshed.options_for(A), [SpellResourceOption::Continue]);
     project(context.world, &mut entry.observers, refreshed.projection());
-    let SpellResourceSelection::Continue(SpellDeclaration::Target(target)) = spells
+    let SpellResourceSelection::Continue(declaration) = spells
         .submit_spell_resource_choice(
             &context,
             &priority,
@@ -377,6 +380,9 @@ fn v136_scoped_scorn_funds_only_the_showdown_spell() {
         )
         .unwrap()
     else {
+        panic!("V136 declares the direct target after the scoped Add");
+    };
+    let SpellDeclaration::Target(target) = *declaration else {
         panic!("V136 declares the direct target after the scoped Add");
     };
     assert_eq!(
@@ -507,7 +513,7 @@ fn v136_scoped_spell_add_preserves_the_existing_pass() {
         .refresh_spell_resources(&context, &priority, &payment, CONTINUE)
         .unwrap();
     project(context.world, &mut entry.observers, refreshed.projection());
-    let SpellResourceSelection::Continue(SpellDeclaration::Target(targets)) = spells
+    let SpellResourceSelection::Continue(declaration) = spells
         .submit_spell_resource_choice(
             &context,
             &priority,
@@ -521,6 +527,9 @@ fn v136_scoped_spell_add_preserves_the_existing_pass() {
         )
         .unwrap()
     else {
+        panic!("Flash still declares a target set before being announced");
+    };
+    let SpellDeclaration::Target(targets) = *declaration else {
         panic!("Flash still declares a target set before being announced");
     };
     project(context.world, &mut entry.observers, targets.projection());

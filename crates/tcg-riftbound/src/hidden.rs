@@ -83,7 +83,7 @@ pub struct HideContext<'a> {
 pub struct HideWindow<'a, T> {
     pub priority: &'a Priority<T>,
     pub turn: u32,
-    pub sites: &'a [HiddenSite; 2],
+    pub sites: &'a [HiddenSite],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -203,7 +203,7 @@ impl<'p> HiddenCards<'p> {
             return Vec::new();
         }
         let mut options = Vec::new();
-        for site in self.zones.fields {
+        for site in self.zones.active_battlefields(context.world) {
             if self
                 .available_site(context.world, window, viewer, site)
                 .is_err()
@@ -292,13 +292,10 @@ impl<'p> HiddenCards<'p> {
         location: Location,
         _zone: ZoneSpec,
     ) -> Option<bool> {
-        self.zones.concealed.contains(&location.zone).then(|| {
-            self.entries.iter().any(|entry| {
-                let record = entry.record;
-                record.source == entity
-                    && record.private_zone == location.zone
-                    && record.actor == viewer
-            })
+        self.entries.iter().find_map(|entry| {
+            let record = entry.record;
+            (record.source == entity && record.private_zone == location.zone)
+                .then_some(record.actor == viewer)
         })
     }
 
@@ -363,11 +360,11 @@ impl<'p> HiddenCards<'p> {
     pub fn ready_to_reveal<'a, T>(
         &'a self,
         world: &'a WorldState,
-        window: &HideWindow<'_, T>,
+        window: &HideWindow<'a, T>,
         actor: SeatId,
     ) -> impl Iterator<Item = ConcealedRecord> + 'a {
         let reaction = window.priority.allows(actor, Timing::Reaction);
-        let sites = *window.sites;
+        let sites = window.sites;
         let turn = u64::from(window.turn);
         self.entries.iter().filter_map(move |entry| {
             let record = entry.record;
@@ -521,18 +518,15 @@ impl<'p> HiddenCards<'p> {
         actor: SeatId,
         site: ZoneId,
     ) -> Result<(ZoneId, usize), HideError> {
-        let index = self
+        let private = self
             .zones
-            .fields
-            .iter()
-            .position(|&zone| zone == site)
+            .concealed_at(world, site)
             .ok_or(HideError::Site)?;
         let site = window
             .sites
             .iter()
             .find(|entry| entry.control.site == site && entry.control.controller == Some(actor))
             .ok_or(HideError::Site)?;
-        let private = self.zones.concealed[index];
         let capacity = usize::from(site.capacity);
         if !world
             .members(private)

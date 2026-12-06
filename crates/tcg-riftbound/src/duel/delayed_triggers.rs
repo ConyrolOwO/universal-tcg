@@ -1,0 +1,121 @@
+//! Deliver signed delayed declarations after their committed event.
+
+use tcg_ir::{
+    RuleProgram,
+    eval::EvalContext,
+    play_spec::read_event_filter,
+    vm::{Bindings, TargetBindings, TriggerRequest, TriggerSchedule},
+};
+use tcg_pack::ArchivedSlotKind;
+
+use super::*;
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn register_delayed(
+        &mut self,
+        request: TriggerRequest,
+    ) -> std::result::Result<(), VmError> {
+        let Some(entry) = self.turn.priority().chain().last() else {
+            return Err(VmError::InvalidChoice);
+        };
+        if self.turn.priority().window() != Window::Resolving(entry.id)
+            || request.origin.chain_item != Some(entry.id.get())
+            || request.origin.actor != entry.controller
+        {
+            return Err(VmError::InvalidChoice);
+        }
+        let (source, definition) = match &entry.payload {
+            Item::Spell(spell) => (spell.paid.source, spell.definition),
+            Item::Trigger { prepared, .. } => (
+                prepared.capture.origin.source,
+                prepared.capture.donor_definition,
+            ),
+            Item::Activation(ability) => (ability.paid.source, ability.definition),
+            _ => return Err(VmError::InvalidChoice),
+        };
+        let card = &self.pack.cards[definition.0 as usize];
+        let start = card.slots.start.to_native();
+        if source != request.origin.source
+            || !(start..start + card.slots.len.to_native()).contains(&request.body_slot)
+            || !matches!(
+                RuleProgram::new(self.pack, request.body_slot)?.slot().kind,
+                ArchivedSlotKind::Subroutine
+            )
+        {
+            return Err(VmError::InvalidChoice);
+        }
+        let event = match request.schedule {
+            TriggerSchedule::Delayed { event, .. }
+            | TriggerSchedule::DelayedWithSubject { event, .. } => event,
+            _ => return Err(VmError::InvalidChoice),
+        };
+        read_event_filter(self.pack, event)
+            .map_err(|error| VmError::HostFailure(error.to_string()))?;
+        self.reflexive_play.queue.register(request);
+        Ok(())
+    }
+
+    pub(super) fn capture_delayed_event(&mut self, event: &Event<Committed<'_>>) -> Result<usize> {
+        if self.reflexive_play.queue.delayed_len() == 0 {
+            return Ok(0);
+        }
+        let mut queue = std::mem::take(&mut self.reflexive_play.queue);
+        let host = self.view();
+        let captured = queue.observe_with_subject(
+            event,
+            event.payload.subject.map(|subject| subject.object),
+            |declaration, origin, event| -> Result<bool> {
+                let filter = read_event_filter(self.pack, declaration)
+                    .map_err(|error| VmError::HostFailure(error.to_string()))?;
+                let context = EvalContext {
+                    pack: self.pack,
+                    program: RuleProgram::new(self.pack, declaration.slot)?,
+                    host: &host,
+                    actor: origin.actor,
+                    source: origin.source,
+                    registers: &Bindings::new(),
+                    inputs: &Bindings::new(),
+                    targets: &TargetBindings::new(),
+                };
+                Ok(crate::triggers::matches_event_filter(
+                    self.world(),
+                    &filter,
+                    &context,
+                    event,
+                    false,
+                )?)
+            },
+        );
+        self.reflexive_play.queue = queue;
+        let count = captured?;
+        while let Some(ready) = self.reflexive_play.queue.pop_ready() {
+            let (index, _) = self
+                .pack
+                .cards
+                .iter()
+                .enumerate()
+                .find(|(_, card)| {
+                    let start = card.slots.start.to_native();
+                    (start..start + card.slots.len.to_native()).contains(&ready.body_slot)
+                })
+                .ok_or(VmError::InvalidChoice)?;
+            let donor = ready.origin.source;
+            let mut capture =
+                CapturedTrigger::from_reflexive(donor, CardDefId(u32::try_from(index)?), ready);
+            capture.event = event.kind;
+            self.pending_triggers.push(capture);
+        }
+        Ok(count)
+    }
+
+    pub(super) fn finish_delayed_turn(&mut self) -> Result<()> {
+        if self.reflexive_play.queue.delayed_len() == 0 {
+            return Ok(());
+        }
+        if let Some(kind) = self.event_kind("turn_ended") {
+            self.capture_delayed_event(&board_event(kind, self.turn.active(), None))?;
+        }
+        self.reflexive_play.queue.end_turn();
+        self.require_no_pending_triggers()
+    }
+}

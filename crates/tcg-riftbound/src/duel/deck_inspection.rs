@@ -17,8 +17,16 @@ pub struct DeckInspectionResponse<'a> {
 #[derive(Clone)]
 pub(super) struct DeckInspection {
     captured: PrefixInspection,
+    route: InspectionRoute,
     actions: Vec<ActionSpec>,
     request: Option<(NonZeroU32, u64)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InspectionRoute {
+    DrawAndTrash(ZoneId),
+    RevealAndRecycle,
+    RevealAutomaticAndRecycle,
 }
 
 impl DeckInspection {
@@ -36,34 +44,40 @@ impl DeckInspection {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
-    pub(super) fn begin_optional_draw_inspection(
+    pub(super) fn begin_deck_inspection(
         &mut self,
         origin: Origin,
         player: SeatId,
         max_count: u16,
         filter: &PrintedCardFilter,
-        zones: [ZoneId; 3],
+        zones: [ZoneId; 2],
+        route: InspectionRoute,
     ) -> Result<HostStep<VmOutcome>> {
-        let [deck, hand, trash] = zones;
+        let [deck, hand] = zones;
         if self.deck_inspection.is_some()
             || player != origin.actor
-            || [
-                (SeatZone::Deck, deck),
-                (SeatZone::Hand, hand),
-                (SeatZone::Trash, trash),
-            ]
-            .into_iter()
-            .any(|(kind, zone)| self.zones().owned(player, kind) != Some(zone))
+            || self.zones().owned(player, SeatZone::Deck) != Some(deck)
+            || self.zones().owned(player, SeatZone::Hand) != Some(hand)
         {
             return Err(VmError::InvalidChoice.into());
         }
+        let selection = match route {
+            InspectionRoute::DrawAndTrash(trash)
+                if self.zones().owned(player, SeatZone::Trash) == Some(trash) =>
+            {
+                PrefixSelection::LookThenOptionalDrawOne
+            }
+            InspectionRoute::DrawAndTrash(_) => return Err(VmError::InvalidChoice.into()),
+            InspectionRoute::RevealAndRecycle => PrefixSelection::LookThenOptionalRevealOne,
+            InspectionRoute::RevealAutomaticAndRecycle => PrefixSelection::RevealThenAutomatic,
+        };
         let Some(captured) = PrefixInspection::capture(
             &self.entry.world,
             self.pack,
             player,
             deck,
             max_count,
-            PrefixSelection::LookThenOptionalDrawOne,
+            selection,
             filter,
         )?
         else {
@@ -72,7 +86,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(request) = captured.request() else {
             let resolved = captured.resolve(&self.entry.world, None)?;
             return Ok(HostStep::Complete(
-                self.apply_optional_draw_inspection(player, resolved)?,
+                self.apply_deck_inspection(origin, resolved, route)?,
             ));
         };
         let ChoiceKind::Entities { candidates, .. } = &request.kind else {
@@ -89,6 +103,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let payload = captured.payload();
         self.deck_inspection = Some(DeckInspection {
             captured,
+            route,
             actions,
             request: None,
         });
@@ -182,34 +197,57 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice.into());
         }
         let result = pending.captured.resolve(&self.entry.world, Some(answer))?;
-        let outcome = self.apply_optional_draw_inspection(origin.actor, result)?;
+        let outcome = self.apply_deck_inspection(origin, result, pending.route)?;
         self.deck_inspection = None;
         self.rebuild_observers(None)?;
         Ok(HostStep::Complete(outcome))
     }
 
-    fn apply_optional_draw_inspection(
+    fn apply_deck_inspection(
         &mut self,
-        player: SeatId,
+        origin: Origin,
         result: PrefixResolution,
+        route: InspectionRoute,
     ) -> Result<VmOutcome> {
+        let player = origin.actor;
         let zones = self.zones();
         let hand = zones
             .owned(player, SeatZone::Hand)
             .ok_or(VmError::InvalidChoice)?;
-        let trash = zones
-            .owned(player, SeatZone::Trash)
-            .ok_or(VmError::InvalidChoice)?;
+        let randomized = matches!(
+            route,
+            InspectionRoute::RevealAndRecycle | InspectionRoute::RevealAutomaticAndRecycle
+        );
+        let automatic = matches!(route, InspectionRoute::RevealAutomaticAndRecycle);
+        let exposed = if automatic || result.reveal_selected {
+            result.selected.or_else(|| {
+                automatic
+                    .then(|| result.remainder.first().copied())
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        let mut rng = self.entry.rng.clone();
+        let (remainder, destination) = match route {
+            InspectionRoute::DrawAndTrash(trash) => (result.remainder, trash),
+            InspectionRoute::RevealAndRecycle | InspectionRoute::RevealAutomaticAndRecycle => (
+                result.randomized_bottom(&mut rng)?,
+                zones
+                    .owned(player, SeatZone::Deck)
+                    .ok_or(VmError::InvalidChoice)?,
+            ),
+        };
         let world = &mut self.entry.world;
         let mut draw = Vec::new();
-        let mut trashed = Vec::with_capacity(result.remainder.len());
+        let mut moved_remainder = Vec::with_capacity(remainder.len());
         let mark = world.begin()?;
         let moved = (|| {
             if let Some(card) = result.selected {
                 draw.push(move_to_end(world, card, hand)?);
             }
-            for card in result.remainder {
-                trashed.push(move_to_end(world, card, trash)?);
+            for card in remainder {
+                moved_remainder.push(move_to_end(world, card, destination)?);
             }
             Ok::<_, WorldError>(())
         })();
@@ -218,16 +256,41 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(error.into());
         }
         world.commit(mark)?;
+        if randomized {
+            self.entry.rng = rng;
+        }
         let count = draw.len();
         let mut events = Vec::new();
+        if let Some(exposed) = exposed.and_then(|reference| world.bind_entity(reference.entity))
+            && let Window::Resolving(item) = self.turn.priority().window()
+            && let Some(card) = world.resolve_entity(exposed)
+        {
+            if draw.is_empty() {
+                self.predict
+                    .mark_public_deck_card(world, exposed, destination);
+            } else {
+                self.information.remember_public_hand_card(exposed, hand);
+            }
+            self.information_events
+                .push(InformationEvent::InspectedDeckCardRevealed {
+                    item,
+                    player,
+                    card: card.definition,
+                });
+        }
         if !draw.is_empty() {
             events.push(DeckEvent::Taken {
                 action: DeckAction::Draw,
                 cards: draw,
             });
         }
-        if !trashed.is_empty() {
-            events.push(DeckEvent::Trashed(trashed));
+        if !moved_remainder.is_empty() {
+            let event = if randomized {
+                DeckEvent::Recycled(moved_remainder)
+            } else {
+                DeckEvent::Trashed(moved_remainder)
+            };
+            events.push(event);
         }
         self.predict.retain_live(world);
         self.record_deck_outcome(DeckOutcome {
@@ -250,6 +313,7 @@ fn move_to_end(
         .ok_or(WorldError::NoEntity(card.entity))?
         .definition;
     let slot = world.members(zone).ok_or(WorldError::NoZone(zone))?.len();
+    let slot = slot - usize::from(world.locate(card.entity).is_some_and(|at| at.zone == zone));
     let slot = u16::try_from(slot).map_err(|_| WorldError::ZoneCapacity)?;
     world.move_entity(
         card.entity,

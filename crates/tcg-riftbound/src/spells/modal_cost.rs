@@ -88,6 +88,7 @@ pub(super) fn quote_modal_cost(
             .ok_or(SpellError::Unaffordable);
     }
     let mut box_cost = funding.base.clone();
+    let target_tax = target_tax.saturating_sub(box_cost.power.deflect_credit());
     let mut flex_power = target_tax;
     for (index, fee) in fees.iter().enumerate() {
         if fee.id == ORDERED_DEFLECT_COMPONENT

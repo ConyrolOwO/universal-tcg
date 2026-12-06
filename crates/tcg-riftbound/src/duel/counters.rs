@@ -68,6 +68,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )?;
         for &target in &fresh {
             self.facts.set_counter(target, counter, 1);
+            self.facts.buff_layers.insert(target, self.layer_sequence);
         }
         if let Some(kind) = self.event_kind("unit_buffed") {
             for target in fresh {
@@ -89,5 +90,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         Ok(result)
+    }
+
+    pub(super) fn spend_unit_buff(&mut self, target: EntityRef) -> Result<()> {
+        let buff =
+            pack_symbol(self.pack, "counter", "buff").ok_or(MatchError::MissingSymbol("buff"))?;
+        if let Some(timestamp) = self.facts.buff_layers.remove(&target) {
+            self.runtime_layers.retain(|rule| {
+                rule.timestamp != timestamp
+                    || rule.predicate != tcg_core::derived::LayerPredicate::Entity(target)
+            });
+        }
+        self.facts.set_counter(target, buff, 0);
+        self.refresh_witness_layers()
     }
 }

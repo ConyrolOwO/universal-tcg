@@ -2,6 +2,9 @@
 
 use std::{collections::BTreeMap, fmt};
 
+#[cfg(test)]
+use crate::resources::PowerRequirement;
+
 use tcg_core::{
     CardDefId, EntityRef, SeatId, WorldState,
     observation::ActionSpec,
@@ -22,7 +25,7 @@ use crate::{
     deployment::DeploymentState,
     pack_symbol,
     priority::{Priority, ResourcePasses, Timing},
-    resources::{BoxCost, PowerRequirement, RuneRules},
+    resources::{BoxCost, RuneRules},
     setup::{READY, SeatZone, Zones},
     turn::EXHAUSTED,
 };
@@ -409,16 +412,17 @@ impl<'p> LegendResources<'p> {
                 restricted_energy = spend;
             }
         }
-        if let PowerRequirement::OneOf { amount, .. } = &mut remaining.power {
+        if remaining.power.total() != 0 {
             let scope = match context.purpose {
                 SpendPurpose::Spell => Some(SpendingScope::Spell),
                 SpendPurpose::GearPlay | SpendPurpose::GearAbility => Some(SpendingScope::Gear),
                 SpendPurpose::Other => None,
             };
-            restricted_power =
-                scope.and_then(|scope| self.restricted_spend(pools, actor, scope, *amount));
+            restricted_power = scope.and_then(|scope| {
+                self.restricted_spend(pools, actor, scope, remaining.power.total())
+            });
             if let Some((_, spent)) = restricted_power {
-                *amount -= spent;
+                remaining.power.reduce(spent);
             }
         }
         let mut quote = runes.quote_box(world, pools, actor, &remaining)?;

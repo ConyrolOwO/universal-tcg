@@ -1,7 +1,10 @@
 //! Archived default-route spells and their Chain entry receipts.
 
 mod alternate_origin;
+pub(crate) mod buff_payment;
+mod chain_choice;
 mod concealed;
+mod instructed_replay;
 mod modal;
 mod modal_cost;
 mod object_cost;
@@ -9,14 +12,21 @@ mod opponent;
 mod ordered_strikes;
 mod repeat_choice;
 mod resource_choice;
-mod single_deflect;
 mod stat_budget;
+mod target_payment;
+mod target_repair;
+mod zone_first;
+pub(crate) use chain_choice::ChainSpellProgress;
+pub use chain_choice::{ChainSpellBallot, ChainSpellStage, SELECT_CHAIN_SPELL};
 pub use stat_budget::SpellTargetBudget;
-pub(crate) use stat_budget::SpellTargetRepair;
+pub(crate) use target_repair::{SpellTargetRepair, TargetRepairSelection};
+pub use zone_first::{PreparedZoneFirst, SPELL_CHOOSE_ZONE, ZoneFirstBallot, ZoneFirstProgress};
 mod target_origin;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use instructed_replay::InstructedReplay;
+pub use instructed_replay::InstructedSpellPermission;
 pub use modal::{
     PreparedModalSpell, SPELL_MODE_ACTION, SPELL_MODE_FEE_ACTION, SPELL_MODE_TARGET_ACTION,
     SpellModalBallot, SpellModalProgress, SpellModalResponse, SpellModalStage,
@@ -26,10 +36,12 @@ pub use object_cost::{
     SpellObjectAction, SpellObjectBallot, SpellObjectPayment, SpellObjectResponse,
 };
 pub use opponent::{SpellOpponentBallot, SpellOpponentResponse};
+pub(crate) use ordered_strikes::OrderedFee;
 pub(crate) use ordered_strikes::printed_deflect;
 pub use ordered_strikes::{
-    ORDERED_DEFLECT_COMPONENT, OrderedStrikeBallot, OrderedStrikeOption, OrderedStrikeProgress,
-    OrderedStrikeResponse, PreparedOrderedStrike,
+    ORDERED_DEFLECT_COMPONENT, OrderedStrikeBallot, OrderedStrikeGroupResponse,
+    OrderedStrikeOption, OrderedStrikeProgress, OrderedStrikeResponse, PreparedOrderedStrike,
+    SELECT_ORDERED_DESTINATION, SKIP_ORDERED_TARGET,
 };
 pub use repeat_choice::{
     PreparedRepeatedSpell, RepeatDecision, SPELL_REPEAT_PAY_ACTION, SPELL_REPEAT_SKIP_ACTION,
@@ -73,6 +85,7 @@ use crate::{
     legend_resources::{
         LegendResourceError, LegendResources, SpendContext, SpendPurpose, SpendingScope,
     },
+    local_play_costs::{LocalPlayCostError, LocalPlayCosts},
     pack_symbol,
     priority::{ChainEntry, ChainId, Priority, PriorityError, Timing, Window},
     resources::{BoxCost, PowerRequirement, ResourceError, RuneRules, printed_box},
@@ -82,6 +95,30 @@ use crate::{
 /// Views used for live target predicates, continuous timing and cost effects.
 pub trait SpellState {
     fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's;
+
+    fn may_play_spell(&self, _actor: SeatId) -> bool {
+        true
+    }
+
+    fn buff_election(&self, _actor: SeatId, _source: EntityRef) -> Option<Option<EntityRef>> {
+        None
+    }
+
+    fn optional_cost_rebates(&self, _world: &WorldState, _actor: SeatId) -> u32 {
+        0
+    }
+
+    fn instructed_spell(
+        &self,
+        _actor: SeatId,
+        _source: EntityRef,
+    ) -> Option<InstructedSpellPermission> {
+        None
+    }
+
+    fn has_temporary_flow(&self, _actor: SeatId, _source: EntityRef) -> bool {
+        false
+    }
 
     fn effective_timing(
         &self,
@@ -130,6 +167,29 @@ pub trait SpellState {
     fn waives_ordered_deflect(&self, _world: &WorldState, _target: EntityRef) -> bool {
         false
     }
+
+    fn waives_source_deflect(
+        &self,
+        _world: &WorldState,
+        _actor: SeatId,
+        _source: EntityRef,
+    ) -> bool {
+        false
+    }
+
+    fn allows_hidden_reveal(&self, _world: &WorldState, _actor: SeatId, _site: ZoneId) -> bool {
+        true
+    }
+
+    fn apply_combat_spell_cost(
+        &self,
+        _world: &WorldState,
+        _actor: SeatId,
+        _spell: EntityRef,
+        _cost: &mut BoxCost,
+    ) -> Result<(), VmError> {
+        Ok(())
+    }
 }
 
 pub struct SpellChoice<'a> {
@@ -144,6 +204,7 @@ pub struct SpellChoice<'a> {
 pub enum SpellOrigin {
     Hand,
     Trash,
+    InstructedTrash,
     Concealed { site: ZoneId, private_zone: ZoneId },
 }
 
@@ -193,6 +254,8 @@ pub struct SpellDiscovery {
 
 pub enum SpellDeclaration {
     Ready(PreparedSpell),
+    Chain(Box<ChainSpellBallot>),
+    ZoneFirst(Box<ZoneFirstBallot>),
     Opponent(SpellOpponentBallot),
     Modal(SpellModalBallot),
     Target(SpellTargetBallot),
@@ -204,6 +267,7 @@ pub enum SpellDeclaration {
 }
 
 /// A finalized ordinary declaration ready for the native commit and Chain.
+#[derive(Clone)]
 pub struct PreparedSpell {
     option: SpellOption,
     targets: Vec<Vec<EntityRef>>,
@@ -218,6 +282,7 @@ pub(crate) enum SpellExecutionStart {
 pub(crate) struct PreparedSpellExecution {
     mode: Option<u32>,
     targets: TargetBindings,
+    chain_index: u16,
 }
 
 impl PreparedSpell {
@@ -250,6 +315,7 @@ pub struct SpellTargetBallot {
     window: Window,
     schema: ChoiceSchema,
     budget: Option<SpellTargetBudget>,
+    deflect_cap: Option<u32>,
     actions: Vec<ActionSpec>,
 }
 
@@ -266,6 +332,7 @@ impl SpellTargetBallot {
             window,
             schema: group.schema,
             budget: group.budget,
+            deflect_cap: group.deflect_cap,
             actions: group
                 .candidates
                 .iter()
@@ -290,6 +357,10 @@ impl SpellTargetBallot {
 
     pub const fn budget(&self) -> Option<SpellTargetBudget> {
         self.budget
+    }
+
+    pub const fn deflect_cap(&self) -> Option<u32> {
+        self.deflect_cap
     }
 
     pub fn projection(&self) -> Ballot<'_> {
@@ -331,6 +402,14 @@ impl SpellTargetBallot {
         if !self.schema.accepts_selection(&indices, response.options) {
             return Err(SpellError::WrongTargetShape);
         }
+        let tax = response
+            .options
+            .iter()
+            .map(|&index| u32::from(self.actions[usize::from(index)].cost_ref))
+            .sum::<u32>();
+        if self.deflect_cap.is_some_and(|cap| tax > cap) {
+            return Err(SpellError::Unaffordable);
+        }
         response
             .options
             .iter()
@@ -363,7 +442,10 @@ pub struct CastSpell {
     object_cost: Option<PaidSpellObject>,
     resolve_slot: u32,
     declared_player: Option<SeatId>,
+    zone_first: Option<tcg_ir::play_spec::declared_zone::ZoneFirstChoice>,
+    declared_zone: Option<tcg_ir::play_spec::declared_zone::DeclaredZoneChoice>,
     chain_target: Option<ChainTargetChoice>,
+    extra_chain_targets: Vec<ChainTargetChoice>,
     execution_count: u16,
     declared_objects: Vec<EntityRef>,
 }
@@ -383,6 +465,21 @@ impl SpellExit {
 }
 
 impl CastSpell {
+    pub(crate) fn preselected_zone(&self) -> Option<ZoneId> {
+        self.zone_first
+            .map(|zone| zone.destination())
+            .or_else(|| self.declared_zone.map(|zone| zone.destination()))
+    }
+    pub(crate) fn chain_target(&self, execution: u16) -> Option<ChainTargetChoice> {
+        if execution == 0 {
+            self.chain_target
+        } else {
+            self.extra_chain_targets
+                .get(usize::from(execution - 1))
+                .copied()
+        }
+    }
+
     pub const fn declared_player(&self) -> Option<SeatId> {
         self.declared_player
     }
@@ -464,6 +561,7 @@ pub enum SpellError {
     Spec(PlaySpecError),
     Activation(ActivationSpecError),
     LegendResource(LegendResourceError),
+    LocalPlayCost(LocalPlayCostError),
     Payment(PlayError),
     Priority(PriorityError),
     Resource(ResourceError),
@@ -491,6 +589,7 @@ impl fmt::Display for SpellError {
             Self::Spec(error) => error.fmt(f),
             Self::Activation(error) => error.fmt(f),
             Self::LegendResource(error) => error.fmt(f),
+            Self::LocalPlayCost(error) => error.fmt(f),
             Self::Payment(error) => error.fmt(f),
             Self::Priority(error) => error.fmt(f),
             Self::Resource(error) => error.fmt(f),
@@ -547,6 +646,7 @@ pub struct Spells<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,
     spell_type: u32,
+    unit_type: u32,
     hand_kind: u8,
     trash_kind: u8,
     timing_id: [u16; 3],
@@ -556,6 +656,7 @@ pub struct Spells<'p> {
     energy: u32,
     payment_sources: BTreeMap<CardDefId, Vec<ActivationSpecRef<'p>>>,
     legends: LegendResources<'p>,
+    local_costs: LocalPlayCosts<'p>,
 }
 
 impl<'p> Spells<'p> {
@@ -573,6 +674,7 @@ impl<'p> Spells<'p> {
             pack,
             zones,
             spell_type: symbol("card_type", "spell")?,
+            unit_type: symbol("card_type", "unit")?,
             hand_kind: narrow("zone", "hand")?,
             trash_kind: narrow("zone", "trash")?,
             timing_id: [main?, action?, reaction?],
@@ -582,6 +684,8 @@ impl<'p> Spells<'p> {
             energy: symbol("resource", "energy")?,
             payment_sources: signed_payment_sources(pack)?,
             legends: LegendResources::from_archive(pack, zones)?,
+            local_costs: LocalPlayCosts::from_archive(pack, zones)
+                .map_err(SpellError::LocalPlayCost)?,
         })
     }
 
@@ -594,7 +698,7 @@ impl<'p> Spells<'p> {
         actor: SeatId,
     ) -> Result<SpellDiscovery, SpellError> {
         let mut discovery = SpellDiscovery::default();
-        if priority.window().seat() != Some(actor) {
+        if priority.window().seat() != Some(actor) || !context.board.may_play_spell(actor) {
             return Ok(discovery);
         }
         let world = &*context.world;
@@ -713,8 +817,12 @@ impl<'p> Spells<'p> {
         }
         let group = match preview.step {
             PreviewStep::Target(group) => group,
-            PreviewStep::Repeat(_) => self.repeat_target_group(context, priority, option)?,
+            PreviewStep::Repeat(_) => {
+                self.repeat_target_group(context, priority, option, None, None)?
+            }
             PreviewStep::Ready
+            | PreviewStep::Chain(_)
+            | PreviewStep::ZoneFirst(_)
             | PreviewStep::Opponent(_)
             | PreviewStep::Modal(_)
             | PreviewStep::Ordered(_)
@@ -723,7 +831,7 @@ impl<'p> Spells<'p> {
             }
         };
         self.recheck_group(context, option, &group, &targets)?;
-        if group.budget != ballot.budget {
+        if group.budget != ballot.budget || group.deflect_cap != ballot.deflect_cap {
             return Err(SpellError::StaleDeclaration);
         }
         for (&target, &index) in targets.iter().zip(indices) {
@@ -732,17 +840,7 @@ impl<'p> Spells<'p> {
                 return Err(SpellError::StaleDeclaration);
             }
         }
-        if let Some(budget) = group.budget {
-            let selected_deflect: u32 = targets
-                .iter()
-                .map(|&target| u32::from(group.deflect(target)))
-                .sum();
-            if budget
-                .max_total_deflect
-                .is_some_and(|cap| selected_deflect > cap)
-            {
-                return Err(SpellError::Unaffordable);
-            }
+        if group.budget.is_some() {
             targets.sort_by_key(|target| {
                 group
                     .candidates
@@ -775,6 +873,38 @@ impl<'p> Spells<'p> {
         source: EntityRef,
         selected: &SelectedSpell<'p>,
     ) -> Result<SpellPreview, SpellError> {
+        if !context.board.may_play_spell(actor) {
+            return Err(SpellError::InvalidSource);
+        }
+        let election = context.board.buff_election(actor, source);
+        let preview = self.preview_selected_cost(
+            context,
+            priority,
+            actor,
+            source,
+            selected,
+            election.flatten().is_some(),
+        );
+        if preview.is_err()
+            && election.is_none()
+            && !self
+                .buff_donors(context, actor, source, &selected.spec)?
+                .is_empty()
+        {
+            return self.preview_selected_cost(context, priority, actor, source, selected, true);
+        }
+        preview
+    }
+
+    fn preview_selected_cost(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        actor: SeatId,
+        source: EntityRef,
+        selected: &SelectedSpell<'p>,
+        waived: bool,
+    ) -> Result<SpellPreview, SpellError> {
         let spec = &selected.spec;
         let cost_override = selected.cost_override();
         let ordered = ordered_strikes::has_ordered_targets(spec);
@@ -783,11 +913,18 @@ impl<'p> Spells<'p> {
             (
                 [target],
                 CostOverrideRef::Base | CostOverrideRef::Alternative(_) | CostOverrideRef::Free,
-            ) if matches!(target.count, [1, 1] | [0, 2] | [0, 3] | [0, u16::MAX]) => Some(target),
-            (_, CostOverrideRef::Base) if ordered => None,
+            ) if matches!(target.count, [1, 1] | [0, 2] | [0, 3] | [0, u16::MAX])
+                || spec.zone_first.is_some() && target.count == [0, 1] =>
+            {
+                Some(target)
+            }
+            (
+                _,
+                CostOverrideRef::Base | CostOverrideRef::Free | CostOverrideRef::Alternative(_),
+            ) if ordered => None,
             _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
-        if spec.chain_target.is_some() {
+        if spec.chain_target.is_some() && !chain_choice::supports_chain_declaration(spec) {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
         }
         let world = &*context.world;
@@ -804,10 +941,20 @@ impl<'p> Spells<'p> {
             actor,
             source,
         };
-        let cost = self.box_cost(context, &eval, spec.card, cost_override)?;
-        let has_target = target.is_some() || ordered || selected.opponent || spec.modes.is_some();
+        let cost = if waived {
+            BoxCost {
+                energy: 0,
+                power: PowerRequirement::None,
+            }
+        } else {
+            self.box_cost(context, &eval, spec.card, cost_override)?
+        };
+        let has_target = target.is_some()
+            || ordered
+            || selected.opponent
+            || spec.modes.is_some()
+            || spec.chain_target.is_some();
         self.check_payment_source(context, &eval, &cost, has_target)?;
-        let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
         let option = SpellOption {
             actor,
             source,
@@ -816,15 +963,23 @@ impl<'p> Spells<'p> {
             energy: cost.energy,
             power: power_amount(&cost.power),
         };
+        if spec.chain_target.is_some() {
+            return self.preview_chain_spell(context, priority, spec, &eval, option, &cost);
+        }
+        if spec.zone_first.is_some() {
+            return self.preview_zone_first(context, priority, &eval, option, selected, &cost);
+        }
         if spec.modes.is_some() {
             return self.preview_modal(context, priority, spec, &eval, option, &cost);
         }
         if ordered {
             return self.preview_ordered_strikes(context, priority, spec, &eval, option, &cost);
         }
-        if let Some(rule) = single_deflect::mandatory_single_target(spec) {
+        if let Some(rule) = target_payment::ordinary_target(spec)
+            && spec.repeat_costs.is_empty()
+        {
             let locked = option.origin.locked_target_zone(spec);
-            return self.preview_single_target(
+            return self.preview_target_group(
                 context,
                 priority,
                 &eval,
@@ -836,12 +991,15 @@ impl<'p> Spells<'p> {
         if let Some(budget) = stat_budget::ordinary_budget(spec) {
             return self.preview_budget_group(context, priority, &eval, option, budget, &cost);
         }
+        let minimum_tax = match (&spec.repeat_costs[..], target) {
+            ([_], Some(rule)) => self.repeat_minimum_tax(context, &eval, rule)?,
+            _ => 0,
+        };
+        let quote = self.deflect_quote(context, priority, actor, &cost);
         let power_decision = has_target || power_amount(&cost.power) > 0;
         let payment =
             self.preview_payment(context, priority, actor, &cost, power_decision, |pools| {
-                self.legends
-                    .quote_box(context.rune_rules, world, pools, actor, &cost, spending)
-                    .is_some()
+                quote.plan(pools, minimum_tax).is_some()
             })?;
         let step = match (&spec.repeat_costs[..], target) {
             ([], None) if selected.opponent => PreviewStep::Opponent(
@@ -852,9 +1010,9 @@ impl<'p> Spells<'p> {
                 None => PreviewStep::Ready,
             },
             ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
-            ([repeat], Some(rule)) if rule.count == [0, 3] => {
-                PreviewStep::Repeat(self.repeat_fee(context, &eval, &cost, repeat, spending)?)
-            }
+            ([repeat], Some(rule)) if matches!(rule.count, [0, 3] | [1, 1]) => PreviewStep::Repeat(
+                self.repeat_fee(&quote, context.pools, &eval, repeat, minimum_tax)?,
+            ),
             _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
         Ok(SpellPreview {
@@ -882,6 +1040,7 @@ impl<'p> Spells<'p> {
             deflect: Vec::new(),
             weights: Vec::new(),
             budget: None,
+            deflect_cap: None,
             schema: ChoiceSchema::Set {
                 min,
                 max: max.min(available),
@@ -958,14 +1117,14 @@ impl<'p> Spells<'p> {
         cost: &BoxCost,
         has_target: bool,
     ) -> Result<bool, SpellError> {
-        let uses_power = has_target || !matches!(cost.power, PowerRequirement::None);
+        let uses_power = has_target || cost.power.total() != 0;
         if cost.energy == 0 && !uses_power {
             return Ok(false);
         }
         let actor_zones = [SeatZone::Base, SeatZone::Legend]
             .into_iter()
             .filter_map(|role| self.zones.owned(eval.actor, role));
-        for zone in actor_zones.chain(self.zones.fields) {
+        for zone in actor_zones.chain(self.zones.active_battlefields(world)) {
             let kind = u32::from(world.zone(zone).ok_or(WorldError::NoZone(zone))?.kind);
             for &id in world.members(zone).ok_or(WorldError::NoZone(zone))? {
                 let (Some(source), Some(state)) = (world.bind_entity(id), world.entity(id)) else {
@@ -1097,7 +1256,7 @@ impl<'p> Spells<'p> {
         let board_zones = (0..world.seat_count())
             .filter_map(SeatId::new)
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
-            .chain(self.zones.fields)
+            .chain(self.zones.active_battlefields(world))
             .filter(|_| explicit_zone.is_none());
         let mut targets = Vec::new();
         for zone in explicit_zone.into_iter().chain(board_zones) {
@@ -1120,6 +1279,7 @@ impl<'p> Spells<'p> {
                     continue;
                 }
                 if let Some(group) = rule.group_constraint
+                    && rule.count_at_most_stat.is_none()
                     && !candidate
                         .group(group.index, &selected)
                         .map_err(VmError::from)?
@@ -1165,8 +1325,27 @@ impl<'p> Spells<'p> {
         plan: &SpellPlan<'p>,
         execution_count: u16,
     ) -> Result<ChainId, SpellError> {
+        let instruction = context
+            .board
+            .instructed_spell(plan.request.actor, plan.request.source);
+        if let Some(permission) = instruction {
+            if !permission.staged {
+                return Err(SpellError::InvalidSource);
+            }
+            priority.check_instructed_announcement(permission.parent, plan.request.actor)?;
+        }
         let policy = self.policy(context, plan);
         let mut paid = play::play(context.world, context.pools, &policy, &plan.request)?;
+        if let Some(Some(donor)) = context
+            .board
+            .buff_election(plan.request.actor, plan.request.source)
+            && buff_payment::free_buff_clause(&plan.spec).is_some()
+        {
+            paid.receipt.stages.push(vec![play::PaymentFact::Objects {
+                action: buff_payment::BUFF_PAYMENT,
+                selected: vec![donor],
+            }]);
+        }
         if let Some(printed) = &plan.prepaid_resources {
             let object = plan
                 .object_cost
@@ -1187,11 +1366,22 @@ impl<'p> Spells<'p> {
             paid,
             resolve_slot: plan.resolve_slot,
             declared_player: plan.declared_player,
+            zone_first: plan.zone_first,
+            declared_zone: plan.declared_zone,
             chain_target: plan.chain_target,
+            extra_chain_targets: plan.extra_chain_targets.clone(),
             execution_count,
         };
         // The insertion was checked during preparation with this exclusive borrow.
-        Ok(priority.announce(plan.request.actor, plan.timing, item.into())?)
+        if let Some(permission) = instruction {
+            Ok(priority.announce_instructed_spell(
+                permission.parent,
+                plan.request.actor,
+                item.into(),
+            )?)
+        } else {
+            Ok(priority.announce(plan.request.actor, plan.timing, item.into())?)
+        }
     }
 
     /// Revalidate the exact announced objects and start the archived body.
@@ -1260,8 +1450,34 @@ impl<'p> Spells<'p> {
             spec: &spec,
             announced: announced_bindings(&spec, targets),
             timing: u16::MAX,
-            locked_target: item.origin.locked_target_zone(&spec),
+            locked_target: item.origin.locked_target_zone(&spec).or_else(|| {
+                spec.zone_first
+                    .filter(|rule| rule.target_in_selected_zone)
+                    .and_then(|_| item.zone_first.map(|choice| choice.destination()))
+            }),
             reveal: None,
+        };
+        let recheck;
+        let targets = if spec
+            .targets
+            .iter()
+            .any(|role| role.count_at_most_stat.is_some())
+        {
+            recheck = spec
+                .targets
+                .iter()
+                .zip(targets)
+                .map(|(role, selection)| {
+                    let mut selection = selection.clone();
+                    if role.count_at_most_stat.is_some() {
+                        selection.spec.group_constraint = None;
+                    }
+                    selection
+                })
+                .collect::<Vec<_>>();
+            recheck.as_slice()
+        } else {
+            targets
         };
         let CheckedTargets::Resolve(groups) = play::revalidate_selected_targets(
             context.world,
@@ -1270,6 +1486,11 @@ impl<'p> Spells<'p> {
             targets,
             if item.chain_target.is_some()
                 || spec.ordered_pair.is_some()
+                || spec.zone_first.is_some()
+                || spec.declared_zone.is_some()
+                || spec
+                    .object_disclosure
+                    .is_some_and(|rule| rule.secondary.is_some())
                 || spec.targets.iter().all(|target| target.count[0] == 0)
             {
                 FizzlePolicy::KeepIndependentEffects
@@ -1284,17 +1505,14 @@ impl<'p> Spells<'p> {
         ) else {
             return Ok(SpellExecutionStart::Fizzled);
         };
-        if let Some((_, budget)) = stat_budget::ordinary_budget(&spec)
-            && let [group @ CheckedGroup::NeedsReselection { .. }] = groups.as_slice()
-        {
-            let host = context.board.expressions(context.world);
-            let selection = budget
-                .reselection(context.world, &policy, &item.paid, group, &host)
+        if let [group @ CheckedGroup::NeedsReselection { .. }] = groups.as_slice() {
+            let selection = self
+                .repair_selection(context, item, &spec, &policy, group)
                 .ok_or(SpellError::NeedsRule(SpellGapReason::TargetReselection))?;
             return Ok(SpellExecutionStart::Repair(SpellTargetRepair {
                 item: id,
                 actor: item.paid.actor,
-                limit: budget.limit,
+                execution: index,
                 selection,
             }));
         }
@@ -1308,6 +1526,7 @@ impl<'p> Spells<'p> {
         Ok(SpellExecutionStart::Ready(PreparedSpellExecution {
             mode: None,
             targets,
+            chain_index: index,
         }))
     }
 
@@ -1319,7 +1538,11 @@ impl<'p> Spells<'p> {
         item: &CastSpell,
         prepared: PreparedSpellExecution,
     ) -> Result<Vm<'p>, SpellError> {
-        let PreparedSpellExecution { mode, targets } = prepared;
+        let PreparedSpellExecution {
+            mode,
+            targets,
+            chain_index,
+        } = prepared;
         let origin = Origin {
             actor: item.paid.actor,
             source: item.paid.source,
@@ -1327,7 +1550,7 @@ impl<'p> Spells<'p> {
         };
         let vm = if let Some(mode) = mode {
             Vm::new_play_mode(self.pack, item.definition, mode, origin, targets)?
-        } else if let Some(choice) = item.chain_target {
+        } else if let Some(choice) = item.chain_target(chain_index) {
             let items = finalized_items(priority, Some(id));
             let host = context.board.expressions(context.world);
             Vm::new_with_declared_chain(
@@ -1341,6 +1564,24 @@ impl<'p> Spells<'p> {
                     items: &items,
                     host: &host,
                 },
+            )?
+        } else if let Some(zone) = item.declared_zone {
+            Vm::new_with_declared_zone(
+                self.pack,
+                item.definition,
+                item.resolve_slot,
+                origin,
+                targets,
+                zone,
+            )?
+        } else if let Some(zone) = item.zone_first {
+            Vm::new_with_preselected_zone(
+                self.pack,
+                item.definition,
+                item.resolve_slot,
+                origin,
+                targets,
+                zone,
             )?
         } else {
             Vm::new(
@@ -1511,6 +1752,9 @@ impl<'p> Spells<'p> {
         additional: object_cost::AdditionalChoice,
         selected: SelectedSpell<'p>,
     ) -> Result<SpellPlan<'p>, SpellError> {
+        if !context.board.may_play_spell(choice.actor) {
+            return Err(SpellError::InvalidSource);
+        }
         let spec = &selected.spec;
         if spec.modes.is_some() {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
@@ -1533,6 +1777,15 @@ impl<'p> Spells<'p> {
         {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
         }
+        let zone_first = match &additional {
+            object_cost::AdditionalChoice::ZoneFirst { field, .. } if spec.zone_first.is_some() => {
+                Some(*field)
+            }
+            _ if spec.zone_first.is_some() => {
+                return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+            }
+            _ => None,
+        };
         let clause = self.object_clause(spec, selected.origin)?;
         let object_cost = additional.object();
         if clause.map(|cost| cost.action) != object_cost.map(|cost| cost.action) {
@@ -1558,7 +1811,7 @@ impl<'p> Spells<'p> {
             let zones = (0..world.seat_count())
                 .filter_map(SeatId::new)
                 .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
-                .chain(self.zones.fields)
+                .chain(self.zones.active_battlefields(world))
                 .collect::<Vec<_>>();
             targets[0].objects.sort_by_key(|object| {
                 world.locate(object.entity).and_then(|location| {
@@ -1593,7 +1846,9 @@ impl<'p> Spells<'p> {
             _ => return Err(SpellError::WrongTargetShape),
         };
         let (mut costs, prepaid_resources) = match additional {
-            object_cost::AdditionalChoice::Ordered(costs) => (costs, None),
+            object_cost::AdditionalChoice::Ordered(costs)
+            | object_cost::AdditionalChoice::ZoneFirst { costs, .. } => (costs, None),
+            object_cost::AdditionalChoice::ChainCosts(costs) => (costs, None),
             object_cost::AdditionalChoice::PaidDestroy { receipt, .. } => {
                 (CostBundle::default(), Some(receipt))
             }
@@ -1605,9 +1860,22 @@ impl<'p> Spells<'p> {
                 {
                     return Err(SpellError::StaleDeclaration);
                 }
-                let cost = self.box_cost(context, &eval, spec.card, cost_override)?;
-                let costs = if let Some(rule) = single_deflect::mandatory_single_target(spec) {
-                    self.quote_single_target(context, priority, &eval, rule, choice.targets, &cost)?
+                let cost = if let Some(Some(donor)) = context.board.buff_election(actor, source) {
+                    if !self
+                        .buff_donors(context, actor, source, spec)?
+                        .contains(&donor)
+                    {
+                        return Err(SpellError::StaleDeclaration);
+                    }
+                    BoxCost {
+                        energy: 0,
+                        power: PowerRequirement::None,
+                    }
+                } else {
+                    self.box_cost(context, &eval, spec.card, cost_override)?
+                };
+                let costs = if let Some(rule) = target_payment::ordinary_target(spec) {
+                    self.quote_target_group(context, priority, &eval, rule, choice.targets, &cost)?
                 } else if stat_budget::ordinary_budget(spec).is_some() {
                     self.quote_budget_group(context, priority, &eval, choice.targets, &cost)?
                 } else {
@@ -1632,8 +1900,12 @@ impl<'p> Spells<'p> {
                 .stages
                 .push(vec![clause.exhaust_payment(object.object)]);
         }
-        let delivery = Delivery::Queued {
-            zone: selected.chain,
+        let delivery = if selected.origin == SpellOrigin::InstructedTrash {
+            Delivery::DeferredInPlace
+        } else {
+            Delivery::Queued {
+                zone: selected.chain,
+            }
         };
         let grant = if let Some(record) = selected.reveal {
             costs
@@ -1660,10 +1932,13 @@ impl<'p> Spells<'p> {
         };
         Ok(SpellPlan {
             spec: selected.spec,
+            zone_first,
+            declared_zone: None,
             timing: selected.timing,
             timing_id: selected.timing_id,
             resolve_slot: selected.resolve_slot,
             declared_player,
+            extra_chain_targets: Vec::new(),
             origin: selected.origin,
             reveal: selected.reveal,
             exit_replacement: selected.exit_replacement,
@@ -1693,7 +1968,21 @@ impl<'p> Spells<'p> {
             .locate(source.entity)
             .ok_or(SpellError::InvalidSource)?
             .zone;
-        let (origin, origin_kind) = if self.zones.owned(actor, SeatZone::Hand) == Some(origin) {
+        let permission = context.board.instructed_spell(actor, source);
+        let (origin, origin_kind) = if let Some(permission) = permission {
+            let expected = if permission.staged {
+                SeatZone::Chain
+            } else {
+                SeatZone::Trash
+            };
+            if entity.owner != actor || self.zones.owned(actor, expected) != Some(origin) {
+                return Err(SpellError::InvalidSource);
+            }
+            (
+                SpellOrigin::InstructedTrash,
+                world.zone(origin).ok_or(SpellError::InvalidSource)?.kind,
+            )
+        } else if self.zones.owned(actor, SeatZone::Hand) == Some(origin) {
             (SpellOrigin::Hand, self.hand_kind)
         } else if self.zones.owned(actor, SeatZone::Trash) == Some(origin) {
             (SpellOrigin::Trash, self.trash_kind)
@@ -1711,8 +2000,18 @@ impl<'p> Spells<'p> {
         }
         let spec = read_play_spec(self.pack, card)?.ok_or(match origin {
             SpellOrigin::Hand => SpellError::Unsupported(card),
-            SpellOrigin::Trash | SpellOrigin::Concealed { .. } => SpellError::InvalidSource,
+            SpellOrigin::Trash | SpellOrigin::InstructedTrash | SpellOrigin::Concealed { .. } => {
+                SpellError::InvalidSource
+            }
         })?;
+        let temporary_flow = origin == SpellOrigin::Trash
+            && context.board.has_temporary_flow(actor, source)
+            && !spec.alt_routes.iter().any(|route| {
+                route
+                    .origin_zones
+                    .iter()
+                    .any(|zone| zone.id == u32::from(self.trash_kind))
+            });
         let (alt_index, route, exit_replacement) = match origin {
             SpellOrigin::Hand => {
                 let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
@@ -1733,15 +2032,33 @@ impl<'p> Spells<'p> {
                     .transpose()?;
                 (None, route, exit)
             }
+            SpellOrigin::Trash if temporary_flow => {
+                let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
+                if route.condition.is_some()
+                    || !matches!(route.cost_override, CostOverrideRef::Base)
+                {
+                    return Err(SpellError::Unsupported(card));
+                }
+                let exit = self
+                    .zones
+                    .owned(entity.owner, SeatZone::Banish)
+                    .ok_or(SpellError::InvalidSource)?;
+                (None, route, Some(SpellExit::LeavesChain(exit)))
+            }
             SpellOrigin::Trash => {
                 let (index, route, exit) =
                     self.trash_grant(context, &spec, actor, source, entity.owner)?;
                 (Some(index), route, Some(SpellExit::LeavesChain(exit)))
             }
+            SpellOrigin::InstructedTrash => {
+                let permission = permission.ok_or(SpellError::InvalidSource)?;
+                let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
+                (None, route, Some(SpellExit::LeavesChain(permission.exit)))
+            }
             SpellOrigin::Concealed { .. } => return Err(SpellError::InvalidSource),
         };
         let modal = spec.modes.is_some();
-        if spec.declared_zone.is_some()
+        if (spec.declared_zone.is_some() && !ordered_strikes::has_ordered_targets(&spec))
             || (modal
                 && (origin != SpellOrigin::Hand
                     || !spec.targets.is_empty()
@@ -1755,10 +2072,12 @@ impl<'p> Spells<'p> {
                     || !matches!(route.cost_override, CostOverrideRef::Base)))
             || route.target_filter.is_some()
             || !matches!(route.duration, GrantDurationRef::Static)
-            || !route
-                .origin_zones
-                .iter()
-                .any(|zone| zone.id == u32::from(origin_kind))
+            || (permission.is_none()
+                && !temporary_flow
+                && !route
+                    .origin_zones
+                    .iter()
+                    .any(|zone| zone.id == u32::from(origin_kind)))
             || (spec
                 .targets
                 .iter()
@@ -1788,7 +2107,14 @@ impl<'p> Spells<'p> {
         let timing = context
             .board
             .effective_timing(world, actor, source, declared);
-        priority.check_announcement(actor, timing)?;
+        if let Some(permission) = permission {
+            if !matches!(priority.window(), Window::Resolving(id) | Window::CleaningUp(id) if id == permission.parent)
+            {
+                return Err(SpellError::InvalidSource);
+            }
+        } else {
+            priority.check_announcement(actor, timing)?;
+        }
         let timing_id = match timing {
             Timing::Main => self.timing_id[0],
             Timing::Action => self.timing_id[1],
@@ -1850,16 +2176,20 @@ impl<'p> Spells<'p> {
         card: CardDefId,
         cost_override: &CostOverrideRef<'_>,
     ) -> Result<BoxCost, SpellError> {
-        if matches!(cost_override, CostOverrideRef::Free) {
-            return Ok(BoxCost {
+        let mut cost = match cost_override {
+            CostOverrideRef::Free => BoxCost {
                 energy: 0,
                 power: PowerRequirement::None,
-            });
-        }
-        let mut cost = match cost_override {
+            },
             CostOverrideRef::Alternative(cost) => self.alternate_box(context, eval, card, cost)?,
             _ => printed_box(self.pack, card)?,
         };
+        context
+            .board
+            .apply_combat_spell_cost(context.world, eval.actor, eval.source, &mut cost)?;
+        if matches!(cost_override, CostOverrideRef::Free) {
+            return Ok(cost);
+        }
         context
             .board
             .adjust_printed_box(context.world, eval.actor, eval.source, &mut cost);
@@ -1983,6 +2313,12 @@ impl SpellPreview {
             PreviewStep::Opponent(seat) => {
                 SpellDeclaration::Opponent(SpellOpponentBallot::new(request, option, window, seat))
             }
+            PreviewStep::Chain(details) => SpellDeclaration::Chain(Box::new(
+                ChainSpellBallot::initial(request, option, window, details),
+            )),
+            PreviewStep::ZoneFirst(preview) => SpellDeclaration::ZoneFirst(Box::new(
+                ZoneFirstBallot::new(request, option, window, preview),
+            )),
             PreviewStep::Modal(ballot) => SpellDeclaration::Modal(ballot.with_request(request)),
             PreviewStep::Target(group) => {
                 SpellDeclaration::Target(SpellTargetBallot::new(request, option, window, group))
@@ -2010,6 +2346,7 @@ struct SpellTargetGroup {
     deflect: Vec<(EntityRef, u16)>,
     weights: Vec<(EntityRef, u16)>,
     budget: Option<SpellTargetBudget>,
+    deflect_cap: Option<u32>,
 }
 
 impl SpellTargetGroup {
@@ -2030,6 +2367,8 @@ impl SpellTargetGroup {
 
 enum PreviewStep {
     Ready,
+    Chain(chain_choice::ChainQuote),
+    ZoneFirst(zone_first::ZoneFirstPreview),
     Opponent(SeatId),
     Modal(SpellModalBallot),
     Target(SpellTargetGroup),
@@ -2039,10 +2378,7 @@ enum PreviewStep {
 }
 
 fn power_amount(power: &PowerRequirement) -> u32 {
-    match power {
-        PowerRequirement::None => 0,
-        PowerRequirement::OneOf { amount, .. } => *amount,
-    }
+    power.total()
 }
 
 fn signed_payment_sources(
@@ -2080,6 +2416,8 @@ struct SpellPlan<'p> {
     timing_id: u16,
     resolve_slot: u32,
     declared_player: Option<SeatId>,
+    zone_first: Option<tcg_ir::play_spec::declared_zone::ZoneFirstChoice>,
+    declared_zone: Option<tcg_ir::play_spec::declared_zone::DeclaredZoneChoice>,
     origin: SpellOrigin,
     reveal: Option<ConcealedRecord>,
     exit_replacement: Option<SpellExit>,
@@ -2088,6 +2426,7 @@ struct SpellPlan<'p> {
     request: PlayRequest,
     announced: TargetBindings,
     chain_target: Option<ChainTargetChoice>,
+    extra_chain_targets: Vec<ChainTargetChoice>,
 }
 
 struct SpellPolicy<'a, 'p, B> {
@@ -2177,7 +2516,7 @@ impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
         }
         self.allows_location(world, target)
             && self.evaluate(world, actor, source, |context| {
-                context.filter(filter, target)
+                context.target_filter(filter, target)
             })
     }
 

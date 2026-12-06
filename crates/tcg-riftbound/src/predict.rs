@@ -139,6 +139,33 @@ pub struct Predict {
 }
 
 impl Predict {
+    pub(crate) fn mark_private_deck_card(
+        &mut self,
+        viewer: SeatId,
+        object: EntityRef,
+        zone: ZoneId,
+    ) {
+        let record = Knowledge {
+            viewer,
+            zone,
+            object,
+        };
+        if !self.known.contains(&record) {
+            self.known.push(record);
+        }
+    }
+
+    pub(crate) fn mark_public_deck_card(
+        &mut self,
+        world: &WorldState,
+        object: EntityRef,
+        zone: ZoneId,
+    ) {
+        for viewer in (0..world.seat_count()).filter_map(SeatId::new) {
+            self.mark_private_deck_card(viewer, object, zone);
+        }
+    }
+
     pub const fn new(zones: Zones) -> Self {
         Self {
             zones,

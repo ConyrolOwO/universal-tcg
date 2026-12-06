@@ -330,6 +330,32 @@ impl<T> Priority<T> {
         Ok(id)
     }
 
+    pub(crate) fn check_instructed_announcement(
+        &self,
+        parent: ChainId,
+        actor: SeatId,
+    ) -> Result<(), PriorityError> {
+        self.check_resolution(Window::CleaningUp(parent), parent)?;
+        check_seat(actor)?;
+        self.sequence
+            .checked_add(1)
+            .ok_or(PriorityError::SequenceExhausted)?;
+        Ok(())
+    }
+
+    /// A spell staged by the just-resolved rule instruction still opens responses.
+    pub(crate) fn announce_instructed_spell(
+        &mut self,
+        parent: ChainId,
+        actor: SeatId,
+        spell: T,
+    ) -> Result<ChainId, PriorityError> {
+        self.check_instructed_announcement(parent, actor)?;
+        let id = self.push(actor, spell)?;
+        self.open(Window::SpellPriority(actor));
+        Ok(id)
+    }
+
     /// Freeze priority while the host orders, targets and pays for captured
     /// triggers. A standalone trigger Chain saves its exact return window.
     pub fn begin_trigger_placement(&mut self) -> Result<(), PriorityError> {

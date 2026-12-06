@@ -1,11 +1,16 @@
 //! One signed role per target selection and a single payment when all roles are set.
 
 use tcg_core::play::{Payment, ResourceId};
+use tcg_ir::play_spec::declared_zone::DeclaredZoneChoice;
 use tcg_pack::game_pack::{
     ArchivedCardDef, ArchivedCellValue, ArchivedOperandCell, ArchivedSpan, PayloadTag,
 };
 
 use super::*;
+use super::{
+    repeat_choice::{RepeatQuote, mark_repeat_payment},
+    target_payment::TargetedCosts,
+};
 use crate::{
     resources::{RuneActionKind, RuneDomain},
     setup::READY,
@@ -13,6 +18,8 @@ use crate::{
 };
 
 pub const ORDERED_DEFLECT_COMPONENT: u32 = symbol_tag("deflect");
+pub const SKIP_ORDERED_TARGET: u16 = 0x2b0;
+pub const SELECT_ORDERED_DESTINATION: u16 = 0x2b1;
 
 static EMPTY_BINDINGS: Bindings = Bindings::new();
 static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
@@ -28,6 +35,12 @@ pub struct OrderedStrikeResponse {
     pub option: u16,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OrderedStrikeGroupResponse<'a> {
+    pub request: NonZeroU32,
+    pub options: &'a [u16],
+}
+
 pub enum OrderedStrikeProgress {
     Targets(OrderedStrikeBallot),
     Ready(PreparedOrderedStrike),
@@ -37,6 +50,9 @@ pub struct PreparedOrderedStrike {
     spell: SpellOption,
     window: Window,
     chosen: Vec<StrikePick>,
+    concealed: Option<ConcealedRecord>,
+    optional_fee: Option<OrderedFee>,
+    destination: Option<DeclaredZoneChoice>,
 }
 
 impl PreparedOrderedStrike {
@@ -51,10 +67,14 @@ pub struct OrderedStrikeBallot {
     spell: SpellOption,
     window: Window,
     chosen: Vec<StrikePick>,
+    concealed: Option<Box<ConcealedRecord>>,
+    optional_fee: Option<OrderedFee>,
     role: String,
     candidates: Vec<StrikePick>,
     fees: Vec<OrderedStrikeOption>,
     actions: Vec<ActionSpec>,
+    schema: ChoiceSchema,
+    destinations: Vec<DeclaredZoneChoice>,
 }
 
 impl OrderedStrikeBallot {
@@ -76,8 +96,12 @@ impl OrderedStrikeBallot {
             .candidates
             .iter()
             .map(|candidate| ActionSpec {
-                kind: SPELL_TARGET_ACTION,
-                subject: Some(candidate.object),
+                kind: if candidate.skipped {
+                    SKIP_ORDERED_TARGET
+                } else {
+                    SPELL_TARGET_ACTION
+                },
+                subject: (!candidate.skipped).then_some(candidate.object),
                 cost_ref: candidate.deflect,
                 aux: (chosen.len() + 1) as u16,
                 ..ActionSpec::default()
@@ -88,11 +112,42 @@ impl OrderedStrikeBallot {
             spell,
             window,
             chosen,
+            concealed: None,
+            optional_fee: None,
             role: step.role,
             candidates: step.candidates,
             fees,
             actions,
+            schema: step.schema,
+            destinations: Vec::new(),
         }
+    }
+
+    pub(super) fn with_concealed(mut self, record: Option<ConcealedRecord>) -> Self {
+        self.concealed = record.map(Box::new);
+        self
+    }
+
+    fn with_optional_fee(mut self, fee: Option<OrderedFee>) -> Self {
+        self.optional_fee = fee;
+        self
+    }
+
+    fn with_destinations(mut self, bind: &str, destinations: Vec<DeclaredZoneChoice>) -> Self {
+        self.role = bind.to_owned();
+        self.actions = destinations
+            .iter()
+            .map(|destination| ActionSpec {
+                kind: SELECT_ORDERED_DESTINATION,
+                subject: Some(destination.target()),
+                aux: u16::from(destination.destination().0),
+                ..ActionSpec::default()
+            })
+            .collect();
+        self.fees.clear();
+        self.destinations = destinations;
+        self.schema = ChoiceSchema::Option;
+        self
     }
 
     pub const fn request(&self) -> NonZeroU32 {
@@ -119,7 +174,7 @@ impl OrderedStrikeBallot {
     pub fn projection(&self) -> Ballot<'_> {
         Ballot {
             active: self.spell.actor,
-            schema: ChoiceSchema::Option,
+            schema: self.schema,
             actions: &self.actions,
         }
     }
@@ -128,8 +183,8 @@ impl OrderedStrikeBallot {
         &self,
         world: &WorldState,
         cache: &ObservationCache,
-        response: OrderedStrikeResponse,
-    ) -> Result<StrikePick, SpellError> {
+        response: OrderedStrikeGroupResponse<'_>,
+    ) -> Result<Vec<StrikePick>, SpellError> {
         let view = cache.observe_view();
         if view.viewer != self.spell.actor {
             return Err(SpellError::WrongTargetSeat);
@@ -137,28 +192,84 @@ impl OrderedStrikeBallot {
         if response.request != self.request {
             return Err(SpellError::StaleDeclaration);
         }
-        let index = usize::from(response.option);
-        let expected = self
+        let mut options = response.options.to_vec();
+        options.sort_unstable();
+        let indexes = (0..self.candidates.len() as u16).collect::<Vec<_>>();
+        if !self.schema.accepts_selection(&indexes, &options) {
+            return Err(SpellError::WrongTargetShape);
+        }
+        let candidates = view
             .candidates
-            .get(index)
-            .ok_or(SpellError::WrongTargetShape)?;
-        view.candidates
             .filter(|choices| {
-                view.choice_schema == Some(ChoiceSchema::Option)
+                cache.is_current(world)
+                    && view.choice_schema == Some(self.schema)
                     && choices.len() == self.candidates.len()
             })
-            .and_then(|choices| choices.get(index))
-            .filter(|choice| {
-                choice.kind == SPELL_TARGET_ACTION
+            .ok_or(SpellError::StaleDeclaration)?;
+        options
+            .into_iter()
+            .map(|option| {
+                let index = usize::from(option);
+                let expected = self.candidates[index];
+                let choice = &candidates[index];
+                (choice.kind == self.actions[index].kind
                     && choice.target.is_none()
                     && choice.cost_ref == expected.deflect
                     && choice.aux == self.actions[index].aux
                     && choice.flags == 0
+                    && if expected.skipped {
+                        choice.subject.is_none()
+                    } else {
+                        choice
+                            .subject
+                            .and_then(|handle| cache.resolve_handle(world, handle))
+                            == Some(expected.object)
+                    })
+                .then_some(expected)
+                .ok_or(SpellError::StaleDeclaration)
             })
-            .and_then(|choice| cache.resolve_handle(world, choice.subject?))
-            .filter(|object| *object == expected.object)
-            .map(|_| *expected)
-            .ok_or(SpellError::StaleDeclaration)
+            .collect()
+    }
+
+    fn bind_destination(
+        &self,
+        world: &WorldState,
+        cache: &ObservationCache,
+        response: OrderedStrikeGroupResponse<'_>,
+    ) -> Result<DeclaredZoneChoice, SpellError> {
+        let view = cache.observe_view();
+        if view.viewer != self.spell.actor {
+            return Err(SpellError::WrongTargetSeat);
+        }
+        if response.request != self.request || !cache.is_current(world) {
+            return Err(SpellError::StaleDeclaration);
+        }
+        let [index] = response.options else {
+            return Err(SpellError::WrongTargetShape);
+        };
+        let index = usize::from(*index);
+        let destination = *self
+            .destinations
+            .get(index)
+            .ok_or(SpellError::WrongTargetShape)?;
+        let action = view
+            .candidates
+            .and_then(|choices| choices.get(index))
+            .ok_or(SpellError::StaleDeclaration)?;
+        if view.choice_schema != Some(ChoiceSchema::Option)
+            || action.kind != SELECT_ORDERED_DESTINATION
+            || action.aux != u16::from(destination.destination().0)
+            || action
+                .subject
+                .and_then(|handle| cache.resolve_handle(world, handle))
+                != Some(destination.target())
+            || action.target.is_some()
+            || action.cost_ref != 0
+            || action.flags != 0
+        {
+            return Err(SpellError::StaleDeclaration);
+        }
+        Ok(destination)
     }
 }
 
@@ -167,11 +278,14 @@ pub(super) struct StrikePick {
     object: EntityRef,
     deflect: u16,
     waives: bool,
+    location: Option<ZoneId>,
+    skipped: bool,
 }
 
 pub(super) struct OrderedStep {
     role: String,
     candidates: Vec<StrikePick>,
+    schema: ChoiceSchema,
 }
 
 struct StrikeRole<'p> {
@@ -182,10 +296,73 @@ struct StrikeRole<'p> {
 struct StrikeRoles<'p> {
     roles: Vec<StrikeRole<'p>>,
     distinct_pair: bool,
+    distinct_locations: bool,
+    group_caps: Option<BTreeMap<EntityRef, u16>>,
+}
+
+struct StrikePrices<'a> {
+    rebates: TargetedCosts<'a>,
+    candidates: BTreeMap<EntityRef, usize>,
+}
+
+impl StrikePrices<'_> {
+    fn group_cost(
+        &self,
+        picks: &[StrikePick],
+        quote: &OrderedCost<'_, '_>,
+        pools: &ResourcePools,
+    ) -> Option<CostBundle> {
+        let mask = picks.iter().fold(0, |mask, pick| {
+            mask | self.candidates.get(&pick.object).copied().unwrap_or(0)
+        });
+        let tax = if picks.iter().any(|pick| pick.waives) {
+            0
+        } else {
+            picks.iter().map(|pick| u32::from(pick.deflect)).sum()
+        };
+        quote.plan_for_base(pools, self.rebates.price(mask), tax)
+    }
+
+    fn quote(
+        &self,
+        roles: &StrikeRoles<'_>,
+        chosen: &[StrikePick],
+        quote: &OrderedCost<'_, '_>,
+        pools: &ResourcePools,
+    ) -> Option<CostBundle> {
+        roles.quote(
+            chosen,
+            &self.rebates,
+            |pick| self.candidates.get(&pick.object).copied().unwrap_or(0),
+            |base, tax| quote.plan_for_base(pools, base, tax),
+        )
+    }
 }
 
 impl StrikeRoles<'_> {
+    fn distinct(&self, left: &StrikePick, right: &StrikePick) -> bool {
+        left.object.entity != right.object.entity
+            && (!self.distinct_locations
+                || (left.location.is_some() && left.location != right.location))
+    }
+
     fn revalidate(&self, chosen: &[StrikePick]) -> Result<(), SpellError> {
+        if let Some(caps) = &self.group_caps {
+            let [dealer, targets @ ..] = chosen else {
+                return Ok(());
+            };
+            if self.roles[0].candidates.contains(dealer)
+                && caps
+                    .get(&dealer.object)
+                    .is_some_and(|&cap| targets.len() <= usize::from(cap))
+                && targets.iter().enumerate().all(|(i, pick)| {
+                    self.roles[1].candidates.contains(pick) && !targets[..i].contains(pick)
+                })
+            {
+                return Ok(());
+            }
+            return Err(SpellError::StaleDeclaration);
+        }
         if chosen.len() > self.roles.len()
             || self
                 .roles
@@ -212,7 +389,7 @@ impl StrikeRoles<'_> {
             return first
                 .iter()
                 .flat_map(|left| second.iter().map(move |right| (left, right)))
-                .filter(|(left, right)| left.object.entity != right.object.entity)
+                .filter(|(left, right)| self.distinct(left, right))
                 .map(|(left, right)| {
                     if left.waives || right.waives {
                         0
@@ -240,25 +417,163 @@ impl StrikeRoles<'_> {
         Some(chosen.chain(remaining).sum())
     }
 
-    fn step(&self, chosen: &[StrikePick], payable: impl Fn(u32) -> bool) -> Option<OrderedStep> {
+    fn quote(
+        &self,
+        chosen: &[StrikePick],
+        rebates: &TargetedCosts<'_>,
+        mask_for: impl Fn(StrikePick) -> usize,
+        quote: impl Fn(&BoxCost, u32) -> Option<CostBundle>,
+    ) -> Option<CostBundle> {
+        if let Some(caps) = &self.group_caps {
+            let quote_set = |picks: &[StrikePick]| {
+                let mask = picks
+                    .iter()
+                    .copied()
+                    .fold(0, |mask, pick| mask | mask_for(pick));
+                let tax = if picks.iter().any(|pick| pick.waives) {
+                    0
+                } else {
+                    picks.iter().map(|pick| u32::from(pick.deflect)).sum()
+                };
+                quote(rebates.price(mask), tax)
+            };
+            return match chosen {
+                [] => self.roles[0].candidates.iter().find_map(|&dealer| {
+                    self.roles[1]
+                        .candidates
+                        .iter()
+                        .find_map(|&target| quote_set(&[dealer, target]))
+                }),
+                [dealer] => self.roles[1]
+                    .candidates
+                    .iter()
+                    .find_map(|&target| quote_set(&[*dealer, target])),
+                [dealer, target] => quote_set(chosen).or_else(|| {
+                    // While filtering candidates, an otherwise unaffordable target
+                    // may be offered with a second target which waives its fee.
+                    (caps[&dealer.object] >= 2)
+                        .then(|| {
+                            self.roles[1]
+                                .candidates
+                                .iter()
+                                .filter(|other| other.waives && *other != target)
+                                .find_map(|&other| quote_set(&[*dealer, *target, other]))
+                        })
+                        .flatten()
+                }),
+                _ => quote_set(chosen),
+            };
+        }
+        if !rebates.is_active() {
+            return self
+                .minimum_tax(chosen)
+                .and_then(|tax| quote(rebates.price(0), tax));
+        }
+        if self.distinct_pair {
+            let [first, second] = self.roles.as_slice() else {
+                return None;
+            };
+            let first = chosen
+                .first()
+                .map_or(first.candidates.as_slice(), std::slice::from_ref);
+            let second = chosen
+                .get(1)
+                .map_or(second.candidates.as_slice(), std::slice::from_ref);
+            return first.iter().find_map(|&left| {
+                second.iter().find_map(|&right| {
+                    self.distinct(&left, &right)
+                        .then(|| {
+                            let tax = if left.waives || right.waives {
+                                0
+                            } else {
+                                u32::from(left.deflect) + u32::from(right.deflect)
+                            };
+                            quote(rebates.price(mask_for(left) | mask_for(right)), tax)
+                        })
+                        .flatten()
+                })
+            });
+        }
+
+        // At most three battlefield bits. Keeping the least tax for each site
+        // set and waiver state avoids enumerating arbitrary-length strikes.
+        let masks = rebates.count();
+        let mut tax = [[u32::MAX; 2]; 8];
+        tax[0][0] = 0;
+        for (index, role) in self.roles.iter().enumerate() {
+            let candidates = chosen
+                .get(index)
+                .map_or(role.candidates.as_slice(), std::slice::from_ref);
+            let mut next = [[u32::MAX; 2]; 8];
+            for &pick in candidates {
+                let rebate = mask_for(pick);
+                let (unchanged, waived) = if pick.waives {
+                    (1, 0)
+                } else {
+                    (0, u32::from(pick.deflect))
+                };
+                for (mask, [unwaived_tax, waived_tax]) in tax.into_iter().take(masks).enumerate() {
+                    let entry = &mut next[mask | rebate];
+                    entry[unchanged] = entry[unchanged].min(unwaived_tax.saturating_add(waived));
+                    entry[1] = entry[1].min(waived_tax);
+                }
+            }
+            tax = next;
+        }
+        tax.into_iter()
+            .take(masks)
+            .enumerate()
+            .find_map(|(mask, [unwaived, waived])| {
+                let tax = if waived < u32::MAX { 0 } else { unwaived };
+                (tax < u32::MAX)
+                    .then(|| quote(rebates.price(mask), tax))
+                    .flatten()
+            })
+    }
+
+    fn step(
+        &self,
+        chosen: &[StrikePick],
+        payable: impl Fn(&[StrikePick]) -> bool,
+    ) -> Option<OrderedStep> {
         let role = self.roles.get(chosen.len())?;
         let mut prefix = chosen.to_vec();
-        let candidates = role
+        let candidates: Vec<_> = role
             .candidates
             .iter()
             .copied()
             .filter(|pick| {
                 prefix.push(*pick);
-                let allowed = self.minimum_tax(&prefix).is_some_and(&payable);
+                let allowed = payable(&prefix);
                 prefix.pop();
                 allowed
             })
             .collect();
         Some(OrderedStep {
             role: role.name.to_owned(),
+            schema: match (&self.group_caps, chosen) {
+                (Some(caps), [dealer]) => ChoiceSchema::Set {
+                    min: 1,
+                    max: caps[&dealer.object].min(candidates.len() as u16),
+                },
+                _ => ChoiceSchema::Option,
+            },
             candidates,
         })
     }
+}
+
+fn count_group<'p>(spec: &PlaySpecRef<'p>) -> Option<tcg_ir::play_spec::CountAtMostStatRef<'p>> {
+    let [first, second] = spec.targets.as_slice() else {
+        return None;
+    };
+    let group = second.count_at_most_stat?;
+    (first.count == [1, 1]
+        && first.group_constraint.is_none()
+        && second.count[0] == 1
+        && second.count[1] > 1
+        && group.source_target == first.bind)
+        .then_some(group)
 }
 
 /// Signed pairs require distinct objects. The archived strike roles allow reuse.
@@ -266,22 +581,209 @@ pub(super) fn has_ordered_targets(spec: &PlaySpecRef<'_>) -> bool {
     const ROLES: [&str; 6] = [
         "strike_1", "strike_2", "strike_3", "strike_4", "strike_5", "strike_6",
     ];
-    spec.repeat_costs.is_empty()
+    (spec.repeat_costs.is_empty() || optional_component(spec).is_some())
         && spec.chain_target.is_none()
-        && spec
-            .targets
-            .iter()
-            .all(|role| role.group_constraint.is_none())
-        && (spec.ordered_pair.is_some()
-            || (matches!(spec.targets.len(), 2 | 6)
-                && spec
-                    .targets
-                    .iter()
-                    .zip(ROLES)
-                    .all(|(role, name)| role.bind.value == name && role.count == [1, 1])))
+        && (count_group(spec).is_some()
+            || (spec
+                .targets
+                .iter()
+                .all(|role| role.group_constraint.is_none())
+                && (spec.ordered_pair.is_some()
+                    || (spec.declared_zone.is_some()
+                        && spec
+                            .targets
+                            .iter()
+                            .all(|role| matches!(role.count, [0, 1] | [1, 1])))
+                    || (matches!(spec.targets.len(), 2 | 6)
+                        && spec
+                            .targets
+                            .iter()
+                            .zip(ROLES)
+                            .all(|(role, name)| role.bind.value == name && role.count == [1, 1])))))
+}
+
+fn optional_component<'p, 'a>(
+    spec: &'a PlaySpecRef<'p>,
+) -> Option<&'a tcg_ir::play_spec::RepeatCostRef<'p>> {
+    let [fee] = spec.repeat_costs.as_slice() else {
+        return None;
+    };
+    (fee.max_repetitions == 1
+        && fee.extra_mode_selections == 0
+        && fee.extra_resolutions == 0
+        && fee.condition.is_none())
+    .then_some(fee)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct OrderedFee {
+    component: u32,
+    price: RepeatQuote,
+}
+
+impl OrderedFee {
+    pub(crate) fn price(self) -> (u32, u32) {
+        (self.price.energy, self.price.power)
+    }
 }
 
 impl<'p> Spells<'p> {
+    pub(crate) fn ordered_fee_quotes(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        ballot: &OrderedStrikeBallot,
+    ) -> Result<Option<Vec<OrderedFee>>, SpellError> {
+        let (roles, cost, selected) = self.recheck_strikes(
+            context,
+            priority,
+            ballot.spell,
+            ballot.concealed.as_deref().copied(),
+        )?;
+        let spec = &selected.spec;
+        let Some(fee) = optional_component(spec) else {
+            return Ok(None);
+        };
+        let [stage] = fee.cost.stages.as_slice() else {
+            return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+        };
+        let view = context.board.expressions(context.world);
+        let actor = ballot.spell.actor;
+        let eval = EvalContext {
+            program: spec.program(),
+            pack: self.pack,
+            host: &view,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: &EMPTY_TARGETS,
+            actor,
+            source: ballot.spell.source,
+        };
+        let mut original = RepeatQuote {
+            energy: 0,
+            power: 0,
+            domain: None,
+            payable: true,
+        };
+        for payment in &stage.payments {
+            let tcg_ir::play_spec::PaymentRef::Resource {
+                payer: None,
+                resource,
+                amount,
+            } = payment
+            else {
+                return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+            };
+            let amount = u32::try_from(eval.int(amount.index).map_err(VmError::from)?)
+                .map_err(|_| SpellError::NeedsRule(SpellGapReason::Declaration))?;
+            if resource.id == self.energy {
+                original.energy = original
+                    .energy
+                    .checked_add(amount)
+                    .ok_or(SpellError::Unaffordable)?;
+            } else {
+                let domain = RuneDomain::ALL
+                    .into_iter()
+                    .find(|domain| resource.id == u32::from(context.rune_rules.power(*domain).0))
+                    .ok_or(SpellError::NeedsRule(SpellGapReason::Declaration))?;
+                if original.domain.is_some_and(|found| found != domain) {
+                    return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+                }
+                original.domain = Some(domain);
+                original.power = original
+                    .power
+                    .checked_add(amount)
+                    .ok_or(SpellError::Unaffordable)?;
+            }
+        }
+        let reducers = context.board.optional_cost_rebates(context.world, actor);
+        let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
+        let mut possible = Vec::new();
+        for energy_reduction in (0..=reducers).rev() {
+            let price = RepeatQuote {
+                energy: original.energy.saturating_sub(energy_reduction),
+                power: original.power.saturating_sub(reducers - energy_reduction),
+                ..original
+            };
+            let fee = OrderedFee {
+                component: fee.id.index,
+                price,
+            };
+            if possible.contains(&fee) {
+                continue;
+            }
+            let combined = price.combined(&cost)?;
+            let prices = self.strike_prices(
+                context,
+                (priority.active(), ballot.spell),
+                &roles,
+                &combined,
+            )?;
+            let quote = OrderedCost {
+                spells: self,
+                world: context.world,
+                runes: context.rune_rules,
+                actor,
+                spending,
+                base: &combined,
+            };
+            if prices.quote(&roles, &[], &quote, context.pools).is_some() {
+                possible.push(fee);
+            }
+        }
+        Ok(Some(possible))
+    }
+
+    pub(crate) fn elect_ordered_fee(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        ballot: &OrderedStrikeBallot,
+        fee: Option<OrderedFee>,
+        request: NonZeroU32,
+    ) -> Result<OrderedStrikeBallot, SpellError> {
+        if fee.is_some_and(|fee| {
+            !self
+                .ordered_fee_quotes(context, priority, ballot)
+                .is_ok_and(|quotes| quotes.is_some_and(|quotes| quotes.contains(&fee)))
+        }) {
+            return Err(SpellError::StaleDeclaration);
+        }
+        let (roles, cost, _) = self.recheck_strikes(
+            context,
+            priority,
+            ballot.spell,
+            ballot.concealed.as_deref().copied(),
+        )?;
+        let cost = if let Some(fee) = fee {
+            fee.price.combined(&cost)?
+        } else {
+            cost
+        };
+        let quote = OrderedCost {
+            spells: self,
+            world: context.world,
+            runes: context.rune_rules,
+            actor: ballot.spell.actor,
+            spending: SpendContext::from_priority(SpendPurpose::Spell, priority),
+            base: &cost,
+        };
+        let prices =
+            self.strike_prices(context, (priority.active(), ballot.spell), &roles, &cost)?;
+        let step = roles
+            .step(&[], |chosen| {
+                prices
+                    .quote(&roles, chosen, &quote, context.pools)
+                    .is_some()
+            })
+            .ok_or(SpellError::StaleDeclaration)?;
+        Ok(
+            OrderedStrikeBallot::new(request, ballot.spell, ballot.window, Vec::new(), step)
+                .with_concealed(ballot.concealed.as_deref().copied())
+                .with_optional_fee(fee),
+        )
+    }
+
     pub(super) fn preview_ordered_strikes(
         &self,
         context: &SpellContext<'_, impl SpellState>,
@@ -301,13 +803,20 @@ impl<'p> Spells<'p> {
             base: cost,
             spending,
         };
-        let tax = roles.minimum_tax(&[]).ok_or(SpellError::WrongTargetShape)?;
+        if roles.group_caps.is_none() && roles.minimum_tax(&[]).is_none() {
+            return Err(SpellError::WrongTargetShape);
+        }
+        let prices = self.strike_prices(context, (priority.active(), option), &roles, cost)?;
         let payment =
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                quote.plan(pools, tax).is_some()
+                prices.quote(&roles, &[], &quote, pools).is_some()
             })?;
         let step = roles
-            .step(&[], |tax| quote.plan(context.pools, tax).is_some())
+            .step(&[], |prefix| {
+                prices
+                    .quote(&roles, prefix, &quote, context.pools)
+                    .is_some()
+            })
             .ok_or(SpellError::WrongTargetShape)?;
         Ok(SpellPreview {
             option,
@@ -327,13 +836,56 @@ impl<'p> Spells<'p> {
         response: OrderedStrikeResponse,
         next_request: NonZeroU32,
     ) -> Result<OrderedStrikeProgress, SpellError> {
+        self.declare_ordered_strike_group(
+            context,
+            priority,
+            ballot,
+            cache,
+            OrderedStrikeGroupResponse {
+                request: response.request,
+                options: &[response.option],
+            },
+            next_request,
+        )
+    }
+
+    pub fn declare_ordered_strike_group(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        ballot: &OrderedStrikeBallot,
+        cache: &ObservationCache,
+        response: OrderedStrikeGroupResponse<'_>,
+        next_request: NonZeroU32,
+    ) -> Result<OrderedStrikeProgress, SpellError> {
         if ballot.window != priority.window() {
             return Err(SpellError::StaleDeclaration);
         }
+        if !ballot.destinations.is_empty() {
+            let destination = ballot.bind_destination(context.world, cache, response)?;
+            return Ok(OrderedStrikeProgress::Ready(PreparedOrderedStrike {
+                spell: ballot.spell,
+                window: ballot.window,
+                chosen: ballot.chosen.clone(),
+                concealed: ballot.concealed.as_deref().copied(),
+                optional_fee: ballot.optional_fee,
+                destination: Some(destination),
+            }));
+        }
         let selection = ballot.bind(context.world, cache, response)?;
-        let (roles, cost) = self.recheck_strikes(context, priority, ballot.spell)?;
+        let (roles, cost, selected) = self.recheck_strikes(
+            context,
+            priority,
+            ballot.spell,
+            ballot.concealed.as_deref().copied(),
+        )?;
+        let cost = if let Some(fee) = ballot.optional_fee {
+            fee.price.combined(&cost)?
+        } else {
+            cost
+        };
         let mut chosen = ballot.chosen.clone();
-        chosen.push(selection);
+        chosen.extend(selection);
         roles.revalidate(&chosen)?;
         let quote = OrderedCost {
             spells: self,
@@ -343,25 +895,64 @@ impl<'p> Spells<'p> {
             base: &cost,
             spending: SpendContext::from_priority(SpendPurpose::Spell, priority),
         };
-        if roles
-            .minimum_tax(&chosen)
-            .and_then(|tax| quote.plan(context.pools, tax))
-            .is_none()
-        {
+        let prices =
+            self.strike_prices(context, (priority.active(), ballot.spell), &roles, &cost)?;
+        let payable = |prefix: &[StrikePick]| {
+            prices
+                .quote(&roles, prefix, &quote, context.pools)
+                .is_some()
+        };
+        let can_complete = if roles.group_caps.is_some() && chosen.len() >= 2 {
+            prices.group_cost(&chosen, &quote, context.pools).is_some()
+        } else {
+            payable(&chosen)
+        };
+        if !can_complete {
             return Err(SpellError::StaleDeclaration);
         }
-        match roles.step(&chosen, |tax| quote.plan(context.pools, tax).is_some()) {
-            Some(step) => Ok(OrderedStrikeProgress::Targets(OrderedStrikeBallot::new(
-                next_request,
-                ballot.spell,
-                ballot.window,
-                chosen,
-                step,
-            ))),
+        if let Some(declared) = selected.spec.declared_zone.as_ref()
+            && chosen.len() == roles.roles.len()
+        {
+            let host = context.board.expressions(context.world);
+            let targets = ordered_target_bindings(&selected.spec, &chosen);
+            let destinations = declared
+                .options(context.world, &host, &targets)
+                .into_iter()
+                .filter(|&zone| {
+                    context.world.zone(zone).is_some_and(|spec| {
+                        Some(spec.kind)
+                            != context
+                                .world
+                                .zone(self.zones.fields[0])
+                                .map(|field| field.kind)
+                            || self.zones.is_battlefield(context.world, zone)
+                    })
+                })
+                .filter_map(|zone| declared.choose(context.world, &host, &targets, zone))
+                .collect::<Vec<_>>();
+            if destinations.is_empty() {
+                return Err(SpellError::StaleDeclaration);
+            }
+            let mut next = ballot.clone();
+            next.request = next_request;
+            next.chosen = chosen;
+            return Ok(OrderedStrikeProgress::Targets(
+                next.with_destinations(declared.bind.value, destinations),
+            ));
+        }
+        match roles.step(&chosen, payable) {
+            Some(step) => Ok(OrderedStrikeProgress::Targets(
+                OrderedStrikeBallot::new(next_request, ballot.spell, ballot.window, chosen, step)
+                    .with_concealed(ballot.concealed.as_deref().copied())
+                    .with_optional_fee(ballot.optional_fee),
+            )),
             None => Ok(OrderedStrikeProgress::Ready(PreparedOrderedStrike {
                 spell: ballot.spell,
                 window: ballot.window,
                 chosen,
+                concealed: ballot.concealed.as_deref().copied(),
+                optional_fee: ballot.optional_fee,
+                destination: None,
             })),
         }
     }
@@ -403,8 +994,16 @@ impl<'p> Spells<'p> {
             return Err(SpellError::StaleDeclaration);
         }
         let option = declaration.spell;
-        let (roles, cost) = self.recheck_strikes(context, priority, option)?;
-        if declaration.chosen.len() != roles.roles.len() {
+        let (roles, cost, selected) =
+            self.recheck_strikes(context, priority, option, declaration.concealed)?;
+        let cost = if let Some(fee) = declaration.optional_fee {
+            fee.price.combined(&cost)?
+        } else {
+            cost
+        };
+        if declaration.chosen.len() < roles.roles.len()
+            || (roles.group_caps.is_none() && declaration.chosen.len() != roles.roles.len())
+        {
             return Err(SpellError::WrongTargetShape);
         }
         roles.revalidate(&declaration.chosen)?;
@@ -416,16 +1015,63 @@ impl<'p> Spells<'p> {
             base: &cost,
             spending: SpendContext::from_priority(SpendPurpose::Spell, priority),
         };
-        let costs = roles
-            .minimum_tax(&declaration.chosen)
-            .and_then(|tax| quote.plan(context.pools, tax))
-            .ok_or(SpellError::Unaffordable)?;
-        let targets: Vec<_> = declaration
-            .chosen
-            .iter()
-            .map(|pick| vec![pick.object])
-            .collect();
-        self.prepare_with_costs(
+        let prices = self.strike_prices(context, (priority.active(), option), &roles, &cost)?;
+        let mut costs = if roles.group_caps.is_some() {
+            prices.group_cost(&declaration.chosen, &quote, context.pools)
+        } else {
+            prices.quote(&roles, &declaration.chosen, &quote, context.pools)
+        }
+        .ok_or(SpellError::Unaffordable)?;
+        if let Some(fee) = declaration.optional_fee {
+            let has_deflect = costs.stages.last().is_some_and(|stage| {
+                matches!(
+                    stage.as_slice(),
+                    [Payment::Component {
+                        id: ORDERED_DEFLECT_COMPONENT,
+                        ..
+                    }]
+                )
+            });
+            let deflect = has_deflect.then(|| costs.stages.pop()).flatten();
+            mark_repeat_payment(
+                &mut costs,
+                fee.component,
+                fee.price,
+                context.rune_rules,
+                &self.legends,
+            )?;
+            if let Some(deflect) = deflect {
+                costs.stages.push(deflect);
+            }
+        }
+        if let Some(declared) = selected.spec.declared_zone.as_ref() {
+            let host = context.board.expressions(context.world);
+            let declared_targets = ordered_target_bindings(&selected.spec, &declaration.chosen);
+            let zone = declaration
+                .destination
+                .ok_or(SpellError::WrongTargetShape)?;
+            if declared.choose(context.world, &host, &declared_targets, zone.destination())
+                != Some(zone)
+            {
+                return Err(SpellError::StaleDeclaration);
+            }
+        }
+        let targets: Vec<_> = if roles.group_caps.is_some() {
+            vec![
+                vec![declaration.chosen[0].object],
+                declaration.chosen[1..]
+                    .iter()
+                    .map(|pick| pick.object)
+                    .collect(),
+            ]
+        } else {
+            declaration
+                .chosen
+                .iter()
+                .map(|pick| (!pick.skipped).then_some(pick.object).into_iter().collect())
+                .collect()
+        };
+        let mut plan = self.prepare_selected(
             context,
             priority,
             SpellChoice {
@@ -435,7 +1081,41 @@ impl<'p> Spells<'p> {
                 chain_target: None,
             },
             super::object_cost::AdditionalChoice::Ordered(costs),
-        )
+            selected,
+        )?;
+        plan.declared_zone = declaration.destination;
+        Ok(plan)
+    }
+
+    fn strike_prices<'a>(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        (active, option): (SeatId, SpellOption),
+        roles: &StrikeRoles<'_>,
+        cost: &'a BoxCost,
+    ) -> Result<StrikePrices<'a>, SpellError> {
+        let host = context.board.expressions(context.world);
+        let rebates =
+            self.targeted_costs(context, &host, (option.actor, active, option.source), cost)?;
+        let candidates = if rebates.is_active() {
+            roles
+                .roles
+                .iter()
+                .flat_map(|role| role.candidates.iter())
+                .map(|pick| {
+                    (
+                        pick.object,
+                        self.rebate_mask(&host, option.actor, &rebates, [pick.object]),
+                    )
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        Ok(StrikePrices {
+            rebates,
+            candidates,
+        })
     }
 
     fn recheck_strikes(
@@ -443,19 +1123,23 @@ impl<'p> Spells<'p> {
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
         option: SpellOption,
-    ) -> Result<(StrikeRoles<'p>, BoxCost), SpellError> {
-        let selected = self.select_spell(context, priority, option.actor, option.source)?;
+        concealed: Option<ConcealedRecord>,
+    ) -> Result<(StrikeRoles<'p>, BoxCost, SelectedSpell<'p>), SpellError> {
+        let selected = if let Some(record) = concealed {
+            if record.actor != option.actor || record.source != option.source {
+                return Err(SpellError::StaleDeclaration);
+            }
+            self.select_concealed(context, priority, record)?
+        } else {
+            self.select_spell(context, priority, option.actor, option.source)?
+        };
         if !has_ordered_targets(&selected.spec)
             || selected.timing != option.timing
             || selected.origin != option.origin
         {
             return Err(SpellError::StaleDeclaration);
         }
-        let route = selected.grant();
         let spec = &selected.spec;
-        if !matches!(route.cost_override, CostOverrideRef::Base) {
-            return Err(SpellError::StaleDeclaration);
-        }
         let view = context.board.expressions(context.world);
         let eval = EvalContext {
             program: spec.program(),
@@ -467,12 +1151,12 @@ impl<'p> Spells<'p> {
             actor: option.actor,
             source: option.source,
         };
-        let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
+        let cost = self.box_cost(context, &eval, spec.card, selected.cost_override())?;
         self.check_payment_source(context, &eval, &cost, true)?;
         if cost.energy != option.energy || power_amount(&cost.power) != option.power {
             return Err(SpellError::StaleDeclaration);
         }
-        Ok((self.strike_roles(context, spec, &eval)?, cost))
+        Ok((self.strike_roles(context, spec, &eval)?, cost, selected))
     }
 
     fn strike_roles(
@@ -482,12 +1166,24 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
     ) -> Result<StrikeRoles<'p>, SpellError> {
         let mut roles = Vec::with_capacity(spec.targets.len());
+        let distinct_locations = spec
+            .ordered_pair
+            .is_some_and(|pair| pair.distinct_locations);
         for rule in &spec.targets {
-            let candidates = self
+            let mut candidates = self
                 .matching_targets(context.world, eval, rule, None)?
                 .into_iter()
-                .map(|object| self.strike_pick(context, eval, object))
+                .map(|object| self.strike_pick(context, eval, object, distinct_locations))
                 .collect::<Result<Vec<_>, _>>()?;
+            if rule.count == [0, 1] && spec.declared_zone.is_some() {
+                candidates.push(StrikePick {
+                    object: eval.source,
+                    deflect: 0,
+                    waives: false,
+                    location: None,
+                    skipped: true,
+                });
+            }
             if candidates.is_empty() {
                 return Err(SpellError::WrongTargetShape);
             }
@@ -499,9 +1195,34 @@ impl<'p> Spells<'p> {
                 candidates,
             });
         }
+        let group_caps = if let Some(group) = count_group(spec) {
+            let limit = spec.targets[1].count[1];
+            let caps: BTreeMap<_, _> = roles[0]
+                .candidates
+                .iter()
+                .filter_map(|pick| {
+                    let amount = eval.host.derived_stat(pick.object, group.stat.id)?;
+                    let max = u16::try_from(amount)
+                        .unwrap_or(if amount > 0 { u16::MAX } else { 0 })
+                        .min(limit);
+                    (max > 0).then_some((pick.object, max))
+                })
+                .collect();
+            roles[0]
+                .candidates
+                .retain(|pick| caps.contains_key(&pick.object));
+            if caps.is_empty() {
+                return Err(SpellError::WrongTargetShape);
+            }
+            Some(caps)
+        } else {
+            None
+        };
         Ok(StrikeRoles {
             roles,
             distinct_pair: spec.ordered_pair.is_some(),
+            distinct_locations,
+            group_caps,
         })
     }
 
@@ -510,12 +1231,19 @@ impl<'p> Spells<'p> {
         context: &SpellContext<'_, impl SpellState>,
         eval: &EvalContext<'_, '_, impl ExprHost>,
         object: EntityRef,
+        locate: bool,
     ) -> Result<StrikePick, SpellError> {
         let (deflect, waives) = self.target_deflect(context, eval, object)?;
         Ok(StrikePick {
             object,
             deflect,
             waives,
+            skipped: false,
+            location: if locate {
+                eval.host.entity_zone(object)
+            } else {
+                None
+            },
         })
     }
 
@@ -535,7 +1263,10 @@ impl<'p> Spells<'p> {
             .host
             .has_keyword(object, keyword)
             .unwrap_or_else(|| state.keywords.contains(self.deflect_keyword));
-        let waives = context.board.waives_ordered_deflect(world, object);
+        let waives = context.board.waives_ordered_deflect(world, object)
+            || context
+                .board
+                .waives_source_deflect(world, eval.actor, eval.source);
         let deflect = if !enemy || waives {
             0
         } else if let Some(value) = context.board.effective_deflect(world, object, keyword) {
@@ -555,6 +1286,19 @@ impl<'p> Spells<'p> {
     }
 }
 
+fn ordered_target_bindings(spec: &PlaySpecRef<'_>, chosen: &[StrikePick]) -> TargetBindings {
+    spec.targets
+        .iter()
+        .zip(chosen)
+        .map(|(rule, pick)| {
+            (
+                rule.bind.index,
+                (!pick.skipped).then_some(pick.object).into_iter().collect(),
+            )
+        })
+        .collect()
+}
+
 pub(super) struct OrderedCost<'a, 'p> {
     pub(super) spells: &'a Spells<'p>,
     pub(super) world: &'a WorldState,
@@ -566,12 +1310,17 @@ pub(super) struct OrderedCost<'a, 'p> {
 
 impl OrderedCost<'_, '_> {
     pub(super) fn plan(&self, pools: &ResourcePools, tax: u32) -> Option<CostBundle> {
+        self.plan_for_base(pools, self.base, tax)
+    }
+
+    fn plan_for_base(&self, pools: &ResourcePools, base: &BoxCost, tax: u32) -> Option<CostBundle> {
+        let tax = tax.saturating_sub(base.power.deflect_credit());
         let mut base = self.spells.legends.quote_box(
             self.runes,
             self.world,
             pools,
             self.actor,
-            self.base,
+            base,
             self.spending,
         )?;
         if tax != 0 {

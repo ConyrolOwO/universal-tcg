@@ -86,7 +86,10 @@ fn v136_hidden_blade_reveal_pays_deflect_and_rechecks_the_original_battlefield()
     let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
     let pack = read_pack(&bytes).unwrap();
     for (flash, other_field) in [(false, false), (true, false), (false, true)] {
-        let mut duel = setup_duel(&pack, DECK);
+        let mut duel = setup_duel_without_abandoned_hall(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        );
         let zones = duel.zones();
         let site = zones.fields[0];
         let hidden = zones.concealed[0];

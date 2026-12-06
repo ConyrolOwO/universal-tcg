@@ -63,7 +63,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let unit =
             pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
         if state.controller == actor
-            || !self.zones().fields.contains(&location.zone)
+            || !self.zones().is_battlefield(self.world(), location.zone)
             || self.has_card_type(object, unit) != Some(true)
         {
             return Ok(());
@@ -107,7 +107,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let at_base = (0..world.seat_count())
                     .filter_map(SeatId::new)
                     .any(|seat| zones.owned(seat, SeatZone::Base) == Some(origin.zone));
-                if !at_base && !zones.fields.contains(&origin.zone) {
+                if !at_base && !zones.is_battlefield(world, origin.zone) {
                     continue;
                 }
                 let home = zones

@@ -331,6 +331,7 @@ impl<'p> Fixture<'p> {
                                     placement: Some(item.placement),
                                     facts: Default::default(),
                                 }),
+                                amount: None,
                             },
                             lki: vec![],
                         },

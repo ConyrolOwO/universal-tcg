@@ -8,6 +8,8 @@ use tcg_ir::vm::VmIntent;
 
 use crate::scoring::UnitScoringKind;
 
+pub(crate) const VICTORY_SCORE: NonZeroU32 = NonZeroU32::new(8).unwrap();
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BattlefieldScore {
     pub actor: SeatId,
@@ -158,6 +160,15 @@ impl ScoreTrack {
             points: [0; SeatId::MAX_SEATS as usize],
             seat_count,
         })
+    }
+
+    pub(crate) fn add_battlefield(&mut self, site: ZoneId) -> Result<(), ScoreError> {
+        let bit = site_bit(site)?;
+        if self.battlefields & bit != 0 {
+            return Err(ScoreError::DuplicateSite(site));
+        }
+        self.battlefields |= bit;
+        Ok(())
     }
 
     pub fn start_turn(&mut self) {

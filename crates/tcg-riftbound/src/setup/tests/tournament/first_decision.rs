@@ -28,7 +28,7 @@ use super::*;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-fn normalized_legacy(candidate: &Value) -> Value {
+pub(super) fn normalized_legacy(candidate: &Value) -> Value {
     let public = candidate["public"].as_object().unwrap();
     let value = &candidate["value"];
     let other: BTreeMap<_, _> = public
@@ -90,7 +90,7 @@ fn normalized_legacy(candidate: &Value) -> Value {
     })
 }
 
-fn world_zones(world: &WorldState, zones: &[(String, ZoneId)], legacy: &Value) -> Value {
+pub(super) fn world_zones(world: &WorldState, zones: &[(String, ZoneId)], legacy: &Value) -> Value {
     let positions: BTreeMap<_, Vec<_>> = zones
         .iter()
         .filter_map(|(name, zone)| {
@@ -128,7 +128,7 @@ fn physical_object<'a>(
     (id, observed)
 }
 
-fn normalized_native(
+pub(super) fn normalized_native(
     pack: &ArchivedGamePack,
     world: &WorldState,
     view: &DuelObservation<'_>,
@@ -150,7 +150,9 @@ fn normalized_native(
             None,
             candidate.flags == ACCELERATE,
         ),
-        code if code == PriorityActionKind::PlayGear as u16 && candidate.flags == GEAR_REACTION => {
+        code if code == PriorityActionKind::PlayGear as u16
+            && candidate.flags & GEAR_REACTION != 0 =>
+        {
             ("play_gear", Some(candidate.aux), Some("reaction"), false)
         }
         code if code == PriorityActionKind::PlayGear as u16 => {
@@ -178,7 +180,7 @@ fn normalized_native(
             )
         }
         code if code == PriorityActionKind::PlaySpell as u16 => {
-            let timing = match candidate.flags & !SPELL_FLOW {
+            let timing = match candidate.flags & !(SPELL_FLOW | crate::ballots::SPELL_CONCEALED) {
                 0 => "normal",
                 1 => "action",
                 2 => "reaction",
@@ -191,6 +193,24 @@ fn normalized_native(
         }
         code if code == PriorityActionKind::Hide as u16 => {
             ("hide_card", Some(candidate.aux), None, false)
+        }
+        code if code == PriorityActionKind::ActivateGear as u16 => {
+            let equip = pack
+                .bytecode
+                .slots
+                .get(usize::from(candidate.aux))
+                .and_then(|slot| pack.strings.get(slot.name.to_native() as usize))
+                .is_some_and(|name| name.as_str() == "rules-equip");
+            (
+                if equip {
+                    "activate_equip"
+                } else {
+                    "activate_ability"
+                },
+                None,
+                None,
+                false,
+            )
         }
         code if code == PriorityActionKind::EndTurn as u16 => ("end_turn", None, None, false),
         code if code == PriorityActionKind::Pass as u16 => ("pass", None, None, false),
@@ -215,6 +235,11 @@ fn normalized_native(
     let other = match kind {
         code if code == PriorityActionKind::Hide as u16 => json!({"battlefield": destination}),
         code if code == PriorityActionKind::PlayUnit as u16 && candidate.flags == REVEALED_UNIT => {
+            json!({"hidden": true})
+        }
+        code if code == PriorityActionKind::PlaySpell as u16
+            && candidate.flags & crate::ballots::SPELL_CONCEALED != 0 =>
+        {
             json!({"hidden": true})
         }
         code if code == PriorityActionKind::PlaySpell as u16
@@ -247,7 +272,7 @@ fn normalized_native(
     })
 }
 
-fn schema(choice: ChoiceSchema) -> Value {
+pub(super) fn schema(choice: ChoiceSchema) -> Value {
     match choice {
         ChoiceSchema::Option => json!(["option", 1, 1]),
         ChoiceSchema::Set { min, max } => json!(["set", min, max]),
@@ -256,7 +281,7 @@ fn schema(choice: ChoiceSchema) -> Value {
     }
 }
 
-fn window(window: Window) -> &'static str {
+pub(super) fn window(window: Window) -> &'static str {
     match window {
         Window::Main(_) => "main",
         Window::SpellPriority(_) => "spell_priority",

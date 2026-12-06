@@ -213,6 +213,11 @@ pub(super) enum AdditionalChoice {
     Ordinary,
     Opponent(SeatId),
     Ordered(CostBundle),
+    ZoneFirst {
+        field: tcg_ir::play_spec::declared_zone::ZoneFirstChoice,
+        costs: CostBundle,
+    },
+    ChainCosts(CostBundle),
     Object(PaidSpellObject),
     PaidDestroy {
         object: PaidSpellObject,
@@ -235,11 +240,14 @@ impl Spells<'_> {
         spec: &PlaySpecRef<'_>,
         origin: SpellOrigin,
     ) -> Result<Option<ObjectClause>, SpellError> {
+        if super::buff_payment::free_buff_clause(spec).is_some() {
+            return Ok(None);
+        }
         let Some(cost) = &spec.additional_cost else {
             return Ok(None);
         };
         let gap = || SpellError::NeedsRule(SpellGapReason::Declaration);
-        if origin != SpellOrigin::Hand
+        if !matches!(origin, SpellOrigin::Hand | SpellOrigin::InstructedTrash)
             || !spec.targets.is_empty()
             || spec.chain_target.is_some()
             || !spec.repeat_costs.is_empty()
@@ -280,7 +288,7 @@ impl Spells<'_> {
         let locations = (0..world.seat_count())
             .filter_map(SeatId::new)
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
-            .chain(self.zones.fields);
+            .chain(self.zones.active_battlefields(world));
         let mut candidates = Vec::new();
         for zone in locations {
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;

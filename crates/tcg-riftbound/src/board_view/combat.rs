@@ -1,0 +1,301 @@
+//! Combat-scoped characteristics read from static declarations and the live board.
+
+use super::*;
+use crate::combat::CombatCatalog;
+
+pub(super) struct CombatLayers<'p> {
+    printed: Option<CombatCatalog<'p>>,
+    might: Option<u32>,
+    pub(super) combat_might: Option<u32>,
+    pub(super) in_combat: Option<u32>,
+    pub(super) defending_alone: Option<u32>,
+    pub(super) attacking: Option<u32>,
+    pub(super) attacking_excess: Option<u32>,
+    unit: Option<u32>,
+    assign_damage: Option<u32>,
+    assault: Option<u32>,
+    shield: Option<u32>,
+    stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    restrictions: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+}
+
+impl<'p> CombatLayers<'p> {
+    pub(super) fn might_index(&self) -> Option<usize> {
+        usize::try_from(self.might?).ok()
+    }
+
+    pub(super) fn new(pack: &'p ArchivedGamePack) -> Self {
+        let symbol = |kind, name| crate::pack_symbol(pack, kind, name);
+        Self {
+            printed: CombatCatalog::from_archive(pack).ok(),
+            might: symbol("stat", "might"),
+            combat_might: symbol("stat", "combat_might"),
+            in_combat: symbol("counter", "in_combat"),
+            defending_alone: symbol("counter", "defending_alone"),
+            attacking: symbol("counter", "attacking"),
+            attacking_excess: symbol("counter", "attacking_excess"),
+            unit: symbol("card_type", "unit"),
+            assign_damage: symbol("action", "assign_combat_damage"),
+            assault: symbol("keyword", "Assault"),
+            shield: symbol("keyword", "Shield"),
+            stats: BTreeMap::new(),
+            restrictions: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn register(&mut self, spec: StaticSpecRef<'p>) {
+        let table = match spec.layer.name {
+            "combat_stats" => &mut self.stats,
+            "combat_restrictions" => &mut self.restrictions,
+            _ => return,
+        };
+        table.entry(spec.card).or_default().push(spec);
+    }
+}
+
+impl BoardView<'_, '_> {
+    pub(super) fn apply_combat_spell_cost(
+        &self,
+        actor: SeatId,
+        spell: EntityRef,
+        cost: &mut BoxCost,
+    ) -> Result<(), VmError> {
+        let rules = &self.model.catalog.combat_spell_cost_rules;
+        let Some((site, _)) = self.services.facts.combat_site else {
+            return Ok(());
+        };
+        if rules.is_empty() {
+            return Ok(());
+        }
+        let pack = self.model.catalog.pack;
+        let energy = crate::pack_symbol(pack, "resource", "energy");
+        let rainbow = crate::pack_symbol(pack, "resource", "power_wild");
+        let mut energy_increase = 0u32;
+        let mut rainbow_increase = 0u32;
+        let mut rainbow_discount = 0u32;
+        let mut energy_discounts = Vec::new();
+        for source in self
+            .world
+            .members(site)
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| self.world.bind_entity(id))
+        {
+            let Some(donor) = self
+                .card_definition(source)
+                .and_then(|card| rules.get(&card))
+            else {
+                continue;
+            };
+            for spec in donor {
+                for change in spec.modifiers_for_actor(self, source, spell, actor)? {
+                    match change {
+                        VmModifier::PlayCostIncrease { resource, amount }
+                            if Some(resource) == energy =>
+                        {
+                            energy_increase = energy_increase.saturating_add(amount);
+                        }
+                        VmModifier::PlayCostIncrease { resource, amount }
+                            if Some(resource) == rainbow =>
+                        {
+                            rainbow_increase = rainbow_increase.saturating_add(amount);
+                        }
+                        VmModifier::PlayCostDiscount {
+                            resource,
+                            discount,
+                            destination: None,
+                            active_turn_only: false,
+                            first_matching_play_each_turn: false,
+                        } if Some(resource) == energy => energy_discounts.push(discount),
+                        VmModifier::PlayCostDiscount {
+                            resource,
+                            discount,
+                            destination: None,
+                            active_turn_only: false,
+                            first_matching_play_each_turn: false,
+                        } if Some(resource) == rainbow && discount.floor == 0 => {
+                            rainbow_discount = rainbow_discount.saturating_add(discount.amount);
+                        }
+                        _ => return Err(VmError::Malformed("invalid combat spell price modifier")),
+                    }
+                }
+            }
+        }
+        cost.energy = crate::history::apply_play_discounts(
+            cost.energy.saturating_add(energy_increase),
+            &mut energy_discounts,
+        );
+        if rainbow_increase != 0 || rainbow_discount != 0 {
+            cost.power
+                .adjust_rainbow(rainbow_increase, rainbow_discount);
+        }
+        Ok(())
+    }
+
+    pub(super) fn enemy_fury_threat(&self, target: EntityRef) -> Option<bool> {
+        let controller = self.controller(target)?;
+        if self
+            .services
+            .facts
+            .fury_spell_targets
+            .values()
+            .any(|(actor, targets)| *actor != controller && targets.contains(&target))
+        {
+            return Some(true);
+        }
+        let Some((site, _)) = self.services.facts.combat_site else {
+            return Some(false);
+        };
+        if self.entity_zone(target) != Some(site) {
+            return Some(false);
+        }
+        let unit = self.model.catalog.combat.unit?;
+        Some(self.world.members(site)?.iter().any(|&id| {
+            self.world.bind_entity(id).is_some_and(|enemy| {
+                self.controller(enemy)
+                    .is_some_and(|actor| actor != controller)
+                    && self.has_card_type(enemy, unit) == Some(true)
+                    && self
+                        .printed_domains(enemy)
+                        .is_some_and(|domains| domains.contains(&"fury"))
+            })
+        }))
+    }
+
+    pub(crate) fn combat_or_derived_might(&self, unit: EntityRef, stat: u32) -> Option<u32> {
+        if let Some((site, attacker)) = self.services.facts.combat_site
+            && self.entity_zone(unit) == Some(site)
+            && self.model.catalog.combat.might == Some(stat)
+        {
+            return self.combat_might(unit, attacker);
+        }
+        self.derived_stat(unit, stat)
+            .map(|amount| amount.max(0) as u32)
+    }
+
+    pub(super) fn add_combat_stats(
+        &self,
+        target: EntityRef,
+        result: &mut DerivedEntity,
+    ) -> Option<()> {
+        let layers = &self.model.catalog.combat;
+        if layers.stats.is_empty() {
+            return Some(());
+        }
+        let Some((site, attacker)) = self.services.facts.combat_site else {
+            return Some(());
+        };
+        if self.entity_zone(target) != Some(site) {
+            return Some(());
+        }
+        for (id, state) in self.world.entities() {
+            let Some(declarations) = layers.stats.get(&state.definition) else {
+                continue;
+            };
+            let source = EntityRef {
+                entity: id,
+                incarnation: state.incarnation,
+            };
+            let actor = self.controller(source).unwrap_or(attacker);
+            for declaration in declarations {
+                for modifier in declaration
+                    .modifiers_for_actor(self, source, target, actor)
+                    .ok()?
+                {
+                    let VmModifier::AddStat { stat, amount } = modifier else {
+                        return None;
+                    };
+                    let value = result.stats.get_mut(stat as usize)?;
+                    *value = value.checked_add(amount)?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    pub(crate) fn combat_might(&self, unit: EntityRef, attacker: SeatId) -> Option<u32> {
+        let rules = &self.model.catalog.combat;
+        let printed = rules
+            .printed
+            .as_ref()?
+            .read(self.card_definition(unit)?)
+            .ok()?;
+        let (keyword, printed_bonus) = if self.controller(unit)? == attacker {
+            (rules.assault?, printed.assault)
+        } else {
+            (rules.shield?, printed.shield)
+        };
+        let effective_printed = if self.has_keyword(unit, keyword)? {
+            printed_bonus
+        } else {
+            0
+        };
+        let bonus = effective_printed.checked_add(self.extra_keyword_amount(unit, keyword)?)?;
+        let base = self.derived_stat(unit, rules.might?)?;
+        u32::try_from((i64::from(base) + i64::from(bonus)).max(0)).ok()
+    }
+
+    pub(crate) fn combat_contribution_allowed(&self, unit: EntityRef) -> Option<bool> {
+        let rules = &self.model.catalog.combat;
+        if rules.restrictions.is_empty() {
+            return Some(true);
+        }
+        let Some((site, _)) = self.services.facts.combat_site else {
+            return Some(true);
+        };
+        if self.entity_zone(unit) != Some(site) {
+            return Some(true);
+        }
+        let action = rules.assign_damage?;
+        for &id in self.world.members(site)? {
+            let provider = self.world.bind_entity(id)?;
+            let Some(declarations) = rules.restrictions.get(&self.card_definition(provider)?)
+            else {
+                continue;
+            };
+            for declaration in declarations {
+                for modifier in declaration.modifiers_for(self, provider, unit).ok()? {
+                    let VmModifier::Restriction(reference) = modifier else {
+                        return None;
+                    };
+                    if tcg_ir::static_spec::unconditional_action_restriction(
+                        self.model.catalog.pack,
+                        reference,
+                    )
+                    .ok()?
+                    .is_some_and(|restricted| restricted.id == action)
+                    {
+                        return Some(false);
+                    }
+                }
+            }
+        }
+        Some(true)
+    }
+
+    pub(super) fn defends_alone(&self, unit: EntityRef) -> Option<i32> {
+        let Some((site, attacker)) = self.services.facts.combat_site else {
+            return Some(0);
+        };
+        let controller = self.controller(unit)?;
+        let unit_type = self.model.catalog.combat.unit?;
+        if controller == attacker
+            || self.entity_zone(unit) != Some(site)
+            || !self.has_card_type(unit, unit_type)?
+        {
+            return Some(0);
+        }
+        let has_peer = self
+            .world
+            .members(site)?
+            .iter()
+            .copied()
+            .filter_map(|id| self.world.bind_entity(id))
+            .any(|peer| {
+                peer != unit
+                    && self.controller(peer) == Some(controller)
+                    && self.has_card_type(peer, unit_type) == Some(true)
+            });
+        Some(i32::from(!has_peer))
+    }
+}

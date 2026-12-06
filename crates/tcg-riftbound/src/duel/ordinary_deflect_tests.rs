@@ -3,7 +3,7 @@ use tcg_pack::game_pack::PackBytes;
 use super::*;
 use crate::{
     resources::RuneDomain,
-    spells::{ORDERED_DEFLECT_COMPONENT, SpellTargetResponse},
+    spells::{ORDERED_DEFLECT_COMPONENT, SpellRepeatResponse, SpellTargetResponse},
 };
 
 const A: SeatId = SeatId::new(0).unwrap();
@@ -102,6 +102,327 @@ fn target_costs(duel: &Duel<'_, Xoshiro256PlusPlus>) -> Vec<(EntityRef, u16)> {
             (target, option.cost_ref)
         })
         .collect()
+}
+
+#[test]
+#[ignore = "requires the signed V136 archive at TCG_RIFTBOUND_V136_PACK"]
+fn v136_singularity_joint_deflect_rejects_an_unaffordable_subset_atomically() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for order in [1, 2] {
+        let mut duel = setup_duel(&pack, DECK);
+        let zones = duel.zones();
+        let source = place(
+            &mut duel,
+            "riftbound:singularity",
+            A,
+            zones.owned(A, SeatZone::Hand).unwrap(),
+        );
+        let poro = place(&mut duel, "riftbound:pouty-poro", B, zones.fields[0]);
+        let reserve = place(
+            &mut duel,
+            "riftbound:pouty-poro",
+            B,
+            zones.owned(B, SeatZone::Base).unwrap(),
+        );
+        set_printed_funds(&mut duel, GUST);
+        let energy = duel.rules.runes.energy();
+        let mind = duel.rules.runes.power(RuneDomain::Mind);
+        let spare = duel.rules.runes.power(RuneDomain::Order);
+        duel.resources.set(A, energy, 6).unwrap();
+        duel.resources.set(A, mind, 2).unwrap();
+        duel.resources.set(A, spare, order).unwrap();
+        let PrioritySubmission::SpellTarget(request) = choose_visible_spell(&mut duel, A, source)
+        else {
+            panic!("expected Singularity's target ballot");
+        };
+        assert_eq!(target_costs(&duel), [(reserve, 1), (poro, 1)]);
+        assert_eq!(
+            duel.observe(A).unwrap().spell_target_deflect_cap(),
+            (order == 1).then_some(1)
+        );
+        let both = SpellTargetResponse {
+            request,
+            options: &[0, 1],
+        };
+        let selection = if order == 1 {
+            assert!(duel.submit_spell_target(A, both).is_err());
+            assert!(duel.turn.priority().chain().is_empty());
+            assert_eq!(duel.resources.amount(A, spare), Some(1));
+            assert_eq!(
+                duel.observe(A).unwrap().spell_target_request(),
+                Some(request)
+            );
+            SpellTargetResponse {
+                request,
+                options: &[1],
+            }
+        } else {
+            both
+        };
+        let id = duel.submit_spell_target(A, selection).unwrap();
+        assert_eq!(duel.resources.amount(A, spare), Some(0));
+        assert_eq!(resolve_paid(&mut duel, A, id), Window::Main(A));
+        let trash = zones.owned(B, SeatZone::Trash).unwrap();
+        assert_eq!(duel.world().locate(poro.entity).unwrap().zone, trash);
+        let expected = if order == 1 {
+            zones.owned(B, SeatZone::Base).unwrap()
+        } else {
+            trash
+        };
+        assert_eq!(duel.world().locate(reserve.entity).unwrap().zone, expected);
+    }
+}
+
+#[test]
+#[ignore = "requires the signed V136 archive at TCG_RIFTBOUND_V136_PACK"]
+fn v136_repeat_reserves_printed_power_and_taxes_each_execution() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for (card, cast_energy, cast_mind) in [
+        ("riftbound:bellows-breath", 2, 2),
+        ("riftbound:feral-strength", 4, 0),
+    ] {
+        let mut duel = setup_duel(&pack, DECK);
+        let zones = duel.zones();
+        let source = place(&mut duel, card, A, zones.owned(A, SeatZone::Hand).unwrap());
+        let first = place(&mut duel, "riftbound:pouty-poro", B, zones.fields[0]);
+        let second = place(&mut duel, "riftbound:pouty-poro", B, zones.fields[0]);
+        set_printed_funds(&mut duel, GUST);
+        let energy = duel.rules.runes.energy();
+        let mind = duel.rules.runes.power(RuneDomain::Mind);
+        let order = duel.rules.runes.power(RuneDomain::Order);
+        duel.resources.set(A, energy, cast_energy).unwrap();
+        duel.resources.set(A, mind, cast_mind).unwrap();
+        duel.resources.set(A, order, 2).unwrap();
+        let PrioritySubmission::SpellRepeat(request) = choose_visible_spell(&mut duel, A, source)
+        else {
+            panic!("expected an affordable Repeat");
+        };
+        let PrioritySubmission::SpellTarget(request) = duel
+            .submit_spell_repeat(A, SpellRepeatResponse { request, option: 0 })
+            .unwrap()
+        else {
+            panic!("expected first Repeat target group");
+        };
+        assert_eq!(target_costs(&duel), [(first, 1), (second, 1)]);
+        let SpellRepeatSubmission::Target(request) = duel
+            .submit_spell_repeat_target(
+                A,
+                SpellTargetResponse {
+                    request,
+                    options: &[0],
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected second Repeat target group");
+        };
+        assert_eq!(
+            duel.observe(A).unwrap().spell_target_deflect_cap(),
+            (cast_mind == 2).then_some(1)
+        );
+        assert_eq!(duel.observe(B).unwrap().spell_target_deflect_cap(), None);
+        assert!(
+            duel.submit_spell_repeat_target(
+                A,
+                SpellTargetResponse {
+                    request,
+                    options: &[0, 1]
+                }
+            )
+            .is_err()
+        );
+        assert!(duel.turn.priority().chain().is_empty());
+        assert_eq!(duel.resources.amount(A, order), Some(2));
+        let SpellRepeatSubmission::Spell(id) = duel
+            .submit_spell_repeat_target(
+                A,
+                SpellTargetResponse {
+                    request,
+                    options: &[0],
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected one committed Chain item");
+        };
+        let Item::Spell(spell) = &duel.turn.priority().chain()[0].payload else {
+            panic!("expected a committed spell");
+        };
+        assert_eq!(spell.execution_count(), 2);
+        assert_eq!(spell.paid.receipt.spent_amount(A, order), 2);
+        assert_eq!(
+            spell
+                .paid
+                .receipt
+                .component_count(ORDERED_DEFLECT_COMPONENT),
+            1
+        );
+        assert_eq!(duel.resources.amount(A, mind), Some(0));
+        submit_pass(&mut duel, A);
+        submit_pass(&mut duel, B);
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::Effect(Progress::Running)
+        );
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp { id, entered: None }
+        );
+        assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(A));
+    }
+}
+
+#[test]
+#[ignore = "requires the signed V136 archive at TCG_RIFTBOUND_V136_PACK"]
+fn v136_flash_splits_either_bellows_execution_into_maximal_original_groups() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for repair_first in [false, true] {
+        let mut duel = setup_duel(&pack, DECK);
+        let zones = duel.zones();
+        let hand = zones.owned(A, SeatZone::Hand).unwrap();
+        let b_hand = zones.owned(B, SeatZone::Hand).unwrap();
+        let field = zones.fields[0];
+        let source = place(&mut duel, "riftbound:bellows-breath", A, hand);
+        let flash = place(&mut duel, "riftbound:flash", B, b_hand);
+        let stayed = place(&mut duel, "riftbound:veteran-poro", B, field);
+        let moved_twice = place(&mut duel, "riftbound:veteran-poro", B, field);
+        let moved_once = place(&mut duel, "riftbound:laurent-bladekeeper", B, field);
+        let energy = duel.rules.runes.energy();
+        let mind = duel.rules.runes.power(RuneDomain::Mind);
+        let chaos = duel.rules.runes.power(RuneDomain::Chaos);
+        duel.resources.set(A, energy, 2).unwrap();
+        duel.resources.set(A, mind, 2).unwrap();
+        duel.resources.set(B, energy, 2).unwrap();
+        duel.resources.set(B, chaos, 2).unwrap();
+        let PrioritySubmission::SpellRepeat(request) = choose_visible_spell(&mut duel, A, source)
+        else {
+            panic!("Bellows has a paid Repeat");
+        };
+        let PrioritySubmission::SpellTarget(first) = duel
+            .submit_spell_repeat(A, SpellRepeatResponse { request, option: 0 })
+            .unwrap()
+        else {
+            panic!("expected the original target set");
+        };
+        let split = &[0u16, 1, 2][..];
+        let singleton = &[1u16][..];
+        let (first_set, second_set) = if repair_first {
+            (split, singleton)
+        } else {
+            (singleton, split)
+        };
+        let SpellRepeatSubmission::Target(second) = duel
+            .submit_spell_repeat_target(
+                A,
+                SpellTargetResponse {
+                    request: first,
+                    options: first_set,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected the later target set");
+        };
+        let SpellRepeatSubmission::Spell(id) = duel
+            .submit_spell_repeat_target(
+                A,
+                SpellTargetResponse {
+                    request: second,
+                    options: second_set,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected one Bellows chain item");
+        };
+        assert_eq!(submit_pass(&mut duel, A), Window::SpellPriority(B));
+        let flash_id = duel
+            .cast(SpellChoice {
+                actor: B,
+                source: flash,
+                targets: &[vec![moved_once, moved_twice]],
+                chain_target: None,
+            })
+            .unwrap();
+        assert_eq!(
+            resolve_paid(&mut duel, B, flash_id),
+            Window::SpellPriority(A)
+        );
+        assert_eq!(submit_pass(&mut duel, A), Window::SpellPriority(B));
+        assert_eq!(submit_pass(&mut duel, B), Window::ReadyToResolve(id));
+        let mut progress = duel
+            .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        if !repair_first {
+            assert_eq!(progress, ChainProgress::Effect(Progress::Running));
+            progress = duel.advance_effect(32).unwrap();
+        }
+        let ChainProgress::RepairTargets {
+            request, actor: A, ..
+        } = progress
+        else {
+            panic!("the split execution must ask its caster to keep a maximal same-zone set");
+        };
+        assert_eq!(
+            duel.observe(A).unwrap().spell_same_zone_repair_request(),
+            Some(request)
+        );
+        assert_eq!(
+            duel.observe(B).unwrap().spell_same_zone_repair_request(),
+            None
+        );
+        let candidates: Vec<_> = target_costs(&duel)
+            .into_iter()
+            .map(|(target, _)| target)
+            .collect();
+        assert_eq!(candidates, [stayed, moved_twice, moved_once]);
+        assert!(
+            duel.submit_spell_target_repair(
+                A,
+                SpellTargetResponse {
+                    request,
+                    options: &[1]
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(duel.advance_effect(32).unwrap(), progress);
+        assert_eq!(
+            duel.submit_spell_target_repair(
+                A,
+                SpellTargetResponse {
+                    request,
+                    options: &[1, 2]
+                }
+            )
+            .unwrap(),
+            ChainProgress::Effect(Progress::Running)
+        );
+        if repair_first {
+            assert_eq!(
+                duel.advance_effect(32).unwrap(),
+                ChainProgress::Effect(Progress::Running)
+            );
+        }
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp { id, entered: None }
+        );
+        let damage = pack_symbol(pack.body, "counter", "damage").unwrap();
+        assert_eq!(duel.counter(stayed, damage), Some(0));
+        assert_eq!(duel.counter(moved_once, damage), Some(1));
+        assert_eq!(duel.counter(moved_twice, damage), Some(2));
+        assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(A));
+        assert_eq!(
+            duel.world().locate(moved_twice.entity).unwrap().zone,
+            zones.owned(B, SeatZone::Trash).unwrap()
+        );
+    }
 }
 
 #[test]

@@ -566,6 +566,9 @@ impl<'p> Spells<'p> {
                 timing_id: selected.timing_id,
                 resolve_slot: selected.resolve_slot,
                 declared_player: None,
+                zone_first: None,
+                declared_zone: None,
+                extra_chain_targets: Vec::new(),
                 origin: selected.origin,
                 reveal: None,
                 exit_replacement: selected.exit_replacement,
@@ -657,6 +660,7 @@ impl<'p> Spells<'p> {
         Ok(SpellExecutionStart::Ready(PreparedSpellExecution {
             mode: Some(mode.id.index),
             targets,
+            chain_index: index,
         }))
     }
 }

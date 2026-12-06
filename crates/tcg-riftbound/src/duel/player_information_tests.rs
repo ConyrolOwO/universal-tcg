@@ -16,7 +16,7 @@ fn v136_scuttle_declares_the_opponent_and_expires_facedown_visibility() {
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
     let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
-    let mut duel = setup_duel(
+    let mut duel = setup_duel_without_abandoned_hall(
         &pack,
         include_str!("../../../../decks/reference/tournament/budapest-04.json"),
     );

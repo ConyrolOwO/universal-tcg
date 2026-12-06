@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::*;
 
 mod first_decision;
+mod full_match;
 
 const RELEASE: &str = "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9";
 

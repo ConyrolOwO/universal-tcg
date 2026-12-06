@@ -51,7 +51,7 @@ pub struct ZoneTriggerContext<'a, H> {
     pub host: &'a H,
     pub placement: TriggerPlacementWindow<'a>,
     pub zones: Zones,
-    pub fields: &'a [SelectedBattlefield; 2],
+    pub fields: &'a [SelectedBattlefield],
 }
 
 #[derive(Clone)]
@@ -240,14 +240,14 @@ impl From<SelectedBattlefield> for DeclaredField {
 pub(crate) fn field_is_current(
     world: &WorldState,
     zones: Zones,
-    fields: &[SelectedBattlefield; 2],
+    fields: &[SelectedBattlefield],
     field: DeclaredField,
 ) -> bool {
     fields
         .iter()
         .copied()
         .any(|current| DeclaredField::from(current) == field)
-        && zones.fields.contains(&field.zone)
+        && zones.is_battlefield(world, field.zone)
         && world.resolve_entity(field.anchor).is_some()
         && world
             .locate(field.anchor.entity)

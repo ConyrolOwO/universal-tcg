@@ -5,6 +5,56 @@ use crate::movement::{ShowdownStart, UnitMove};
 use super::*;
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    fn capture_combat_started(&mut self, attacker: SeatId, field: ZoneId) -> Result<usize> {
+        let Some(kind) = self.event_kind("combat_started_here") else {
+            return Ok(0);
+        };
+        let Some(source) = self
+            .battlefield_sources()
+            .find(|source| source.site == field)
+        else {
+            return Ok(0);
+        };
+        let mut event = board_event(kind, attacker, Some(source.card));
+        event.payload.to = Some(field);
+        self.capture_event(&event, |_, _| 0)
+    }
+
+    pub(super) fn capture_attacking_conquer(&mut self, score: BattlefieldScore) -> Result<()> {
+        let Some(kind) = self.event_kind("attacking_combat_conquer") else {
+            return Ok(());
+        };
+        if score.kind != UnitScoringKind::Conquer {
+            return Ok(());
+        }
+        let Some((excess, units)) = self
+            .showdown_ledger
+            .as_ref()
+            .and_then(|ledger| ledger.attacking_conquer(score.actor, score.site))
+        else {
+            return Ok(());
+        };
+        let participants = units
+            .iter()
+            .copied()
+            .filter(|&unit| {
+                self.entity_zone(unit) == Some(score.site)
+                    && self.controller(unit) == Some(score.actor)
+            })
+            .collect::<Vec<_>>();
+        self.facts.set_attacking_excess(excess);
+        let result = (|| {
+            for unit in participants {
+                let mut event = board_event(kind, score.actor, Some(unit));
+                event.payload.to = Some(score.site);
+                self.capture_event(&event, |_, _| 0)?;
+            }
+            Ok(())
+        })();
+        self.facts.set_attacking_excess(0);
+        result
+    }
+
     /// Upgrade an open Showdown when an opposing force actually joins combat.
     pub fn begin_showdown_combat(&mut self, opened: ShowdownStart) -> Result<()> {
         let priority = self.turn.priority();
@@ -26,6 +76,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.showdown_ledger = Some(ledger);
         result?;
         self.capture_showdown_role_gains()?;
+        self.capture_mighty_crossings()?;
         Ok(())
     }
 
@@ -40,10 +91,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .rules
             .showdown_members
             .capture_role_gains(&mut ledger, &self.view());
+        let combat = ledger.is_combat();
+        self.facts
+            .set_combat_site(combat.then_some((field, attacker)));
         self.showdown_ledger = Some(ledger);
         let was_empty = self.pending_triggers.is_empty();
-        let mut count = 0;
-        for gain in gains? {
+        let gains = gains?;
+        let mut count = if opening && combat {
+            self.capture_combat_started(attacker, field)?
+        } else {
+            0
+        };
+        for gain in gains {
             let role = if gain.attacking { "attack" } else { "defend" };
             let events = [Some(role), gain.alone.then_some("combat_role_alone")];
             for name in events.into_iter().flatten() {
@@ -72,11 +131,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let zones = self.zones();
         let field_aura_changed = self.battlefield_exchange.has_exchanged()
-            && [from, to].iter().any(|zone| zones.fields.contains(zone));
+            && [from, to]
+                .iter()
+                .any(|zone| zones.is_battlefield(self.world(), *zone));
         if field_aura_changed
-            || self.rules.gear_activations.has_auras()
+            || (self.rules.gear_activations.has_auras() || self.additional_battlefield.is_some())
                 && [from, to].into_iter().any(|zone| {
-                    zones.fields.contains(&zone)
+                    zones.is_battlefield(self.world(), zone)
                         || (0..self.entry.world.seat_count()).any(|seat| {
                             SeatId::new(seat).and_then(|seat| zones.owned(seat, SeatZone::Base))
                                 == Some(zone)
@@ -89,6 +150,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn capture_ending_combat_members(&mut self) -> Result<()> {
+        self.facts.set_combat_site(None);
+        self.facts.set_attacking_excess(0);
         let Some(ledger) = self.showdown_ledger.take() else {
             return Ok(());
         };
@@ -110,19 +173,59 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         if counter != self.rules.showdown_members.empowered_counter() {
             self.facts.set_counter(target, counter, amount);
+            if amount <= 0 && counter == self.rules.combat.damage_counter() {
+                self.damage_effects.credits.forget(target);
+            }
             return Ok(applied(1, None));
         }
+        let view = self.view();
+        let stack_limit = pack_symbol(self.pack, "stat", "empower_limit")
+            .and_then(|stat| view.derived_stat(target, stat))
+            .filter(|limit| *limit > 1 && matches!(amount, 0 | 1));
+        let stack = stack_limit.map(|limit| {
+            let before = view.counter(target, counter).unwrap_or_default();
+            let after = if amount == 1 {
+                before.saturating_add(1).min(limit)
+            } else {
+                before.saturating_sub(1).max(0)
+            };
+            (before, after)
+        });
+        if stack.is_some_and(|(before, after)| before == after) {
+            return Ok(applied(0, None));
+        }
+        let marker = stack.map_or(amount, |(_, after)| i32::from(after > 0));
         let changed = self.rules.showdown_members.set_empowered(
             &mut self.entry.world,
             &mut self.facts,
             actor,
             target,
-            amount,
+            marker,
         )?;
-        if changed.is_some() {
-            self.refresh_witness_layers()?;
+        if let Some((_, after)) = stack {
+            self.facts.set_counter(target, counter, after);
         }
-        Ok(applied(i32::from(changed.is_some()), None))
+        let changed = changed.is_some() || stack.is_some();
+        if changed {
+            self.refresh_witness_layers()?;
+            if amount == 1
+                && let Some(kind) = self.event_kind("became_empowered")
+            {
+                let controller = self.controller(target).unwrap_or(actor);
+                let event = Event {
+                    payload: Committed {
+                        subject: Some(TriggerSubject {
+                            object: target,
+                            controller,
+                        }),
+                        ..Committed::default()
+                    },
+                    ..board_event(kind, actor, None)
+                };
+                self.capture_event(&event, |_, _| 0)?;
+            }
+        }
+        Ok(applied(i32::from(changed), None))
     }
 
     pub(super) fn observe_board_departure(
@@ -131,6 +234,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         to: ZoneId,
         arrived: Option<EntityRef>,
     ) -> Result<()> {
+        if let Some(object) = arrived {
+            self.move_host_attachments(object, to)?;
+        }
         self.observe_showdown_move(from, to)?;
         if let Some(object) = arrived
             && self.rules.showdown_members.clear_empower_after_move(
@@ -179,7 +285,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let base = zones.owned(controller, SeatZone::Base);
             let origin_field = self.fields.iter().find(|site| site.site == location.zone);
             if (origin_field.is_none() && base != Some(location.zone))
-                || (!zones.fields.contains(&destination) && base != Some(destination))
+                || (!zones.is_battlefield(self.world(), destination) && base != Some(destination))
+                || (base == Some(destination)
+                    && self
+                        .view()
+                        .restricts_site_action(actor, location.zone, "move_to_base"))
+                || self.turn_effects.movement_locks.contains(&(actor, unit))
                 || derived
                     .is_some_and(|stats| stats.restrictions & self.rules.move_restriction != 0)
             {
@@ -274,12 +385,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         }),
                         from: Some(before.location.zone),
                         to: Some(route.destination),
-                        completed: None,
+                        ..Committed::default()
                     },
                     lki: vec![*before],
                     ..board_event(kind, actor, None)
                 };
-                self.capture_event(&event, |_, _| 0)?;
+                self.capture_move_receipt(event)?;
+                self.capture_battlefield_origin_move(route)?;
             }
         }
         let destination = moves
@@ -303,7 +415,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && self
                 .rules
                 .movement
-                .showdown_at(&self.entry.world, &self.fields, actor, site)
+                .showdown_at(
+                    &self.entry.world,
+                    &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+                    actor,
+                    site,
+                )
                 .is_some()
         {
             self.move_contests.push_back(candidate);
@@ -317,11 +434,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(());
         }
         while let Some((actor, site)) = self.move_contests.front().copied() {
-            if let Some(showdown) =
-                self.rules
-                    .movement
-                    .showdown_at(&self.entry.world, &self.fields, actor, site)
-            {
+            if let Some(showdown) = self.rules.movement.showdown_at(
+                &self.entry.world,
+                &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+                actor,
+                site,
+            ) {
                 self.open_showdown_members(showdown, false)?;
                 self.move_contests.pop_front();
                 break;

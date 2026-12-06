@@ -1,0 +1,888 @@
+//! Stage a committed unit play authorized by a resolving archived ability.
+
+use tcg_core::observation::ActionSpec;
+use tcg_ir::{
+    eval::EvalContext,
+    play_spec::read_play_spec,
+    vm::{Bindings, ChoiceKind, ChoiceRequest, Immediate, SelectionVisibility, TargetBindings},
+};
+
+use super::*;
+use crate::{
+    deployment::{InstructedLocation, InstructedPayment, UnitPlayInstruction},
+    has_type,
+    resources::{RuneDomain, printed_box},
+    spells::SpellOrigin,
+};
+
+const OFFER_UNIT: &str = "offer_instructed_unit";
+const BANISH_AND_REPLAY: &str = "banish_and_replay_declared_unit";
+const OFFER_OPPONENT_UNIT: &str = "offer_opponent_trash_unit";
+const PLAY_TRASH_SOURCE: &str = "play_trash_source";
+pub const SELECT_INSTRUCTED_UNIT: u16 = 0x290;
+pub const SELECT_INSTRUCTED_UNIT_DESTINATION: u16 = 0x291;
+pub const DECLINE_INSTRUCTED_UNIT: u16 = 0x2b2;
+const SELECT_UNIT: ResumePayload = ResumePayload([b'U'; 64]);
+
+#[derive(Clone, Copy)]
+pub(super) struct InstructedUnitRules {
+    offer: Option<u16>,
+    banish: Option<u16>,
+    opponent_trash: Option<u16>,
+    trash_source: Option<u16>,
+    hand: u32,
+    trash: u32,
+    banish_zone: u32,
+    unit_type: u32,
+}
+
+impl InstructedUnitRules {
+    pub(super) fn read(pack: &ArchivedGamePack) -> Result<Self> {
+        let op = |name| {
+            pack_symbol(pack, "dialect_op", name)
+                .map(u16::try_from)
+                .transpose()
+        };
+        let required =
+            |kind, name| pack_symbol(pack, kind, name).ok_or(MatchError::MissingSymbol(name));
+        Ok(Self {
+            offer: op(OFFER_UNIT)?,
+            banish: op(BANISH_AND_REPLAY)?,
+            opponent_trash: op(OFFER_OPPONENT_UNIT)?,
+            trash_source: op(PLAY_TRASH_SOURCE)?,
+            hand: required("zone", "hand")?,
+            trash: required("zone", "trash")?,
+            banish_zone: required("zone", "banish")?,
+            unit_type: required("card_type", "unit")?,
+        })
+    }
+
+    pub(super) fn handles(self, op: u16) -> bool {
+        [
+            self.offer,
+            self.banish,
+            self.opponent_trash,
+            self.trash_source,
+        ]
+        .contains(&Some(op))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InstructedUnitStep {
+    Card,
+    Destination,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InstructedUnitSubmission {
+    Effect(ChainProgress),
+    ShowOff(NonZeroU32),
+    Queued(ChainId),
+}
+
+#[derive(Clone, Copy)]
+struct DirectedUnit {
+    parent: ChainId,
+    player: SeatId,
+    instruction: UnitPlayInstruction,
+}
+
+#[derive(Clone)]
+struct UnitSelection {
+    rules: DirectedUnit,
+    origin: Origin,
+    actions: Vec<ActionSpec>,
+    ballot: Option<(NonZeroU32, u64)>,
+}
+
+#[derive(Clone)]
+struct StagedUnit {
+    rules: DirectedUnit,
+    source: EntityRef,
+    ballot: Option<(NonZeroU32, Vec<ActionSpec>)>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct InstructedUnits {
+    selected: Option<UnitSelection>,
+    staged: Option<StagedUnit>,
+}
+
+impl InstructedUnits {
+    pub(super) fn choosing_source(&self) -> bool {
+        self.selected.is_some()
+    }
+
+    pub(super) fn prompt(&self) -> Option<(NonZeroU32, SeatId, InstructedUnitStep)> {
+        self.selected
+            .as_ref()
+            .and_then(|choice| {
+                let request = choice.ballot?.0;
+                Some((request, choice.rules.player, InstructedUnitStep::Card))
+            })
+            .or_else(|| {
+                let choice = self.staged.as_ref()?;
+                let request = choice.ballot.as_ref()?.0;
+                Some((
+                    request,
+                    choice.rules.player,
+                    InstructedUnitStep::Destination,
+                ))
+            })
+    }
+}
+
+impl DuelObservation<'_> {
+    pub const fn instructed_unit_request(&self) -> Option<(NonZeroU32, InstructedUnitStep)> {
+        self.instructed_unit_request
+    }
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn start_instructed_unit(
+        &mut self,
+        origin: Origin,
+        op: u16,
+        arguments: &[Immediate],
+    ) -> std::result::Result<HostStep<()>, VmError> {
+        let Window::Resolving(parent) = self.turn.priority().window() else {
+            return Err(VmError::InvalidChoice);
+        };
+        if origin.chain_item != Some(parent.get())
+            || self.instructed_units.selected.is_some()
+            || self.instructed_units.staged.is_some()
+        {
+            return Err(VmError::InvalidChoice);
+        }
+        if self.rules.instructed_units.offer == Some(op) {
+            self.offer_owned_unit(origin, parent, arguments)
+                .map_err(host_error)
+        } else if self.rules.instructed_units.banish == Some(op) {
+            self.banish_replay_target(origin, parent, arguments)
+                .map(HostStep::Complete)
+                .map_err(host_error)
+        } else if self.rules.instructed_units.opponent_trash == Some(op) && arguments.is_empty() {
+            self.offer_opponent_unit(origin, parent).map_err(host_error)
+        } else if self.rules.instructed_units.trash_source == Some(op) {
+            self.replay_trash_source(origin, parent, arguments)
+                .map(HostStep::Complete)
+                .map_err(host_error)
+        } else {
+            Err(VmError::InvalidChoice)
+        }
+    }
+
+    fn offer_owned_unit(
+        &mut self,
+        origin: Origin,
+        parent: ChainId,
+        arguments: &[Immediate],
+    ) -> Result<HostStep<()>> {
+        let [
+            Immediate::Zone(zone),
+            Immediate::Text(location),
+            Immediate::Text(payment),
+            Immediate::Int(energy),
+            Immediate::Int(power),
+        ] = arguments
+        else {
+            return Err(VmError::Malformed("instructed unit arguments").into());
+        };
+        let source_zone = match *zone {
+            id if id == self.rules.instructed_units.hand => SeatZone::Hand,
+            id if id == self.rules.instructed_units.trash => SeatZone::Trash,
+            _ => return Err(VmError::Malformed("instructed unit origin").into()),
+        };
+        let location = match self.instruction_word(*location)? {
+            "normal" => InstructedLocation::Normal,
+            "base" => InstructedLocation::Base,
+            _ => return Err(VmError::Malformed("instructed unit destination").into()),
+        };
+        let (payment, declared_target) = match self.instruction_word(*payment)? {
+            "printed" => (InstructedPayment::Printed, false),
+            "waive_energy" => (InstructedPayment::WaiveEnergy, false),
+            "free" => (InstructedPayment::Free, false),
+            "declared_free" => (InstructedPayment::Free, true),
+            _ => return Err(VmError::Malformed("instructed unit payment").into()),
+        };
+        let player = origin.actor;
+        let source = self
+            .zones()
+            .owned(player, source_zone)
+            .ok_or(VmError::InvalidChoice)?;
+        let rules = DirectedUnit {
+            parent,
+            player,
+            instruction: UnitPlayInstruction {
+                source,
+                location,
+                payment,
+            },
+        };
+        if declared_target {
+            let Some(Item::Trigger { declared, .. }) = self
+                .turn
+                .priority()
+                .chain()
+                .last()
+                .filter(|entry| entry.id == parent && entry.controller == origin.actor)
+                .map(|entry| &entry.payload)
+            else {
+                return Err(VmError::InvalidChoice.into());
+            };
+            let [target] = declared.as_slice() else {
+                return Err(VmError::InvalidChoice.into());
+            };
+            let target = *target;
+            if !self
+                .instructed_destinations(rules, target, false)?
+                .is_empty()
+            {
+                self.stage_instructed_unit(rules, target)?;
+            }
+            Ok(HostStep::Complete(()))
+        } else {
+            self.offer_unit(origin, rules, *energy, *power, false)
+        }
+    }
+
+    fn offer_opponent_unit(&mut self, origin: Origin, parent: ChainId) -> Result<HostStep<()>> {
+        let Some(Item::Trigger { prepared, .. }) = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .filter(|entry| entry.id == parent && entry.controller == origin.actor)
+            .map(|entry| &entry.payload)
+        else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        let owner = prepared
+            .player_target()
+            .filter(|&seat| seat != origin.actor)
+            .ok_or(VmError::InvalidChoice)?;
+        let source = self
+            .zones()
+            .owned(owner, SeatZone::Trash)
+            .ok_or(VmError::InvalidChoice)?;
+        self.offer_unit(
+            origin,
+            DirectedUnit {
+                parent,
+                player: origin.actor,
+                instruction: UnitPlayInstruction {
+                    source,
+                    location: InstructedLocation::Normal,
+                    payment: InstructedPayment::Free,
+                },
+            },
+            -1,
+            -1,
+            true,
+        )
+    }
+
+    fn replay_trash_source(
+        &mut self,
+        origin: Origin,
+        parent: ChainId,
+        arguments: &[Immediate],
+    ) -> Result<()> {
+        let [Immediate::Resource(resource)] = arguments else {
+            return Err(VmError::Malformed("trash source alternate cost").into());
+        };
+        let domain = RuneDomain::ALL
+            .into_iter()
+            .find(|&domain| *resource == u32::from(self.rules.runes.power(domain).0))
+            .ok_or(VmError::Malformed("trash source Power domain"))?;
+        let source = self
+            .zones()
+            .owned(origin.actor, SeatZone::Trash)
+            .ok_or(VmError::InvalidChoice)?;
+        let rules = DirectedUnit {
+            parent,
+            player: origin.actor,
+            instruction: UnitPlayInstruction {
+                source,
+                location: InstructedLocation::Normal,
+                payment: InstructedPayment::SinglePower(domain),
+            },
+        };
+        if self
+            .instructed_destinations(rules, origin.source, false)?
+            .is_empty()
+        {
+            return Ok(());
+        }
+        self.stage_instructed_unit(rules, origin.source)
+    }
+
+    fn offer_unit(
+        &mut self,
+        origin: Origin,
+        rules: DirectedUnit,
+        energy: i64,
+        power: i64,
+        optional: bool,
+    ) -> Result<HostStep<()>> {
+        let source = rules.instruction.source;
+        let candidates = self
+            .world()
+            .members(source)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|&card| {
+                let reference = self.world().bind_entity(card)?;
+                let entity = self.world().resolve_entity(reference)?;
+                has_type(
+                    &self.pack.cards[entity.definition.0 as usize],
+                    self.rules.instructed_units.unit_type,
+                )
+                .then_some((reference, entity.definition))
+            })
+            .collect::<Vec<_>>();
+        let mut actions = Vec::new();
+        for (card, definition) in candidates {
+            let printed = printed_box(self.pack, definition)?;
+            let printed_power = i64::from(printed.power.printed().0);
+            if energy >= 0 && i64::from(printed.energy) > energy
+                || power >= 0 && printed_power > power
+            {
+                continue;
+            }
+            if let Some((_, quote)) = self.instructed_destinations(rules, card, false)?.first() {
+                actions.push(ActionSpec {
+                    kind: SELECT_INSTRUCTED_UNIT,
+                    subject: Some(card),
+                    cost_ref: u16::try_from(quote.power)?,
+                    ..ActionSpec::default()
+                });
+            }
+        }
+        if actions.is_empty() {
+            return Ok(HostStep::Complete(()));
+        }
+        let candidates = actions.iter().filter_map(|action| action.subject).collect();
+        let kind = if optional {
+            actions.push(ActionSpec {
+                kind: DECLINE_INSTRUCTED_UNIT,
+                ..ActionSpec::default()
+            });
+            ChoiceKind::Entities {
+                candidates,
+                min: 0,
+                max: 1,
+                visibility: SelectionVisibility::PrivateSearch,
+            }
+        } else {
+            ChoiceKind::Entity {
+                candidates,
+                visibility: SelectionVisibility::PrivateSearch,
+            }
+        };
+        let request = ChoiceRequest {
+            player: rules.player,
+            kind,
+        };
+        self.instructed_units.selected = Some(UnitSelection {
+            rules,
+            origin,
+            actions,
+            ballot: None,
+        });
+        Ok(HostStep::NeedChoice {
+            request,
+            payload: SELECT_UNIT,
+        })
+    }
+
+    fn instruction_word(&self, word: u32) -> Result<&str> {
+        self.pack
+            .strings
+            .get(word as usize)
+            .map(|value| value.as_str())
+            .ok_or_else(|| VmError::Malformed("instructed play text").into())
+    }
+
+    fn banish_replay_target(
+        &mut self,
+        origin: Origin,
+        parent: ChainId,
+        arguments: &[Immediate],
+    ) -> Result<()> {
+        let [Immediate::Text(bind), Immediate::Text(location)] = arguments else {
+            return Err(VmError::Malformed("banish and replay arguments").into());
+        };
+        let Some(Item::Spell(spell)) = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .filter(|entry| entry.id == parent && entry.controller == origin.actor)
+            .map(|entry| &entry.payload)
+        else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        if spell.paid.source != origin.source {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let spec = read_play_spec(self.pack, spell.definition)?.ok_or(VmError::InvalidChoice)?;
+        let (index, target_spec) = spec
+            .targets
+            .iter()
+            .enumerate()
+            .find(|(_, spec)| spec.bind.index == *bind)
+            .ok_or(VmError::InvalidChoice)?;
+        let Some([target]) = spell
+            .paid
+            .targets
+            .get(index)
+            .map(|selection| selection.objects.as_slice())
+        else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        let (target, origin_route) = (*target, spell.origin());
+        let view = self.view();
+        let Some(site) = view.entity_zone(target) else {
+            return Ok(());
+        };
+        let eval = EvalContext {
+            program: spec.program(),
+            pack: self.pack,
+            host: &view,
+            actor: origin.actor,
+            source: origin.source,
+            registers: &Bindings::new(),
+            inputs: &Bindings::new(),
+            targets: &TargetBindings::new(),
+        };
+        if !self.is_board_zone(site)
+            || matches!(origin_route, SpellOrigin::Concealed { site: locked, .. } if locked != site)
+            || !eval.filter(target_spec.item_filter.index, target)?
+        {
+            return Ok(());
+        }
+        let location = match self.instruction_word(*location)? {
+            "same_location" => InstructedLocation::Fixed(site),
+            "any_battlefield" => InstructedLocation::Battlefields,
+            _ => return Err(VmError::Malformed("banished unit destination").into()),
+        };
+        let state = *self
+            .world()
+            .resolve_entity(target)
+            .ok_or(VmError::InvalidChoice)?;
+        let player = state.owner;
+        let banish = self
+            .zones()
+            .owned(player, SeatZone::Banish)
+            .ok_or(VmError::InvalidChoice)?;
+        self.return_to_owners(
+            origin.actor,
+            &[target],
+            self.rules.instructed_units.banish_zone,
+        )?;
+        self.observe_showdown_move(site, banish)?;
+        let source = self
+            .world()
+            .bind_entity(target.entity)
+            .ok_or(VmError::InvalidChoice)?;
+        if self.rules.combat.is_printed_token(state.definition)? {
+            self.entry.world.retire_entity(source)?;
+            self.facts.retain_live(&self.entry.world);
+            return Ok(());
+        }
+        self.stage_instructed_unit(
+            DirectedUnit {
+                parent,
+                player,
+                instruction: UnitPlayInstruction {
+                    source: banish,
+                    location,
+                    payment: InstructedPayment::Free,
+                },
+            },
+            source,
+        )
+    }
+
+    fn stage_instructed_unit(&mut self, rules: DirectedUnit, source: EntityRef) -> Result<()> {
+        let chain = self
+            .zones()
+            .owned(rules.player, SeatZone::Chain)
+            .ok_or(VmError::InvalidChoice)?;
+        let source = move_unit(&mut self.entry.world, source, chain, rules.player)?;
+        self.instructed_units.staged = Some(StagedUnit {
+            rules,
+            source,
+            ballot: None,
+        });
+        Ok(())
+    }
+
+    pub(super) fn resume_instructed_unit(
+        &mut self,
+        origin: Origin,
+        payload: ResumePayload,
+        answer: &ChoiceAnswer,
+    ) -> std::result::Result<HostStep<()>, VmError> {
+        let Some(selection) = &self.instructed_units.selected else {
+            return Err(VmError::InvalidChoice);
+        };
+        let ChoiceAnswer::Entities(cards) = answer else {
+            return Err(VmError::InvalidChoice);
+        };
+        if payload != SELECT_UNIT || selection.origin != origin {
+            return Err(VmError::InvalidChoice);
+        }
+        if cards.is_empty()
+            && selection
+                .actions
+                .iter()
+                .any(|action| action.kind == DECLINE_INSTRUCTED_UNIT)
+        {
+            self.instructed_units.selected = None;
+            self.rebuild_observers(None).map_err(host_error)?;
+            return Ok(HostStep::Complete(()));
+        }
+        let [source] = cards.as_slice() else {
+            return Err(VmError::InvalidChoice);
+        };
+        if !selection
+            .actions
+            .iter()
+            .any(|action| action.subject == Some(*source))
+        {
+            return Err(VmError::InvalidChoice);
+        }
+        let rules = selection.rules;
+        if self
+            .instructed_destinations(rules, *source, false)
+            .map_err(host_error)?
+            .is_empty()
+        {
+            return Err(VmError::InvalidChoice);
+        }
+        self.stage_instructed_unit(rules, *source)
+            .map_err(host_error)?;
+        self.instructed_units.selected = None;
+        self.rebuild_observers(None).map_err(host_error)?;
+        Ok(HostStep::Complete(()))
+    }
+
+    pub(super) fn sync_instructed_unit(&mut self, progress: &Progress) -> Result<()> {
+        let (Some(choice), Progress::NeedChoice(ballot)) =
+            (&self.instructed_units.selected, progress)
+        else {
+            return Ok(());
+        };
+        if choice
+            .ballot
+            .is_some_and(|(_, ticket)| ballot.ticket == ticket)
+        {
+            return Ok(());
+        }
+        let (active, actions) = (choice.rules.player, choice.actions.clone());
+        let request = self.next_priority_request()?;
+        self.rebuild_observers(Some(ProjectionBallot {
+            active,
+            schema: ChoiceSchema::Option,
+            actions: &actions,
+        }))?;
+        self.priority_sequence = request.get();
+        self.instructed_units
+            .selected
+            .as_mut()
+            .expect("selection still pending")
+            .ballot = Some((request, ballot.ticket));
+        Ok(())
+    }
+
+    pub(super) fn open_instructed_unit_destination(&mut self, parent: ChainId) -> Result<bool> {
+        let Some(child) = self.instructed_units.staged.clone() else {
+            return Ok(false);
+        };
+        if child.rules.parent != parent {
+            return Ok(false);
+        }
+        if self.show_off_ballot().is_some() {
+            return Ok(true);
+        }
+        let active = child.rules.player;
+        if child.ballot.is_some()
+            && self.entry.observers[usize::from(active.index())].is_current(self.world())
+        {
+            return Ok(true);
+        }
+        let actions: Vec<_> = self
+            .instructed_destinations(child.rules, child.source, true)?
+            .into_iter()
+            .map(|(zone, _)| ActionSpec {
+                kind: SELECT_INSTRUCTED_UNIT_DESTINATION,
+                subject: Some(child.source),
+                aux: u16::from(zone.0),
+                ..ActionSpec::default()
+            })
+            .collect();
+        if actions.is_empty() {
+            if self.is_live(child.source) {
+                let owner = self
+                    .world()
+                    .resolve_entity(child.source)
+                    .ok_or(VmError::InvalidChoice)?
+                    .owner;
+                move_unit(
+                    &mut self.entry.world,
+                    child.source,
+                    child.rules.instruction.source,
+                    owner,
+                )?;
+            }
+            self.instructed_units.staged = None;
+            self.rebuild_observers(None)?;
+            return Ok(false);
+        }
+        let request = self.next_priority_request()?;
+        self.rebuild_observers(Some(ProjectionBallot {
+            active,
+            schema: ChoiceSchema::Option,
+            actions: &actions,
+        }))?;
+        self.priority_sequence = request.get();
+        self.instructed_units
+            .staged
+            .as_mut()
+            .expect("staged unit still pending")
+            .ballot = Some((request, actions));
+        Ok(true)
+    }
+
+    fn instructed_destinations(
+        &mut self,
+        rule: DirectedUnit,
+        source: EntityRef,
+        staged: bool,
+    ) -> Result<Vec<(ZoneId, ActionCost)>> {
+        let actor = rule.player;
+        let zones = self.zones();
+        let base = zones
+            .owned(actor, SeatZone::Base)
+            .ok_or(VmError::InvalidChoice)?;
+        let destinations = std::iter::once(base)
+            .chain(zones.active_battlefields(self.world()))
+            .collect::<Vec<_>>();
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let context = DeploymentContext {
+            world: &mut self.entry.world,
+            pools: &mut self.resources,
+            runes: &self.rules.runes,
+            board: &board,
+        };
+        let mut result = Vec::new();
+        for destination in destinations {
+            let choice = DeploymentChoice {
+                actor,
+                source,
+                destination,
+                accelerate: false,
+            };
+            if let Some((energy, power)) = self.rules.deployment.quote_instructed_unit(
+                &context,
+                self.turn.priority(),
+                choice,
+                rule.instruction,
+                staged,
+            )? {
+                result.push((destination, ActionCost { energy, power }));
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn submit_instructed_unit(
+        &mut self,
+        actor: SeatId,
+        response: PriorityResponse,
+    ) -> Result<InstructedUnitSubmission> {
+        let (request, owner, step) = self
+            .instructed_units
+            .prompt()
+            .ok_or(BallotError::StaleRequest)?;
+        if actor != owner {
+            return Err(BallotError::WrongSeat.into());
+        }
+        if request != response.request {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let (actions, ticket) = match step {
+            InstructedUnitStep::Card => {
+                let selection = self
+                    .instructed_units
+                    .selected
+                    .as_ref()
+                    .ok_or(BallotError::StaleRequest)?;
+                (
+                    &selection.actions,
+                    selection.ballot.map(|(_, ticket)| ticket),
+                )
+            }
+            InstructedUnitStep::Destination => {
+                let child = self
+                    .instructed_units
+                    .staged
+                    .as_ref()
+                    .ok_or(BallotError::StaleRequest)?;
+                (
+                    &child.ballot.as_ref().ok_or(BallotError::StaleRequest)?.1,
+                    None,
+                )
+            }
+        };
+        let index = usize::from(response.option);
+        let expected = actions.get(index).ok_or(BallotError::InvalidOption)?;
+        let observer = &self.entry.observers[usize::from(actor.index())];
+        let projected = observer
+            .observe_view()
+            .candidates
+            .and_then(|actions| actions.get(index))
+            .filter(|action| {
+                action.kind == expected.kind
+                    && action.aux == expected.aux
+                    && action.cost_ref == expected.cost_ref
+            })
+            .ok_or(BallotError::StaleProjection)?;
+        let source = projected
+            .subject
+            .and_then(|handle| observer.resolve_handle(self.world(), handle));
+        if !observer.is_current(self.world())
+            || source != expected.subject
+            || projected.subject.is_some() != source.is_some()
+        {
+            return Err(BallotError::StaleProjection.into());
+        }
+        if let Some(ticket) = ticket {
+            return self
+                .run_effect(|vm, host| {
+                    vm.resume(
+                        host,
+                        ticket,
+                        actor,
+                        &ChoiceAnswer::Entities(source.into_iter().collect()),
+                    )
+                })
+                .map(InstructedUnitSubmission::Effect);
+        }
+        let source = source.ok_or(BallotError::StaleProjection)?;
+        let destination = ZoneId(u8::try_from(expected.aux)?);
+        if let Some(PrioritySubmission::ShowOff(request)) =
+            self.offer_instructed_show_off(actor, source, destination)?
+        {
+            self.instructed_units
+                .staged
+                .as_mut()
+                .expect("Show Off keeps the staged unit")
+                .ballot = None;
+            return Ok(InstructedUnitSubmission::ShowOff(request));
+        }
+        let submission = self.commit_instructed_unit_destination(destination)?;
+        let PrioritySubmission::Deployment(id) = submission else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        Ok(InstructedUnitSubmission::Queued(id))
+    }
+
+    pub(super) fn commit_instructed_unit_destination(
+        &mut self,
+        destination: ZoneId,
+    ) -> Result<PrioritySubmission> {
+        let child = self
+            .instructed_units
+            .staged
+            .clone()
+            .ok_or(BallotError::StaleRequest)?;
+        let actor = child.rules.player;
+        let source = child.source;
+        let ordinal = self.next_ordinal(actor)?;
+        let (history, priority) = self.turn.history_and_priority();
+        priority.check_instructed_announcement(child.rules.parent, actor)?;
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+            services: BoardServices {
+                history,
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let item = self.rules.deployment.commit_instructed_unit(
+            &mut DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.rules.runes,
+                board: &board,
+            },
+            priority,
+            DeploymentChoice {
+                actor,
+                source,
+                destination,
+                accelerate: false,
+            },
+            child.rules.instruction,
+        )?;
+        let id = priority.resolve_queued_after_cleanup(
+            child.rules.parent,
+            actor,
+            Item::Deployment(item),
+        )?;
+        self.instructed_units.staged = None;
+        self.record_announced(actor, id, ordinal)?;
+        self.rebuild_observers(None)?;
+        Ok(PrioritySubmission::Deployment(id))
+    }
+}
+
+fn move_unit(
+    world: &mut WorldState,
+    source: EntityRef,
+    destination: ZoneId,
+    controller: SeatId,
+) -> Result<EntityRef> {
+    let slot = u16::try_from(
+        world
+            .members(destination)
+            .ok_or(WorldError::NoZone(destination))?
+            .len(),
+    )?;
+    let mark = world.begin()?;
+    if let Err(error) = world
+        .move_entity(
+            source.entity,
+            Location {
+                zone: destination,
+                slot,
+            },
+            IncarnationChange::Advance,
+        )
+        .and_then(|()| world.set_controller(source.entity, controller))
+    {
+        world.rollback(mark)?;
+        return Err(error.into());
+    }
+    world.commit(mark)?;
+    world
+        .bind_entity(source.entity)
+        .ok_or_else(|| WorldError::NoEntity(source.entity).into())
+}
+
+fn host_error(error: impl std::fmt::Display) -> VmError {
+    VmError::HostFailure(error.to_string())
+}

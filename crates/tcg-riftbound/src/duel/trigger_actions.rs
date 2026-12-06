@@ -1,10 +1,10 @@
-use tcg_core::{ZoneSpec, observation::entity_visible_to};
-use tcg_ir::vm::TargetBindings;
+use tcg_core::ZoneSpec;
 
 use crate::triggers::target_ballot::{
     TriggerPlacementWindow, TriggerTargetChoice, TriggerTargetContext, TriggerTargetError,
     TriggerTargetRequest, TriggerTargetResponse,
 };
+use crate::triggers::zone_ballot::deflect::{DeflectFunds, ZoneDeflectError};
 
 use super::*;
 
@@ -29,6 +29,31 @@ pub enum TriggerTargetSubmission {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn open_paid_trigger_target(
+        &mut self,
+        chooser: SeatId,
+        index: usize,
+    ) -> Result<TriggerTargetSubmission> {
+        let request = TriggerTargetRequest {
+            request: self.next_priority_request()?,
+            index,
+            chooser,
+        };
+        let view = self.view();
+        let ballot = TriggerTargetBallot::offer_paid(
+            &self.rules.triggers,
+            &self.trigger_target_context(&view),
+            request,
+            |seat, card, location, zone| self.private_visibility(seat, card, location, zone),
+        )?;
+        if let Some(ballot) = ballot {
+            return Ok(TriggerTargetSubmission::Choice(
+                self.publish_trigger_targets(ballot)?,
+            ));
+        }
+        self.remove_unavailable_trigger(index)
+    }
+
     /// Start a protected declaration for an APNAP-eligible capture chosen by
     /// its authenticated chooser. Return no request when no target survives.
     pub fn open_trigger_targets(
@@ -36,6 +61,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         chooser: SeatId,
         index: usize,
     ) -> Result<Option<PriorityPrompt>> {
+        if self
+            .pending_triggers
+            .get(index)
+            .is_some_and(|capture| !capture.is_reflexive())
+            && let Some(prompt) = self.open_token_producer(chooser, index)?
+        {
+            return Ok(Some(prompt));
+        }
         if self.zone_trigger_choice().is_some() {
             return Err(TriggerTargetError::StaleRequest.into());
         }
@@ -48,6 +81,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return Err(TriggerTargetError::StaleRequest.into());
             }
             return Ok(Some(trigger_prompt(ballot)));
+        }
+        if let Some(submission) = self.open_trigger_group(chooser, index)? {
+            return Ok(match submission {
+                TriggerTargetSubmission::Choice(prompt) => Some(prompt),
+                TriggerTargetSubmission::Finished { .. } => None,
+            });
         }
         let request = TriggerTargetRequest {
             request: self.next_priority_request()?,
@@ -63,7 +102,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             |seat, card, location, zone| self.private_visibility(seat, card, location, zone),
         )?;
         if let Some(ballot) = ballot {
-            self.require_ordinary_trigger_targets(index)?;
             return Ok(Some(self.publish_trigger_targets(ballot)?));
         }
         self.remove_unavailable_trigger(index)?;
@@ -86,9 +124,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or(TriggerTargetError::WrongSeat)?;
         let view = self.view();
         let context = self.trigger_target_context(&view);
+        let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+        let funds = DeflectFunds {
+            runes: &self.rules.runes,
+            pools: &self.resources,
+            effective_amount: &|_, target| view.effective_deflect(target, deflect?),
+        };
         match ballot.bind(&self.rules.triggers, &context, observer, chooser, response)? {
             TriggerTargetChoice::Accepted(accepted) => {
-                self.require_ordinary_trigger_targets(request.index)?;
                 let next = accepted.target_ballot(
                     &self.rules.triggers,
                     &context,
@@ -105,10 +148,66 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.remove_unavailable_trigger(request.index)
             }
             TriggerTargetChoice::Announce(announcement) => {
-                if announcement.accepted {
-                    self.require_ordinary_trigger_targets(request.index)?;
+                if let Some(&target) = announcement.targets.values().flatten().next() {
+                    let source = self.pending_triggers[request.index].origin;
+                    let charge = funds.amount(&self.rules.triggers, &view, source.actor, target)?;
+                    if charge > 0 {
+                        if funds.quote(self.world(), source.actor, charge).is_none() {
+                            return self.remove_unavailable_trigger(request.index);
+                        }
+                        let ballot = ballot.with_deflect(
+                            self.next_priority_request()?,
+                            announcement,
+                            charge,
+                        );
+                        return Ok(TriggerTargetSubmission::Choice(
+                            self.publish_trigger_targets(ballot)?,
+                        ));
+                    }
+                }
+                if announcement.accepted && self.pending_triggers[request.index].payment_required {
+                    return self.continue_trigger_fee(request.index, announcement, 0);
                 }
                 let chain = self.place_trigger(chooser, request.index, announcement)?;
+                self.finish_targeted_trigger(chain)
+            }
+            TriggerTargetChoice::DeclineDeflect => self.remove_unavailable_trigger(request.index),
+            TriggerTargetChoice::PayDeflect {
+                announcement,
+                amount,
+            } => {
+                let capture = self.pending_triggers[request.index].clone();
+                let actor = capture.origin.actor;
+                let source = capture.origin.source;
+                let target = *announcement
+                    .targets
+                    .values()
+                    .flatten()
+                    .next()
+                    .ok_or(TriggerTargetError::StaleRequest)?;
+                if funds.amount(&self.rules.triggers, &view, actor, target)? != amount {
+                    return Err(TriggerTargetError::StaleRequest.into());
+                }
+                if capture.payment_required {
+                    return self.continue_trigger_fee(request.index, announcement, amount);
+                }
+                let costs = funds
+                    .quote(self.world(), actor, amount)
+                    .ok_or(ZoneDeflectError::Unaffordable)?;
+                let prepared = self
+                    .rules
+                    .triggers
+                    .prepare(capture, &view, announcement)?
+                    .ok_or(TriggerTargetError::StaleRequest)?;
+                self.turn.priority().check_trigger_placement(actor)?;
+                self.rules.runes.pay_trigger_cost(
+                    &mut self.entry.world,
+                    &mut self.resources,
+                    actor,
+                    source,
+                    &costs,
+                )?;
+                let chain = self.finish_prepared_trigger(request.index, Some(prepared))?;
                 self.finish_targeted_trigger(chain)
             }
         }
@@ -155,6 +254,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         location: Location,
         zone: ZoneSpec,
     ) -> Option<bool> {
+        if self.shown_prediction_visible(seat, entity, location.zone) {
+            return Some(true);
+        }
         self.deck_inspection
             .as_ref()
             .and_then(|inspection| inspection.visibility(seat, entity, location.zone))
@@ -165,7 +267,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .or_else(|| self.predict.visibility(seat, entity, location, zone))
     }
 
-    fn trigger_target_context<'a, H>(&'a self, view: &'a H) -> TriggerTargetContext<'a, H> {
+    pub(super) fn trigger_target_context<'a, H>(
+        &'a self,
+        view: &'a H,
+    ) -> TriggerTargetContext<'a, H> {
         TriggerTargetContext {
             world: &self.entry.world,
             host: view,
@@ -175,36 +280,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 window: self.turn.priority().window(),
             },
         }
-    }
-
-    fn require_ordinary_trigger_targets(&self, index: usize) -> Result<()> {
-        let capture = self
-            .pending_triggers
-            .get(index)
-            .ok_or(TriggerTargetError::StaleRequest)?;
-        let deflect = pack_symbol(self.pack, "keyword", "Deflect")
-            .ok_or(MatchError::MissingSymbol("Deflect"))?;
-        let view = self.view();
-        let offers = self
-            .rules
-            .triggers
-            .target_offers(capture, &view, &TargetBindings::new())?;
-        for &target in offers.iter().flat_map(|offer| &offer.candidates) {
-            if entity_visible_to(
-                &self.entry.world,
-                capture.chooser,
-                target,
-                |seat, entity, location, zone| {
-                    self.private_visibility(seat, entity, location, zone)
-                },
-            ) && view.controlled_by(target, capture.origin.actor) != Some(true)
-                && view.has_keyword(target, deflect) != Some(false)
-            {
-                // A taxed target opens a separate payment decision in V136.
-                return Err(TriggerTargetError::Unsupported.into());
-            }
-        }
-        Ok(())
     }
 
     fn publish_trigger_targets(&mut self, ballot: TriggerTargetBallot) -> Result<PriorityPrompt> {

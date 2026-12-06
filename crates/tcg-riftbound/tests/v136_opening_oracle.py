@@ -108,10 +108,7 @@ def _first_decision(session):
     return first
 
 
-def _opening(connection, catalog, by_seat, seed, *, first_decision):
-    session = create_published_legend_match(
-        connection, by_seat, release_id=RELEASE, seed=seed, verified_catalog=catalog
-    )
+def _mulligans(session):
     mulligans = []
     for indexes in ANSWERS:
         pending = session.advance_match()
@@ -141,12 +138,19 @@ def _opening(connection, catalog, by_seat, seed, *, first_decision):
             choice["version"],
             [options[index]["id"] for index in indexes],
         )
-    result = {
+    return {
         "random": _random_picks(session.facts),
         "mulligans": mulligans,
         "handoff": _board(session),
         "fact_digest": session.facts_digest(),
     }
+
+
+def _opening(connection, catalog, by_seat, seed, *, first_decision):
+    session = create_published_legend_match(
+        connection, by_seat, release_id=RELEASE, seed=seed, verified_catalog=catalog
+    )
+    result = _mulligans(session)
     if first_decision:
         result["first_decision"] = _first_decision(session)
     return result

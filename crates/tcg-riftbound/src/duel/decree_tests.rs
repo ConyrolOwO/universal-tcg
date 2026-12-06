@@ -148,7 +148,7 @@ fn v136_decree_of_discord_combines_deflect_after_printed_cost_and_keeps_optional
     let empowered = pack_symbol(pack.body, "counter", "empowered").unwrap();
     let might = pack_symbol(pack.body, "stat", "might").unwrap();
     for (card, effective_might) in [(first, 3), (second, 2)] {
-        game.facts.set_counter(card, empowered, 1);
+        game.set_board_counter(B, card, empowered, 1).unwrap();
         let printed = game.derived_stat(card, might).unwrap();
         add_might(&mut game, card, effective_might - printed);
     }

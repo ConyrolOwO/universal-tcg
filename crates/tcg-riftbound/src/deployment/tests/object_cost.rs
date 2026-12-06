@@ -270,8 +270,9 @@ fn v136_cruel_patron_retains_the_declared_field_after_a_paid_death_or_replacemen
         };
         let paid_to = match replacement {
             None => trash,
-            Some(ReplacementKind::Hourglass) => base,
+            Some(ReplacementKind::Hourglass | ReplacementKind::AttachedRecall) => base,
             Some(ReplacementKind::Banish) => banish,
+            Some(_) => panic!("fixture has no elective legend replacement"),
         };
         assert_eq!(state.world.locate(target.entity).unwrap().zone, paid_to);
         if let Some(gear) = gear {

@@ -1,0 +1,519 @@
+//! Target declarations and committed attachments for built-in Equip abilities.
+
+use tcg_core::observation::ActionSpec;
+use tcg_ir::vm::AttachmentEligibility;
+
+use super::*;
+use crate::duel::gear_activations::{ActivationPrice, EquipPrice};
+
+pub const SELECT_EQUIPMENT_HOST: u16 = 0x287;
+pub const SELECT_EMPOWER_COST: u16 = 0x28a;
+pub const SELECT_EQUIPMENT_RECYCLE: u16 = 0x28b;
+pub const SELECT_EQUIPMENT_POWER: u16 = 0x2d0;
+pub const SELECT_EQUIPMENT_EXHAUST: u16 = 0x2d1;
+
+#[derive(Clone)]
+pub(super) struct EmpowerCostBallot {
+    request: NonZeroU32,
+    choice: GearActivationOption,
+    window: Window,
+    prices: Vec<ActivationPrice>,
+}
+
+impl EmpowerCostBallot {
+    pub(super) fn prompt(&self) -> PriorityPrompt {
+        PriorityPrompt::EmpowerCost {
+            request: self.request,
+            actor: self.choice.actor,
+        }
+    }
+
+    pub(super) fn visible_request(&self, viewer: SeatId, current: bool) -> Option<NonZeroU32> {
+        (viewer == self.choice.actor && current).then_some(self.request)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct EquipmentBallot {
+    request: NonZeroU32,
+    choice: GearActivationOption,
+    window: Window,
+    actions: Vec<ActionSpec>,
+    host: Option<EntityRef>,
+}
+
+impl EquipmentBallot {
+    pub(super) fn prompt(&self) -> PriorityPrompt {
+        if self.host.is_some() {
+            PriorityPrompt::EquipmentCost {
+                request: self.request,
+                actor: self.choice.actor,
+            }
+        } else {
+            PriorityPrompt::EquipmentHost {
+                request: self.request,
+                actor: self.choice.actor,
+            }
+        }
+    }
+
+    pub(super) fn visible_request(&self, viewer: SeatId, current: bool) -> Option<NonZeroU32> {
+        (viewer == self.choice.actor && current && self.host.is_none()).then_some(self.request)
+    }
+
+    pub(super) fn visible_cost_request(&self, viewer: SeatId, current: bool) -> Option<NonZeroU32> {
+        (viewer == self.choice.actor && current && self.host.is_some()).then_some(self.request)
+    }
+}
+
+impl DuelObservation<'_> {
+    pub const fn equipment_host_request(&self) -> Option<NonZeroU32> {
+        self.equipment_host_request
+    }
+
+    pub const fn empower_cost_request(&self) -> Option<NonZeroU32> {
+        self.empower_cost_request
+    }
+
+    pub const fn equipment_cost_request(&self) -> Option<NonZeroU32> {
+        self.equipment_cost_request
+    }
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn recall_unattached_equipment(&mut self) -> Result<()> {
+        let Some(relation) = self.rules.action_observers.attached else {
+            return Ok(());
+        };
+        let equipment = &self.rules.gear_activations;
+        let board = self.view();
+        let zones = self.zones();
+        let returning: Vec<_> = self
+            .fields
+            .iter()
+            .take(self.field_count())
+            .flat_map(|field| self.world().members(field.site).into_iter().flatten())
+            .filter_map(|&id| {
+                let gear = self.world().bind_entity(id)?;
+                if !equipment.is_equipment(board.card_definition(gear)?) {
+                    return None;
+                }
+                let host = self.facts.relation_target(relation, gear);
+                if host.is_some_and(|host| {
+                    self.entity_zone(host) == self.entity_zone(gear)
+                        && self.controller(host) == self.controller(gear)
+                }) {
+                    return None;
+                }
+                let base = zones.owned(board.controller(gear)?, SeatZone::Base)?;
+                Some((gear, host, base))
+            })
+            .collect();
+        if returning.is_empty() {
+            return Ok(());
+        }
+        let world = &mut self.entry.world;
+        let mark = world.begin()?;
+        for &(gear, _, base) in &returning {
+            if let Err(error) =
+                crate::combat_apply::move_to(world, gear, base, IncarnationChange::Preserve)
+            {
+                world.rollback(mark)?;
+                return Err(error.into());
+            }
+        }
+        world.commit(mark)?;
+        for (gear, previous, _) in returning {
+            if let Some(previous) = previous {
+                self.facts.set_relation(relation, gear, previous, false);
+            }
+            self.facts.attached_this_turn.remove(&gear);
+        }
+        self.refresh_witness_layers()?;
+        self.rebuild_observers(None)
+    }
+
+    pub(super) fn move_host_attachments(
+        &mut self,
+        host: EntityRef,
+        destination: ZoneId,
+    ) -> Result<()> {
+        if !self.is_board_zone(destination) {
+            return Ok(());
+        }
+        let Some(relation) = self.rules.action_observers.attached else {
+            return Ok(());
+        };
+        let moving: Vec<_> = self
+            .facts
+            .related_sources(relation, host)
+            .filter(|&gear| {
+                self.entity_zone(gear)
+                    .is_some_and(|from| from != destination && self.is_board_zone(from))
+            })
+            .collect();
+        if moving.is_empty() {
+            return Ok(());
+        }
+        let world = &mut self.entry.world;
+        let mark = world.begin()?;
+        for gear in moving {
+            if let Err(error) =
+                crate::combat_apply::move_to(world, gear, destination, IncarnationChange::Preserve)
+            {
+                world.rollback(mark)?;
+                return Err(error.into());
+            }
+        }
+        world.commit(mark)?;
+        self.refresh_witness_layers()?;
+        Ok(())
+    }
+
+    pub(super) fn empower_cost_ballot(&self) -> Option<&EmpowerCostBallot> {
+        let ProjectedChoice::EmpowerCost(ballot) = &self.projected_choice else {
+            return None;
+        };
+        (self.turn.priority().window() == ballot.window).then_some(ballot)
+    }
+
+    pub(super) fn equipment_ballot(&self) -> Option<&EquipmentBallot> {
+        let ProjectedChoice::EquipmentHost(ballot) = &self.projected_choice else {
+            return None;
+        };
+        (self.turn.priority().window() == ballot.window).then_some(ballot)
+    }
+
+    pub(super) fn select_gear_activation(
+        &mut self,
+        choice: GearActivationOption,
+    ) -> Result<PrioritySubmission> {
+        if self.rules.granted_equipment.handles(choice.slot) {
+            return self.select_granted_attachment(choice);
+        }
+        if let Some(prices) = self.activation_prices(choice)? {
+            let request = self.next_priority_request()?;
+            let actions = prices
+                .iter()
+                .map(|price| {
+                    Ok::<_, std::num::TryFromIntError>(ActionSpec {
+                        kind: SELECT_EMPOWER_COST,
+                        subject: Some(choice.source),
+                        aux: u16::try_from(price.energy)?,
+                        cost_ref: u16::try_from(price.power)?,
+                        ..ActionSpec::default()
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            self.rebuild_observers(Some(ProjectionBallot {
+                active: choice.actor,
+                schema: ChoiceSchema::Option,
+                actions: &actions,
+            }))?;
+            self.priority_sequence = request.get();
+            self.projected_choice = ProjectedChoice::EmpowerCost(EmpowerCostBallot {
+                request,
+                choice,
+                window: self.turn.priority().window(),
+                prices,
+            });
+            return Ok(PrioritySubmission::EmpowerCost(request));
+        }
+        let Some(candidates) = self.activation_targets(choice)? else {
+            let id = self.activate_gear(choice)?;
+            self.invalidate_priority_ballot();
+            return Ok(PrioritySubmission::Activation(id));
+        };
+        if candidates.is_empty() {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let request = self.next_priority_request()?;
+        let actions = candidates
+            .into_iter()
+            .map(|host| {
+                Ok(ActionSpec {
+                    kind: SELECT_EQUIPMENT_HOST,
+                    subject: Some(host),
+                    cost_ref: self.activation_target_tax(choice, host)?,
+                    ..ActionSpec::default()
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.rebuild_observers(Some(ProjectionBallot {
+            active: choice.actor,
+            schema: ChoiceSchema::Option,
+            actions: &actions,
+        }))?;
+        self.priority_sequence = request.get();
+        self.projected_choice = ProjectedChoice::EquipmentHost(EquipmentBallot {
+            request,
+            choice,
+            actions,
+            window: self.turn.priority().window(),
+            host: None,
+        });
+        Ok(PrioritySubmission::EquipmentHost(request))
+    }
+
+    pub fn submit_empower_cost(
+        &mut self,
+        actor: SeatId,
+        response: PriorityResponse,
+    ) -> Result<ChainId> {
+        let ballot = self
+            .empower_cost_ballot()
+            .filter(|ballot| ballot.request == response.request)
+            .ok_or(BallotError::StaleRequest)?;
+        let choice = ballot.choice;
+        if actor != choice.actor {
+            return Err(BallotError::WrongSeat.into());
+        }
+        let index = usize::from(response.option);
+        let price = *ballot.prices.get(index).ok_or(BallotError::InvalidOption)?;
+        let observer = &self.entry.observers[usize::from(actor.index())];
+        if !observer.is_current(self.world())
+            || observer
+                .observe_view()
+                .candidates
+                .and_then(|options| options.get(index))
+                .is_none_or(|candidate| {
+                    (
+                        candidate.kind,
+                        u32::from(candidate.aux),
+                        u32::from(candidate.cost_ref),
+                    ) != (SELECT_EMPOWER_COST, price.energy, price.power)
+                        || candidate
+                            .subject
+                            .and_then(|handle| observer.resolve_handle(self.world(), handle))
+                            != Some(choice.source)
+                })
+        {
+            return Err(BallotError::StaleProjection.into());
+        }
+        let id = self.activate_with_election(choice, None, Some(price))?;
+        self.invalidate_priority_ballot();
+        Ok(id)
+    }
+
+    pub fn submit_equipment_host(
+        &mut self,
+        actor: SeatId,
+        response: PriorityResponse,
+    ) -> Result<ChainId> {
+        let choice = self
+            .equipment_ballot()
+            .filter(|ballot| ballot.request == response.request && ballot.host.is_none())
+            .ok_or(BallotError::StaleRequest)?
+            .choice;
+        if self.activation_recycle(choice)?.is_some() || self.has_equip_price_election(choice)? {
+            return Err(BallotError::InvalidOption.into());
+        }
+        match self.submit_equipment_host_choice(actor, response)? {
+            PrioritySubmission::Activation(id) => Ok(id),
+            _ => Err(BallotError::InvalidOption.into()),
+        }
+    }
+
+    pub fn submit_equipment_host_choice(
+        &mut self,
+        actor: SeatId,
+        response: PriorityResponse,
+    ) -> Result<PrioritySubmission> {
+        let ballot = self
+            .equipment_ballot()
+            .filter(|ballot| ballot.request == response.request && ballot.host.is_none())
+            .ok_or(BallotError::StaleRequest)?;
+        let choice = ballot.choice;
+        if actor != choice.actor {
+            return Err(BallotError::WrongSeat.into());
+        }
+        let index = usize::from(response.option);
+        let action = ballot
+            .actions
+            .get(index)
+            .ok_or(BallotError::InvalidOption)?;
+        let observer = &self.entry.observers[usize::from(actor.index())];
+        if !observer.is_current(self.world()) {
+            return Err(BallotError::StaleProjection.into());
+        }
+        let host = observer
+            .observe_view()
+            .candidates
+            .and_then(|actions| actions.get(index))
+            .filter(|candidate| {
+                candidate.kind == action.kind && candidate.cost_ref == action.cost_ref
+            })
+            .and_then(|candidate| candidate.subject)
+            .and_then(|subject| observer.resolve_handle(self.world(), subject))
+            .filter(|&host| Some(host) == action.subject)
+            .ok_or(BallotError::StaleProjection)?;
+        let ballot = if let Some(prices) = self.equip_prices(choice, host, false)? {
+            let actions = prices
+                .into_iter()
+                .map(|price| match price {
+                    EquipPrice::Power => ActionSpec {
+                        kind: SELECT_EQUIPMENT_POWER,
+                        cost_ref: u16::try_from(choice.power).unwrap_or(u16::MAX),
+                        ..ActionSpec::default()
+                    },
+                    EquipPrice::Exhaust => ActionSpec {
+                        kind: SELECT_EQUIPMENT_EXHAUST,
+                        subject: Some(host),
+                        ..ActionSpec::default()
+                    },
+                })
+                .collect::<Vec<_>>();
+            Some((ChoiceSchema::Option, actions))
+        } else if let Some(recycle) = self.activation_recycle(choice)? {
+            let actions = recycle
+                .candidates
+                .into_iter()
+                .map(|card| ActionSpec {
+                    kind: SELECT_EQUIPMENT_RECYCLE,
+                    subject: Some(card),
+                    ..ActionSpec::default()
+                })
+                .collect::<Vec<_>>();
+            Some((
+                ChoiceSchema::Set {
+                    min: recycle.count,
+                    max: recycle.count,
+                },
+                actions,
+            ))
+        } else {
+            None
+        };
+        if let Some((schema, actions)) = ballot {
+            if actions.is_empty() {
+                return Err(BallotError::StaleRequest.into());
+            }
+            let request = self.next_priority_request()?;
+            self.rebuild_observers(Some(ProjectionBallot {
+                active: actor,
+                schema,
+                actions: &actions,
+            }))?;
+            self.priority_sequence = request.get();
+            self.projected_choice = ProjectedChoice::EquipmentHost(EquipmentBallot {
+                request,
+                choice,
+                window: self.turn.priority().window(),
+                actions,
+                host: Some(host),
+            });
+            return Ok(PrioritySubmission::EquipmentCost(request));
+        }
+        let id = self.activate_gear_with_target(choice, Some(host))?;
+        self.invalidate_priority_ballot();
+        self.capture_announced_targets(id, actor)?;
+        Ok(PrioritySubmission::Activation(id))
+    }
+
+    pub fn submit_equipment_cost(
+        &mut self,
+        actor: SeatId,
+        response: crate::spells::SpellTargetResponse<'_>,
+    ) -> Result<ChainId> {
+        let ballot = self
+            .equipment_ballot()
+            .filter(|ballot| ballot.request == response.request && ballot.host.is_some())
+            .ok_or(BallotError::StaleRequest)?;
+        if actor != ballot.choice.actor {
+            return Err(BallotError::WrongSeat.into());
+        }
+        let observer = &self.entry.observers[usize::from(actor.index())];
+        if !observer.is_current(self.world()) {
+            return Err(BallotError::StaleProjection.into());
+        }
+        let candidates = observer
+            .observe_view()
+            .candidates
+            .ok_or(BallotError::StaleProjection)?;
+        let mut selected = Vec::with_capacity(response.options.len());
+        let mut price = None;
+        for &index in response.options {
+            let index = usize::from(index);
+            let action = ballot
+                .actions
+                .get(index)
+                .ok_or(BallotError::InvalidOption)?;
+            let candidate = candidates
+                .get(index)
+                .filter(|candidate| {
+                    candidate.kind == action.kind && candidate.cost_ref == action.cost_ref
+                })
+                .ok_or(BallotError::StaleProjection)?;
+            let visible = candidate
+                .subject
+                .and_then(|handle| observer.resolve_handle(self.world(), handle));
+            if visible != action.subject {
+                return Err(BallotError::StaleProjection.into());
+            }
+            if action.kind == SELECT_EQUIPMENT_RECYCLE
+                && let Some(card) = visible
+            {
+                if selected.contains(&card) {
+                    return Err(BallotError::InvalidOption.into());
+                }
+                selected.push(card);
+            } else if response.options.len() != 1 {
+                return Err(BallotError::InvalidOption.into());
+            } else {
+                price = match action.kind {
+                    SELECT_EQUIPMENT_POWER => Some(EquipPrice::Power),
+                    SELECT_EQUIPMENT_EXHAUST => Some(EquipPrice::Exhaust),
+                    _ => return Err(BallotError::InvalidOption.into()),
+                };
+            }
+        }
+        let id =
+            self.activate_equipment_payment(ballot.choice, ballot.host, None, &selected, price)?;
+        self.invalidate_priority_ballot();
+        self.capture_announced_targets(id, actor)?;
+        Ok(id)
+    }
+
+    pub(super) fn apply_attachment(
+        &mut self,
+        actor: SeatId,
+        relation: u32,
+        gear: EntityRef,
+        host: EntityRef,
+        eligibility: AttachmentEligibility,
+    ) -> Result<VmOutcome> {
+        if eligibility != AttachmentEligibility::Eligible
+            || gear == host
+            || self.rules.action_observers.attached != Some(relation)
+        {
+            return Ok(applied(0, None));
+        }
+        let (Some(from), Some(destination)) = (self.entity_zone(gear), self.entity_zone(host))
+        else {
+            return Ok(applied(0, None));
+        };
+        if !self.is_board_zone(from) || !self.is_board_zone(destination) {
+            return Ok(applied(0, None));
+        }
+        if self.facts.relation_target(relation, gear) == Some(host) {
+            return Ok(applied(0, None));
+        }
+        if from != destination {
+            crate::combat_apply::move_to(
+                &mut self.entry.world,
+                gear,
+                destination,
+                IncarnationChange::Preserve,
+            )?;
+        }
+        if let Some(previous) = self.facts.relation_target(relation, gear) {
+            self.facts.set_relation(relation, gear, previous, false);
+        }
+        self.facts.set_relation(relation, gear, host, true);
+        self.facts.attached_this_turn.insert(gear);
+        self.refresh_witness_layers()?;
+        self.board_resolution.affects_lethality(actor);
+        self.rebuild_observers(None)?;
+        Ok(applied(1, Some(destination)))
+    }
+}

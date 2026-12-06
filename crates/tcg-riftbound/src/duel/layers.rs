@@ -1,15 +1,26 @@
 use tcg_core::derived::{LayerDuration, LayerOp, LayerPredicate};
-use tcg_ir::vm::{Duration, VmModifier};
+use tcg_ir::vm::{Duration, VmIntent, VmModifier};
+
+use crate::{board_view::ActiveKeywordGrant, combat::CombatUnit};
 
 use super::*;
 
 pub(super) fn move_rules<'a>(
     model: &'a BoardModel<'_>,
     restriction: u128,
+    open_site: Option<ZoneId>,
+    movement_locks: &'a [(SeatId, EntityRef)],
+    extra_gankers: &'a [EntityRef],
+    base_routes: (Option<ZoneId>, [Option<ZoneId>; 3]),
     route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule + 'a,
 ) -> impl Fn(&WorldState, MoveRoute) -> RouteRule + 'a {
     move |world, route| {
         let mut decision = route_rules(world, route);
+        decision.allow_between_fields |= open_site == Some(route.command.destination)
+            || extra_gankers.contains(&route.candidate.unit);
+        decision.forbidden |= movement_locks.contains(&(route.command.actor, route.candidate.unit));
+        decision.forbidden |= base_routes.0 == Some(route.command.destination)
+            && base_routes.1.contains(&Some(route.candidate.origin));
         decision.forbidden |= restriction != 0
             && model
                 .derived(world, route.candidate.unit)
@@ -68,9 +79,125 @@ fn layer_operation(pack: &ArchivedGamePack, modifier: VmModifier) -> Result<Laye
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn base_move_routes(&self, actor: SeatId) -> (Option<ZoneId>, [Option<ZoneId>; 3]) {
+        let view = self.view();
+        let fields = self.battlefield_control();
+        let blocked = std::array::from_fn(|index| {
+            let site = fields.get(index)?.site;
+            view.restricts_site_action(actor, site, "move_to_base")
+                .then_some(site)
+        });
+        (self.zones().owned(actor, SeatZone::Base), blocked)
+    }
+
+    pub(super) fn extra_gankers(&self) -> Vec<EntityRef> {
+        let mut result = Vec::new();
+        let Some(keyword) = pack_symbol(self.pack, "keyword", "Ganking") else {
+            return result;
+        };
+        let view = self.view();
+        for site in self.battlefield_control() {
+            for &id in self.world().members(site.site).into_iter().flatten() {
+                if let Some(unit) = self.world().bind_entity(id)
+                    && view
+                        .extra_keyword_amount(unit, keyword)
+                        .is_some_and(|amount| amount > 0)
+                {
+                    result.push(unit);
+                }
+            }
+        }
+        result
+    }
+
     /// Read the live assignment restriction while constructing the combat roster.
     pub fn can_assign_combat_damage(&self, unit: EntityRef) -> Option<bool> {
         self.rules.combat.can_assign_damage(&self.view(), unit)
+    }
+
+    /// Read the active Showdown's effective Unit stats in physical field order.
+    pub fn combat_roster(&self) -> Result<Vec<CombatUnit>> {
+        let priority = self.turn.priority();
+        let open = priority
+            .showdown()
+            .ok_or(MatchError::Window(priority.window()))?;
+        let symbol =
+            |kind, name| pack_symbol(self.pack, kind, name).ok_or(MatchError::MissingSymbol(name));
+        let unit_type = symbol("card_type", "unit")?;
+        let tank = symbol("keyword", "Tank")?;
+        let backline = symbol("keyword", "Backline")?;
+        let damage = self.rules.combat.damage_counter();
+        let view = self.view();
+        let missing = || VmError::HostFailure("invalid combatant characteristics".into());
+        let mut roster = Vec::new();
+        let members = self
+            .world()
+            .members(open.battlefield)
+            .ok_or(WorldError::NoZone(open.battlefield))?;
+        for &id in members {
+            let unit = self
+                .world()
+                .bind_entity(id)
+                .ok_or(WorldError::NoEntity(id))?;
+            if view.has_card_type(unit, unit_type) != Some(true) {
+                continue;
+            }
+            let fighter = CombatUnit {
+                unit,
+                controller: view.controller(unit).ok_or_else(missing)?,
+                marked: u32::try_from(view.counter(unit, damage).ok_or_else(missing)?)?,
+                might: view.combat_might(unit, open.attacker).ok_or_else(missing)?,
+                tank: view.has_keyword(unit, tank) == Some(true),
+                backline: view.has_keyword(unit, backline) == Some(true),
+                contributes: self.can_assign_combat_damage(unit).ok_or_else(missing)?,
+            };
+            roster.push(fighter);
+        }
+        Ok(roster)
+    }
+
+    pub(super) fn grant_board_keywords(&mut self, intent: &VmIntent) -> Result<VmOutcome> {
+        let VmIntent::GrantKeywords {
+            targets,
+            grants,
+            active_zones,
+            card_type,
+            duration,
+        } = intent
+        else {
+            return Err(VmError::Malformed("expected keyword grant").into());
+        };
+        let expires = match duration {
+            Duration::Static => None,
+            Duration::UntilEndOfTurn => Some(u64::from(self.turn.turn()) + 1),
+            _ => return Err(VmError::Malformed("unsupported keyword grant duration").into()),
+        };
+        let view = self.view();
+        let mut additions = Vec::new();
+        let mut count = 0;
+        for &target in targets {
+            if view.has_card_type(target, *card_type) != Some(true)
+                || !view
+                    .entity_zone(target)
+                    .and_then(|zone| view.zone_kind(zone))
+                    .is_some_and(|kind| active_zones.contains(&kind))
+            {
+                continue;
+            }
+            for grant in grants {
+                additions.push(ActiveKeywordGrant {
+                    target,
+                    keyword: grant.keyword,
+                    amount: u32::try_from(grant.argument.unwrap_or(1))?,
+                    expires,
+                    zone_kinds: active_zones.clone(),
+                    card_type: *card_type,
+                });
+            }
+            count += 1;
+        }
+        self.facts.grant_keywords(additions);
+        Ok(applied(count, None))
     }
 
     pub(super) fn add_board_modifiers(
@@ -124,6 +251,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     pub(super) fn expire_board_layers(&mut self) -> Result<()> {
         let next_turn = u64::from(self.turn.turn());
+        self.facts.expire_keywords(next_turn);
         let world = &self.entry.world;
         self.runtime_layers.retain(|rule| {
             !matches!(rule.duration, LayerDuration::Until(end) if next_turn >= end)
@@ -143,6 +271,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .witness_might_layers(&self.view())?;
         rules.extend(self.rules.gear_activations.aura_layers(&self.view())?);
         rules.extend(self.exchange_might_layers()?);
+        rules.extend(self.rules.dynamic_battlefield.might_layers(&self.view())?);
         rules.extend(runtime);
         Ok(self.board.replace_rules(rules)?)
     }

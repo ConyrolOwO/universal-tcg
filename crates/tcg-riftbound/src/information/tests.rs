@@ -446,7 +446,7 @@ fn v136_scuttle_death_requires_private_opponent_before_chain_and_executes_archiv
             }),
             from: Some(zones.fields[0]),
             to: Some(trash),
-            completed: None,
+            ..Committed::default()
         },
         lki: vec![prior],
     };

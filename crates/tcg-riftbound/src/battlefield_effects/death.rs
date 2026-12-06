@@ -1,15 +1,47 @@
-use tcg_core::CardDefId;
+use std::collections::BTreeMap;
+
+use tcg_core::{CardDefId, play::ResourcePools};
 use tcg_ir::{
+    ArchivedCellValue,
     replacement_spec::{IntentSubject, ReplacementSpecRef, TurnReplacement, read_replacement_spec},
     vm::Origin,
 };
-use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, game_pack::Opcode};
+use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, game_pack::Opcode, symbol_tag};
 
 use super::*;
-use crate::turn::EXHAUSTED;
+use crate::{
+    resources::{BoxCost, PowerRequirement, RuneDomain, RuneRules},
+    setup::READY,
+    turn::EXHAUSTED,
+};
 
 const HOURGLASS: &str = "riftbound:zhonya-s-hourglass";
+const ATTACHED_RECALL: &str = "rules-attached-recall";
 const SMITE: &str = "riftbound:smite";
+const LEGEND_RECALL: &str = "rules-legend-paid-recall";
+const LEGEND_RECALL_OPERATION: &str = "replace_death_with_paid_legend_recall";
+
+pub(super) fn legend_recall_slots(pack: &ArchivedGamePack) -> BTreeMap<CardDefId, u32> {
+    pack.cards
+        .iter()
+        .enumerate()
+        .filter_map(|(definition, card)| {
+            let start = card.slots.start.to_native();
+            (start..start + card.slots.len.to_native())
+                .find(|&index| {
+                    let slot = &pack.bytecode.slots[index as usize];
+                    matches!(slot.kind, ArchivedSlotKind::Replacement)
+                        && matches!(slot.status, ArchivedSlotStatus::Executable)
+                        && slot
+                            .binding
+                            .as_ref()
+                            .and_then(|id| pack.strings.get(id.to_native() as usize))
+                            .is_some_and(|id| id.as_str() == LEGEND_RECALL)
+                })
+                .map(|slot| (CardDefId(definition as u32), slot))
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum DeathBatch<'a> {
@@ -36,7 +68,32 @@ pub struct DeathTurn<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplacementKind {
     Hourglass,
+    AttachedRecall,
     Banish,
+    OrderLegendRecall,
+    LegendRecall,
+    DeclineLegendRecall,
+}
+
+impl ReplacementKind {
+    fn consumes_gear(self) -> bool {
+        matches!(self, Self::Hourglass | Self::AttachedRecall)
+    }
+
+    fn reserves_source(self) -> bool {
+        self.consumes_gear() || self == Self::LegendRecall
+    }
+
+    fn is_election(self) -> bool {
+        matches!(self, Self::OrderLegendRecall | Self::DeclineLegendRecall)
+    }
+}
+
+struct GearRecall<'p> {
+    source: EntityRef,
+    controller: SeatId,
+    kind: ReplacementKind,
+    rule: ReplacementSpecRef<'p>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,8 +134,7 @@ impl PendingDeaths {
         self.chooser
     }
 
-    /// The chooser must select one of these pairs. V136's two mechanisms in
-    /// this reducer are mandatory, so the ballot has no skip option.
+    /// Replacement order and elective costs are visible only to their chooser.
     pub fn options_for(&self, viewer: SeatId) -> &[DeathChoice] {
         if viewer == self.chooser {
             &self.options
@@ -113,6 +169,19 @@ pub struct DeathReceipt {
     pub replacements: Vec<AppliedDeathReplacement>,
     /// Remove these turn registrations once the receipt is committed.
     pub consumed_registrations: Vec<TurnReplacement>,
+    pub(crate) pools_after: Option<Box<ResourcePools>>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CombatReplacements {
+    pub(crate) applied: Vec<AppliedDeathReplacement>,
+    pub(crate) consumed_registrations: Vec<TurnReplacement>,
+    pub(crate) pools_after: Option<Box<ResourcePools>>,
+}
+
+pub(crate) enum CombatReplacementProgress {
+    Applied(CombatReplacements),
+    Awaiting(PendingDeaths),
 }
 
 impl DeathReceipt {
@@ -220,7 +289,27 @@ impl BattlefieldEffects<'_> {
         policy: &impl BattlefieldPolicy,
         mut pending: PendingDeaths,
     ) -> Result<DeathProgress, BattlefieldEffectError> {
-        let candidates = self.replacement_candidates(state, turn, &pending)?;
+        if self.choose_replacements(state, turn, &mut pending)? {
+            return Ok(DeathProgress::Awaiting(pending));
+        }
+        let receipt = self.commit_deaths(state, turn, policy, pending)?;
+        Ok(DeathProgress::Applied(receipt))
+    }
+
+    fn choose_replacements(
+        &self,
+        state: &CombatState<'_, '_>,
+        turn: DeathTurn<'_>,
+        pending: &mut PendingDeaths,
+    ) -> Result<bool, BattlefieldEffectError> {
+        let candidates = self.replacement_candidates(state, turn, pending)?;
+        if pending.chosen.iter().any(|locked| {
+            !candidates
+                .iter()
+                .any(|(_, available)| available.contains(locked))
+        }) {
+            return Err(BattlefieldEffectError::StaleDeathChoice);
+        }
         while let Some((chooser, options)) = next_options(turn.active, &candidates, &pending.chosen)
         {
             if let [only] = options.as_slice() {
@@ -228,11 +317,46 @@ impl BattlefieldEffects<'_> {
             } else {
                 pending.chooser = chooser;
                 pending.options = options;
-                return Ok(DeathProgress::Awaiting(pending));
+                return Ok(true);
             }
         }
-        let receipt = self.commit_deaths(state, turn, policy, pending)?;
-        Ok(DeathProgress::Applied(receipt))
+        Ok(false)
+    }
+
+    pub(crate) fn replace_combat_deaths(
+        &self,
+        state: &mut CombatState<'_, '_>,
+        undo: &mut Vec<(EntityRef, i32)>,
+        actor: SeatId,
+        deaths: &[(UnitBeforeCombatEvent, bool)],
+        turn: DeathTurn<'_>,
+        choices: &[DeathChoice],
+    ) -> Result<CombatReplacementProgress, BattlefieldEffectError> {
+        let drafts = deaths
+            .iter()
+            .map(|&(before, _)| {
+                self.departure(
+                    actor,
+                    DepartureKind::LethalDamage,
+                    PermanentKind::Unit,
+                    before,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut pending = PendingDeaths {
+            origin: DeathOrigin::Cleanup { actor },
+            turn: turn.turn,
+            active: turn.active,
+            drafts,
+            chosen: choices.to_vec(),
+            chooser: turn.active,
+            options: Vec::new(),
+        };
+        if self.choose_replacements(state, turn, &mut pending)? {
+            return Ok(CombatReplacementProgress::Awaiting(pending));
+        }
+        self.commit_replacements(state, undo, turn, &OrdinaryBattlefieldEffects, &mut pending)
+            .map(CombatReplacementProgress::Applied)
     }
 
     fn replacement_candidates(
@@ -256,7 +380,7 @@ impl BattlefieldEffects<'_> {
             DeathOrigin::Destroy { source, .. } => source,
             DeathOrigin::Cleanup { .. } => None,
         };
-        let glass = self.hourglass_sources(state)?;
+        let gear = self.gear_recall_sources(state)?;
         pending
             .drafts
             .iter()
@@ -273,31 +397,108 @@ impl BattlefieldEffects<'_> {
                 };
                 let controller = draft.before.controller();
                 let mut available = self.banish_choices(state, turn, target, subject)?;
-                let mut hourglasses = self.hourglass_choices(state, &glass, target, subject)?;
-                if hourglasses.len() > 1 {
+                let mut recall =
+                    self.gear_recall_choices(state, &gear, target, controller, subject)?;
+                if recall.len() > 1 {
                     let registration_order = |source| {
                         turn.hourglass_order
                             .iter()
                             .position(|&entry| entry == source)
                     };
-                    if hourglasses
+                    if recall
                         .iter()
                         .any(|option| registration_order(option.source).is_none())
                     {
                         return Err(BattlefieldEffectError::MissingHourglassOrder);
                     }
-                    hourglasses.sort_by_key(|option| registration_order(option.source));
+                    recall.sort_by_key(|option| registration_order(option.source));
                 }
-                available.extend(hourglasses);
+                available.extend(recall);
+                if let Some(choice) =
+                    self.legend_recall_choice(state, target, controller, subject)?
+                {
+                    available.extend(
+                        [
+                            ReplacementKind::LegendRecall,
+                            ReplacementKind::OrderLegendRecall,
+                            ReplacementKind::DeclineLegendRecall,
+                        ]
+                        .map(|kind| DeathChoice { kind, ..choice }),
+                    );
+                }
                 Ok((controller, available))
             })
             .collect()
     }
 
-    fn hourglass_sources(
+    pub(crate) fn has_legend_recall(&self, card: CardDefId) -> bool {
+        self.legend_recall.contains_key(&card)
+    }
+
+    fn legend_recall_choice(
         &self,
         state: &CombatState<'_, '_>,
-    ) -> Result<Vec<(EntityRef, CardDefId, SeatId)>, BattlefieldEffectError> {
+        target: EntityRef,
+        controller: SeatId,
+        subject: IntentSubject,
+    ) -> Result<Option<DeathChoice>, BattlefieldEffectError> {
+        if self.legend_recall.is_empty() {
+            return Ok(None);
+        }
+        let (Some(legend), Some(runes), Some(pools)) = (
+            self.zones.owned(controller, SeatZone::Legend),
+            self.legend_recall_runes.as_deref(),
+            state.pools,
+        ) else {
+            return Ok(None);
+        };
+        for &id in state.world.members(legend).unwrap_or_default() {
+            let Some(source) = state.world.bind_entity(id) else {
+                continue;
+            };
+            let Some(entry) = state.world.resolve_entity(source) else {
+                continue;
+            };
+            let card = entry.definition;
+            let Some(&slot) = self.legend_recall.get(&card) else {
+                continue;
+            };
+            if entry.orientation != READY || state.view().controller(source) != Some(controller) {
+                continue;
+            }
+            let rule = read_replacement_spec(self.pack, card, slot)
+                .map_err(|_| BattlefieldEffectError::InvalidReplacement(LEGEND_RECALL))?;
+            check_paid_recall(self.pack, &rule)?;
+            let origin = Origin {
+                actor: controller,
+                source,
+                chain_item: None,
+            };
+            if rule
+                .qualify(&state.view(), origin, subject)
+                .map_err(|_| BattlefieldEffectError::InvalidReplacement(LEGEND_RECALL))?
+                .is_some_and(|policy| policy.chooser == Some(controller))
+                && runes
+                    .quote_box(state.world, pools, controller, &legend_recall_price())
+                    .is_some()
+            {
+                return Ok(Some(DeathChoice {
+                    kind: ReplacementKind::LegendRecall,
+                    target,
+                    source,
+                    source_card: card,
+                    source_controller: controller,
+                    registration: None,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn gear_recall_sources(
+        &self,
+        state: &CombatState<'_, '_>,
+    ) -> Result<Vec<GearRecall<'_>>, BattlefieldEffectError> {
         let mut sources = Vec::new();
         for site in self.board_sites(state)? {
             for &id in state
@@ -317,30 +518,39 @@ impl BattlefieldEffects<'_> {
                     .resolve_entity(source)
                     .ok_or(CombatApplyError::StaleRoster)?;
                 let card = entity.definition;
-                if self.card_is(card, HOURGLASS) {
+                if let Some((kind, rule)) = self.gear_recall_rule(card)? {
                     let controller = state
                         .view()
                         .controller(source)
                         .ok_or(CombatApplyError::StaleRoster)?;
-                    sources.push((source, card, controller));
+                    sources.push(GearRecall {
+                        source,
+                        controller,
+                        kind,
+                        rule,
+                    });
                 }
             }
         }
         Ok(sources)
     }
 
-    fn hourglass_choices(
+    fn gear_recall_choices(
         &self,
         state: &CombatState<'_, '_>,
-        sources: &[(EntityRef, CardDefId, SeatId)],
+        sources: &[GearRecall<'_>],
         target: EntityRef,
+        target_controller: SeatId,
         subject: IntentSubject,
     ) -> Result<Vec<DeathChoice>, BattlefieldEffectError> {
         let mut choices = Vec::new();
-        for &(source, card, controller) in sources {
-            let Some(rule) = self.hourglass_rule(card)? else {
-                continue;
-            };
+        for &GearRecall {
+            source,
+            controller,
+            kind,
+            ref rule,
+        } in sources
+        {
             let origin = Origin {
                 source,
                 actor: controller,
@@ -348,16 +558,18 @@ impl BattlefieldEffects<'_> {
             };
             let alternative = rule
                 .qualify(&state.view(), origin, subject)
-                .map_err(|_| BattlefieldEffectError::InvalidReplacement(HOURGLASS))?;
+                .map_err(|_| BattlefieldEffectError::InvalidReplacement("gear recall"))?;
             if let Some(alternative) = alternative {
-                if alternative.chooser != Some(controller) {
-                    return Err(BattlefieldEffectError::InvalidReplacement(HOURGLASS));
+                if alternative.chooser != Some(target_controller) {
+                    return Err(BattlefieldEffectError::InvalidReplacement(
+                        "gear recall chooser",
+                    ));
                 }
                 choices.push(DeathChoice {
-                    kind: ReplacementKind::Hourglass,
+                    kind,
                     target,
                     source,
-                    source_card: card,
+                    source_card: rule.card,
                     source_controller: controller,
                     registration: None,
                 });
@@ -411,24 +623,48 @@ impl BattlefieldEffects<'_> {
         })
     }
 
-    fn hourglass_rule(
+    pub(crate) fn has_gear_recall(&self, card: CardDefId) -> bool {
+        self.gear_recall_slot(card).is_some()
+    }
+
+    fn gear_recall_slot(&self, card: CardDefId) -> Option<(u32, ReplacementKind)> {
+        let slots = &self.pack.cards.get(card.0 as usize)?.slots;
+        let start = slots.start.to_native();
+        (start..start + slots.len.to_native()).find_map(|index| {
+            let slot = &self.pack.bytecode.slots[index as usize];
+            if !matches!(slot.kind, ArchivedSlotKind::Replacement)
+                || !matches!(slot.status, ArchivedSlotStatus::Executable)
+            {
+                return None;
+            }
+            if self.card_is(card, HOURGLASS) {
+                return Some((index, ReplacementKind::Hourglass));
+            }
+            let binding = slot
+                .binding
+                .as_ref()
+                .and_then(|id| self.pack.strings.get(id.to_native() as usize))?;
+            (binding.as_str() == ATTACHED_RECALL)
+                .then_some((index, ReplacementKind::AttachedRecall))
+        })
+    }
+
+    fn gear_recall_rule(
         &self,
         card: CardDefId,
-    ) -> Result<Option<ReplacementSpecRef<'_>>, BattlefieldEffectError> {
-        let slots = &self.pack.cards[card.0 as usize].slots;
-        let start = slots.start.to_native();
-        for slot in start..start + slots.len.to_native() {
-            let archived = &self.pack.bytecode.slots[slot as usize];
-            if matches!(archived.kind, ArchivedSlotKind::Replacement)
-                && matches!(archived.status, ArchivedSlotStatus::Executable)
-            {
-                let rule = read_replacement_spec(self.pack, card, slot)
-                    .map_err(|_| BattlefieldEffectError::InvalidReplacement(HOURGLASS))?;
-                check_rule(&rule, HOURGLASS, "rules", false, HOURGLASS_BODY)?;
-                return Ok(Some(rule));
-            }
-        }
-        Ok(None)
+    ) -> Result<Option<(ReplacementKind, ReplacementSpecRef<'_>)>, BattlefieldEffectError> {
+        let Some((slot, kind)) = self.gear_recall_slot(card) else {
+            return Ok(None);
+        };
+        let id = if kind == ReplacementKind::AttachedRecall {
+            ATTACHED_RECALL
+        } else {
+            "rules"
+        };
+        let rule = read_replacement_spec(self.pack, card, slot)
+            .map_err(|_| BattlefieldEffectError::InvalidReplacement("gear recall"))?;
+        check_rule(&rule, "gear recall", id, false, HOURGLASS_BODY)?;
+        Ok(Some((kind, rule)))
     }
 
     fn commit_deaths(
@@ -438,51 +674,13 @@ impl BattlefieldEffects<'_> {
         policy: &impl BattlefieldPolicy,
         mut pending: PendingDeaths,
     ) -> Result<DeathReceipt, BattlefieldEffectError> {
-        pending
-            .chosen
-            .sort_by_key(|choice| choice.source_controller != turn.active);
-        let chosen = pending
-            .chosen
-            .into_iter()
-            .map(|choice| {
-                let gear = if choice.kind == ReplacementKind::Hourglass {
-                    Some(self.departure(
-                        choice.source_controller,
-                        DepartureKind::Destroy,
-                        PermanentKind::Gear,
-                        self.board.snapshot(state, choice.source)?,
-                    )?)
-                } else {
-                    None
-                };
-                Ok((choice, gear))
-            })
-            .collect::<Result<Vec<_>, BattlefieldEffectError>>()?;
         let receipt: DeathReceipt =
             board_transaction(state, self.board.damage_counter(), true, |state, undo| {
-                let mut replacements = Vec::new();
-                let mut consumed_registrations = Vec::new();
-                for (choice, gear) in chosen {
-                    let before = pending
-                        .drafts
-                        .iter()
-                        .find(|draft| draft.before.lki.entity == choice.target)
-                        .ok_or(BattlefieldEffectError::StaleDeathChoice)?
-                        .before;
-                    let replaced = match gear {
-                        Some(gear) => self.consume_hourglass(state, undo, choice, before, gear)?,
-                        None => {
-                            consumed_registrations.extend(
-                                turn.registrations
-                                    .iter()
-                                    .copied()
-                                    .filter(|entry| entry.registration.subject == choice.target),
-                            );
-                            self.banish_instead(state, undo, policy, choice, before)?
-                        }
-                    };
-                    replacements.push(replaced);
-                }
+                let CombatReplacements {
+                    applied: replacements,
+                    consumed_registrations,
+                    pools_after,
+                } = self.commit_replacements(state, undo, turn, policy, &mut pending)?;
                 pending.drafts.retain(|draft| {
                     !replacements.iter().any(|replacement| {
                         replacement.choice.target == draft.before.lki.entity
@@ -496,6 +694,7 @@ impl BattlefieldEffects<'_> {
                     original,
                     replacements,
                     consumed_registrations,
+                    pools_after,
                 })
             })?;
         if !receipt.original.departures.is_empty() || !receipt.replacements.is_empty() {
@@ -504,7 +703,75 @@ impl BattlefieldEffects<'_> {
         Ok(receipt)
     }
 
-    fn consume_hourglass(
+    fn commit_replacements(
+        &self,
+        state: &mut CombatState<'_, '_>,
+        undo: &mut Vec<(EntityRef, i32)>,
+        turn: DeathTurn<'_>,
+        policy: &impl BattlefieldPolicy,
+        pending: &mut PendingDeaths,
+    ) -> Result<CombatReplacements, BattlefieldEffectError> {
+        pending
+            .chosen
+            .sort_by_key(|choice| choice.source_controller != turn.active);
+        let chosen = pending
+            .chosen
+            .iter()
+            .copied()
+            .filter(|choice| !choice.kind.is_election())
+            .map(|choice| {
+                let gear = if choice.kind.consumes_gear() {
+                    Some(self.departure(
+                        choice.source_controller,
+                        DepartureKind::Destroy,
+                        PermanentKind::Gear,
+                        self.board.snapshot(state, choice.source)?,
+                    )?)
+                } else {
+                    None
+                };
+                Ok((choice, gear))
+            })
+            .collect::<Result<Vec<_>, BattlefieldEffectError>>()?;
+        let mut result = CombatReplacements::default();
+        for (choice, gear) in chosen {
+            let before = pending
+                .drafts
+                .iter()
+                .find(|draft| draft.before.lki.entity == choice.target)
+                .ok_or(BattlefieldEffectError::StaleDeathChoice)?
+                .before;
+            let replaced = if let Some(gear) = gear {
+                self.consume_recall_gear(state, undo, choice, before, gear)?
+            } else if choice.kind == ReplacementKind::LegendRecall {
+                let rules = self
+                    .legend_recall_runes
+                    .as_deref()
+                    .ok_or(BattlefieldEffectError::StaleDeathChoice)?;
+                let pools = result
+                    .pools_after
+                    .as_deref()
+                    .or(state.pools)
+                    .ok_or(BattlefieldEffectError::StaleDeathChoice)?;
+                result.pools_after = Some(Box::new(
+                    self.pay_legend_recall(state, choice, rules, pools)?,
+                ));
+                self.heal_exhaust_recall(state, undo, choice, before, None)?
+            } else {
+                result.consumed_registrations.extend(
+                    turn.registrations
+                        .iter()
+                        .copied()
+                        .filter(|entry| entry.registration.subject == choice.target),
+                );
+                self.banish_instead(state, undo, policy, choice, before)?
+            };
+            result.applied.push(replaced);
+        }
+        Ok(result)
+    }
+
+    fn consume_recall_gear(
         &self,
         state: &mut CombatState<'_, '_>,
         undo: &mut Vec<(EntityRef, i32)>,
@@ -518,6 +785,44 @@ impl BattlefieldEffects<'_> {
             .into_iter()
             .next()
             .ok_or(BattlefieldEffectError::StaleDeathChoice)?;
+        self.heal_exhaust_recall(state, undo, choice, before, Some(gear_death))
+    }
+
+    fn pay_legend_recall(
+        &self,
+        state: &mut CombatState<'_, '_>,
+        choice: DeathChoice,
+        runes: &RuneRules,
+        pools: &ResourcePools,
+    ) -> Result<ResourcePools, BattlefieldEffectError> {
+        let actor = choice.source_controller;
+        let costs = runes
+            .quote_box(state.world, pools, actor, &legend_recall_price())
+            .ok_or(BattlefieldEffectError::StaleDeathChoice)?;
+        if state
+            .world
+            .resolve_entity(choice.source)
+            .is_none_or(|state| state.orientation != READY)
+        {
+            return Err(BattlefieldEffectError::StaleDeathChoice);
+        }
+        let staged = runes
+            .stage_trigger_cost(state.world, pools, actor, choice.source, &costs)
+            .map_err(|_| BattlefieldEffectError::StaleDeathChoice)?;
+        state
+            .world
+            .set_orientation(choice.source.entity, EXHAUSTED)?;
+        Ok(staged)
+    }
+
+    fn heal_exhaust_recall(
+        &self,
+        state: &mut CombatState<'_, '_>,
+        undo: &mut Vec<(EntityRef, i32)>,
+        choice: DeathChoice,
+        before: UnitBeforeCombatEvent,
+        gear_death: Option<BoardDeparture>,
+    ) -> Result<AppliedDeathReplacement, BattlefieldEffectError> {
         self.board.write_damage(state, undo, before, 0)?;
         let exhausted = before.lki.state.orientation != EXHAUSTED;
         if exhausted {
@@ -545,7 +850,7 @@ impl BattlefieldEffects<'_> {
             before,
             destination,
             arrived: Some(arrived),
-            gear_death: Some(gear_death),
+            gear_death,
             exhausted,
         })
     }
@@ -606,6 +911,50 @@ const HOURGLASS_BODY: &[Opcode] = &[
     Opcode::Branch,
 ];
 
+fn legend_recall_price() -> BoxCost {
+    BoxCost {
+        energy: 0,
+        power: PowerRequirement::OneOf {
+            amount: 1,
+            domains: RuneDomain::ALL.to_vec(),
+        },
+    }
+}
+
+fn check_paid_recall(
+    pack: &ArchivedGamePack,
+    rule: &ReplacementSpecRef<'_>,
+) -> Result<(), BattlefieldEffectError> {
+    let invalid = || BattlefieldEffectError::InvalidReplacement(LEGEND_RECALL);
+    let [replace, operation] = *rule.body.as_slice() else {
+        return Err(invalid());
+    };
+    let program = rule.program();
+    let fields = program
+        .instruction_fields(operation)
+        .map_err(|_| invalid())?;
+    let op = fields.iter().find_map(|field| {
+        if field.key.to_native() == symbol_tag("op_id")
+            && let ArchivedCellValue::Unsigned(value) = &field.value
+        {
+            u32::try_from(value.to_native()).ok()
+        } else {
+            None
+        }
+    });
+    if !rule.optional
+        || rule.requires_registration
+        || rule.filter.intent.name != "destroy"
+        || program.opcode(replace).ok() != Some(Opcode::ReplaceOriginal)
+        || program.opcode(operation).ok() != Some(Opcode::DialectOp)
+        || op.is_none()
+        || op != pack_symbol(pack, "dialect_op", LEGEND_RECALL_OPERATION)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn check_rule(
     rule: &ReplacementSpecRef<'_>,
     card: &'static str,
@@ -638,14 +987,36 @@ fn next_options(
     candidates: &[(SeatId, Vec<DeathChoice>)],
     chosen: &[DeathChoice],
 ) -> Option<(SeatId, Vec<DeathChoice>)> {
+    if let Some(order) = chosen
+        .last()
+        .filter(|choice| choice.kind == ReplacementKind::OrderLegendRecall)
+    {
+        return Some((
+            order.source_controller,
+            [
+                ReplacementKind::LegendRecall,
+                ReplacementKind::DeclineLegendRecall,
+            ]
+            .map(|kind| DeathChoice { kind, ..*order })
+            .to_vec(),
+        ));
+    }
     let mut by_seat: Vec<(SeatId, Vec<DeathChoice>)> = Vec::new();
     for &(seat, ref options) in candidates {
-        let available = options.iter().copied().filter(|option| {
-            !chosen.iter().any(|locked| {
-                locked.target == option.target
-                    || (locked.kind == ReplacementKind::Hourglass && locked.source == option.source)
-            })
-        });
+        let available = options
+            .iter()
+            .copied()
+            .filter(|option| !option.kind.is_election())
+            .filter(|option| {
+                !chosen.iter().any(|locked| {
+                    (locked.target == option.target
+                        && (!locked.kind.is_election()
+                            || (locked.kind == ReplacementKind::DeclineLegendRecall
+                                && locked.source == option.source
+                                && option.kind == ReplacementKind::LegendRecall)))
+                        || (locked.kind.reserves_source() && locked.source == option.source)
+                })
+            });
         for option in available {
             if let Some((_, group)) = by_seat
                 .iter_mut()
@@ -661,5 +1032,22 @@ fn next_options(
         .iter()
         .position(|(seat, _)| *seat == active)
         .unwrap_or(0);
-    (index < by_seat.len()).then(|| by_seat.swap_remove(index))
+    (index < by_seat.len()).then(|| {
+        let (seat, mut options) = by_seat.swap_remove(index);
+        if let [choice] = options.as_slice() {
+            if choice.kind == ReplacementKind::LegendRecall {
+                options.push(DeathChoice {
+                    kind: ReplacementKind::DeclineLegendRecall,
+                    ..*choice
+                });
+            }
+        } else {
+            for choice in &mut options {
+                if choice.kind == ReplacementKind::LegendRecall {
+                    choice.kind = ReplacementKind::OrderLegendRecall;
+                }
+            }
+        }
+        (seat, options)
+    })
 }

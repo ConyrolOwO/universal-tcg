@@ -56,7 +56,7 @@ impl DeflectFunds<'_> {
         })
     }
 
-    fn amount(
+    pub(crate) fn amount(
         &self,
         rules: &Triggers<'_>,
         host: &impl ExprHost,
@@ -83,7 +83,12 @@ impl DeflectFunds<'_> {
             .ok_or(ZoneDeflectError::UnknownDeflect)
     }
 
-    fn quote(&self, world: &WorldState, actor: SeatId, amount: u16) -> Option<CostBundle> {
+    pub(crate) fn quote(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        amount: u16,
+    ) -> Option<CostBundle> {
         self.runes.quote_box(
             world,
             self.pools,

@@ -1,8 +1,44 @@
-use crate::main_deck::DeckEvent;
+use crate::{main_deck::DeckEvent, movement::UnitMove};
 
 use super::*;
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn capture_announced_targets(&mut self, id: ChainId, actor: SeatId) -> Result<()> {
+        let Some(kind) = self.event_kind("target_declared") else {
+            return Ok(());
+        };
+        let declared = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .filter(|entry| entry.id == id);
+        let targets = declared
+            .and_then(|entry| entry.payload.finalized(entry.id, entry.controller))
+            .map(|item| item.declared_objects.to_vec())
+            .unwrap_or_default();
+        if !targets.is_empty()
+            && declared.is_some_and(|entry| {
+                matches!(&entry.payload, Item::Spell(spell)
+                if self.view().printed_domains(spell.paid.source)
+                    .is_some_and(|domains| domains.contains(&"fury")))
+            })
+        {
+            self.facts
+                .fury_spell_targets
+                .insert(id.get(), (actor, targets.clone()));
+        }
+        for object in targets {
+            let Some(controller) = self.controller(object) else {
+                continue;
+            };
+            let mut event = board_event(kind, actor, None);
+            event.payload.subject = Some(TriggerSubject { object, controller });
+            self.capture_event(&event, |_, _| 0)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn record_deck_outcome(&mut self, outcome: DeckOutcome) -> Result<()> {
         self.update_deck_knowledge(&outcome)?;
         let actor = outcome.player;
@@ -28,11 +64,56 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn is_board_zone(&self, zone: ZoneId) -> bool {
-        self.entry.zones.fields.contains(&zone)
+        self.entry.zones.is_battlefield(self.world(), zone)
             || (0..self.entry.world.seat_count()).any(|index| {
                 SeatId::new(index).and_then(|seat| self.zones().owned(seat, SeatZone::Base))
                     == Some(zone)
             })
+    }
+
+    pub(super) fn capture_battlefield_origin_move(&mut self, moved: &UnitMove) -> Result<()> {
+        let Some(kind) = self.rules.battlefield_departure_event else {
+            return Ok(());
+        };
+        let before = moved.before;
+        let Some(site) = self
+            .battlefield_sources()
+            .find(|site| site.site == before.location.zone)
+        else {
+            return Ok(());
+        };
+        if !self.rules.triggers.has_event(site.definition, kind) {
+            return Ok(());
+        }
+        let controller = before
+            .derived
+            .map_or(before.state.controller, |state| state.controller);
+        let actor = moved
+            .origin_controller
+            .unwrap_or_else(|| self.turn.active());
+        let event = Event {
+            payload: Committed {
+                subject: Some(TriggerSubject {
+                    object: before.entity,
+                    controller,
+                }),
+                from: Some(before.location.zone),
+                to: Some(moved.destination),
+                ..Committed::default()
+            },
+            lki: vec![before],
+            ..board_event(kind, actor, None)
+        };
+        let captured = self.rules.triggers.capture_filtered(
+            &self.entry.world,
+            &self.view(),
+            &event,
+            self.turn.active(),
+            |_, _| 0,
+            |donor| donor == site.card,
+        )?;
+        self.append_trigger_captures(captured)?;
+        Ok(())
     }
 
     pub(super) fn capture_board_exit(
@@ -41,6 +122,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         before: LkiSnapshot,
         to: ZoneId,
     ) -> Result<()> {
+        if self.is_board_zone(before.location.zone) && !self.is_board_zone(to) {
+            self.release_borrowed_gear(before.entity)?;
+        }
         if let Some(kind) = self.event_kind("board_departure")
             && self.is_board_zone(before.location.zone)
             && !self.is_board_zone(to)
@@ -56,13 +140,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }),
                     from: Some(before.location.zone),
                     to: Some(to),
-                    completed: None,
+                    ..Committed::default()
                 },
                 lki: vec![before],
                 ..board_event(kind, actor, None)
             };
             self.capture_event(&event, |_, _| 0)?;
         }
+        self.capture_site_unit_return(before, to)?;
         Ok(())
     }
 }

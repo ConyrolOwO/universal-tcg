@@ -7,6 +7,230 @@ const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-ornn.json");
 
+#[test]
+#[ignore = "requires the real signed V136 Atakhan at TCG_RIFTBOUND_V136_PACK"]
+fn v136_atakhan_chooses_an_affordable_printed_price_before_deployment() {
+    use crate::deployment::{DEPLOYMENT_OBJECT_COST_ACTION, DeploymentObjectResponse};
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    for pay in [false, true] {
+        let mut duel = setup_duel(&pack, DECK);
+        let zones = duel.zones();
+        let base = zones.owned(A, SeatZone::Base).unwrap();
+        let hand = zones.owned(A, SeatZone::Hand).unwrap();
+        let trash = zones.owned(A, SeatZone::Trash).unwrap();
+        let atakhan = place(&mut duel, "riftbound:atakhan", A, hand);
+        let donor = place(&mut duel, "riftbound:harnessed-dragon", A, base);
+        let poro = place(&mut duel, "riftbound:veteran-poro", A, base);
+        let energy = duel.rules.runes.energy();
+        let power = duel.rules.runes.power(RuneDomain::Order);
+        duel.resources
+            .set(A, energy, if pay { 2 } else { 10 })
+            .unwrap();
+        duel.resources
+            .set(A, power, if pay { 1 } else { 3 })
+            .unwrap();
+        let PriorityPrompt::Choice { request, actor: A } = duel.open_priority(routes, &[]).unwrap()
+        else {
+            panic!("Atakhan enters through the ordinary main ballot");
+        };
+        let cache = &duel.entry.observers[0];
+        let option = duel
+            .observe(A)
+            .unwrap()
+            .candidates()
+            .unwrap()
+            .iter()
+            .position(|action| {
+                action.kind == PriorityActionKind::PlayUnit as u16
+                    && action
+                        .subject
+                        .and_then(|handle| cache.resolve_handle(duel.world(), handle))
+                        == Some(atakhan)
+            })
+            .unwrap();
+        let PrioritySubmission::DeploymentObject(request) = duel
+            .submit_priority(
+                A,
+                PriorityResponse {
+                    request,
+                    option: option.try_into().unwrap(),
+                },
+                routes,
+            )
+            .unwrap()
+        else {
+            panic!("Atakhan must show the alternate prices after destination selection");
+        };
+        let cache = &duel.entry.observers[0];
+        let own = duel.observe(A).unwrap();
+        let actions = own.candidates().unwrap();
+        let prices = actions
+            .iter()
+            .map(|action| {
+                assert_eq!(action.kind, DEPLOYMENT_OBJECT_COST_ACTION);
+                (
+                    action
+                        .subject
+                        .and_then(|handle| cache.resolve_handle(duel.world(), handle)),
+                    action.flags,
+                    action.cost_ref,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(duel.observe(B).unwrap().candidates(), None);
+        if pay {
+            assert_eq!(prices, [(Some(donor), 2, 1)]);
+        } else {
+            assert_eq!(prices[0], (None, 10, 3));
+            assert!(prices.contains(&(Some(poro), 8, 3)));
+            assert!(prices.contains(&(Some(donor), 2, 1)));
+        }
+        let selected = DeploymentObjectResponse { request, option: 0 };
+        assert!(duel.submit_deployment_object(B, selected).is_err());
+        let PrioritySubmission::Deployment(id) =
+            duel.submit_deployment_object(A, selected).unwrap()
+        else {
+            panic!("skip and pay both use the normal deployment continuation");
+        };
+        assert_eq!(
+            duel.world().locate(donor.entity).unwrap().zone,
+            if pay { trash } else { base }
+        );
+        let ChainProgress::CleaningUp {
+            id: resolved,
+            entered: Some(entry),
+        } = duel
+            .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap()
+        else {
+            panic!("paid and skipped deployments both enter");
+        };
+        assert_eq!(resolved, id);
+        assert_eq!(duel.world().locate(entry.object.entity).unwrap().zone, base);
+        assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(A));
+    }
+}
+
+#[test]
+#[ignore = "requires the real signed V136 Atakhan at TCG_RIFTBOUND_V136_PACK"]
+fn v136_atakhan_defender_selects_after_response_and_can_lose_no_unit() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    for retreat in [false, true] {
+        let mut duel = setup_duel(&pack, DECK);
+        let zones = duel.zones();
+        let site = zones.fields[0];
+        let base = zones.owned(A, SeatZone::Base).unwrap();
+        let b_trash = zones.owned(B, SeatZone::Trash).unwrap();
+        let atakhan = place(&mut duel, "riftbound:atakhan", A, base);
+        let defender = place(&mut duel, "riftbound:navori-scout", B, site);
+        duel.fields[0].controller = Some(B);
+        let mut movement = duel
+            .prepare_move(
+                MoveCommand {
+                    actor: A,
+                    destination: site,
+                },
+                routes,
+            )
+            .unwrap();
+        let index = movement
+            .candidates()
+            .iter()
+            .position(|route| route.unit == atakhan)
+            .unwrap();
+        let MoveCommit::Applied(receipt) = duel
+            .commit_move(&mut movement, &[index.try_into().unwrap()], routes)
+            .unwrap()
+        else {
+            panic!("Atakhan is a legal attacker");
+        };
+        duel.capture_moved(receipt).unwrap();
+        assert!(duel.open_move_showdown(receipt, false).unwrap());
+        let [trigger] = duel.pending_triggers() else {
+            panic!("the physical attack produces Atakhan's mandatory trigger");
+        };
+        assert_eq!(trigger.event, duel.event_kind("attack").unwrap());
+        assert_eq!(trigger.origin.source, atakhan);
+        duel.begin_trigger_placement().unwrap();
+        let id = duel
+            .place_trigger(
+                A,
+                0,
+                Announcement {
+                    accepted: true,
+                    targets: TargetBindings::new(),
+                    payment: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            duel.finish_trigger_placement().unwrap(),
+            Window::SpellPriority(A)
+        );
+        if retreat {
+            let hand = zones.owned(A, SeatZone::Hand).unwrap();
+            let response = place(&mut duel, "riftbound:retreat", A, hand);
+            duel.resources.set(A, duel.rules.runes.energy(), 5).unwrap();
+            let spell = quote_target(&mut duel, response, atakhan);
+            resolve(&mut duel, spell);
+            assert_eq!(
+                duel.finish_chain_cleanup(spell).unwrap(),
+                Window::SpellPriority(A)
+            );
+            assert_eq!(duel.world().locate(atakhan.entity).unwrap().zone, hand);
+        }
+        assert_eq!(submit_pass(&mut duel, A), Window::SpellPriority(B));
+        assert_eq!(submit_pass(&mut duel, B), Window::ReadyToResolve(id));
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        let progress = duel.advance_effect(64).unwrap();
+        if retreat {
+            assert_eq!(progress, ChainProgress::CleaningUp { id, entered: None });
+            assert_eq!(duel.world().locate(defender.entity).unwrap().zone, site);
+        } else {
+            assert!(matches!(
+                progress,
+                ChainProgress::Effect(Progress::NeedChoice(_))
+            ));
+            let PriorityPrompt::ControlledUnit { request, actor: B } =
+                duel.open_priority(routes, &[]).unwrap()
+            else {
+                panic!("the defending seat chooses its own victim without declaring a target");
+            };
+            assert!(duel.observe(A).unwrap().candidates().is_none());
+            let view = duel.observe(B).unwrap();
+            let [action] = view.candidates().unwrap() else {
+                panic!("one local defending unit");
+            };
+            assert_eq!(action.cost_ref, 0);
+            assert_eq!(
+                duel.entry.observers[1].resolve_handle(duel.world(), action.subject.unwrap()),
+                Some(defender)
+            );
+            let mut fork = duel.clone();
+            let response = PriorityResponse { request, option: 0 };
+            assert!(duel.submit_controlled_unit(A, response).is_err());
+            for branch in [&mut duel, &mut fork] {
+                branch.submit_controlled_unit(B, response).unwrap();
+                assert_eq!(
+                    branch.advance_effect(64).unwrap(),
+                    ChainProgress::CleaningUp { id, entered: None }
+                );
+                assert_eq!(
+                    branch.world().locate(defender.entity).unwrap().zone,
+                    b_trash
+                );
+            }
+        }
+    }
+}
+
 fn archive() -> PackBytes {
     let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
     let mut aligned = PackBytes::with_capacity(bytes.len());

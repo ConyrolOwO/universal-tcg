@@ -115,6 +115,8 @@ impl TokenRequest {
 #[derive(Clone, Copy)]
 pub(super) struct TokenChoiceRequest(TokenBatch);
 
+pub(super) const BATTLEFIELD_GEAR_OPERATION: &str = "choose_battlefield_gear_token";
+
 impl TokenChoiceRequest {
     pub(super) fn from_intent(intent: &VmIntent, locked_zone: Option<ZoneId>) -> Option<Self> {
         let VmIntent::PlayUnitTokens {
@@ -138,6 +140,16 @@ impl TokenChoiceRequest {
             ready,
             requires_unit: true,
         }))
+    }
+
+    fn battlefield_gear(actor: SeatId, definition: CardDefId, count: u16) -> Self {
+        Self(TokenBatch {
+            actor,
+            definition,
+            count,
+            ready: true,
+            requires_unit: false,
+        })
     }
 }
 
@@ -234,7 +246,7 @@ impl EnteredToken {
     #[cfg(test)]
     pub(super) fn contested_field(
         &self,
-        fields: &[BattlefieldControl; 2],
+        fields: &[BattlefieldControl],
         showdown: Option<ZoneId>,
     ) -> Option<ZoneId> {
         let destination = self.entry.destination;
@@ -369,13 +381,13 @@ impl TokenPlays {
         let actor = request.batch.actor;
         let destination = request.destination;
         if zones.owned(actor, SeatZone::Base) != Some(destination)
-            && !zones.fields.contains(&destination)
+            && !zones.is_battlefield(world, destination)
         {
             return Err(TokenPlayError::InvalidDestination(destination));
         }
         let (kind, keywords) = template(pack, request.batch)?;
         if kind == DeploymentKind::Unit
-            && zones.fields.contains(&destination)
+            && zones.is_battlefield(world, destination)
             && unit_play_restricted
         {
             return Ok(applied(0, Some(destination)));
@@ -517,18 +529,25 @@ impl TokenPlays {
         ) {
             return Err(TokenPlayError::StaleToken(token.object));
         }
-        let base = context
-            .zones
-            .owned(token.actor, SeatZone::Base)
-            .ok_or(TokenPlayError::InvalidProducer)?;
-        let mut destinations = vec![base];
-        destinations.extend(context.zones.fields.into_iter().filter(|&site| {
+        let mut destinations = Vec::new();
+        if token.kind == DeploymentKind::Unit {
+            let base = context
+                .zones
+                .owned(token.actor, SeatZone::Base)
+                .ok_or(TokenPlayError::InvalidProducer)?;
+            destinations.push(base);
+        }
+        destinations.extend(
             context
-                .fields
-                .iter()
-                .any(|control| control.site == site && control.controller == Some(token.actor))
-                && permits_field(token.actor, site)
-        }));
+                .zones
+                .active_battlefields(context.world)
+                .filter(|&site| {
+                    token.kind == DeploymentKind::Gear
+                        || context.fields.iter().any(|control| {
+                            control.site == site && control.controller == Some(token.actor)
+                        }) && permits_field(token.actor, site)
+                }),
+        );
         Ok(Some((token, destinations)))
     }
 
@@ -651,6 +670,36 @@ fn template(
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn choose_battlefield_gear_token(
+        &mut self,
+        origin: Origin,
+        arguments: &[tcg_ir::vm::Immediate],
+    ) -> std::result::Result<HostStep<()>, VmError> {
+        let [
+            tcg_ir::vm::Immediate::Card(definition),
+            tcg_ir::vm::Immediate::Int(count),
+        ] = arguments
+        else {
+            return Err(VmError::Malformed("battlefield Gear token arguments"));
+        };
+        let count = u16::try_from(*count).map_err(|_| VmError::InvalidChoice)?;
+        let request =
+            TokenChoiceRequest::battlefield_gear(origin.actor, CardDefId(*definition), count);
+        let (kind, _) = template(self.pack, request.0)
+            .map_err(|error| VmError::HostFailure(error.to_string()))?;
+        let deploy = pack_symbol(self.pack, "keyword", "Deploy").ok_or(VmError::InvalidChoice)?;
+        let is_deploy = self.pack.cards[*definition as usize]
+            .keyword_mask
+            .get((deploy / 64) as usize)
+            .is_some_and(|mask| mask.to_native() & (1 << (deploy % 64)) != 0);
+        if kind != DeploymentKind::Gear || !is_deploy {
+            return Err(VmError::InvalidChoice);
+        }
+        self.emit_choose_legal_token_play(origin, request)
+            .map_err(|error| VmError::HostFailure(error.to_string()))?;
+        Ok(HostStep::Complete(()))
+    }
+
     pub(super) fn token_destination(&self) -> Option<&TokenDestinationBallot> {
         match &self.projected_choice {
             ProjectedChoice::TokenDestination(ballot)
@@ -668,15 +717,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(false);
         }
         let request = self.next_priority_request()?;
+        let view = self.board.view(
+            &self.entry.world,
+            BoardServices {
+                history: self.turn.history(),
+                resources: Some(&self.resources),
+                facts: &self.facts,
+            },
+        );
         let ballot = self.token_plays.prepare_destination(
             TokenPlacementContext {
                 world: &self.entry.world,
                 zones: self.entry.zones,
-                fields: &self.fields,
+                fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
                 window: self.turn.priority().window(),
             },
             request,
-            |_, _| true,
+            |actor, site| !view.restricts_site_action(actor, site, "play_unit"),
         )?;
         let Some(ballot) = ballot else {
             return Ok(false);
@@ -705,17 +762,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .observers
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
+        let permitted = self
+            .battlefield_control()
+            .iter()
+            .filter_map(|field| {
+                (!self
+                    .view()
+                    .restricts_site_action(actor, field.site, "play_unit"))
+                .then_some(field.site)
+            })
+            .collect::<Vec<_>>();
         self.token_plays.choose_destination(
             TokenPlacementContext {
                 world: &self.entry.world,
                 zones: self.entry.zones,
-                fields: &self.fields,
+                fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
                 window,
             },
             ballot,
             cache,
             response,
-            |_, _| true,
+            |_, site| permitted.contains(&site),
         )?;
         let result = self
             .promote_token_after_cleanup(id)
@@ -733,24 +800,38 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         origin: Origin,
         intent: &VmIntent,
     ) -> Result<VmOutcome> {
-        if matches!(
-            intent,
-            VmIntent::PlayUnitTokens {
-                destination: VmTokenDestination::ChooseLegal,
-                ..
-            }
-        ) {
-            let request = TokenChoiceRequest::from_intent(intent, None)
-                .ok_or(TokenPlayError::DestinationChoice)?;
+        let locked_zone = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .filter(|entry| Some(entry.id.get()) == origin.chain_item)
+            .and_then(|entry| match &entry.payload {
+                Item::Spell(spell) => match spell.origin() {
+                    crate::spells::SpellOrigin::Concealed { site, .. } => Some(site),
+                    _ => None,
+                },
+                _ => None,
+            });
+        if let Some(request) = TokenChoiceRequest::from_intent(intent, locked_zone) {
             return self.emit_choose_legal_token_play(origin, request);
         }
-        let request = TokenRequest::from_intent(intent, None)?;
+        let request = TokenRequest::from_intent(intent, locked_zone)?;
         self.validate_fixed_token_route(request)?;
-        self.emit_fixed_token_play(origin, intent, None, false)
+        self.emit_fixed_token_play(origin, intent, locked_zone, false)
     }
 
     pub(super) fn validate_fixed_token_route(&self, request: TokenRequest) -> Result<()> {
         let (kind, _) = template(self.pack, request.batch)?;
+        if kind == DeploymentKind::Unit
+            && self.view().restricts_site_action(
+                request.batch.actor,
+                request.destination,
+                "play_unit",
+            )
+        {
+            return Ok(());
+        }
         self.check_token_contest(request.batch.actor, request.destination, kind)
     }
 
@@ -781,8 +862,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<ChainProgress> {
         self.check_token_contest(token.actor, token.destination, token.kind)?;
         let zones = self.zones();
+        let additional_ready = token.kind == DeploymentKind::Unit
+            && self
+                .view()
+                .restricts_site_action(token.actor, token.destination, "enter_exhausted");
         self.turn.priority_mut().begin_resolution(id)?;
-        let entered = token.enter(&mut self.entry.world, zones, false)?;
+        let entered = token.enter(&mut self.entry.world, zones, additional_ready)?;
         let entry = entered.entry;
         let play = entered.completed_play();
         let actor = play.actor;
@@ -812,6 +897,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.turn.priority_mut().finish_resolution(id)?;
         self.observe_showdown_move(entry.from, entry.destination)?;
         self.capture_completed_board_play(play, entry, None)?;
+        self.capture_copy_token(token, entry.object)?;
         self.rebuild_observers(None)?;
         Ok(ChainProgress::CleaningUp {
             id,
@@ -828,12 +914,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         unit_play_restricted: bool,
     ) -> Result<VmOutcome> {
         let producer = self.token_producer(origin)?;
+        let request = TokenRequest::from_intent(intent, locked_zone)?;
+        let unit_play_restricted = unit_play_restricted
+            || self.view().restricts_site_action(
+                request.batch.actor,
+                request.destination,
+                "play_unit",
+            );
         Ok(self.token_plays.enqueue(
             self.pack,
             &mut self.entry.world,
             self.entry.zones,
             producer,
-            TokenRequest::from_intent(intent, locked_zone)?,
+            request,
             unit_play_restricted,
         )?)
     }

@@ -2,7 +2,7 @@
 
 use tcg_core::observation::ActionSpec;
 
-use crate::spells::{SpellTargetRepair, SpellTargetResponse};
+use crate::spells::{SpellTargetRepair, SpellTargetResponse, TargetRepairSelection};
 
 use super::*;
 
@@ -37,9 +37,12 @@ impl SpellTargetRepairBallot {
         actor: SeatId,
         cache: &ObservationCache,
         world: &WorldState,
-    ) -> Option<(NonZeroU32, u32)> {
-        (actor == self.repair.actor && cache.is_current(world))
-            .then_some((self.request, self.repair.limit))
+    ) -> Option<(NonZeroU32, Option<u32>)> {
+        let limit = match self.repair.selection {
+            TargetRepairSelection::Stat { limit, .. } => Some(limit),
+            TargetRepairSelection::SameZone(_) => None,
+        };
+        (actor == self.repair.actor && cache.is_current(world)).then_some((self.request, limit))
     }
 
     fn bind(
@@ -107,23 +110,36 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         repair: SpellTargetRepair,
     ) -> Result<ChainProgress> {
-        if self.turn.priority().window() != Window::ReadyToResolve(repair.item) {
-            return Err(BallotError::StaleRequest.into());
-        }
+        let starts_resolution = match self.turn.priority().window() {
+            Window::ReadyToResolve(item) if item == repair.item && repair.execution == 0 => true,
+            Window::Resolving(item) if item == repair.item && repair.execution != 0 => false,
+            _ => return Err(BallotError::StaleRequest.into()),
+        };
         let request = self.next_priority_request()?;
-        let actions = repair
-            .selection
-            .candidates()
-            .iter()
-            .map(|candidate| {
-                Ok(ActionSpec {
+        let actions = match &repair.selection {
+            TargetRepairSelection::Stat { selection, .. } => selection
+                .candidates()
+                .iter()
+                .map(|candidate| {
+                    Ok(ActionSpec {
+                        kind: REPAIR_SPELL_TARGET_ACTION,
+                        subject: Some(candidate.target),
+                        aux: u16::try_from(candidate.weight)?,
+                        ..ActionSpec::default()
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+            TargetRepairSelection::SameZone(selection) => selection
+                .options()
+                .iter()
+                .flatten()
+                .map(|&target| ActionSpec {
                     kind: REPAIR_SPELL_TARGET_ACTION,
-                    subject: Some(candidate.target),
-                    aux: u16::try_from(candidate.weight)?,
+                    subject: Some(target),
                     ..ActionSpec::default()
                 })
-            })
-            .collect::<Result<Vec<_>>>()?;
+                .collect(),
+        };
         let schema = ChoiceSchema::Set {
             min: 1,
             max: u16::try_from(actions.len())?,
@@ -133,7 +149,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             schema,
             actions: &actions,
         }))?;
-        self.turn.priority_mut().begin_resolution(repair.item)?;
+        if starts_resolution {
+            self.turn.priority_mut().begin_resolution(repair.item)?;
+        }
         let ballot = SpellTargetRepairBallot {
             request,
             repair,

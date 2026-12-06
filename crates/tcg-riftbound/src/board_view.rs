@@ -1,5 +1,6 @@
 //! Trusted live view for evaluating compiled Riftbound expressions.
 
+mod combat;
 #[cfg(test)]
 mod tests;
 
@@ -18,16 +19,26 @@ use tcg_core::{
     },
     play::{ResourceId, ResourcePools},
 };
-use tcg_ir::{eval::ExprHost, vm::Orientation};
+use tcg_ir::{
+    eval::ExprHost,
+    static_spec::{StaticSpecRef, read_static_spec},
+    vm::{Orientation, VmError, VmModifier},
+};
 use tcg_pack::{
-    ArchivedGamePack,
+    ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus,
     game_pack::{
         ArchivedBaseStatValue, ArchivedCardDef, ArchivedCellValue, ArchivedOperandCell,
         ArchivedSpan, PayloadTag,
     },
 };
 
-use crate::{history::TurnHistory, setup::READY, spells::SpellState, turn::EXHAUSTED};
+use crate::{
+    history::TurnHistory,
+    resources::{BoxCost, PowerRequirement},
+    setup::READY,
+    spells::SpellState,
+    turn::EXHAUSTED,
+};
 
 trait BaseReader: FnMut(CardDefId) -> BaseProperties + Send + Sync {
     fn clone_reader(&self) -> Box<dyn BaseReader>;
@@ -53,6 +64,7 @@ pub enum BoardError {
     InvalidSymbol(&'static str, u32),
     InvalidStat(CardDefId, u32),
     InvalidPrintedList(CardDefId, &'static str),
+    InvalidRestriction(CardDefId, u32),
     Derived(DerivedError),
 }
 
@@ -65,6 +77,9 @@ impl fmt::Display for BoardError {
             }
             Self::InvalidPrintedList(card, name) => {
                 write!(f, "invalid printed {name} list on card {}", card.0)
+            }
+            Self::InvalidRestriction(card, slot) => {
+                write!(f, "invalid static declaration {slot} on card {}", card.0)
             }
             Self::Derived(error) => error.fmt(f),
         }
@@ -93,15 +108,93 @@ struct Printed<'p> {
 /// or attachments to a later incarnation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BoardFacts {
+    pub(crate) spell_locks: [bool; 2],
+    pub(crate) fury_spell_targets: BTreeMap<u32, (SeatId, Vec<EntityRef>)>,
     counters: BTreeMap<(EntityRef, u32), i32>,
     associated: BTreeMap<(EntityRef, u32), ZoneId>,
     site_controllers: BTreeMap<EntityRef, Option<SeatId>>,
     related: BTreeSet<(u32, EntityRef, EntityRef)>,
     runtime_stats: BTreeSet<(EntityRef, u32)>,
     traits: BTreeMap<(EntityRef, u32), bool>,
+    keyword_grants: Vec<ActiveKeywordGrant>,
+    combat_site: Option<(ZoneId, SeatId)>,
+    combat_might_bonuses: BTreeMap<EntityRef, i32>,
+    attacking_excess: u32,
+    pub(crate) beginning_player: Option<SeatId>,
+    pub(crate) attached_this_turn: BTreeSet<EntityRef>,
+    pub(crate) buff_layers: BTreeMap<EntityRef, u64>,
+    pub(crate) buff_election: Option<crate::spells::buff_payment::BuffElection>,
+    next_card_discounts: [(u32, u32); 2],
+    pub(crate) instructed_spell: Option<crate::spells::InstructedSpellPermission>,
+    pub(crate) temporary_flow: BTreeSet<(SeatId, EntityRef)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ActiveKeywordGrant {
+    pub target: EntityRef,
+    pub keyword: u32,
+    pub amount: u32,
+    pub expires: Option<u64>,
+    pub zone_kinds: Vec<u32>,
+    pub card_type: u32,
 }
 
 impl BoardFacts {
+    pub(crate) fn grant_next_card_discount(&mut self, seat: SeatId, energy: u32, power: u32) {
+        let price = &mut self.next_card_discounts[usize::from(seat.index())];
+        price.0 = price.0.saturating_add(energy);
+        price.1 = price.1.saturating_add(power);
+    }
+
+    pub(crate) fn consume_next_card_discount(&mut self, seat: SeatId) {
+        self.next_card_discounts[usize::from(seat.index())] = (0, 0);
+    }
+
+    pub(crate) fn expire_next_card_discounts(&mut self) {
+        self.next_card_discounts = [(0, 0); 2];
+    }
+
+    pub(crate) fn adjust_next_card_box(&self, seat: SeatId, cost: &mut BoxCost) {
+        let (energy, power) = self.next_card_discounts[usize::from(seat.index())];
+        cost.energy = cost.energy.saturating_sub(energy);
+        if power != 0
+            && let PowerRequirement::OneOf { amount, .. } = &mut cost.power
+        {
+            *amount = amount.saturating_sub(power);
+            if *amount == 0 {
+                cost.power = PowerRequirement::None;
+            }
+        } else if power != 0
+            && let PowerRequirement::Adjusted { .. } = &cost.power
+        {
+            cost.power.reduce(power);
+        }
+    }
+
+    pub(crate) fn grant_keywords(&mut self, grants: impl IntoIterator<Item = ActiveKeywordGrant>) {
+        self.keyword_grants.extend(grants);
+    }
+
+    pub(crate) fn expire_keywords(&mut self, turn: u64) {
+        self.keyword_grants
+            .retain(|grant| grant.expires.is_none_or(|end| turn < end));
+    }
+    pub(crate) fn set_combat_site(&mut self, site: Option<(ZoneId, SeatId)>) {
+        if self.combat_site != site {
+            self.combat_might_bonuses.clear();
+        }
+        self.combat_site = site;
+    }
+
+    pub(crate) fn grant_combat_might(&mut self, target: EntityRef, amount: i32) {
+        let bonus = self.combat_might_bonuses.entry(target).or_default();
+        *bonus = bonus.saturating_add(amount);
+    }
+
+    pub(crate) fn set_attacking_excess(&mut self, amount: u32) {
+        self.attacking_excess = amount;
+    }
+
     pub fn set_counter(&mut self, entity: EntityRef, counter: u32, value: i32) {
         if value == 0 {
             self.counters.remove(&(entity, counter));
@@ -136,6 +229,23 @@ impl BoardFacts {
         }
     }
 
+    pub(crate) fn relation_target(&self, relation: u32, source: EntityRef) -> Option<EntityRef> {
+        self.related
+            .iter()
+            .find(|&&(kind, from, _)| kind == relation && from == source)
+            .map(|&(_, _, to)| to)
+    }
+
+    pub(crate) fn related_sources(
+        &self,
+        relation: u32,
+        target: EntityRef,
+    ) -> impl Iterator<Item = EntityRef> + '_ {
+        self.related
+            .iter()
+            .filter_map(move |&(kind, from, to)| (kind == relation && to == target).then_some(from))
+    }
+
     /// Declare that a stat whose value is provided by the runtime layers exists
     /// on an object even when its effective value is zero.
     pub fn set_runtime_stat(&mut self, entity: EntityRef, stat: u32, present: bool) {
@@ -165,6 +275,9 @@ impl BoardFacts {
         self.related.retain(|&(_, from, to)| live(from) && live(to));
         self.runtime_stats.retain(|&(entity, _)| live(entity));
         self.traits.retain(|&(entity, _), _| live(entity));
+        self.keyword_grants.retain(|grant| live(grant.target));
+        self.attached_this_turn.retain(|&gear| live(gear));
+        self.buff_layers.retain(|&unit, _| live(unit));
     }
 }
 
@@ -185,6 +298,7 @@ impl Clone for BoardModel<'_> {
 }
 
 pub(crate) struct BoardCatalog<'p> {
+    pack: &'p ArchivedGamePack,
     printed: Vec<Printed<'p>>,
     base: Arc<[BaseProperties]>,
     layers: LayerOrder,
@@ -192,9 +306,24 @@ pub(crate) struct BoardCatalog<'p> {
     keywords: BTreeSet<u32>,
     traits: BTreeSet<u32>,
     counters: BTreeSet<u32>,
+    combat: combat::CombatLayers<'p>,
     relations: BTreeSet<u32>,
     resources: BTreeSet<u32>,
     stats: BTreeSet<u32>,
+    target_restrictions: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    self_stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    self_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    optional_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    combat_spell_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    optional_cost_rebate: Option<u32>,
+    empower_cost_rebate: Option<u32>,
+    battlefield_cards_kind: Option<u32>,
+    legend_kind: Option<u32>,
+    site_relation: Option<u32>,
+    own_beginning: Option<u32>,
+    attached_this_turn: Option<u32>,
+    stunned: Option<(u32, u128)>,
+    fury_threat: Option<u32>,
 }
 
 impl<'p> BoardCatalog<'p> {
@@ -238,7 +367,41 @@ impl<'p> BoardCatalog<'p> {
             .collect::<Result<Vec<_>, _>>()?;
 
         let base = printed.iter().map(|card| card.base).collect::<Arc<[_]>>();
+        let mut target_restrictions = BTreeMap::<_, Vec<_>>::new();
+        let mut self_stats = BTreeMap::<_, Vec<_>>::new();
+        let mut self_keywords = BTreeMap::<_, Vec<_>>::new();
+        let mut optional_cost_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut combat_spell_cost_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut combat = combat::CombatLayers::new(pack);
+        for (index, card) in pack.cards.iter().enumerate() {
+            let definition = CardDefId(index as u32);
+            let start = card.slots.start.to_native();
+            for slot in start..start + card.slots.len.to_native() {
+                let entry = &pack.bytecode.slots[slot as usize];
+                if matches!(entry.kind, ArchivedSlotKind::StaticAbility)
+                    && matches!(entry.status, ArchivedSlotStatus::Executable)
+                {
+                    let spec = read_static_spec(pack, definition, slot)
+                        .map_err(|_| BoardError::InvalidRestriction(definition, slot))?;
+                    let table = match spec.layer.name {
+                        "restrictions" => &mut target_restrictions,
+                        "self_stats" => &mut self_stats,
+                        "self_keywords" => &mut self_keywords,
+                        "combat_spell_cost" => &mut combat_spell_cost_rules,
+                        "optional_cost_policy" | "activation_cost_policy" => {
+                            &mut optional_cost_rules
+                        }
+                        _ => {
+                            combat.register(spec);
+                            continue;
+                        }
+                    };
+                    table.entry(definition).or_default().push(spec);
+                }
+            }
+        }
         Ok(Arc::new(Self {
+            pack,
             printed,
             base,
             layers: LayerOrder::new(&layers)?,
@@ -246,9 +409,29 @@ impl<'p> BoardCatalog<'p> {
             keywords,
             traits: trait_ids,
             counters: symbols("counter").map(|(id, _)| id).collect(),
+            fury_threat: symbols("counter")
+                .find(|&(_, name)| name == "enemy_fury_threat")
+                .map(|(id, _)| id),
+            combat,
             relations: symbols("relation").map(|(id, _)| id).collect(),
             resources: symbols("resource").map(|(id, _)| id).collect(),
             stats,
+            target_restrictions,
+            self_stats,
+            self_keywords,
+            optional_cost_rules,
+            combat_spell_cost_rules,
+            optional_cost_rebate: crate::pack_symbol(pack, "trait", "optional_cost_rebate"),
+            empower_cost_rebate: crate::pack_symbol(pack, "trait", "empower_cost_rebate"),
+            battlefield_cards_kind: crate::pack_symbol(pack, "zone", "battlefields"),
+            legend_kind: crate::pack_symbol(pack, "zone", "legend"),
+            site_relation: crate::pack_symbol(pack, "relation", "site"),
+            own_beginning: crate::pack_symbol(pack, "metric", "in_own_beginning"),
+            attached_this_turn: crate::pack_symbol(pack, "counter", "attached_this_turn"),
+            stunned: crate::pack_symbol(pack, "counter", "stunned").zip(
+                crate::pack_symbol(pack, "action", "assign_combat_damage")
+                    .and_then(|action| 1u128.checked_shl(action)),
+            ),
         }))
     }
 }
@@ -293,6 +476,7 @@ impl<'p> BoardModel<'p> {
             world,
             model: self,
             services,
+            self_layers: true,
         }
     }
 
@@ -342,19 +526,240 @@ struct SpellBoard<'a, 'p> {
 }
 
 impl SpellState for SpellBoard<'_, '_> {
+    fn may_play_spell(&self, actor: SeatId) -> bool {
+        self.services
+            .facts
+            .spell_locks
+            .get(usize::from(actor.index()))
+            == Some(&false)
+    }
+
+    fn buff_election(&self, actor: SeatId, source: EntityRef) -> Option<Option<EntityRef>> {
+        self.services
+            .facts
+            .buff_election
+            .filter(|election| (election.actor, election.spell) == (actor, source))
+            .map(|election| election.donor)
+    }
+
+    fn optional_cost_rebates(&self, world: &WorldState, actor: SeatId) -> u32 {
+        self.model
+            .view(world, self.services)
+            .optional_cost_rebates(actor)
+    }
+
     fn expressions<'a>(&'a self, world: &'a WorldState) -> impl ExprHost + 'a {
         self.model.view(world, self.services)
+    }
+
+    fn instructed_spell(
+        &self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Option<crate::spells::InstructedSpellPermission> {
+        self.services
+            .facts
+            .instructed_spell
+            .filter(|permission| permission.actor == actor && permission.source == source)
+    }
+
+    fn has_temporary_flow(&self, actor: SeatId, source: EntityRef) -> bool {
+        self.services
+            .facts
+            .temporary_flow
+            .contains(&(actor, source))
+    }
+
+    fn effective_deflect(
+        &self,
+        world: &WorldState,
+        target: EntityRef,
+        keyword: u32,
+    ) -> Option<u16> {
+        self.model
+            .view(world, self.services)
+            .effective_deflect(target, keyword)
+    }
+
+    fn waives_source_deflect(&self, world: &WorldState, actor: SeatId, source: EntityRef) -> bool {
+        self.model.view(world, self.services).restricts_action_on(
+            actor,
+            source,
+            source,
+            "charge_deflect",
+        )
+    }
+
+    fn allows_hidden_reveal(&self, world: &WorldState, actor: SeatId, site: ZoneId) -> bool {
+        !self
+            .model
+            .view(world, self.services)
+            .restricts_local_unit_site_action(actor, site, "reveal_hidden")
+    }
+
+    fn apply_combat_spell_cost(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        spell: EntityRef,
+        cost: &mut BoxCost,
+    ) -> Result<(), VmError> {
+        self.model
+            .view(world, self.services)
+            .apply_combat_spell_cost(actor, spell, cost)
+    }
+
+    fn adjust_printed_box(
+        &self,
+        _: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        cost: &mut BoxCost,
+    ) {
+        if let Some(permission) = self.instructed_spell(actor, source) {
+            cost.energy = cost.energy.saturating_sub(permission.energy_reduction);
+        }
+        self.services.facts.adjust_next_card_box(actor, cost);
     }
 }
 
 /// This view includes hidden cards and is only for authoritative rule execution.
+#[derive(Clone, Copy)]
 pub struct BoardView<'a, 'p> {
     world: &'a WorldState,
     model: &'a BoardModel<'p>,
     services: BoardServices<'a>,
+    self_layers: bool,
 }
 
 impl<'p> BoardView<'_, 'p> {
+    pub(crate) fn empower_cost_rebates(&self, actor: SeatId, unit: EntityRef) -> u32 {
+        let catalog = &self.model.catalog;
+        let (Some(rebate), Some(kind), Some(site)) = (
+            catalog.empower_cost_rebate,
+            catalog.battlefield_cards_kind,
+            self.entity_zone(unit),
+        ) else {
+            return 0;
+        };
+        let Some(storage) = self.zone(kind, None) else {
+            return 0;
+        };
+        let Some(site_relation) = catalog.site_relation else {
+            return 0;
+        };
+        self.world.members(storage).into_iter().flatten().filter_map(|&id| self.world.bind_entity(id))
+            .filter(|&source| self.associated_zone(site_relation, source) == Some(site))
+            .filter_map(|source| Some((source, catalog.optional_cost_rules.get(&self.card_definition(source)?)?)))
+            .map(|(source, rules)| rules.iter().filter(|rule| rule.modifiers_for_actor(self, source, unit, actor)
+                .is_ok_and(|modifiers| modifiers.into_iter().any(|modifier| matches!(modifier, VmModifier::AddTrait(id) if id == rebate))))
+                .count() as u32).sum()
+    }
+
+    pub(crate) fn optional_cost_rebates(&self, actor: SeatId) -> u32 {
+        let catalog = &self.model.catalog;
+        let Some(rebate) = catalog.optional_cost_rebate else {
+            return 0;
+        };
+        if catalog.optional_cost_rules.is_empty() {
+            return 0;
+        }
+        self.world.entities().filter_map(|(entity, state)| {
+            let rules = catalog.optional_cost_rules.get(&state.definition)?;
+            let source = EntityRef { entity, incarnation: state.incarnation };
+            (self.controller(source) == Some(actor)).then_some((source, rules))
+        }).map(|(source, rules)| {
+            rules.iter().filter(|rule| rule.modifiers_for_actor(self, source, source, actor)
+                .is_ok_and(|modifiers| modifiers.into_iter().any(|modifier| matches!(modifier, VmModifier::AddTrait(id) if id == rebate))))
+                .count() as u32
+        }).sum()
+    }
+
+    pub(crate) fn world(&self) -> &WorldState {
+        self.world
+    }
+
+    pub(crate) fn restricts_site_action(&self, actor: SeatId, site: ZoneId, action: &str) -> bool {
+        let catalog = &self.model.catalog;
+        let Some(target) = self.site_card(site) else {
+            return false;
+        };
+        let legend = catalog
+            .legend_kind
+            .and_then(|legend| self.zone(legend, Some(actor)))
+            .and_then(|zone| self.world.members(zone))
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| self.world.bind_entity(id));
+        std::iter::once(target)
+            .chain(legend)
+            .any(|source| self.restricts_action_on(actor, source, target, action))
+    }
+
+    pub(crate) fn restricts_local_unit_site_action(
+        &self,
+        actor: SeatId,
+        site: ZoneId,
+        action: &str,
+    ) -> bool {
+        let Some(target) = self.site_card(site) else {
+            return false;
+        };
+        let Some(unit) = crate::pack_symbol(self.model.catalog.pack, "card_type", "unit") else {
+            return false;
+        };
+        self.world
+            .members(site)
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| self.world.bind_entity(id))
+            .filter(|&source| self.has_card_type(source, unit) == Some(true))
+            .any(|source| self.restricts_action_on(actor, source, target, action))
+    }
+
+    fn site_card(&self, site: ZoneId) -> Option<EntityRef> {
+        let catalog = &self.model.catalog;
+        let kind = catalog.battlefield_cards_kind?;
+        let association = catalog.site_relation?;
+        self.zone(kind, None)
+            .and_then(|zone| self.world.members(zone))
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| self.world.bind_entity(id))
+            .find(|&field| self.associated_zone(association, field) == Some(site))
+    }
+
+    pub(crate) fn restricts_action_on(
+        &self,
+        actor: SeatId,
+        source: EntityRef,
+        target: EntityRef,
+        action: &str,
+    ) -> bool {
+        let catalog = &self.model.catalog;
+        self.card_definition(source)
+            .and_then(|definition| catalog.target_restrictions.get(&definition))
+            .into_iter()
+            .flatten()
+            .any(
+                |spec| match spec.modifiers_for_actor(self, source, target, actor) {
+                    Ok(modifiers) => modifiers.into_iter().any(|modifier| {
+                        if let VmModifier::Restriction(reference) = modifier {
+                            return tcg_ir::static_spec::unconditional_action_restriction(
+                                catalog.pack,
+                                reference,
+                            )
+                            .is_ok_and(|value| {
+                                value.is_some_and(|restriction| restriction.name == action)
+                            });
+                        }
+                        false
+                    }),
+                    Err(_) => false,
+                },
+            )
+    }
+
     pub(crate) fn active_traits(&self, entity: EntityRef) -> Option<u128> {
         let mut traits = self.model.card(self.card_definition(entity)?)?.traits;
         for &trait_id in &self.model.catalog.traits {
@@ -376,8 +781,124 @@ impl<'p> BoardView<'_, 'p> {
             .map(|card| card.domains.as_slice())
     }
 
+    pub(crate) fn printed_stat(&self, entity: EntityRef, stat: u32) -> Option<i32> {
+        let definition = self.world.resolve_entity(entity)?.definition;
+        let card = self.model.card(definition)?;
+        if card.stats & (1_u16.checked_shl(stat)?) == 0 {
+            return None;
+        }
+        card.base.stats.get(stat as usize).copied()
+    }
+
     pub fn effective(&self, entity: EntityRef) -> Option<DerivedEntity> {
-        self.model.derived(self.world, entity)
+        let mut entry = self.with_self_stats(entity)?;
+        for (keyword, _) in self.live_keywords(entity, entry)? {
+            entry.keywords = entry.keywords.with(u8::try_from(keyword).ok()?, true)?;
+        }
+        Some(entry)
+    }
+
+    fn with_self_stats(&self, entity: EntityRef) -> Option<DerivedEntity> {
+        let mut entry = self.model.derived(self.world, entity)?;
+        if let Some(&bonus) = self.services.facts.combat_might_bonuses.get(&entity) {
+            let might = self.model.catalog.combat.might_index()?;
+            entry.stats[might] = entry.stats[might].checked_add(bonus)?;
+        }
+        if self.self_layers
+            && let Some(rules) = self.model.catalog.self_stats.get(&entry.definition)
+        {
+            let lower = Self {
+                self_layers: false,
+                ..*self
+            };
+            for spec in rules {
+                for modifier in spec.modifiers_for(&lower, entity, entity).ok()? {
+                    match modifier {
+                        VmModifier::SetStat { stat, amount } => {
+                            *entry.stats.get_mut(stat as usize)? = amount
+                        }
+                        VmModifier::AddStat { stat, amount } => {
+                            let value = entry.stats.get_mut(stat as usize)?;
+                            *value = value.checked_add(amount)?;
+                        }
+                        VmModifier::MultiplyStat { stat, amount } => {
+                            let value = entry.stats.get_mut(stat as usize)?;
+                            *value = value.checked_mul(amount)?;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+        }
+        if self.self_layers {
+            Self {
+                self_layers: false,
+                ..*self
+            }
+            .add_combat_stats(entity, &mut entry)?;
+        }
+        Some(entry)
+    }
+
+    fn live_keywords(&self, entity: EntityRef, entry: DerivedEntity) -> Option<Vec<(u32, u32)>> {
+        let mut result = Vec::new();
+        if self.self_layers
+            && let Some(rules) = self.model.catalog.self_keywords.get(&entry.definition)
+        {
+            let lower = Self {
+                self_layers: false,
+                ..*self
+            };
+            for spec in rules {
+                for modifier in spec.modifiers_for(&lower, entity, entity).ok()? {
+                    let VmModifier::AddKeyword { keyword, argument } = modifier else {
+                        return None;
+                    };
+                    result.push((keyword, u32::try_from(argument.unwrap_or(1)).ok()?));
+                }
+            }
+        }
+        if !self.services.facts.keyword_grants.is_empty() {
+            let zone = self
+                .entity_zone(entity)
+                .and_then(|zone| self.zone_kind(zone))?;
+            for grant in self
+                .services
+                .facts
+                .keyword_grants
+                .iter()
+                .filter(|grant| grant.target == entity)
+            {
+                if grant.zone_kinds.contains(&zone) && entry.types & (1 << grant.card_type) != 0 {
+                    result.push((grant.keyword, grant.amount));
+                }
+            }
+        }
+        Some(result)
+    }
+
+    pub(crate) fn extra_keyword_amount(&self, entity: EntityRef, keyword: u32) -> Option<u32> {
+        let entry = self.model.derived(self.world, entity)?;
+        self.live_keywords(entity, entry)?
+            .into_iter()
+            .filter(|&(id, _)| id == keyword)
+            .try_fold(0u32, |sum, (_, amount)| sum.checked_add(amount))
+    }
+
+    pub(crate) fn effective_deflect(&self, entity: EntityRef, keyword: u32) -> Option<u16> {
+        let extra = u16::try_from(self.extra_keyword_amount(entity, keyword)?).ok()?;
+        if extra == 0 {
+            return None;
+        }
+        let pack = self.model.catalog.pack;
+        let actual = self.model.derived(self.world, entity)?;
+        let def = pack.cards.get(actual.definition.0 as usize)?;
+        let printed = if actual.keywords.contains(u8::try_from(keyword).ok()?) {
+            crate::spells::printed_deflect(pack, def).unwrap_or_default()
+        } else {
+            0
+        };
+        printed.checked_add(extra)
     }
 }
 
@@ -401,7 +922,9 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn card_definition(&self, entity: EntityRef) -> Option<CardDefId> {
-        self.effective(entity).map(|card| card.definition)
+        self.model
+            .derived(self.world, entity)
+            .map(|card| card.definition)
     }
 
     fn entity_zone(&self, entity: EntityRef) -> Option<ZoneId> {
@@ -456,7 +979,25 @@ impl ExprHost for BoardView<'_, '_> {
             self.world.resolve_entity(entity)?;
             return *controller;
         }
-        self.effective(entity).map(|card| card.controller)
+        self.model
+            .derived(self.world, entity)
+            .map(|card| card.controller)
+    }
+
+    fn allows_target(&self, actor: SeatId, source: EntityRef, target: EntityRef) -> bool {
+        let restrictions = &self.model.catalog.target_restrictions;
+        restrictions.is_empty()
+            || self
+                .card_definition(target)
+                .and_then(|definition| restrictions.get(&definition))
+                .is_none_or(|specs| {
+                    specs.iter().all(|spec| {
+                        matches!(
+                            spec.prohibits_target(self, target, actor, source, target),
+                            Ok(false)
+                        )
+                    })
+                })
     }
 
     fn controlled_by(&self, entity: EntityRef, player: SeatId) -> Option<bool> {
@@ -475,10 +1016,16 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn derived_stat(&self, entity: EntityRef, stat: u32) -> Option<i32> {
+        if self.model.catalog.combat.combat_might == Some(stat) {
+            let (site, attacker) = self.services.facts.combat_site?;
+            return (self.entity_zone(entity) == Some(site))
+                .then(|| self.combat_might(entity, attacker))?
+                .and_then(|amount| i32::try_from(amount).ok());
+        }
         if !self.model.catalog.stats.contains(&stat) {
             return None;
         }
-        let effective = self.effective(entity)?;
+        let effective = self.with_self_stats(entity)?;
         let card = self.model.card(effective.definition)?;
         let value = effective.stats[stat as usize];
         (card.stats & (1 << stat) != 0
@@ -488,6 +1035,43 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn counter(&self, entity: EntityRef, counter: u32) -> Option<i32> {
+        if self.model.catalog.fury_threat == Some(counter) {
+            return self.enemy_fury_threat(entity).map(i32::from);
+        }
+        if let Some((stunned, mask)) = self.model.catalog.stunned
+            && stunned == counter
+        {
+            return self
+                .model
+                .derived(self.world, entity)
+                .map(|state| i32::from(state.restrictions & mask != 0));
+        }
+        if self.model.catalog.attached_this_turn == Some(counter) {
+            return self
+                .is_live(entity)
+                .then(|| i32::from(self.services.facts.attached_this_turn.contains(&entity)));
+        }
+        if self.model.catalog.combat.in_combat == Some(counter) {
+            let zone = self.entity_zone(entity)?;
+            return Some(i32::from(
+                self.services
+                    .facts
+                    .combat_site
+                    .is_some_and(|(site, _)| site == zone),
+            ));
+        }
+        if self.model.catalog.combat.defending_alone == Some(counter) {
+            return self.defends_alone(entity);
+        }
+        if self.model.catalog.combat.attacking == Some(counter) {
+            let (location, controller) = (self.entity_zone(entity)?, self.controller(entity)?);
+            return Some(i32::from(
+                self.services.facts.combat_site == Some((location, controller)),
+            ));
+        }
+        if self.model.catalog.combat.attacking_excess == Some(counter) {
+            return i32::try_from(self.services.facts.attacking_excess).ok();
+        }
         self.world.resolve_entity(entity)?;
         self.model.catalog.counters.contains(&counter).then(|| {
             self.services
@@ -511,6 +1095,10 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn player_metric(&self, player: SeatId, metric: u32) -> Option<i32> {
+        if Some(metric) == self.model.catalog.own_beginning {
+            return (player.index() < self.world.seat_count())
+                .then(|| i32::from(self.services.facts.beginning_player == Some(player)));
+        }
         self.services.history.player_metric(player, metric)
     }
 
@@ -529,7 +1117,7 @@ impl ExprHost for BoardView<'_, '_> {
         if !self.model.catalog.types.contains(&card_type) {
             return None;
         }
-        Some(self.effective(entity)?.types & (1 << card_type) != 0)
+        Some(self.model.derived(self.world, entity)?.types & (1 << card_type) != 0)
     }
 
     fn has_trait(&self, entity: EntityRef, trait_id: u32) -> Option<bool> {

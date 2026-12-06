@@ -185,8 +185,15 @@ fn v136_cull_resolves_each_controllers_real_untargeted_kill_in_turn_order() {
         if victim == enemy {
             assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(A));
         } else {
+            // Abandoned Hall can observe the completed spell, but the caster
+            // has no legal unit there. Cleanup must keep the Scout's Deathknell.
+            let blocked = duel.finish_chain_cleanup(id).unwrap_err();
+            assert!(matches!(
+                blocked.downcast_ref::<MatchError>(),
+                Some(MatchError::PendingTriggers)
+            ));
             let [death] = duel.pending_triggers() else {
-                panic!("Soaring Scout retains its Deathknell");
+                panic!("only Soaring Scout's Deathknell may proceed after cleanup");
             };
             assert_eq!((death.donor, death.chooser), (scout, B));
             let runes = zones.owned(B, SeatZone::Runes).unwrap();

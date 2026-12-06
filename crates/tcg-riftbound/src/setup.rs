@@ -107,6 +107,47 @@ impl Zones {
             .map(|zones| zones[zone as usize])
     }
 
+    pub fn additional_battlefield(self, world: &WorldState) -> Option<ZoneId> {
+        let first_extra = self.concealed[1].0.checked_add(1)?;
+        if world.zone_count() <= first_extra {
+            return None;
+        }
+        let kind = world.zone(self.fields[0])?.kind;
+        (first_extra..world.zone_count()).map(ZoneId).find(|&site| {
+            world
+                .zone(site)
+                .is_some_and(|spec| spec.kind == kind && spec.owner.is_none())
+        })
+    }
+
+    pub fn active_battlefields(self, world: &WorldState) -> impl Iterator<Item = ZoneId> + use<> {
+        self.fields
+            .into_iter()
+            .chain(self.additional_battlefield(world))
+    }
+
+    pub fn is_battlefield(self, world: &WorldState, site: ZoneId) -> bool {
+        self.fields.contains(&site) || self.additional_battlefield(world) == Some(site)
+    }
+
+    pub(crate) fn concealed_at(self, world: &WorldState, site: ZoneId) -> Option<ZoneId> {
+        if let Some(index) = self.fields.iter().position(|&field| field == site) {
+            return Some(self.concealed[index]);
+        }
+        let extra = self.additional_battlefield(world)?;
+        let concealed = ZoneId(extra.0.checked_add(1)?);
+        (extra == site && world.zone(concealed)?.kind == world.zone(self.concealed[0])?.kind)
+            .then_some(concealed)
+    }
+
+    pub(crate) fn is_concealed(self, world: &WorldState, zone: ZoneId) -> bool {
+        self.concealed.contains(&zone)
+            || self
+                .additional_battlefield(world)
+                .and_then(|site| self.concealed_at(world, site))
+                == Some(zone)
+    }
+
     fn get(self, seat: SeatId, zone: SeatZone) -> ZoneId {
         self.seats[usize::from(seat.index())][zone as usize]
     }

@@ -1,6 +1,5 @@
 //! Non-Repeat, nonnegative stat-budget declarations and resolution repairs.
 
-use tcg_core::play::StatBudgetReselection;
 use tcg_ir::{
     play_spec::{StatBudgetRef, TargetSpecRef},
     static_spec::read_static_spec,
@@ -15,14 +14,6 @@ pub struct SpellTargetBudget {
     pub max_total_stat: u32,
     /// Present when the sum of the individually legal fees exceeds available Power.
     pub max_total_deflect: Option<u32>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SpellTargetRepair {
-    pub item: ChainId,
-    pub actor: SeatId,
-    pub limit: u32,
-    pub selection: StatBudgetReselection,
 }
 
 pub(super) fn ordinary_budget<'a, 'p>(
@@ -79,21 +70,8 @@ impl<'p> Spells<'p> {
             }
         }
         let total = deflect.iter().map(|&(_, fee)| u32::from(fee)).sum();
-        let max_total_deflect = if total != 0 && quote.plan(context.pools, total).is_none() {
-            let mut low = 0;
-            let mut high = total;
-            while low + 1 < high {
-                let middle = low + (high - low) / 2;
-                if quote.plan(context.pools, middle).is_some() {
-                    low = middle;
-                } else {
-                    high = middle;
-                }
-            }
-            Some(low)
-        } else {
-            None
-        };
+        let max_total_deflect =
+            target_payment::deflect_cap(total, |tax| quote.plan(context.pools, tax).is_some());
         let max = u16::try_from(legal.len()).map_err(|_| SpellError::WrongTargetShape)?;
         Ok(SpellPreview {
             option,
@@ -102,6 +80,7 @@ impl<'p> Spells<'p> {
                 candidates: legal,
                 deflect,
                 weights,
+                deflect_cap: max_total_deflect,
                 budget: Some(SpellTargetBudget {
                     max_total_stat: budget.limit,
                     max_total_deflect,
@@ -197,53 +176,5 @@ impl<'p> Spells<'p> {
             }
         }
         Ok(tax)
-    }
-
-    pub(crate) fn resume_target_repair(
-        &self,
-        context: &SpellContext<'_, impl SpellState>,
-        priority: &Priority<impl SpellChainItem>,
-        item: &CastSpell,
-        repair: &SpellTargetRepair,
-        answer: &[EntityRef],
-    ) -> Result<Vm<'p>, SpellError> {
-        if priority.window() != Window::Resolving(repair.item) || item.paid.actor != repair.actor {
-            return Err(SpellError::StaleDeclaration);
-        }
-        let spec = read_play_spec(self.pack, item.definition)?
-            .ok_or(SpellError::Unsupported(item.definition))?;
-        let Some((rule, budget)) = ordinary_budget(&spec) else {
-            return Err(SpellError::StaleDeclaration);
-        };
-        if budget.limit != repair.limit {
-            return Err(SpellError::StaleDeclaration);
-        }
-        let policy = SpellPolicy {
-            rules: self,
-            board: context.board,
-            rune_rules: context.rune_rules,
-            spec: &spec,
-            announced: announced_bindings(&spec, &item.paid.targets),
-            timing: u16::MAX,
-            locked_target: None,
-            reveal: None,
-        };
-        let view = context.board.expressions(context.world);
-        let targets = repair
-            .selection
-            .resolve(context.world, &policy, answer, |target| {
-                budget.weight(&view, target)
-            })
-            .ok_or(SpellError::WrongTargetShape)?;
-        self.start_prepared_execution(
-            context,
-            priority,
-            repair.item,
-            item,
-            PreparedSpellExecution {
-                mode: None,
-                targets: TargetBindings::from([(rule.bind.index, targets)]),
-            },
-        )
     }
 }

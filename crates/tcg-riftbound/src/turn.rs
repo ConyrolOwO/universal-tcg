@@ -121,11 +121,9 @@ pub struct TurnFlow<C> {
     zones: Zones,
     order: TurnOrder,
     priority: Priority<C>,
-    scores: ScoreTrack,
     history: TurnHistory,
     phase: TurnPhase,
     turn: u32,
-    turns_started: [u32; 2],
     winner: Option<SeatId>,
     temporary_resources: Vec<ResourceId>,
     unit_type: u32,
@@ -178,11 +176,12 @@ impl<C> TurnFlow<C> {
             zones: entry.zones,
             order: TurnOrder::new(2, first, other)?,
             priority,
-            scores: ScoreTrack::new(2, &entry.zones.fields)?,
-            history: TurnHistory::from_pack(pack, 2)?,
+            history: TurnHistory::from_pack(pack, 2)?.with_match(
+                ScoreTrack::new(2, &entry.zones.fields)?,
+                entry.turns_started,
+            ),
             phase,
             turn: 1,
-            turns_started: entry.turns_started,
             winner: None,
             temporary_resources,
             unit_type: pack_symbol(pack, "card_type", "unit")
@@ -200,7 +199,7 @@ impl<C> TurnFlow<C> {
         self.order.active()
     }
     pub const fn turns_started(&self) -> [u32; 2] {
-        self.turns_started
+        self.history.turns_started()
     }
     pub const fn winner(&self) -> Option<SeatId> {
         self.winner
@@ -217,10 +216,10 @@ impl<C> TurnFlow<C> {
         (&mut self.history, &mut self.priority)
     }
     pub fn scores(&self) -> &ScoreTrack {
-        &self.scores
+        self.history.scores()
     }
     pub fn scores_mut(&mut self) -> &mut ScoreTrack {
-        &mut self.scores
+        self.history.scores_mut()
     }
     pub fn history(&self) -> &TurnHistory {
         &self.history
@@ -249,13 +248,10 @@ impl<C> TurnFlow<C> {
             .map(|role| self.zones.owned(active, role).expect("tracked seat"));
         let changed = atomic(world, |world| {
             let mut readied = Vec::new();
-            for zone in [
-                base,
-                runes,
-                legend,
-                self.zones.fields[0],
-                self.zones.fields[1],
-            ] {
+            for zone in [base, runes, legend]
+                .into_iter()
+                .chain(self.zones.active_battlefields(world))
+            {
                 let members = world
                     .members(zone)
                     .ok_or(WorldError::NoZone(zone))?
@@ -277,7 +273,7 @@ impl<C> TurnFlow<C> {
             }
             Ok(readied)
         })?;
-        self.scores.start_turn();
+        self.history.scores_mut().start_turn();
         self.history.start_turn();
         self.phase = TurnPhase::Beginning;
         Ok(changed)
@@ -296,7 +292,7 @@ impl<C> TurnFlow<C> {
             (TurnPhase::Main, UnitScoringKind::Conquer) => {}
             _ => return Err(TurnError::WrongPhase(self.phase)),
         }
-        let result = self.scores.score(score, controller, policy)?;
+        let result = self.history.scores_mut().score(score, controller, policy)?;
         if let BattlefieldOutcome::Scored { award, .. } = result {
             self.history.record_score(score.actor, score.kind)?;
             if let BattlefieldAward::Point(PointOutcome::Gained { gain, .. }) = award
@@ -312,7 +308,7 @@ impl<C> TurnFlow<C> {
     pub fn finish_beginning(&mut self, threshold: NonZeroU32) -> Result<(), TurnError> {
         self.require(TurnPhase::Beginning)?;
         self.quiet()?;
-        if let Some(winner) = self.scores.winner(threshold) {
+        if let Some(winner) = self.history.scores().winner(threshold) {
             self.finish(winner);
         } else {
             self.phase = TurnPhase::Channel;
@@ -398,7 +394,7 @@ impl<C> TurnFlow<C> {
             victory_threshold: threshold,
             prevent_burn_out_points,
         };
-        let outcome = main_deck::take(world, &mut self.scores, rng, self.zones, request)?;
+        let outcome = main_deck::take(world, self.history.scores_mut(), rng, self.zones, request)?;
         if let Some(winner) = outcome.winner {
             self.finish(winner);
         } else {
@@ -431,7 +427,7 @@ impl<C> TurnFlow<C> {
         let mut order = self.order.clone();
         let next = order.advance();
         let index = usize::from(next.seat.index());
-        let count = self.turns_started[index]
+        let count = self.history.turns_started()[index]
             .checked_add(1)
             .ok_or(TurnError::TurnOverflow)?;
         let mut next_pools = pools.clone();
@@ -443,7 +439,7 @@ impl<C> TurnFlow<C> {
         self.priority.begin_turn(next.seat)?;
         self.order = order;
         self.turn = next_turn;
-        self.turns_started[index] = count;
+        self.history.set_turns_started(index, count);
         self.phase = TurnPhase::Awaken;
         *pools = next_pools;
         Ok(next)

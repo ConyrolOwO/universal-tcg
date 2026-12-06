@@ -714,7 +714,7 @@ fn actual_hidden_blade_links_draw_to_the_killed_or_hourglass_saved_controller() 
                 assert_eq!(receipt.original.departures[0].draft.destination, a_trash);
                 assert!(receipt.replacements.is_empty());
             }
-            Some(ReplacementKind::Hourglass) => {
+            Some(ReplacementKind::Hourglass | ReplacementKind::AttachedRecall) => {
                 assert_eq!(
                     (
                         receipt.vm_outcome().status,
@@ -788,6 +788,7 @@ fn actual_hidden_blade_links_draw_to_the_killed_or_hourglass_saved_controller() 
                 assert_eq!(receipt.consumed_registrations.len(), 1);
                 assert!(death.registrations.is_empty());
             }
+            Some(_) => panic!("fixture has no elective legend replacement"),
         }
         let used_banish = chosen == Some(ReplacementKind::Banish);
         assert_eq!(

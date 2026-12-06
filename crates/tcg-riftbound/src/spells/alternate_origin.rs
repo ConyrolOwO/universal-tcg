@@ -30,7 +30,7 @@ impl Spells<'_> {
             || !matches!(route.cost_override, CostOverrideRef::Alternative(_))
             || !spec.repeat_costs.is_empty()
             || spec.chain_target.is_some()
-            || spec.targets.len() > 1
+            || (spec.targets.len() > 1 && !super::ordered_strikes::has_ordered_targets(spec))
         {
             return Err(SpellError::Unsupported(spec.card));
         }

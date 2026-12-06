@@ -123,12 +123,20 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         Ok(Some(record))
     }
 
-    fn cast_prepared_spell(&mut self, prepared: &crate::spells::PreparedSpell) -> Result<ChainId> {
+    pub(super) fn cast_prepared_spell(
+        &mut self,
+        prepared: &crate::spells::PreparedSpell,
+    ) -> Result<ChainId> {
         let record = self.signed_concealed_origin(prepared.option())?;
         self.cast_from(prepared.choice(), record)
     }
 
     pub(super) fn select_spell(&mut self, option: SpellOption) -> Result<PrioritySubmission> {
+        if option.origin == SpellOrigin::Hand
+            && let Some(result) = self.open_spell_buff(option)?
+        {
+            return Ok(result);
+        }
         let record = self.signed_concealed_origin(option)?;
         let request = self.next_priority_request()?;
         let board = self.board.spells(BoardServices {
@@ -161,6 +169,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         declaration: SpellDeclaration,
     ) -> Result<PrioritySubmission> {
         match declaration {
+            SpellDeclaration::Chain(ballot) => self.publish_chain_spell(*ballot),
+            SpellDeclaration::ZoneFirst(ballot) => self.publish_spell_zone_first(ballot),
             SpellDeclaration::Ready(prepared) => Ok(PrioritySubmission::Spell(
                 self.cast_prepared_spell(&prepared)?,
             )),
@@ -171,11 +181,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.publish_spell_resources(ballot)?;
                 Ok(PrioritySubmission::SpellResources(request))
             }
-            SpellDeclaration::Target(ballot) => {
-                let request = ballot.request();
-                self.publish_spell_target(ballot)?;
-                Ok(PrioritySubmission::SpellTarget(request))
-            }
+            SpellDeclaration::Target(ballot) => self.keep_show_off_target(ballot),
             SpellDeclaration::ObjectCost(ballot) => {
                 let request = ballot.request();
                 self.rebuild_observers(Some(ballot.projection()))?;
@@ -187,7 +193,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 Ok(PrioritySubmission::SpellObject(request))
             }
             SpellDeclaration::ObjectReady(prepared) => self.commit_object_spell(prepared),
-            SpellDeclaration::Ordered(ballot) => self.publish_ordered_strike(ballot),
+            SpellDeclaration::Ordered(ballot) => self.publish_initial_ordered_strike(ballot),
             SpellDeclaration::Repeat(ballot) => {
                 let request = ballot.request();
                 self.rebuild_observers(Some(ballot.projection()))?;
@@ -248,7 +254,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         {
             SpellResourceSelection::Continue(declaration) => {
                 drop(board);
-                self.publish_spell_declaration(declaration)
+                self.publish_spell_declaration(*declaration)
             }
             SpellResourceSelection::Activate(action) => {
                 let added = self.rules.spells.commit_spell_resource(
@@ -375,7 +381,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         Ok(id)
     }
 
-    fn publish_spell_target(&mut self, ballot: SpellTargetBallot) -> Result<()> {
+    pub(super) fn publish_spell_target(&mut self, ballot: SpellTargetBallot) -> Result<()> {
         self.rebuild_observers(Some(ballot.projection()))?;
         self.priority_sequence = ballot.request().get();
         self.projected_choice = ProjectedChoice::SpellTarget {
@@ -408,6 +414,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if *window != self.turn.priority().window() {
             return Err(BallotError::StaleRequest.into());
         }
+        let ballot = ballot.clone();
+        let prepared = self.prepare_spell_target(&ballot, actor, response)?;
+        self.cast_prepared_spell(&prepared)
+    }
+
+    pub(super) fn prepare_spell_target(
+        &mut self,
+        ballot: &SpellTargetBallot,
+        actor: SeatId,
+        response: SpellTargetResponse<'_>,
+    ) -> Result<crate::spells::PreparedSpell> {
         let cache = self
             .entry
             .observers
@@ -439,7 +456,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 .declare_target(&context, priority, ballot, cache, actor, response)?
         };
         drop(board);
-        self.cast_prepared_spell(&prepared)
+        Ok(prepared)
     }
 
     /// Record the seat's choice of whether to Repeat, without paying yet.
@@ -561,9 +578,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         Ok(id)
     }
 
-    pub(super) fn start_repeated_execution(&mut self, id: ChainId) -> Result<Option<Vm<'p>>> {
+    pub(super) fn continue_spell(&mut self, id: ChainId) -> Result<ChainProgress> {
         let Some(execution) = self.repeat_execution else {
-            return Ok(None);
+            return self.finish_spell(id);
         };
         let priority = self.turn.priority();
         let item = priority
@@ -586,7 +603,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             board: &board,
         };
         for index in execution.next..spell.execution_count() {
-            let next = self.rules.spells.start_execution(
+            let next = self.rules.spells.prepare_execution(
                 &context,
                 priority,
                 id,
@@ -594,15 +611,31 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 index,
                 execution.fizzle,
             )?;
-            if next.is_some() {
-                self.repeat_execution = Some(SpellExecution {
-                    next: index + 1,
-                    ..execution
-                });
-                return Ok(next);
-            }
+            let next_execution = Some(SpellExecution {
+                next: index + 1,
+                ..execution
+            });
+            let progress = match next {
+                crate::spells::SpellExecutionStart::Fizzled => continue,
+                crate::spells::SpellExecutionStart::Ready(prepared) => {
+                    let vm = self
+                        .rules
+                        .spells
+                        .start_prepared_execution(&context, priority, id, spell, prepared)?;
+                    drop(board);
+                    self.resolving = Some((id, vm));
+                    ChainProgress::Effect(Progress::Running)
+                }
+                crate::spells::SpellExecutionStart::Repair(repair) => {
+                    drop(board);
+                    self.publish_spell_target_repair(repair)?
+                }
+            };
+            self.repeat_execution = next_execution;
+            return Ok(progress);
         }
+        drop(board);
         self.repeat_execution = None;
-        Ok(None)
+        self.finish_spell(id)
     }
 }

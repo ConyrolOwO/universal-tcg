@@ -121,7 +121,7 @@ fn event(
             }),
             from,
             to,
-            completed: None,
+            ..Committed::default()
         },
         lki,
     }

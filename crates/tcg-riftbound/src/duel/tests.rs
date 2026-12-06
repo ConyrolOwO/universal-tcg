@@ -6,16 +6,22 @@ mod battlefield_exchange_tests;
 mod combat_role_receipts_tests;
 #[path = "controlled_unit_tests.rs"]
 mod controlled_unit_tests;
+#[path = "death_from_below_tests.rs"]
+mod death_from_below_tests;
 #[path = "death_site_tests.rs"]
 mod death_site_tests;
 #[path = "decree_tests.rs"]
 mod decree_tests;
+#[path = "dynamic_battlefield_tests.rs"]
+mod dynamic_battlefield_tests;
 #[path = "gear_activation_tests.rs"]
 mod gear_activation_tests;
 #[path = "hand_spell_tests.rs"]
 mod hand_spell_tests;
 #[path = "hidden_reveal_tests.rs"]
 mod hidden_reveal_tests;
+#[path = "linked_banish_tests.rs"]
+mod linked_banish_tests;
 #[path = "mask_of_foresight_tests.rs"]
 mod mask_of_foresight_tests;
 #[path = "morbid_return_tests.rs"]
@@ -38,6 +44,53 @@ mod temporary_control_tests;
 mod time_warp_tests;
 #[path = "token_destination_integration_tests.rs"]
 mod token_destination_integration_tests;
+#[path = "tournament_action_observer_tests.rs"]
+mod tournament_action_observer_tests;
+#[path = "tournament_combat_context_tests.rs"]
+mod tournament_combat_context_tests;
+#[path = "tournament_combat_tests.rs"]
+mod tournament_combat_tests;
+#[path = "tournament_consequence_tests.rs"]
+mod tournament_consequence_tests;
+#[path = "tournament_cost_tests.rs"]
+mod tournament_cost_tests;
+#[path = "tournament_damage_tests.rs"]
+mod tournament_damage_tests;
+#[path = "tournament_death_cost_tests.rs"]
+mod tournament_death_cost_tests;
+#[path = "tournament_equipment_death_tests.rs"]
+mod tournament_equipment_death_tests;
+#[path = "tournament_followup_tests.rs"]
+mod tournament_followup_tests;
+#[path = "tournament_instructed_tests.rs"]
+mod tournament_instructed_tests;
+#[path = "tournament_legend_tests.rs"]
+mod tournament_legend_tests;
+#[path = "tournament_movement_tests.rs"]
+mod tournament_movement_tests;
+#[path = "tournament_rune_tests.rs"]
+mod tournament_rune_tests;
+#[path = "tournament_sideboard_rules_tests.rs"]
+mod tournament_sideboard_rules_tests;
+
+#[path = "tournament_board_tests.rs"]
+mod tournament_board_tests;
+#[path = "tournament_combat_price_tests.rs"]
+mod tournament_combat_price_tests;
+#[path = "tournament_forge_tests.rs"]
+mod tournament_forge_tests;
+#[path = "tournament_placement_tests.rs"]
+mod tournament_placement_tests;
+#[path = "tournament_reflection_tests.rs"]
+mod tournament_reflection_tests;
+#[path = "tournament_sideboard_effects_tests.rs"]
+mod tournament_sideboard_effects_tests;
+#[path = "tournament_sideboard_tests.rs"]
+mod tournament_sideboard_tests;
+#[path = "tournament_site_tests.rs"]
+mod tournament_site_tests;
+#[path = "tournament_visibility_tests.rs"]
+mod tournament_visibility_tests;
 #[path = "zone_trigger_integration_tests.rs"]
 mod zone_trigger_integration_tests;
 
@@ -131,6 +184,52 @@ fn setup_duel<'p>(pack: &PackView<'p>, fixture: &str) -> Duel<'p, Xoshiro256Plus
     }
     setup.finish_empty_beginning().unwrap();
     Duel::from_opening(pack, setup.into_first_main().unwrap()).unwrap()
+}
+
+fn setup_duel_without_abandoned_hall<'p>(
+    pack: &PackView<'p>,
+    fixture: &str,
+) -> Duel<'p, Xoshiro256PlusPlus> {
+    // Keep the seeded deck and sites while isolating tests from Hall's spell observer.
+    setup_duel(
+        pack,
+        &fixture.replace("riftbound:abandoned-hall", "riftbound:seat-of-power"),
+    )
+}
+
+fn decline_optional_fixture_trigger(duel: &mut Duel<'_, Xoshiro256PlusPlus>, donor: &str) {
+    let capture = match duel.pending_triggers() {
+        [] => return,
+        [capture] => capture,
+        captures => panic!("expected only the optional {donor} fixture trigger, got {captures:?}"),
+    };
+    let card = &duel.pack.cards[capture.donor_definition.0 as usize];
+    assert_eq!(
+        duel.pack.strings[card.card_id.to_native() as usize].as_str(),
+        donor
+    );
+    assert!(capture.optional);
+    let chooser = capture.chooser;
+    let already_placing = duel.turn.priority().window() == Window::PlacingTriggers;
+    if !already_placing {
+        duel.begin_trigger_placement().unwrap();
+    }
+    assert!(
+        duel.place_trigger(
+            chooser,
+            0,
+            Announcement {
+                accepted: false,
+                targets: TargetBindings::new(),
+                payment: None,
+            }
+        )
+        .unwrap()
+        .is_none()
+    );
+    if !already_placing {
+        duel.finish_trigger_placement().unwrap();
+    }
 }
 
 #[test]
@@ -285,6 +384,7 @@ fn v136_native_showdown_runs_deathknell_before_conquer() {
         )
         .unwrap();
     assert!(matches!(score, BattlefieldOutcome::Scored { .. }));
+    decline_optional_fixture_trigger(&mut duel, "riftbound:veiled-temple");
     duel.finish_showdown().unwrap();
     assert_eq!(duel.turn().scores().points(a).unwrap(), 1);
     assert_eq!(duel.turn().priority().window(), Window::Main(a));
@@ -297,7 +397,7 @@ fn v136_gust_uses_private_target_ballot_and_returns_the_declared_unit() {
 
     let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
     let pack = read_pack(&bytes).unwrap();
-    let mut duel = setup_duel(
+    let mut duel = setup_duel_without_abandoned_hall(
         &pack,
         include_str!("../../../../decks/reference/tournament/budapest-04.json"),
     );
@@ -683,7 +783,7 @@ fn v136_showdown_end_preserves_a_relocated_witness_and_drops_a_returned_one() {
         ("riftbound:fight-or-flight", a, true),
         ("riftbound:gust", b, false),
     ] {
-        let mut duel = setup_duel(
+        let mut duel = setup_duel_without_abandoned_hall(
             &pack,
             include_str!("../../../../decks/reference/tournament/budapest-04.json"),
         );
@@ -733,6 +833,7 @@ fn v136_showdown_end_preserves_a_relocated_witness_and_drops_a_returned_one() {
                 chain_target: None,
             })
             .unwrap();
+        decline_optional_fixture_trigger(&mut duel, "riftbound:blade-dancer");
         submit_pass(&mut duel, caster);
         submit_pass(&mut duel, SeatId::new(caster.index() ^ 1).unwrap());
         duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
@@ -1256,7 +1357,7 @@ fn v136_one_two_punch_keeps_each_remaining_role_after_a_real_retreat() {
     for departing in [None, Some(a), Some(b)] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
         );
         let zones = duel.zones();
         let base = zones.owned(a, SeatZone::Base).unwrap();
@@ -1389,7 +1490,7 @@ fn v136_peak_guardian_buffs_live_incarnations_and_uses_its_resolution_site() {
     for relocated in [false, true] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
         );
         let zones = duel.zones();
         let site = zones.fields[0];
@@ -1870,7 +1971,7 @@ fn v136_cruel_patron_locks_its_battlefield_then_enters_before_paid_death_trigger
     ] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
         );
         let zones = duel.zones();
         let site = zones.fields[0];
@@ -2000,8 +2101,9 @@ fn v136_cruel_patron_locks_its_battlefield_then_enters_before_paid_death_trigger
                 hourglass_zone
             );
             match replacement {
-                ReplacementKind::Hourglass => base,
+                ReplacementKind::Hourglass | ReplacementKind::AttachedRecall => base,
                 ReplacementKind::Banish => zones.owned(a, SeatZone::Banish).unwrap(),
+                _ => panic!("fixture only provides Hourglass, Guardian Angel, or Banish"),
             }
         } else {
             trash
@@ -2085,9 +2187,9 @@ fn v136_emperors_divide_binds_optional_group_to_one_battlefield() {
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
     for selecting in [false, true] {
-        let mut duel = setup_duel(
+        let mut duel = setup_duel_without_abandoned_hall(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
         );
         let zones = duel.zones();
         let base = zones.owned(a, SeatZone::Base).unwrap();
@@ -2335,7 +2437,7 @@ fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -2363,7 +2465,7 @@ fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
         .unwrap();
     let defender_pose = duel.world().resolve_entity(defender).unwrap().orientation;
     let reserve_pose = duel.world().resolve_entity(reserve).unwrap().orientation;
-    for field in &mut duel.fields {
+    for field in &mut duel.fields[..zones.fields.len()] {
         field.controller = Some(b);
     }
     duel.sync_site_controllers();
@@ -2436,7 +2538,11 @@ fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
         duel.world().resolve_entity(reserve).unwrap().orientation,
         reserve_pose
     );
-    assert!(duel.fields.iter().all(|field| field.controller.is_none()));
+    assert!(
+        duel.battlefield_control()
+            .iter()
+            .all(|field| field.controller.is_none())
+    );
     assert_eq!(
         duel.finish_chain_cleanup(upper).unwrap(),
         Window::SpellPriority(a)
@@ -3045,7 +3151,7 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
     for blocked in [false, true] {
-        let mut duel = setup_duel(
+        let mut duel = setup_duel_without_abandoned_hall(
             &pack,
             include_str!("../../../../decks/reference/tournament/budapest-04.json"),
         );
@@ -3106,6 +3212,7 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
             )
             .unwrap()
             .unwrap();
+        decline_optional_fixture_trigger(&mut duel, "riftbound:blade-dancer");
         assert_eq!(
             duel.finish_trigger_placement().unwrap(),
             Window::SpellPriority(a)
@@ -3119,6 +3226,7 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
                     chain_target: None,
                 })
                 .unwrap();
+            decline_optional_fixture_trigger(&mut duel, "riftbound:blade-dancer");
             submit_pass(&mut duel, a);
             assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(reaction));
             duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)

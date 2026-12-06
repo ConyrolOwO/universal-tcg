@@ -90,9 +90,16 @@ struct FacedownPermission {
 pub struct InformationScopes {
     hands: Vec<HandSnapshot>,
     facedown: Vec<FacedownPermission>,
+    public_hand_cards: Vec<(EntityRef, ZoneId)>,
 }
 
 impl InformationScopes {
+    pub(crate) fn remember_public_hand_card(&mut self, card: EntityRef, hand: ZoneId) {
+        if !self.public_hand_cards.contains(&(card, hand)) {
+            self.public_hand_cards.push((card, hand));
+        }
+    }
+
     pub(crate) fn revealed_hand_contains(
         &self,
         item: ChainId,
@@ -100,12 +107,24 @@ impl InformationScopes {
         viewer: SeatId,
         object: EntityRef,
     ) -> bool {
-        self.hands.iter().any(|reveal| {
-            reveal.window.item == item
-                && reveal.window.player == player
-                && reveal.window.audience.contains(viewer)
-                && reveal.members.contains(&object)
-        })
+        self.revealed_hand(item, player, viewer)
+            .is_some_and(|cards| cards.contains(&object))
+    }
+
+    pub(crate) fn revealed_hand(
+        &self,
+        item: ChainId,
+        player: SeatId,
+        viewer: SeatId,
+    ) -> Option<&[EntityRef]> {
+        self.hands
+            .iter()
+            .find(|reveal| {
+                reveal.window.item == item
+                    && reveal.window.player == player
+                    && reveal.window.audience.contains(viewer)
+            })
+            .map(|reveal| reveal.members.as_slice())
     }
 
     /// Apply only information intents of the trusted, currently resolving item.
@@ -232,9 +251,12 @@ impl InformationScopes {
     }
 
     pub fn end_match(&mut self) -> bool {
-        let active = !(self.hands.is_empty() && self.facedown.is_empty());
+        let active = !(self.hands.is_empty()
+            && self.facedown.is_empty()
+            && self.public_hand_cards.is_empty());
         self.hands.clear();
         self.facedown.clear();
+        self.public_hand_cards.clear();
         active
     }
 
@@ -244,6 +266,12 @@ impl InformationScopes {
         if world.has_savepoint() {
             return;
         }
+        self.public_hand_cards.retain(|&(card, zone)| {
+            world.resolve_entity(card).is_some()
+                && world
+                    .locate(card.entity)
+                    .is_some_and(|location| location.zone == zone)
+        });
         for snapshot in &mut self.hands {
             snapshot.members.retain(|&entity| {
                 world.resolve_entity(entity).is_some()
@@ -267,6 +295,7 @@ impl InformationScopes {
             hidden,
             window,
             turn,
+            disclosed_facedown: None,
         }
     }
 }
@@ -277,9 +306,14 @@ pub struct InformationView<'a, 'p> {
     hidden: &'a HiddenCards<'p>,
     window: Window,
     turn: u32,
+    disclosed_facedown: Option<EntityRef>,
 }
 
 impl InformationView<'_, '_> {
+    pub(crate) fn with_disclosed_facedown(mut self, source: Option<EntityRef>) -> Self {
+        self.disclosed_facedown = source;
+        self
+    }
     pub fn observed_facedown<'a>(
         &'a self,
         observer: &'a ObservationCache,
@@ -304,6 +338,13 @@ impl InformationView<'_, '_> {
         if let Some(owner_visible) = self.hidden.visibility(viewer, entity, location, zone) {
             return Some(owner_visible || self.permitted_facedown(viewer, entity, location, zone));
         }
+        if self
+            .scopes
+            .public_hand_cards
+            .contains(&(entity, location.zone))
+        {
+            return Some(true);
+        }
         self.scopes
             .hands
             .iter()
@@ -323,6 +364,9 @@ impl InformationView<'_, '_> {
         location: Location,
         zone: ZoneSpec,
     ) -> bool {
+        if self.disclosed_facedown == Some(entity) {
+            return self.world.resolve_entity(entity).is_some();
+        }
         self.window != Window::Ended
             && self.world.resolve_entity(entity).is_some_and(|state| {
                 self.hidden

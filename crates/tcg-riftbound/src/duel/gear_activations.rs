@@ -19,14 +19,19 @@ use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, Opcode, symbol_tag};
 
 use super::*;
 use crate::{
+    empower::EmpowerRules,
     legend_resources::{SpendContext, SpendPurpose},
     priority::Timing,
     resources::{BoxCost, PowerRequirement, RuneDomain},
     setup::READY,
+    triggers::zone_ballot::deflect::DeflectFunds,
     turn::EXHAUSTED,
 };
 
-const SELF_EXHAUST: u16 = 0x35;
+pub(super) const SELF_EXHAUST: u16 = 0x35;
+const RECYCLE_TRASH: u16 = 0x36;
+const EXHAUST_HOST: u16 = 0x37;
+const SELF_DISEMPOWER: u16 = 0x38;
 static EMPTY_BINDINGS: Bindings = Bindings::new();
 static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
 
@@ -34,10 +39,32 @@ static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
 pub struct ActivatedGear {
     pub paid: play::PaidPlay,
     pub definition: CardDefId,
-    slot: u16,
+    pub(super) base_energy: Option<i32>,
+    pub(super) slot: u16,
+    pub(crate) targets: TargetBindings,
+    pub(crate) declared: Vec<EntityRef>,
+    pub(super) allows_concealed_targets: bool,
 }
 
 impl ActivatedGear {
+    pub(super) fn granted(
+        paid: play::PaidPlay,
+        definition: CardDefId,
+        slot: u16,
+        targets: TargetBindings,
+        declared: Vec<EntityRef>,
+    ) -> Self {
+        Self {
+            paid,
+            definition,
+            base_energy: Some(0),
+            slot,
+            targets,
+            declared,
+            allows_concealed_targets: false,
+        }
+    }
+
     pub(super) fn start<'p>(&self, pack: &'p ArchivedGamePack, id: ChainId) -> Result<Vm<'p>> {
         Ok(Vm::new(
             pack,
@@ -48,7 +75,7 @@ impl ActivatedGear {
                 source: self.paid.source,
                 chain_item: Some(id.get()),
             },
-            TargetBindings::new(),
+            self.targets.clone(),
             Vec::new(),
         )?)
     }
@@ -64,6 +91,75 @@ struct Profile<'p> {
     spec: ActivationSpecRef<'p>,
     slot: u16,
     aura: Option<StaticSpecRef<'p>>,
+    body: BodyProfile,
+}
+
+impl Profile<'_> {
+    fn timing(&self) -> Timing {
+        if matches!(self.spec.timing, TimingRef::Named(timing) if timing.name == "action") {
+            Timing::Action
+        } else {
+            Timing::Main
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ActivationPrice {
+    pub energy: u32,
+    pub power: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum EquipPrice {
+    Power,
+    Exhaust,
+}
+
+struct ActivationPlan {
+    option: GearActivationOption,
+    request: PlayRequest,
+    choices: Option<Vec<ActivationPrice>>,
+    recycle: Option<ActivationRecycle>,
+}
+
+pub(super) struct ActivationRecycle {
+    pub count: u16,
+    pub candidates: Vec<EntityRef>,
+    filter: u32,
+    trash: ZoneId,
+    destination: ZoneId,
+}
+
+pub(super) enum WeaponmasterOffers {
+    Immediate,
+    Alternatives(Vec<EquipPrice>),
+    Recycle(ActivationRecycle),
+}
+
+impl ActivationRecycle {
+    fn payment(&self, selected: &[EntityRef]) -> Result<Payment> {
+        let objects: Vec<_> = self
+            .candidates
+            .iter()
+            .copied()
+            .filter(|object| selected.contains(object))
+            .collect();
+        if selected.len() != usize::from(self.count) || selected.len() != objects.len() {
+            return Err(BallotError::InvalidOption.into());
+        }
+        Ok(Payment::Objects {
+            action: RECYCLE_TRASH,
+            selection: TargetSelection {
+                spec: TargetSpec {
+                    count: [self.count; 2],
+                    filter: self.filter,
+                    group_constraint: None,
+                },
+                objects,
+            },
+        })
+    }
 }
 
 fn archived_field<'p>(
@@ -124,22 +220,77 @@ fn matching_self(program: RuleProgram<'_>, node: u32, key: &str) -> Option<bool>
     )
 }
 
-fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option<bool> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum BodyProfile {
+    DestroySelf,
+    EmpowerSelf,
+    ReplayLinkedUnit,
+    Equip,
+    ReturnObject,
+    ShowdownRecall,
+    GrantKeywords,
+    BattlefieldGear,
+}
+
+impl BodyProfile {
+    fn is_targeted(self) -> bool {
+        matches!(
+            self,
+            Self::Equip | Self::ReturnObject | Self::ShowdownRecall | Self::GrantKeywords
+        )
+    }
+
+    fn is_legend_action(self) -> bool {
+        matches!(self, Self::ShowdownRecall | Self::GrantKeywords)
+    }
+}
+
+fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option<BodyProfile> {
     let [index] = spec.body.as_slice() else {
         return None;
     };
     let program = spec.program();
-    if program.opcode(*index).ok()? != Opcode::EmitIntent {
-        return None;
-    }
     let fields = program.instruction_fields(*index).ok()?;
+    match program.opcode(*index).ok()? {
+        Opcode::DialectOp => {
+            let ArchivedCellValue::Unsigned(id) = archived_field(fields, "op_id")? else {
+                return None;
+            };
+            let operation = u32::try_from(id.to_native()).ok()?;
+            return [
+                (
+                    super::linked_banish::REPLAY_OPERATION,
+                    BodyProfile::ReplayLinkedUnit,
+                ),
+                (
+                    super::legend_combat::RECALL_OPERATION,
+                    BodyProfile::ShowdownRecall,
+                ),
+                (
+                    super::token_play::BATTLEFIELD_GEAR_OPERATION,
+                    BodyProfile::BattlefieldGear,
+                ),
+            ]
+            .into_iter()
+            .find_map(|(name, body)| {
+                (pack_symbol(pack, "dialect_op", name) == Some(operation)).then_some(body)
+            });
+        }
+        Opcode::EmitIntent => {}
+        _ => return None,
+    }
     let ArchivedCellValue::Node(intent) = archived_field(fields, "intent")? else {
         return None;
     };
     let intent = intent.to_native();
     match program.node(intent).ok()?.tag.to_native() {
+        tag if tag == symbol_tag("attach") && spec.id.value == "rules-equip" => {
+            Some(BodyProfile::Equip)
+        }
+        tag if tag == symbol_tag("return_to_owner") => Some(BodyProfile::ReturnObject),
+        tag if tag == symbol_tag("grant_keywords") => Some(BodyProfile::GrantKeywords),
         tag if tag == symbol_tag("destroy") && matching_self(program, intent, "cards")? => {
-            Some(false)
+            Some(BodyProfile::DestroySelf)
         }
         tag if tag == symbol_tag("add_counters") && matching_self(program, intent, "targets")? => {
             let ArchivedCellValue::Symbol(counter) =
@@ -169,40 +320,84 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
                 && name == "empowered"
                 && one
                 && program.node(amount).ok()?.tag.to_native() == symbol_tag("constant"))
-            .then_some(true)
+            .then_some(BodyProfile::EmpowerSelf)
         }
         _ => None,
     }
 }
 
-fn signature(spec: &ActivationSpecRef<'_>) -> bool {
+fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
     !spec.allow_consumed_source
         && !spec.objects_before_targets
         && spec.usage_limit.is_none()
-        && spec.targets.is_empty()
+        && if body.is_targeted() {
+            matches!(spec.targets.as_slice(), [target] if target.count == [1, 1] && target.group_constraint.is_none())
+        } else {
+            spec.targets.is_empty()
+        }
         && spec.condition.is_some()
-        && matches!(spec.timing, TimingRef::Named(timing) if timing.name == "own_main_priority")
+        && matches!(spec.timing, TimingRef::Named(timing) if timing.name ==
+            if body.is_legend_action() { "action" } else { "own_main_priority" })
         && spec
             .active_zones
             .iter()
-            .all(|zone| matches!(zone.name, "base" | "battlefield"))
+            .all(|zone| matches!(zone.name, "base" | "battlefield" | "legend"))
         && matches!(spec.cost.stages.as_slice(), [stage] if stage.payments.iter().all(|payment| {
-            matches!(payment, PaymentRef::Resource { payer: None, .. }
-                | PaymentRef::Object { action: ObjectCostActionRef::Exhaust, count: [1, 1], bind: None, .. })
+            matches!(payment, PaymentRef::Resource { .. } if body != BodyProfile::GrantKeywords)
+                || matches!(payment, PaymentRef::Object {
+                    action: ObjectCostActionRef::Exhaust, count: [1, 1], bind: None, ..
+                })
+                || matches!(payment, PaymentRef::Object {
+                    action: ObjectCostActionRef::Recycle { .. }, count: [minimum, maximum], bind: None, ..
+                } if body == BodyProfile::Equip && minimum == maximum && *minimum > 0)
+                || matches!(payment, PaymentRef::Object {
+                    action: ObjectCostActionRef::Exhaust, count: [0, 1], bind: Some(_), ..
+                } if body == BodyProfile::Equip)
+                || matches!(payment, PaymentRef::AnyResource { .. }
+                    if matches!(body, BodyProfile::Equip | BodyProfile::EmpowerSelf))
+                || matches!(payment, PaymentRef::Object {
+                    action: ObjectCostActionRef::RemoveCounter { counter, .. },
+                    count: [1, 1], bind: None, ..
+                } if body == BodyProfile::GrantKeywords && counter.name == "empowered")
         }))
+}
+
+fn pays_by_exhausting_host(spec: &ActivationSpecRef<'_>) -> bool {
+    spec.cost.stages[0].payments.iter().any(|payment| {
+        matches!(
+            payment,
+            PaymentRef::Object {
+                action: ObjectCostActionRef::Exhaust,
+                count: [0, 1],
+                bind: Some(_),
+                ..
+            }
+        )
+    })
+}
+
+#[derive(Clone, Copy, Default)]
+struct ActivationElection {
+    discounted: Option<ActivationPrice>,
+    host: Option<EntityRef>,
+    equipment: Option<EquipPrice>,
+    weaponmaster: bool,
 }
 
 impl<'p> GearActivations<'p> {
     pub(super) fn read(pack: &'p ArchivedGamePack) -> Result<Self> {
         let gear =
             pack_symbol(pack, "card_type", "gear").ok_or(MatchError::MissingSymbol("gear"))?;
+        let unit =
+            pack_symbol(pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
+        let legend =
+            pack_symbol(pack, "card_type", "legend").ok_or(MatchError::MissingSymbol("legend"))?;
         let mut profiles = Vec::new();
-        for (index, card) in pack
-            .cards
-            .iter()
-            .enumerate()
-            .filter(|(_, card)| crate::has_type(card, gear))
-        {
+        for (index, card) in pack.cards.iter().enumerate().filter(|(_, card)| {
+            [gear, unit, legend]
+                .into_iter()
+                .any(|kind| crate::has_type(card, kind))
+        }) {
             let definition = CardDefId(u32::try_from(index)?);
             let start = card.slots.start.to_native();
             let slots = start..start + card.slots.len.to_native();
@@ -215,13 +410,31 @@ impl<'p> GearActivations<'p> {
                 }
                 let spec = read_activation_spec(pack, definition, slot)
                     .map_err(|error| VmError::HostFailure(error.to_string()))?;
-                let Some(spec) = spec.filter(signature) else {
+                let Some(spec) = spec else {
                     continue;
                 };
-                let Some(empowers) = body_profile(pack, &spec) else {
+                let Some(body) = body_profile(pack, &spec) else {
                     continue;
                 };
-                let aura = if empowers {
+                if !signature(&spec, body) {
+                    continue;
+                }
+                let legend_source = crate::has_type(card, legend);
+                if spec
+                    .active_zones
+                    .iter()
+                    .any(|zone| (zone.name == "legend") != legend_source)
+                    || (body.is_legend_action() && !legend_source)
+                    || (!crate::has_type(card, gear)
+                        && !matches!(
+                            body,
+                            BodyProfile::EmpowerSelf | BodyProfile::BattlefieldGear
+                        )
+                        && !body.is_legend_action())
+                {
+                    continue;
+                }
+                let aura = if matches!(body, BodyProfile::EmpowerSelf | BodyProfile::Equip) {
                     read_might_aura(pack, definition, slots.clone())?
                 } else {
                     None
@@ -230,10 +443,19 @@ impl<'p> GearActivations<'p> {
                     spec,
                     slot: u16::try_from(slot)?,
                     aura,
+                    body,
                 });
             }
         }
         Ok(Self { profiles })
+    }
+
+    fn profiles_for(&self, definition: CardDefId) -> &[Profile<'p>] {
+        let start = self
+            .profiles
+            .partition_point(|profile| profile.spec.card < definition);
+        let end = self.profiles[start..].partition_point(|profile| profile.spec.card == definition);
+        &self.profiles[start..start + end]
     }
 
     pub(super) fn aura_layers(&self, board: &impl ExprHost) -> Result<Vec<LayerRule>> {
@@ -260,10 +482,24 @@ impl<'p> GearActivations<'p> {
             let layer = u8::try_from(aura.layer.id)?;
             for target in entities.iter().copied() {
                 for modifier in aura.modifiers_for(board, source, target)? {
-                    let VmModifier::AddStat { stat, amount } = modifier else {
-                        return Err(
-                            VmError::HostFailure("unsupported Gear aura modifier".into()).into(),
-                        );
+                    let operation = match modifier {
+                        VmModifier::AddStat { stat, amount } => LayerOp::AddStat {
+                            index: u8::try_from(stat)?,
+                            amount,
+                        },
+                        VmModifier::AddKeyword {
+                            keyword,
+                            argument: None,
+                        } => LayerOp::Keyword {
+                            keyword: u8::try_from(keyword)?,
+                            present: true,
+                        },
+                        _ => {
+                            return Err(VmError::HostFailure(
+                                "unsupported Gear aura modifier".into(),
+                            )
+                            .into());
+                        }
                     };
                     rules.push(LayerRule {
                         layer,
@@ -271,10 +507,7 @@ impl<'p> GearActivations<'p> {
                         source: Some(source),
                         duration: LayerDuration::Ongoing,
                         predicate: LayerPredicate::Entity(target),
-                        operation: LayerOp::AddStat {
-                            index: u8::try_from(stat)?,
-                            amount,
-                        },
+                        operation,
                     });
                 }
             }
@@ -284,6 +517,12 @@ impl<'p> GearActivations<'p> {
 
     pub(super) fn has_auras(&self) -> bool {
         self.profiles.iter().any(|profile| profile.aura.is_some())
+    }
+
+    pub(super) fn is_equipment(&self, definition: CardDefId) -> bool {
+        self.profiles
+            .iter()
+            .any(|profile| profile.spec.card == definition && profile.body == BodyProfile::Equip)
     }
 }
 
@@ -311,19 +550,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &self,
         actor: SeatId,
     ) -> Result<Vec<GearActivationOption>> {
-        if !self.turn.priority().allows(actor, Timing::Main)
+        if !self.turn.priority().allows(actor, Timing::Action)
             || self.rules.gear_activations.profiles.is_empty()
         {
             return Ok(Vec::new());
         }
         let board = self.view();
         let mut options = Vec::new();
+        let legend = self.zones().owned(actor, SeatZone::Legend);
         for source in board.entities() {
-            for profile in &self.rules.gear_activations.profiles {
-                if let Some((option, _)) =
-                    self.gear_activation_plan(&board, actor, source, profile)?
-                {
-                    options.push(option);
+            if !board
+                .entity_zone(source)
+                .is_some_and(|zone| self.is_board_zone(zone) || legend == Some(zone))
+            {
+                continue;
+            }
+            let Some(definition) = board.card_definition(source) else {
+                continue;
+            };
+            for profile in self.rules.gear_activations.profiles_for(definition) {
+                if let Some(plan) = self.gear_activation_plan(
+                    &board,
+                    actor,
+                    source,
+                    profile,
+                    ActivationElection::default(),
+                )? {
+                    options.push(plan.option);
                 }
             }
         }
@@ -336,9 +589,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         source: EntityRef,
         profile: &Profile<'_>,
-    ) -> Result<Option<(GearActivationOption, PlayRequest)>> {
+        election: ActivationElection,
+    ) -> Result<Option<ActivationPlan>> {
         let spec = &profile.spec;
-        if board.card_definition(source) != Some(spec.card)
+        if (!election.weaponmaster && !self.turn.priority().allows(actor, profile.timing()))
+            || (profile.body == BodyProfile::ShowdownRecall && self.turn.active() != actor)
+            || board.card_definition(source) != Some(spec.card)
             || board.controller(source) != Some(actor)
             || !board
                 .entity_zone(source)
@@ -347,6 +603,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Ok(None);
         }
+        let targets = spec
+            .targets
+            .first()
+            .zip(election.host)
+            .map_or_else(TargetBindings::new, |(target, host)| {
+                [(target.bind.index, vec![host])].into()
+            });
+        let mut registers = Bindings::new();
         let eval = EvalContext {
             pack: self.pack,
             program: spec.program(),
@@ -355,21 +619,44 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             source,
             registers: &EMPTY_BINDINGS,
             inputs: &EMPTY_BINDINGS,
-            targets: &EMPTY_TARGETS,
+            targets: &targets,
         };
-        if let Some(condition) = spec.condition
+        if !election.weaponmaster
+            && let Some(condition) = spec.condition
             && !eval.bool(condition.index).map_err(VmError::from)?
+        {
+            return Ok(None);
+        }
+        if let [target] = spec.targets.as_slice()
+            && !board.entities().into_iter().any(|entity| {
+                self.activation_target_in_scope(board, profile.body, entity)
+                    && target.matches_announcement(&eval, entity).unwrap_or(false)
+                    && (profile.body != BodyProfile::GrantKeywords
+                        || self
+                            .keyword_activation_tax(actor, entity)
+                            .is_ok_and(|tax| tax.is_some()))
+            })
         {
             return Ok(None);
         }
         let mut energy = None;
         let mut power = None;
         let mut exhaust = None;
+        let mut disempower = None;
+        let mut exhaust_host = None;
+        let mut recycle = None;
         for payment in &spec.cost.stages[0].payments {
             match payment {
                 PaymentRef::Resource {
-                    resource, amount, ..
+                    payer,
+                    resource,
+                    amount,
                 } if exhaust.is_none() => {
+                    if let Some(payer) = payer
+                        && eval.player(payer.index).map_err(VmError::from)? != actor
+                    {
+                        return Ok(None);
+                    }
                     let amount = u32::try_from(eval.int(amount.index).map_err(VmError::from)?)?;
                     if resource.id == u32::from(self.rules.runes.energy().0)
                         && energy.is_none()
@@ -382,12 +669,82 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         }) else {
                             return Ok(None);
                         };
-                        power = Some((amount, domain));
+                        power = Some((amount, vec![domain]));
                     } else {
                         return Ok(None);
                     }
                 }
-                PaymentRef::Object { candidates, .. } if exhaust.is_none() => {
+                PaymentRef::AnyResource {
+                    payer,
+                    resources,
+                    amount,
+                } if power.is_none() => {
+                    if let Some(payer) = payer
+                        && eval.player(payer.index).map_err(VmError::from)? != actor
+                    {
+                        return Ok(None);
+                    }
+                    let domains = resources
+                        .iter()
+                        .map(|resource| {
+                            RuneDomain::ALL.into_iter().find(|domain| {
+                                resource.id == u32::from(self.rules.runes.power(*domain).0)
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>();
+                    let Some(domains) = domains else {
+                        return Ok(None);
+                    };
+                    let payment_eval = EvalContext {
+                        registers: &registers,
+                        ..eval
+                    };
+                    let amount =
+                        u32::try_from(payment_eval.int(amount.index).map_err(VmError::from)?)?;
+                    power = Some((amount, domains));
+                }
+                PaymentRef::Object {
+                    action: ObjectCostActionRef::RemoveCounter { counter, amount },
+                    candidates,
+                    count: [1, 1],
+                    bind: None,
+                } if disempower.is_none() => {
+                    if board.counter(source, counter.id).unwrap_or_default() <= 0
+                        || eval.int(amount.index).map_err(VmError::from)? != 1
+                        || !eval
+                            .filter(candidates.index, source)
+                            .map_err(VmError::from)?
+                    {
+                        return Ok(None);
+                    }
+                    disempower = Some(candidates.index);
+                }
+                PaymentRef::Object {
+                    action: ObjectCostActionRef::Exhaust,
+                    candidates,
+                    count: [0, 1],
+                    bind: Some(bind),
+                } if exhaust_host.is_none() => {
+                    let selected = if election.equipment == Some(EquipPrice::Exhaust) {
+                        let Some(host) = election.host else {
+                            return Ok(None);
+                        };
+                        if !eval.filter(candidates.index, host).map_err(VmError::from)? {
+                            return Ok(None);
+                        }
+                        exhaust_host = Some((candidates.index, host));
+                        vec![host]
+                    } else {
+                        Vec::new()
+                    };
+                    registers.insert(bind.index, tcg_ir::vm::VmValue::EntitySet(selected));
+                }
+                PaymentRef::Object {
+                    action: ObjectCostActionRef::Exhaust,
+                    candidates,
+                    count: [1, 1],
+                    ..
+                } if exhaust.is_none() => {
                     if self
                         .entry
                         .world
@@ -401,32 +758,142 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }
                     exhaust = Some(candidates.index);
                 }
+                PaymentRef::Object {
+                    action: ObjectCostActionRef::Recycle { destination },
+                    candidates,
+                    count: [count, _],
+                    ..
+                } if recycle.is_none() => {
+                    let zones = self.zones();
+                    let Some(trash) = zones.owned(actor, SeatZone::Trash) else {
+                        return Ok(None);
+                    };
+                    let destination = eval.zone(destination.index).map_err(VmError::from)?;
+                    if zones.owned(actor, SeatZone::Deck) != Some(destination) {
+                        return Ok(None);
+                    }
+                    let filter = candidates.index;
+                    let mut candidates = Vec::new();
+                    for object in board.zone_members(trash).unwrap_or_default() {
+                        if board.owner(object) == Some(actor)
+                            && eval.filter(filter, object).map_err(VmError::from)?
+                        {
+                            candidates.push(object);
+                        }
+                    }
+                    if candidates.len() < usize::from(*count) {
+                        return Ok(None);
+                    }
+                    recycle = Some(ActivationRecycle {
+                        count: *count,
+                        candidates,
+                        filter,
+                        trash,
+                        destination,
+                    });
+                }
                 _ => return Ok(None),
             }
         }
         let energy = energy.unwrap_or(0);
-        let cost = BoxCost {
-            energy,
-            power: power.map_or(PowerRequirement::None, |(amount, domain)| {
-                PowerRequirement::OneOf {
-                    amount,
-                    domains: vec![domain],
-                }
-            }),
+        let power_amount = power.as_ref().map_or(0, |(amount, _)| *amount);
+        let weaponmaster_discount = u32::from(
+            election.weaponmaster
+                && power
+                    .as_ref()
+                    .is_some_and(|(_, domains)| domains.len() == RuneDomain::ALL.len()),
+        );
+        let reducers = if profile.body == BodyProfile::EmpowerSelf {
+            self.view().empower_cost_rebates(actor, source)
+        } else {
+            0
         };
-        let Some(mut costs) = self.rules.deployment.legend_resources().quote_box(
-            &self.rules.runes,
-            &self.entry.world,
-            &self.resources,
-            actor,
-            &cost,
-            SpendContext::from_priority(SpendPurpose::GearAbility, self.turn.priority()),
-        ) else {
+        let purpose = if self.has_card_type(
+            source,
+            pack_symbol(self.pack, "card_type", "gear").unwrap_or(u32::MAX),
+        ) == Some(true)
+        {
+            SpendPurpose::GearAbility
+        } else {
+            SpendPurpose::Other
+        };
+        let mut prices = Vec::<(ActivationPrice, _)>::new();
+        for energy_rebate in (0..=reducers).rev() {
+            let price = ActivationPrice {
+                energy: energy.saturating_sub(energy_rebate),
+                power: power_amount
+                    .saturating_sub(reducers - energy_rebate + weaponmaster_discount),
+            };
+            if prices.iter().any(|(existing, _)| *existing == price) {
+                continue;
+            }
+            let cost = BoxCost {
+                energy: price.energy,
+                power: power.as_ref().filter(|_| price.power != 0).map_or(
+                    PowerRequirement::None,
+                    |(_, domains)| PowerRequirement::OneOf {
+                        amount: price.power,
+                        domains: domains.clone(),
+                    },
+                ),
+            };
+            if let Some(costs) = self.rules.deployment.legend_resources().quote_box(
+                &self.rules.runes,
+                &self.entry.world,
+                &self.resources,
+                actor,
+                &cost,
+                SpendContext::from_priority(purpose, self.turn.priority()),
+            ) {
+                prices.push((price, costs));
+            }
+        }
+        let choices = (reducers != 0).then(|| prices.iter().map(|&(price, _)| price).collect());
+        let quoted = prices
+            .into_iter()
+            .find(|(price, _)| election.discounted.is_none_or(|elected| elected == *price));
+        let mut costs = if let Some((_, costs)) = quoted {
+            costs
+        } else if election.host.is_none() && pays_by_exhausting_host(spec) {
+            let Some(hosts) = spec.targets.first() else {
+                return Ok(None);
+            };
+            let mut legal_exhaust = false;
+            for host in board.entities() {
+                if hosts
+                    .matches_announcement(&eval, host)
+                    .map_err(VmError::from)?
+                    && self
+                        .gear_activation_plan(
+                            board,
+                            actor,
+                            source,
+                            profile,
+                            ActivationElection {
+                                host: Some(host),
+                                equipment: Some(EquipPrice::Exhaust),
+                                ..election
+                            },
+                        )?
+                        .is_some()
+                {
+                    legal_exhaust = true;
+                    break;
+                }
+            }
+            if !legal_exhaust {
+                return Ok(None);
+            }
+            play::CostBundle::default()
+        } else {
             return Ok(None);
         };
-        if let Some(filter) = exhaust {
+        for (action, filter) in [(SELF_DISEMPOWER, disempower), (SELF_EXHAUST, exhaust)] {
+            let Some(filter) = filter else {
+                continue;
+            };
             costs.stages[0].push(Payment::Objects {
-                action: SELF_EXHAUST,
+                action,
                 selection: TargetSelection {
                     spec: TargetSpec {
                         count: [1, 1],
@@ -437,16 +904,29 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 },
             });
         }
+        if let Some((filter, host)) = exhaust_host {
+            costs.stages[0].push(Payment::Objects {
+                action: EXHAUST_HOST,
+                selection: TargetSelection {
+                    spec: TargetSpec {
+                        count: [1, 1],
+                        filter,
+                        group_constraint: None,
+                    },
+                    objects: vec![host],
+                },
+            });
+        }
         let grant = spec.payment_grant(0)?;
-        Ok(Some((
-            GearActivationOption {
+        Ok(Some(ActivationPlan {
+            option: GearActivationOption {
                 actor,
                 source,
                 slot: profile.slot,
                 energy,
-                power: power.map_or(0, |(amount, _)| amount),
+                power: power_amount,
             },
-            PlayRequest {
+            request: PlayRequest {
                 actor,
                 source,
                 grant,
@@ -454,13 +934,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 targets: Vec::new(),
                 costs,
             },
-        )))
+            choices,
+            recycle,
+        }))
     }
 
-    pub(super) fn activate_gear(&mut self, choice: GearActivationOption) -> Result<ChainId> {
-        self.turn
-            .priority()
-            .check_announcement(choice.actor, Timing::Main)?;
+    pub(super) fn activation_recycle(
+        &self,
+        choice: GearActivationOption,
+    ) -> Result<Option<ActivationRecycle>> {
         let profile = self
             .rules
             .gear_activations
@@ -468,34 +950,533 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .iter()
             .find(|profile| profile.slot == choice.slot)
             .ok_or(BallotError::StaleRequest)?;
-        let (fresh, request) = self
-            .gear_activation_plan(&self.view(), choice.actor, choice.source, profile)?
+        let plan = self
+            .gear_activation_plan(
+                &self.view(),
+                choice.actor,
+                choice.source,
+                profile,
+                ActivationElection::default(),
+            )?
+            .filter(|plan| plan.option == choice)
             .ok_or(BallotError::StaleRequest)?;
-        if fresh != choice {
+        Ok(plan.recycle)
+    }
+
+    pub(super) fn activation_prices(
+        &self,
+        choice: GearActivationOption,
+    ) -> Result<Option<Vec<ActivationPrice>>> {
+        let profile = self
+            .rules
+            .gear_activations
+            .profiles
+            .iter()
+            .find(|profile| profile.slot == choice.slot)
+            .ok_or(BallotError::StaleRequest)?;
+        let plan = self
+            .gear_activation_plan(
+                &self.view(),
+                choice.actor,
+                choice.source,
+                profile,
+                ActivationElection::default(),
+            )?
+            .filter(|plan| plan.option == choice)
+            .ok_or(BallotError::StaleRequest)?;
+        Ok(plan.choices)
+    }
+
+    pub(super) fn activation_targets(
+        &self,
+        choice: GearActivationOption,
+    ) -> Result<Option<Vec<EntityRef>>> {
+        let profile = self
+            .rules
+            .gear_activations
+            .profiles
+            .iter()
+            .find(|profile| profile.slot == choice.slot)
+            .ok_or(BallotError::StaleRequest)?;
+        let [target] = profile.spec.targets.as_slice() else {
+            return Ok(None);
+        };
+        let board = self.view();
+        let eval = EvalContext {
+            pack: self.pack,
+            program: profile.spec.program(),
+            host: &board,
+            actor: choice.actor,
+            source: choice.source,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: &EMPTY_TARGETS,
+        };
+        let candidates = board
+            .entities()
+            .into_iter()
+            .filter(|&entity| self.activation_target_in_scope(&board, profile.body, entity))
+            .filter_map(|entity| match target.matches_announcement(&eval, entity) {
+                Ok(true) => Some(Ok(entity)),
+                Ok(false) => None,
+                Err(error) => Some(Err(VmError::from(error))),
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if profile.body == BodyProfile::GrantKeywords {
+            let mut payable = Vec::new();
+            for target in candidates {
+                if self.keyword_activation_tax(choice.actor, target)?.is_some() {
+                    payable.push(target);
+                }
+            }
+            return Ok(Some(payable));
+        }
+        if !pays_by_exhausting_host(&profile.spec) {
+            return Ok(Some(candidates));
+        }
+        let mut payable = Vec::new();
+        for host in candidates {
+            if self
+                .equip_prices(choice, host, false)?
+                .is_some_and(|prices| !prices.is_empty())
+            {
+                payable.push(host);
+            }
+        }
+        Ok(Some(payable))
+    }
+
+    fn activation_target_in_scope(
+        &self,
+        board: &impl ExprHost,
+        body: BodyProfile,
+        target: EntityRef,
+    ) -> bool {
+        body != BodyProfile::ShowdownRecall
+            || self
+                .turn
+                .priority()
+                .showdown()
+                .is_some_and(|showdown| board.entity_zone(target) == Some(showdown.battlefield))
+    }
+
+    fn keyword_activation_tax(
+        &self,
+        actor: SeatId,
+        target: EntityRef,
+    ) -> Result<Option<(u16, play::CostBundle)>> {
+        let board = self.view();
+        let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+        let funds = DeflectFunds {
+            runes: &self.rules.runes,
+            pools: &self.resources,
+            effective_amount: &|_, target| board.effective_deflect(target, deflect?),
+        };
+        let amount = funds.amount(&self.rules.triggers, &board, actor, target)?;
+        if amount == 0 {
+            return Ok(Some((0, play::CostBundle::default())));
+        }
+        Ok(funds
+            .quote(self.world(), actor, amount)
+            .map(|cost| (amount, cost)))
+    }
+
+    pub(super) fn activation_target_tax(
+        &self,
+        choice: GearActivationOption,
+        target: EntityRef,
+    ) -> Result<u16> {
+        if self.rules.gear_activations.profiles.iter().any(|profile| {
+            profile.slot == choice.slot && profile.body == BodyProfile::GrantKeywords
+        }) {
+            return self
+                .keyword_activation_tax(choice.actor, target)?
+                .map(|(amount, _)| amount)
+                .ok_or(BallotError::InvalidOption.into());
+        }
+        Ok(0)
+    }
+
+    pub(super) fn equip_prices(
+        &self,
+        choice: GearActivationOption,
+        host: EntityRef,
+        weaponmaster: bool,
+    ) -> Result<Option<Vec<EquipPrice>>> {
+        let profile = self
+            .rules
+            .gear_activations
+            .profiles
+            .iter()
+            .find(|profile| profile.slot == choice.slot)
+            .ok_or(BallotError::StaleRequest)?;
+        if !pays_by_exhausting_host(&profile.spec) {
+            return Ok(None);
+        }
+        let board = self.view();
+        let mut choices = Vec::new();
+        for equipment in [EquipPrice::Power, EquipPrice::Exhaust] {
+            if self
+                .gear_activation_plan(
+                    &board,
+                    choice.actor,
+                    choice.source,
+                    profile,
+                    ActivationElection {
+                        host: Some(host),
+                        equipment: Some(equipment),
+                        weaponmaster,
+                        ..ActivationElection::default()
+                    },
+                )?
+                .is_some()
+            {
+                choices.push(equipment);
+            }
+        }
+        Ok(Some(choices))
+    }
+
+    pub(super) fn has_equip_price_election(&self, choice: GearActivationOption) -> Result<bool> {
+        let profile = self
+            .rules
+            .gear_activations
+            .profiles
+            .iter()
+            .find(|profile| profile.slot == choice.slot)
+            .ok_or(BallotError::StaleRequest)?;
+        Ok(pays_by_exhausting_host(&profile.spec))
+    }
+
+    pub(super) fn activate_gear(&mut self, choice: GearActivationOption) -> Result<ChainId> {
+        self.activate_gear_with_target(choice, None)
+    }
+
+    pub(super) fn activate_gear_with_target(
+        &mut self,
+        choice: GearActivationOption,
+        target: Option<EntityRef>,
+    ) -> Result<ChainId> {
+        self.activate_with_election(choice, target, None)
+    }
+
+    pub(super) fn activate_with_election(
+        &mut self,
+        choice: GearActivationOption,
+        target: Option<EntityRef>,
+        elected: Option<ActivationPrice>,
+    ) -> Result<ChainId> {
+        self.activate_with_object_cost(choice, target, elected, &[])
+    }
+
+    pub(super) fn activate_with_object_cost(
+        &mut self,
+        choice: GearActivationOption,
+        target: Option<EntityRef>,
+        elected: Option<ActivationPrice>,
+        selected: &[EntityRef],
+    ) -> Result<ChainId> {
+        self.activate_equipment_payment(choice, target, elected, selected, None)
+    }
+
+    pub(super) fn activate_equipment_payment(
+        &mut self,
+        choice: GearActivationOption,
+        target: Option<EntityRef>,
+        elected: Option<ActivationPrice>,
+        selected: &[EntityRef],
+        equipment: Option<EquipPrice>,
+    ) -> Result<ChainId> {
+        let profile = self
+            .rules
+            .gear_activations
+            .profiles
+            .iter()
+            .find(|profile| profile.slot == choice.slot)
+            .ok_or(BallotError::StaleRequest)?;
+        let timing = profile.timing();
+        self.turn
+            .priority()
+            .check_announcement(choice.actor, timing)?;
+        let ActivationPlan {
+            option: fresh,
+            mut request,
+            recycle,
+            ..
+        } = self
+            .gear_activation_plan(
+                &self.view(),
+                choice.actor,
+                choice.source,
+                profile,
+                ActivationElection {
+                    discounted: elected,
+                    host: target,
+                    equipment,
+                    weaponmaster: false,
+                },
+            )?
+            .ok_or(BallotError::StaleRequest)?;
+        if fresh.source != choice.source
+            || fresh.slot != choice.slot
+            || fresh.actor != choice.actor
+            || (fresh != choice && equipment != Some(EquipPrice::Exhaust))
+            || (pays_by_exhausting_host(&profile.spec) != equipment.is_some())
+        {
             return Err(BallotError::StaleRequest.into());
+        }
+        let mut targets = TargetBindings::new();
+        match (profile.spec.targets.as_slice(), target) {
+            ([], None) => {}
+            ([rule], Some(target))
+                if self
+                    .activation_targets(choice)?
+                    .is_some_and(|candidates| candidates.contains(&target)) =>
+            {
+                request.targets.push(TargetSelection {
+                    spec: rule.into(),
+                    objects: vec![target],
+                });
+                targets.insert(rule.bind.index, vec![target]);
+                if profile.body == BodyProfile::GrantKeywords {
+                    let (_, cost) = self
+                        .keyword_activation_tax(choice.actor, target)?
+                        .ok_or(BallotError::InvalidOption)?;
+                    request.costs.stages[0].splice(0..0, cost.stages.into_iter().flatten());
+                }
+            }
+            _ => return Err(BallotError::InvalidOption.into()),
+        }
+        if let Some(recycle) = &recycle {
+            request.costs.stages[0].push(recycle.payment(selected)?);
+        } else if !selected.is_empty() {
+            return Err(BallotError::InvalidOption.into());
         }
         let policy = ActivationPayment {
             actor: choice.actor,
             source: choice.source,
             timing: request.grant.timing,
             runes: &self.rules.runes,
+            target,
+            granted_targets: &[],
+            recycle: recycle.as_ref(),
+            empowerment: (profile.body == BodyProfile::GrantKeywords)
+                .then(|| EmpowerRules::from_pack(self.pack).map(|rules| (rules, self.pack)))
+                .transpose()
+                .map_err(|error| VmError::HostFailure(error.to_string()))?,
         };
-        let paid = play::play(
+        let was_ready = self
+            .entry
+            .world
+            .resolve_entity(choice.source)
+            .is_some_and(|source| source.orientation == READY);
+        let paid = play::play_with_rng(
             &mut self.entry.world,
             &mut self.resources,
             &policy,
             &request,
+            &mut self.entry.rng,
         )
         .map_err(DeploymentError::from)?;
+        let disempowered = request.costs.stages[0].iter().any(|payment| {
+            matches!(
+                payment,
+                Payment::Objects {
+                    action: SELF_DISEMPOWER,
+                    ..
+                }
+            )
+        });
+        if disempowered {
+            self.facts.set_counter(
+                choice.source,
+                self.rules.showdown_members.empowered_counter(),
+                0,
+            );
+        }
         let item = ActivatedGear {
             paid,
             definition: profile.spec.card,
+            base_energy: super::activation_receipts::printed_activation_energy(
+                &profile.spec,
+                u32::from(self.rules.runes.energy().0),
+            ),
             slot: choice.slot,
+            targets,
+            declared: target.into_iter().collect(),
+            allows_concealed_targets: profile.body == BodyProfile::ReturnObject,
         };
-        Ok(self
+        let id = self
             .turn
             .priority_mut()
-            .announce(choice.actor, Timing::Main, Item::Activation(item))?)
+            .announce(choice.actor, timing, Item::Activation(item))?;
+        if disempowered {
+            self.refresh_witness_layers()?;
+        }
+        if was_ready
+            && self
+                .entry
+                .world
+                .resolve_entity(choice.source)
+                .is_some_and(|source| source.orientation == EXHAUSTED)
+        {
+            self.capture_orientation_change(choice.actor, choice.source)?;
+        }
+        if equipment == Some(EquipPrice::Exhaust)
+            && let Some(host) = target
+        {
+            self.capture_orientation_change(choice.actor, host)?;
+        }
+        Ok(id)
+    }
+
+    pub(super) fn pay_granted_legend_exhaust(
+        &mut self,
+        request: &PlayRequest,
+        targets: &[EntityRef],
+    ) -> Result<play::PaidPlay> {
+        let policy = ActivationPayment {
+            actor: request.actor,
+            source: request.source,
+            timing: request.grant.timing,
+            runes: &self.rules.runes,
+            target: None,
+            granted_targets: targets,
+            recycle: None,
+            empowerment: None,
+        };
+        Ok(
+            play::play(&mut self.entry.world, &mut self.resources, &policy, request)
+                .map_err(DeploymentError::from)?,
+        )
+    }
+
+    fn weaponmaster_profile(
+        &self,
+        gear: EntityRef,
+        actor: SeatId,
+        host: EntityRef,
+    ) -> Result<Option<&Profile<'_>>> {
+        let Some(definition) = self.card_definition(gear) else {
+            return Ok(None);
+        };
+        let Some(profile) =
+            self.rules.gear_activations.profiles.iter().find(|profile| {
+                profile.spec.card == definition && profile.body == BodyProfile::Equip
+            })
+        else {
+            return Ok(None);
+        };
+        let [target] = profile.spec.targets.as_slice() else {
+            return Ok(None);
+        };
+        let board = self.view();
+        let eval = EvalContext {
+            program: profile.spec.program(),
+            pack: self.pack,
+            host: &board,
+            actor,
+            source: gear,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: &EMPTY_TARGETS,
+        };
+        Ok(target
+            .matches_announcement(&eval, host)
+            .map_err(VmError::from)?
+            .then_some(profile))
+    }
+
+    pub(super) fn weaponmaster_offers(
+        &self,
+        actor: SeatId,
+        gear: EntityRef,
+        host: EntityRef,
+    ) -> Result<Option<WeaponmasterOffers>> {
+        let Some(profile) = self.weaponmaster_profile(gear, actor, host)? else {
+            return Ok(None);
+        };
+        if pays_by_exhausting_host(&profile.spec) {
+            let choice = GearActivationOption {
+                actor,
+                source: gear,
+                slot: profile.slot,
+                energy: 0,
+                power: 0,
+            };
+            return Ok(self
+                .equip_prices(choice, host, true)?
+                .filter(|prices| !prices.is_empty())
+                .map(WeaponmasterOffers::Alternatives));
+        }
+        let election = ActivationElection {
+            host: Some(host),
+            weaponmaster: true,
+            ..ActivationElection::default()
+        };
+        Ok(self
+            .gear_activation_plan(&self.view(), actor, gear, profile, election)?
+            .map(|plan| {
+                plan.recycle
+                    .map_or(WeaponmasterOffers::Immediate, WeaponmasterOffers::Recycle)
+            }))
+    }
+
+    pub(super) fn pay_weaponmaster(
+        &mut self,
+        actor: SeatId,
+        gear: EntityRef,
+        host: EntityRef,
+        alternative: Option<EquipPrice>,
+        selected: &[EntityRef],
+    ) -> Result<bool> {
+        let Some(profile) = self.weaponmaster_profile(gear, actor, host)? else {
+            return Ok(false);
+        };
+        if pays_by_exhausting_host(&profile.spec) != alternative.is_some() {
+            return Err(BallotError::InvalidOption.into());
+        }
+        let election = ActivationElection {
+            host: Some(host),
+            equipment: alternative,
+            weaponmaster: true,
+            ..ActivationElection::default()
+        };
+        let Some(ActivationPlan {
+            mut request,
+            recycle,
+            ..
+        }) = self.gear_activation_plan(&self.view(), actor, gear, profile, election)?
+        else {
+            return Ok(false);
+        };
+        if let Some(recycle) = &recycle {
+            request.costs.stages[0].push(recycle.payment(selected)?);
+        } else if !selected.is_empty() {
+            return Err(BallotError::InvalidOption.into());
+        }
+        let policy = ActivationPayment {
+            actor,
+            source: gear,
+            timing: request.grant.timing,
+            runes: &self.rules.runes,
+            target: Some(host),
+            granted_targets: &[],
+            recycle: recycle.as_ref(),
+            empowerment: None,
+        };
+        play::play_with_rng(
+            &mut self.entry.world,
+            &mut self.resources,
+            &policy,
+            &request,
+            &mut self.entry.rng,
+        )
+        .map_err(DeploymentError::from)?;
+        if alternative == Some(EquipPrice::Exhaust) {
+            self.capture_orientation_change(actor, host)?;
+        }
+        Ok(true)
     }
 }
 
@@ -504,6 +1485,10 @@ struct ActivationPayment<'a> {
     source: EntityRef,
     timing: u16,
     runes: &'a RuneRules,
+    target: Option<EntityRef>,
+    granted_targets: &'a [EntityRef],
+    recycle: Option<&'a ActivationRecycle>,
+    empowerment: Option<(EmpowerRules, &'a ArchivedGamePack)>,
 }
 
 impl PlayPolicy for ActivationPayment<'_> {
@@ -520,15 +1505,24 @@ impl PlayPolicy for ActivationPayment<'_> {
         world: &WorldState,
         actor: SeatId,
         source: EntityRef,
-        _: u32,
+        filter: u32,
         target: EntityRef,
     ) -> bool {
         actor == self.actor
             && source == self.source
-            && target == source
-            && world
-                .resolve_entity(target)
-                .is_some_and(|state| state.orientation == READY)
+            && world.resolve_entity(target).is_some_and(|state| {
+                self.target == Some(target)
+                    || self.granted_targets.contains(&target)
+                    || target == source && state.orientation == READY
+                    || self.recycle.is_some_and(|recycle| {
+                        recycle.filter == filter
+                            && state.owner == actor
+                            && recycle.candidates.contains(&target)
+                            && world
+                                .locate(target.entity)
+                                .is_some_and(|location| location.zone == recycle.trash)
+                    })
+            })
     }
 
     fn matches_group(
@@ -549,10 +1543,40 @@ impl PlayPolicy for ActivationPayment<'_> {
         action: u16,
         choices: &[EntityRef],
     ) -> std::result::Result<(), PlayError> {
-        if actor != self.actor || action != SELF_EXHAUST || choices != [self.source] {
-            return Err(PlayError::UnsupportedPayment(action));
+        if actor == self.actor {
+            match action {
+                SELF_DISEMPOWER
+                    if let Some((rules, pack)) = self.empowerment
+                        && choices == [self.source] =>
+                {
+                    return rules
+                        .pay_disempower(pack, context, actor, self.source)
+                        .ok()
+                        .flatten()
+                        .map(|_| ())
+                        .ok_or(PlayError::IllegalTarget(self.source));
+                }
+                SELF_EXHAUST if choices == [self.source] => {
+                    return context.set_orientation(self.source, EXHAUSTED);
+                }
+                EXHAUST_HOST
+                    if let Some(host) = self.target
+                        && choices == [host]
+                        && context
+                            .world()
+                            .resolve_entity(host)
+                            .is_some_and(|state| state.orientation == READY) =>
+                {
+                    return context.set_orientation(host, EXHAUSTED);
+                }
+                RECYCLE_TRASH if let Some(recycle) = self.recycle => {
+                    context.append_shuffled(choices, recycle.destination)?;
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
-        context.set_orientation(self.source, EXHAUSTED)
+        Err(PlayError::UnsupportedPayment(action))
     }
 
     fn produce(

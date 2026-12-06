@@ -96,6 +96,17 @@ pub struct DefeatCandidate {
 /// defeat decision sees the board after all marks and before any unit leaves.
 /// Return `None` when the host must resolve a replacement, payment or ballot.
 pub trait CombatPolicy {
+    /// Report the minimum assigned damage that would kill this target.
+    /// `None` means the target cannot be killed by this assignment.
+    fn minimum_assigned_for_lethal(
+        &self,
+        _board: &BoardView<'_, '_>,
+        hit: &CombatHit,
+        might: u32,
+    ) -> Option<u32> {
+        Some(might.saturating_sub(hit.before.marked).max(1))
+    }
+
     fn placed_damage(&self, _board: &BoardView<'_, '_>, hit: &CombatHit) -> Option<u32> {
         Some(hit.assigned)
     }
@@ -134,10 +145,14 @@ pub struct CombatRecall {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CombatReceipt {
     pub showdown: ShowdownStart,
+    pub(crate) members: Vec<EntityRef>,
+    pub attack_excess: u32,
+    pub(crate) attacking_members: Vec<EntityRef>,
     /// Positive marks in original first-hit order.
     pub damage: Vec<CombatHit>,
     /// One simultaneous death batch in physical battlefield order.
     pub deaths: Vec<CombatDeath>,
+    pub(crate) death_replacements: crate::battlefield_effects::CombatReplacements,
     /// Surviving Units healed across both battlefields and both Bases.
     pub healed: Vec<UnitBeforeCombatEvent>,
     pub recalls: Vec<CombatRecall>,
@@ -291,9 +306,8 @@ impl<'p> CombatApplication<'p> {
         if !board.has_card_type(unit, self.unit_type)? {
             return None;
         }
-        board
-            .effective(unit)
-            .map(|derived| derived.restrictions & self.no_combat_damage == 0)
+        let unrestricted = board.effective(unit)?.restrictions & self.no_combat_damage == 0;
+        Some(unrestricted && board.combat_contribution_allowed(unit)?)
     }
 
     /// Use the identical transition as commitment and roll back the world and
@@ -304,7 +318,7 @@ impl<'p> CombatApplication<'p> {
         input: CombatInput<'_>,
         policy: &impl CombatPolicy,
     ) -> Result<CombatReceipt, CombatApplyError> {
-        self.transact(state, input, policy, false)
+        self.transact(state, input, policy, false, no_replacements)
     }
 
     pub fn apply(
@@ -316,7 +330,22 @@ impl<'p> CombatApplication<'p> {
         if state.world.has_savepoint() {
             return Err(CombatApplyError::OpenSavepoint);
         }
-        self.transact(state, input, policy, true)
+        self.transact(state, input, policy, true, no_replacements)
+    }
+
+    pub(crate) fn apply_with_replacements(
+        &self,
+        state: &mut CombatState<'_, '_>,
+        input: CombatInput<'_>,
+        policy: &impl CombatPolicy,
+        replace: impl FnOnce(
+            &mut CombatState<'_, '_>,
+            &mut Vec<(EntityRef, i32)>,
+            &[(UnitBeforeCombatEvent, bool)],
+        )
+            -> Result<crate::battlefield_effects::CombatReplacements, CombatApplyError>,
+    ) -> Result<CombatReceipt, CombatApplyError> {
+        self.transact(state, input, policy, true, replace)
     }
 
     /// Evaluate combat victory after actual-damage and death triggers finish.
@@ -375,12 +404,20 @@ impl<'p> CombatApplication<'p> {
         input: CombatInput<'_>,
         policy: &impl CombatPolicy,
         permanently: bool,
+        replace: impl FnOnce(
+            &mut CombatState<'_, '_>,
+            &mut Vec<(EntityRef, i32)>,
+            &[(UnitBeforeCombatEvent, bool)],
+        )
+            -> Result<crate::battlefield_effects::CombatReplacements, CombatApplyError>,
     ) -> Result<CombatReceipt, CombatApplyError> {
         self.check_input(state, input)?;
         let receipt = board_transaction(state, self.damage, permanently, |state, undo| {
-            self.apply_assignment(state, input, policy, undo)
+            self.apply_assignment(state, input, policy, undo, replace)
         })?;
-        if permanently && !receipt.deaths.is_empty() {
+        if permanently
+            && (!receipt.deaths.is_empty() || !receipt.death_replacements.applied.is_empty())
+        {
             state.facts.retain_live(state.world);
         }
         Ok(receipt)
@@ -417,10 +454,9 @@ impl<'p> CombatApplication<'p> {
         let mut restricted = false;
         for (&unit, profile) in field.iter().zip(input.roster) {
             let before = self.snapshot(state, unit)?;
-            let cannot_assign = before
-                .lki
-                .derived
-                .is_some_and(|derived| derived.restrictions & self.no_combat_damage != 0);
+            let cannot_assign = !self
+                .can_assign_damage(&state.view(), unit)
+                .ok_or(CombatApplyError::StaleRoster)?;
             if unit != profile.unit
                 || before.controller() != profile.controller
                 || before.marked != profile.marked
@@ -454,7 +490,7 @@ impl<'p> CombatApplication<'p> {
     }
 
     fn check_site(&self, world: &WorldState, site: ZoneId) -> Result<(), CombatApplyError> {
-        if self.zones.fields.contains(&site) && world.zone(site).is_some() {
+        if self.zones.is_battlefield(world, site) && world.zone(site).is_some() {
             Ok(())
         } else {
             Err(CombatApplyError::InvalidSite(site))
@@ -479,11 +515,21 @@ impl<'p> CombatApplication<'p> {
         input: CombatInput<'_>,
         policy: &impl CombatPolicy,
         undo: &mut Vec<(EntityRef, i32)>,
+        replace: impl FnOnce(
+            &mut CombatState<'_, '_>,
+            &mut Vec<(EntityRef, i32)>,
+            &[(UnitBeforeCombatEvent, bool)],
+        )
+            -> Result<crate::battlefield_effects::CombatReplacements, CombatApplyError>,
     ) -> Result<CombatReceipt, CombatApplyError> {
         let mut receipt = CombatReceipt {
             showdown: input.showdown,
+            members: input.roster.iter().map(|unit| unit.unit).collect(),
+            attack_excess: 0,
+            attacking_members: Vec::new(),
             damage: Vec::new(),
             deaths: Vec::new(),
+            death_replacements: crate::battlefield_effects::CombatReplacements::default(),
             healed: Vec::new(),
             recalls: Vec::new(),
             death_context: Vec::new(),
@@ -501,6 +547,22 @@ impl<'p> CombatApplication<'p> {
                 assigned: assignment.amount,
                 placed: assignment.amount,
             };
+            if hit.assigner == input.showdown.attacker {
+                let might = input
+                    .roster
+                    .iter()
+                    .find(|profile| profile.unit == assignment.target)
+                    .ok_or(CombatApplyError::StaleRoster)?
+                    .might;
+                if let Some(minimum) =
+                    policy.minimum_assigned_for_lethal(&state.view(), &hit, might)
+                {
+                    receipt.attack_excess = receipt
+                        .attack_excess
+                        .checked_add(hit.assigned.saturating_sub(minimum))
+                        .ok_or(CombatApplyError::InvalidDamage(assignment.target))?;
+                }
+            }
             hit.placed =
                 policy
                     .placed_damage(&state.view(), &hit)
@@ -511,6 +573,15 @@ impl<'p> CombatApplication<'p> {
             if hit.placed > 0 {
                 receipt.damage.push(hit);
             }
+        }
+        if receipt.attack_excess != 0 {
+            receipt.attacking_members.extend(
+                input
+                    .roster
+                    .iter()
+                    .filter(|profile| profile.controller == input.showdown.attacker)
+                    .map(|profile| profile.unit),
+            );
         }
         for hit in &receipt.damage {
             let unit = hit.before.lki.entity;
@@ -546,6 +617,16 @@ impl<'p> CombatApplication<'p> {
             state,
             deaths.iter().map(|(before, _)| before.lki.location.zone),
         )?;
+        if !deaths.is_empty() {
+            receipt.death_replacements = replace(state, undo, &deaths)?;
+            deaths.retain(|(before, _)| {
+                !receipt
+                    .death_replacements
+                    .applied
+                    .iter()
+                    .any(|replaced| replaced.choice.target == before.lki.entity)
+            });
+        }
         receipt.deaths = self.kill_units(state, undo, deaths)?;
         self.heal_board(state, undo, &mut receipt.healed)?;
         self.recall(state, input, &mut receipt.recalls)?;
@@ -590,10 +671,9 @@ impl<'p> CombatApplication<'p> {
         undo: &mut Vec<(EntityRef, i32)>,
         healed: &mut Vec<UnitBeforeCombatEvent>,
     ) -> Result<(), CombatApplyError> {
-        let [first, second] = self.zones.fields;
         let a = self.owned(SeatId::new(0).unwrap(), SeatZone::Base)?;
         let b = self.owned(SeatId::new(1).unwrap(), SeatZone::Base)?;
-        for zone in [first, second, a, b] {
+        for zone in self.zones.active_battlefields(state.world).chain([a, b]) {
             for unit in self.unit_members(state, zone)? {
                 let before = self.snapshot(state, unit)?;
                 if before.marked > 0 {
@@ -775,6 +855,14 @@ impl<'p> CombatApplication<'p> {
                 .any(|&kind| crate::has_type(card, kind));
         Ok(printed_permanent_only && !self.non_token_permanent.matches(self.pack, id)?)
     }
+}
+
+fn no_replacements(
+    _: &mut CombatState<'_, '_>,
+    _: &mut Vec<(EntityRef, i32)>,
+    _: &[(UnitBeforeCombatEvent, bool)],
+) -> Result<crate::battlefield_effects::CombatReplacements, CombatApplyError> {
+    Ok(crate::battlefield_effects::CombatReplacements::default())
 }
 
 fn check_damage_budgets(

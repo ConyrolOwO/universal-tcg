@@ -130,6 +130,7 @@ impl std::error::Error for CombatError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Target {
     unit: CombatUnit,
+    minimum_lethal: u32,
     priority: Option<DamagePriority>,
     assigned: bool,
     damage: u32,
@@ -161,6 +162,24 @@ impl Combat {
         roster: impl IntoIterator<Item = CombatUnit>,
         rules: AssignmentRules,
     ) -> Result<Self, CombatError> {
+        Self::new_with_lethal(
+            attacker,
+            previous_controller,
+            declared,
+            roster,
+            rules,
+            |unit| unit.might.saturating_sub(unit.marked).max(1),
+        )
+    }
+
+    pub(crate) fn new_with_lethal(
+        attacker: SeatId,
+        previous_controller: Option<SeatId>,
+        declared: bool,
+        roster: impl IntoIterator<Item = CombatUnit>,
+        rules: AssignmentRules,
+        minimum_lethal: impl Fn(CombatUnit) -> u32,
+    ) -> Result<Self, CombatError> {
         check_seat(attacker)?;
         if let Some(controller) = previous_controller {
             check_seat(controller)?;
@@ -185,6 +204,7 @@ impl Combat {
             }
             targets.push(Target {
                 unit,
+                minimum_lethal: minimum_lethal(unit),
                 priority: None,
                 assigned: false,
                 damage: 0,
@@ -247,8 +267,7 @@ impl Combat {
                         .into_iter()
                         .map(|target| Allocation {
                             target: target.unit.unit,
-                            amount: remaining
-                                .min(target.unit.might.saturating_sub(target.unit.marked).max(1)),
+                            amount: remaining.min(target.minimum_lethal),
                         })
                         .collect(),
                 ),
@@ -397,8 +416,8 @@ impl Combat {
         let mut surviving = [Vec::new(), Vec::new()];
         for target in &self.roster {
             let unit = target.unit;
-            let total = u64::from(unit.marked) + u64::from(target.damage);
-            if self.declared && total != 0 && total >= u64::from(unit.might) {
+            let already_lethal = unit.marked > 0 && unit.marked >= unit.might;
+            if self.declared && (already_lethal || target.damage >= target.minimum_lethal) {
                 defeated.push(unit.unit);
             } else {
                 surviving[index(unit.controller)].push(unit.unit);

@@ -1,4 +1,4 @@
-//! Mandatory object payments for a declared deployment.
+//! Object payments for a declared deployment.
 
 use std::num::NonZeroU32;
 
@@ -7,14 +7,59 @@ use tcg_core::{
     observation::{ActionSpec, Ballot, ObservationCache, entity_visible_to},
     play::{PaymentFact, TriggerPaymentRequest},
 };
-use tcg_ir::play_spec::ObjectCostActionRef;
+use tcg_ir::{
+    play_spec::{ObjectCostActionRef, TextRef},
+    vm::VmValue,
+};
 
 use super::*;
 use crate::battlefield_effects::{DeathReceipt, DepartureKind};
 
 pub const DEPLOYMENT_OBJECT_COST_ACTION: u16 = 0x238;
 const DESTROY_COST: u16 = 0x22a;
+const SKIP_DESTROY_COST: u16 = 0x22b;
 
+#[derive(Clone, Copy)]
+pub(super) enum ObjectElection {
+    Discover,
+    Skip,
+    Destroy(EntityRef),
+}
+
+impl ObjectElection {
+    fn accepts(self, target: Option<EntityRef>) -> bool {
+        match self {
+            Self::Discover => true,
+            Self::Skip => target.is_none(),
+            Self::Destroy(entity) => target == Some(entity),
+        }
+    }
+}
+
+pub(super) struct DestroyCost<'a> {
+    bind: Option<TextRef<'a>>,
+    targets: Vec<EntityRef>,
+    election: ObjectElection,
+}
+
+impl DestroyCost<'_> {
+    pub(super) const fn is_optional(&self) -> bool {
+        self.bind.is_some()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ObjectOption {
+    pub(super) target: Option<EntityRef>,
+    energy: u32,
+    power: u32,
+    show_price: bool,
+}
+
+type QuotedPrice = (BoxCost, CostBundle, bool);
+pub(super) type ObjectPrice = (BoxCost, CostBundle, bool, Option<Vec<ObjectOption>>);
+
+#[derive(Clone, Copy)]
 pub struct DeploymentObjectResponse {
     pub request: NonZeroU32,
     pub option: u16,
@@ -55,9 +100,12 @@ impl DeploymentObjectBallot {
         world: &WorldState,
         cache: &ObservationCache,
         response: DeploymentObjectResponse,
-    ) -> Result<EntityRef, DeploymentError> {
+    ) -> Result<Option<EntityRef>, DeploymentError> {
         let view = cache.observe_view();
-        if view.viewer != self.choice.actor || response.request != self.request {
+        if view.viewer != self.choice.actor
+            || response.request != self.request
+            || !cache.is_current(world)
+        {
             return Err(DeploymentError::InvalidObjectPayment);
         }
         let index = usize::from(response.option);
@@ -65,7 +113,8 @@ impl DeploymentObjectBallot {
             .actions
             .get(index)
             .ok_or(DeploymentError::InvalidObjectPayment)?;
-        view.candidates
+        let visible = view
+            .candidates
             .filter(|choices| {
                 choices.len() == self.actions.len()
                     && view.choice_schema == Some(ChoiceSchema::Option)
@@ -75,12 +124,17 @@ impl DeploymentObjectBallot {
                 choice.kind == expected.kind
                     && choice.aux == expected.aux
                     && choice.target.is_none()
-                    && choice.flags == 0
-                    && choice.cost_ref == 0
+                    && choice.flags == expected.flags
+                    && choice.cost_ref == expected.cost_ref
             })
-            .and_then(|choice| cache.resolve_handle(world, choice.subject?))
-            .filter(|&object| expected.subject == Some(object))
-            .ok_or(DeploymentError::InvalidObjectPayment)
+            .ok_or(DeploymentError::InvalidObjectPayment)?;
+        match (expected.subject, visible.subject) {
+            (None, None) => Ok(None),
+            (Some(object), Some(handle)) if cache.resolve_handle(world, handle) == Some(object) => {
+                Ok(Some(object))
+            }
+            _ => Err(DeploymentError::InvalidObjectPayment),
+        }
     }
 }
 
@@ -133,15 +187,26 @@ impl Deployments<'_> {
         let Some(candidates) = plan.object_cost else {
             return Ok(None);
         };
-        let actions = candidates
-            .into_iter()
-            .map(|object| ActionSpec {
+        let mut actions = Vec::with_capacity(candidates.len());
+        for option in candidates {
+            let mut action = ActionSpec {
                 kind: DEPLOYMENT_OBJECT_COST_ACTION,
-                subject: Some(object),
-                aux: DESTROY_COST,
+                subject: option.target,
+                aux: if option.target.is_some() {
+                    DESTROY_COST
+                } else {
+                    SKIP_DESTROY_COST
+                },
                 ..ActionSpec::default()
-            })
-            .collect();
+            };
+            if option.show_price {
+                action.flags = u16::try_from(option.energy)
+                    .map_err(|_| DeploymentError::InvalidObjectPayment)?;
+                action.cost_ref = u16::try_from(option.power)
+                    .map_err(|_| DeploymentError::InvalidObjectPayment)?;
+            }
+            actions.push(action);
+        }
         Ok(Some(DeploymentObjectBallot {
             request,
             choice,
@@ -159,24 +224,56 @@ impl Deployments<'_> {
         cache: &ObservationCache,
         response: DeploymentObjectResponse,
     ) -> Result<PreparedDeploymentObject, DeploymentError> {
+        self.select_deployment_object(context, priority, ballot, cache, response)?
+            .ok_or(DeploymentError::InvalidObjectPayment)
+    }
+
+    pub(crate) fn select_deployment_object<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        ballot: &DeploymentObjectBallot,
+        cache: &ObservationCache,
+        response: DeploymentObjectResponse,
+    ) -> Result<Option<PreparedDeploymentObject>, DeploymentError> {
         if priority.window() != ballot.window {
             return Err(DeploymentError::InvalidObjectPayment);
         }
-        let target = ballot.bind(context.world, cache, response)?;
-        let plan = self.prepare_scoped(
+        let Some(target) = ballot.bind(context.world, cache, response)? else {
+            return Ok(None);
+        };
+        let plan = self.prepare_object(
             context,
             priority,
             ballot.choice,
             false,
             ScopedQuote::Preview,
+            ObjectElection::Destroy(target),
         )?;
         require_object(&plan, ballot.definition, target)?;
-        Ok(PreparedDeploymentObject {
+        Ok(Some(PreparedDeploymentObject {
             choice: ballot.choice,
             window: ballot.window,
             definition: ballot.definition,
             target,
-        })
+        }))
+    }
+
+    pub(crate) fn announce_skipped_deployment_object<T: From<AnnouncedDeployment>>(
+        &self,
+        context: &mut DeploymentContext<'_, impl DeploymentState>,
+        priority: &mut Priority<T>,
+        choice: DeploymentChoice,
+    ) -> Result<ChainId, DeploymentError> {
+        let plan = self.prepare_object(
+            context,
+            priority,
+            choice,
+            false,
+            ScopedQuote::Held,
+            ObjectElection::Skip,
+        )?;
+        self.commit(context, priority, choice, plan, None)
     }
 
     /// Spend the ordinary price once, then allow the authoritative death
@@ -190,7 +287,14 @@ impl Deployments<'_> {
         if priority.window() != prepared.window {
             return Err(DeploymentError::InvalidObjectPayment);
         }
-        let plan = self.prepare(context, priority, prepared.choice, false)?;
+        let plan = self.prepare_object(
+            context,
+            priority,
+            prepared.choice,
+            false,
+            ScopedQuote::Held,
+            ObjectElection::Destroy(prepared.target),
+        )?;
         require_object(&plan, prepared.definition, prepared.target)?;
         let payment = DeploymentPayment {
             runes: context.runes,
@@ -266,12 +370,13 @@ impl Deployments<'_> {
         )
     }
 
-    pub(super) fn destroy_cost_options(
+    pub(super) fn destroy_cost_options<'a>(
         &self,
         world: &WorldState,
-        spec: &PlaySpecRef<'_>,
+        spec: &PlaySpecRef<'a>,
         eval: &EvalContext<'_, '_, impl ExprHost>,
-    ) -> Result<Vec<EntityRef>, DeploymentError> {
+        election: ObjectElection,
+    ) -> Result<DestroyCost<'a>, DeploymentError> {
         let unsupported = || DeploymentError::Unsupported(spec.card);
         let cost = spec.additional_cost.as_ref().ok_or_else(unsupported)?;
         let [stage] = &cost.stages[..] else {
@@ -281,17 +386,20 @@ impl Deployments<'_> {
             PaymentRef::Object {
                 action: ObjectCostActionRef::Destroy,
                 candidates,
-                count: [1, 1],
-                bind: None,
+                count,
+                bind,
             },
         ] = &stage.payments[..]
         else {
             return Err(unsupported());
         };
+        if !matches!((count, bind), ([1, 1], None) | ([0, 1], Some(_))) {
+            return Err(unsupported());
+        }
         let board = (0..world.seat_count())
             .filter_map(SeatId::new)
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
-            .chain(self.zones.fields);
+            .chain(self.zones.active_battlefields(world));
         let mut result = Vec::new();
         for zone in board {
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
@@ -306,10 +414,124 @@ impl Deployments<'_> {
                 }
             }
         }
-        if result.is_empty() || result.len() > usize::from(u16::MAX) {
+        if (result.is_empty() && bind.is_none()) || result.len() >= usize::from(u16::MAX) {
             return Err(DeploymentError::InvalidObjectPayment);
         }
-        Ok(result)
+        Ok(DestroyCost {
+            bind: *bind,
+            targets: result,
+            election,
+        })
+    }
+
+    pub(super) fn quote_object_price(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        spec: &PlaySpecRef<'_>,
+        choice: DeploymentChoice,
+        objects: DestroyCost<'_>,
+        printed: BoxCost,
+        quote: impl Fn(BoxCost) -> Result<Option<QuotedPrice>, DeploymentError>,
+    ) -> Result<ObjectPrice, DeploymentError> {
+        let targets = objects.targets.into_iter().map(Some);
+        let Some(bind) = objects.bind else {
+            let (cost, costs, scoped) = quote(printed)?.ok_or(DeploymentError::Unaffordable)?;
+            let options: Vec<_> = targets
+                .filter(|&target| objects.election.accepts(target))
+                .map(|target| ObjectOption {
+                    target,
+                    energy: 0,
+                    power: 0,
+                    show_price: false,
+                })
+                .collect();
+            if options.is_empty() {
+                return Err(DeploymentError::InvalidObjectPayment);
+            }
+            return Ok((cost, costs, scoped, Some(options)));
+        };
+        let mut options = Vec::new();
+        let mut first_price = None;
+        let host = context.board.expressions(context.world);
+        let grant = spec.default.as_ref().expect("validated default route");
+        let offered = std::iter::once(None)
+            .chain(targets)
+            .filter(|&target| objects.election.accepts(target));
+        for target in offered {
+            let bindings =
+                Bindings::from([(bind.index, VmValue::EntitySet(target.into_iter().collect()))]);
+            let eval = EvalContext {
+                program: spec.program(),
+                pack: self.pack,
+                host: &host,
+                registers: &bindings,
+                inputs: &Bindings::new(),
+                targets: &TargetBindings::new(),
+                actor: choice.actor,
+                source: choice.source,
+            };
+            let price = self.discounted_object_price(
+                context.runes,
+                spec.card,
+                &grant.cost_override,
+                &eval,
+                printed.clone(),
+            )?;
+            let Some((price, costs, scoped)) = quote(price)? else {
+                continue;
+            };
+            let power = price.power.total();
+            options.push(ObjectOption {
+                target,
+                energy: price.energy,
+                power,
+                show_price: true,
+            });
+            first_price.get_or_insert((price, costs, scoped));
+        }
+        let (cost, costs, scoped) = first_price.ok_or(DeploymentError::Unaffordable)?;
+        Ok((
+            cost,
+            costs,
+            scoped,
+            (!matches!(objects.election, ObjectElection::Skip)).then_some(options),
+        ))
+    }
+
+    fn discounted_object_price(
+        &self,
+        runes: &RuneRules,
+        definition: CardDefId,
+        override_cost: &CostOverrideRef<'_>,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        mut cost: BoxCost,
+    ) -> Result<BoxCost, DeploymentError> {
+        let unsupported = || DeploymentError::Unsupported(definition);
+        let energy = u32::from(runes.energy().0);
+        let power = match &cost.power {
+            PowerRequirement::OneOf { domains, .. } if domains.len() == 1 => {
+                Some(u32::from(runes.power(domains[0]).0))
+            }
+            _ => None,
+        };
+        if let CostOverrideRef::Discount(discounts) = override_cost
+            && discounts.iter().any(|discount| {
+                discount.resource.id != energy && Some(discount.resource.id) != power
+            })
+        {
+            return Err(unsupported());
+        }
+        let discounted = |resource, printed| {
+            override_cost
+                .discounted_base_amount(eval, resource, printed)
+                .map_err(VmError::from)?
+                .ok_or_else(unsupported)
+        };
+        cost.energy = discounted(energy, cost.energy)?;
+        if let (Some(power), PowerRequirement::OneOf { amount, .. }) = (power, &mut cost.power) {
+            *amount = discounted(power, *amount)?;
+        }
+        Ok(cost)
     }
 }
 
@@ -322,7 +544,7 @@ fn require_object(
         || !plan
             .object_cost
             .as_ref()
-            .is_some_and(|choices| choices.contains(&target))
+            .is_some_and(|choices| choices.iter().any(|choice| choice.target == Some(target)))
     {
         return Err(DeploymentError::InvalidObjectPayment);
     }

@@ -17,6 +17,16 @@ pub enum InformationEvent {
     HandRevealed(HandRevealed),
     HandRevealEnded(HandRevealEnded),
     FacedownViewingGranted(FacedownViewingGranted),
+    DeckTopRevealed {
+        item: ChainId,
+        player: SeatId,
+        card: CardDefId,
+    },
+    InspectedDeckCardRevealed {
+        item: ChainId,
+        player: SeatId,
+        card: CardDefId,
+    },
 }
 
 impl InformationEvent {
@@ -25,6 +35,7 @@ impl InformationEvent {
             Self::HandRevealed(event) => event.audience.contains(viewer),
             Self::HandRevealEnded(event) => event.audience.contains(viewer),
             Self::FacedownViewingGranted(event) => event.viewer == viewer,
+            Self::DeckTopRevealed { .. } | Self::InspectedDeckCardRevealed { .. } => true,
         }
     }
 }
@@ -171,12 +182,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn information_view(&self) -> InformationView<'_, '_> {
-        self.information.view(
-            &self.entry.world,
-            &self.hidden,
-            self.turn.priority().window(),
-            self.turn.turn(),
-        )
+        self.information
+            .view(
+                &self.entry.world,
+                &self.hidden,
+                self.turn.priority().window(),
+                self.turn.turn(),
+            )
+            .with_disclosed_facedown(self.show_off_revealed_source())
     }
 
     pub(super) fn apply_information(

@@ -23,7 +23,7 @@ pub struct SpellResourceResponse {
 
 pub enum SpellResourceSelection {
     Activate(LegendResourceAction),
-    Continue(SpellDeclaration),
+    Continue(Box<SpellDeclaration>),
 }
 
 pub(super) struct SpellPaymentPreview {
@@ -207,7 +207,7 @@ impl Spells<'_> {
                     Some(object) => refreshed.finish_object(priority.window(), object)?,
                     None => refreshed.into_declaration(next_request, priority.window())?,
                 };
-                Ok(SpellResourceSelection::Continue(declaration))
+                Ok(SpellResourceSelection::Continue(Box::new(declaration)))
             }
         }
     }

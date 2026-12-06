@@ -274,7 +274,7 @@ fn recurve_attack<'p>(
             }),
             from: None,
             to: Some(field),
-            completed: None,
+            ..Committed::default()
         },
         lki: Vec::new(),
     };
@@ -325,47 +325,38 @@ fn native_recurve_bow_opens_mandatory_targets_without_an_optional_step() {
 
 #[test]
 #[ignore = "requires the signed V136 candidate at TCG_RIFTBOUND_TRIGGER_BALLOT_PACK"]
-fn native_recurve_bow_keeps_a_taxed_trigger_pending_for_the_payment_flow() {
+fn native_recurve_bow_offers_an_untaxed_target_alongside_a_deflect_unit() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
     let (mut duel, free) = recurve_attack(&pack, true);
-    assert_eq!(
-        duel.open_priority(standard, &[]).unwrap(),
-        PriorityPrompt::Wait(Window::PlacingTriggers)
-    );
-    assert!(
-        duel.open_trigger_targets(A, 0)
-            .unwrap_err()
-            .downcast_ref::<TriggerTargetError>()
-            .is_some_and(|error| matches!(error, TriggerTargetError::Unsupported))
-    );
-    assert!(duel.observe(A).unwrap().trigger_target().is_none());
+    let PriorityPrompt::TriggerTarget(prompt) = duel.open_priority(standard, &[]).unwrap() else {
+        panic!("both legal targets are offered in the ordinary protected ballot");
+    };
+    let view = duel.observe(A).unwrap();
+    let actions = view.candidates().unwrap();
+    assert_eq!(actions.len(), 2);
+    let observer = &duel.entry.observers[0];
+    let option = actions
+        .iter()
+        .position(|action| {
+            observer.resolve_handle(duel.world(), action.subject.unwrap()) == Some(free)
+        })
+        .unwrap();
     assert_eq!(duel.pending_triggers().len(), 1);
     assert!(duel.turn.priority().chain().is_empty());
-    // The existing authoritative API can still place an already validated target.
-    let bind = duel
-        .rules
-        .triggers
-        .declaration(&duel.pending_triggers()[0])
-        .unwrap()
-        .targets[0]
-        .bind
-        .index;
-    assert!(
-        duel.place_trigger(
+    let TriggerTargetSubmission::Finished {
+        chain: Some(_),
+        window: Window::SpellPriority(A),
+    } = duel
+        .submit_trigger_target(
             A,
-            0,
-            Announcement {
-                accepted: true,
-                targets: TargetBindings::from([(bind, vec![free])]),
-                payment: None,
-            }
+            TriggerTargetResponse {
+                request: prompt.request,
+                option: option.try_into().unwrap(),
+            },
         )
         .unwrap()
-        .is_some()
-    );
-    assert_eq!(
-        duel.finish_trigger_placement().unwrap(),
-        Window::SpellPriority(A)
-    );
+    else {
+        panic!("the untaxed target announces without a fee ballot");
+    };
 }

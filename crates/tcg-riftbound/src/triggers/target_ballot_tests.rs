@@ -133,7 +133,7 @@ impl<'p> Fixture<'p> {
                 }),
                 from,
                 to: Some(to),
-                completed: None,
+                ..Committed::default()
             },
             lki: Vec::new(),
         };
@@ -333,6 +333,13 @@ fn faefolk_optional_decline_and_accept_are_separate_from_the_target_ballot() {
         }),
         Err(TriggerTargetError::WrongSeat)
     ));
+    assert!(
+        TriggerTargetBallot::offer(&fixture.triggers, &context, request(A, 1), |_, _, _, _| {
+            Some(false)
+        })
+        .unwrap()
+        .is_none()
+    );
     let ballot =
         TriggerTargetBallot::offer(&fixture.triggers, &context, request(A, 1), |_, _, _, _| {
             None

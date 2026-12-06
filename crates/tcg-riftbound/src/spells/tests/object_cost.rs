@@ -504,7 +504,7 @@ fn v136_life_from_stone_locks_the_unit_before_a_scoped_resource_prompt() {
     cache
         .rebuild(context.world, Some(payment.projection()), |_, _, _, _| None)
         .unwrap();
-    let SpellResourceSelection::Continue(SpellDeclaration::ObjectReady(prepared)) = spells
+    let SpellResourceSelection::Continue(declaration) = spells
         .submit_spell_resource_choice(
             &context,
             &priority,
@@ -518,6 +518,9 @@ fn v136_life_from_stone_locks_the_unit_before_a_scoped_resource_prompt() {
         )
         .unwrap()
     else {
+        panic!("resuming payment keeps the elected unit");
+    };
+    let SpellDeclaration::ObjectReady(prepared) = *declaration else {
         panic!("resuming payment keeps the elected unit");
     };
     let SpellObjectPayment::Spell(_) = spells

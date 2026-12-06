@@ -9,6 +9,7 @@ use crate::{
 impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn capture_completed_deployment(
         &mut self,
+        id: ChainId,
         announced: &AnnouncedDeployment,
         entered: EnteredDeployment,
     ) -> Result<()> {
@@ -22,7 +23,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             object: entered.object,
             ..announced.completed_play(ordinal)
         };
-        self.capture_completed_board_play(play, entered, Some(announced.placement))?;
+        let disclosed = self.complete_show_off_deployment(id, entered);
+        let captured = self.completed_play_captures(
+            play,
+            announced.placement.origin,
+            entered.destination,
+            Some(announced.placement),
+            disclosed,
+        )?;
+        self.append_trigger_captures(captured)?;
         self.completed_ordinals[index] = ordinal.get();
         Ok(())
     }
@@ -35,8 +44,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<()> {
         let origin = placement.map_or(entered.from, |receipt| receipt.origin);
         let captured =
-            self.completed_play_captures(play, origin, entered.destination, placement)?;
-        self.pending_triggers.extend(captured);
+            self.completed_play_captures(play, origin, entered.destination, placement, false)?;
+        self.append_trigger_captures(captured)?;
         Ok(())
     }
 
@@ -55,7 +64,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let zones = self.zones();
         let origin = match spell.origin() {
             SpellOrigin::Hand => zones.owned(actor, SeatZone::Hand),
-            SpellOrigin::Trash => zones.owned(actor, SeatZone::Trash),
+            SpellOrigin::Trash | SpellOrigin::InstructedTrash => {
+                zones.owned(actor, SeatZone::Trash)
+            }
             SpellOrigin::Concealed { private_zone, .. } => Some(private_zone),
         }
         .ok_or(SpellError::InvalidSource)?;
@@ -78,21 +89,37 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             origin,
             turn_player: self.turn.active(),
         };
-        let captured = self.completed_play_captures(play, origin, destination, Some(placement))?;
+        let captured =
+            self.completed_play_captures(play, origin, destination, Some(placement), false)?;
         self.append_trigger_captures(captured)?;
         self.completed_ordinals[index] = ordinal.get();
         Ok(())
     }
 
     fn completed_play_captures(
-        &self,
+        &mut self,
         play: CompletedPlay<'_>,
         origin: ZoneId,
         destination: ZoneId,
         placement: Option<ReceiptPlacement>,
+        disclosed: bool,
     ) -> Result<Vec<CapturedTrigger>> {
         let actor = play.actor;
         let mut facts = PlayFacts::default();
+        if self.world().zone(origin).is_some_and(|zone| {
+            Some(u32::from(zone.kind)) != pack_symbol(self.pack, "zone", "hand")
+        }) && let Some(symbol) = pack_symbol(self.pack, "play_fact", "played_outside_hand")
+            && let Some(known) = facts.with(symbol)
+        {
+            facts = known;
+        }
+        if disclosed
+            && let Some(symbol) =
+                pack_symbol(self.pack, "play_fact", show_off::COMPLETED_DISCLOSURE)
+            && let Some(known) = facts.with(symbol)
+        {
+            facts = known;
+        }
         if self.turn.priority().showdown().is_some()
             && let Some(symbol) = pack_symbol(self.pack, "play_fact", "during_showdown")
             && let Some(known) = facts.with(symbol)
@@ -105,6 +132,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let mut captured = Vec::new();
         for name in [
+            "immediate_completed_play",
             "completed_play_before_observers",
             "play_card",
             "completed_play",
@@ -113,6 +141,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let Some(kind) = self.event_kind(name) else {
                 continue;
             };
+            let immediate = name == "immediate_completed_play";
+            if immediate
+                && (!disclosed || !self.rules.triggers.card_observes(play.definition, kind))
+            {
+                continue;
+            }
             let basis = board_event(kind, actor, None);
             let event = Event {
                 payload: Committed {
@@ -124,16 +158,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         placement,
                         facts,
                     }),
+                    amount: None,
                 },
                 ..basis
             };
-            captured.extend(self.rules.triggers.capture(
+            let captures = self.rules.triggers.capture_filtered(
                 &self.entry.world,
                 &self.view(),
                 &event,
                 self.turn.active(),
                 |_, _| 0,
-            )?);
+                |donor| !immediate || donor == play.object,
+            )?;
+            if immediate {
+                self.apply_immediate_adds(captures)?;
+            } else {
+                captured.extend(captures);
+                self.capture_delayed_event(&event)?;
+            }
         }
         Ok(captured)
     }

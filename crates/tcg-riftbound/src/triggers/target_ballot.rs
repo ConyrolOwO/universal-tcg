@@ -1,4 +1,4 @@
-//! Seat-local choices for an ordinary captured trigger with one required target.
+//! Seat-local choices for an ordinary captured trigger with at most one required target.
 
 use std::{fmt, num::NonZeroU32};
 
@@ -29,6 +29,7 @@ pub enum TriggerActionKind {
 pub enum TriggerTargetStage {
     Optional,
     Target,
+    Deflect,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +98,11 @@ impl From<TriggerError> for TriggerTargetError {
 pub enum TriggerTargetChoice {
     Accepted(AcceptedTriggerTarget),
     Announce(Announcement),
+    DeclineDeflect,
+    PayDeflect {
+        announcement: Announcement,
+        amount: u16,
+    },
 }
 
 pub struct AcceptedTriggerTarget {
@@ -137,26 +143,61 @@ pub struct TriggerTargetBallot {
     capture: CapturedTrigger,
     stage: TriggerTargetStage,
     actions: Vec<ActionSpec>,
+    deflect: Option<Box<Announcement>>,
 }
 
 impl TriggerTargetBallot {
-    /// Mandatory triggers go directly to their targets. Optional triggers first
-    /// ask their chooser whether to announce, as a separate protected request.
-    pub fn offer(
+    pub(crate) fn offer_paid(
         triggers: &Triggers<'_>,
         context: &TriggerTargetContext<'_, impl ExprHost>,
         request: TriggerTargetRequest,
         visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
     ) -> Result<Option<Self>, TriggerTargetError> {
         let capture = pending_capture(context.placement, request)?.clone();
-        let spec = triggers.declaration(&capture)?;
-        if spec.finalization_cost.is_some()
-            || spec.zone_target.is_some()
-            || !matches!(spec.targets.as_slice(), [target] if target.count == [1, 1])
-        {
+        if !capture.payment_required || !capture.optional {
             return Err(TriggerTargetError::Unsupported);
         }
-        if spec.optional {
+        Self::target_ballot(triggers, context, request, capture, visibility)
+    }
+
+    /// Mandatory triggers go directly to their targets. Optional triggers first
+    /// ask their chooser whether to announce, as a separate protected request.
+    pub fn offer(
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        request: TriggerTargetRequest,
+        mut visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    ) -> Result<Option<Self>, TriggerTargetError> {
+        let capture = pending_capture(context.placement, request)?.clone();
+        let has_target = if capture.is_reflexive() {
+            false
+        } else {
+            let spec = triggers.declaration(&capture)?;
+            if spec.finalization_cost.is_some()
+                || spec.zone_target.is_some()
+                || spec.player_target.is_some()
+            {
+                return Err(TriggerTargetError::Unsupported);
+            }
+            match spec.targets.as_slice() {
+                [] if capture.optional => false,
+                [target] if target.count == [1, 1] => true,
+                _ => return Err(TriggerTargetError::Unsupported),
+            }
+        };
+        if capture.optional {
+            if has_target
+                && Self::target_ballot(
+                    triggers,
+                    context,
+                    request,
+                    capture.clone(),
+                    &mut visibility,
+                )?
+                .is_none()
+            {
+                return Ok(None);
+            }
             return Ok(Some(Self {
                 request,
                 capture,
@@ -165,6 +206,7 @@ impl TriggerTargetBallot {
                     .into_iter()
                     .map(|kind| action(kind, None))
                     .collect(),
+                deflect: None,
             }));
         }
         Self::target_ballot(triggers, context, request, capture, visibility)
@@ -183,6 +225,32 @@ impl TriggerTargetBallot {
             active: self.request.chooser,
             schema: ChoiceSchema::Option,
             actions: &self.actions,
+        }
+    }
+
+    pub(crate) fn with_deflect(
+        &self,
+        request: NonZeroU32,
+        announcement: Announcement,
+        amount: u16,
+    ) -> Self {
+        use crate::triggers::zone_ballot::deflect::{DECLINE_LOCAL_DEFLECT, PAY_LOCAL_DEFLECT};
+
+        Self {
+            request: TriggerTargetRequest {
+                request,
+                ..self.request
+            },
+            capture: self.capture.clone(),
+            stage: TriggerTargetStage::Deflect,
+            actions: [PAY_LOCAL_DEFLECT, DECLINE_LOCAL_DEFLECT]
+                .map(|kind| ActionSpec {
+                    kind,
+                    cost_ref: amount,
+                    ..ActionSpec::default()
+                })
+                .to_vec(),
+            deflect: Some(Box::new(announcement)),
         }
     }
 
@@ -222,9 +290,22 @@ impl TriggerTargetBallot {
                     && selected.target.is_none()
                     && selected.aux == 0
                     && selected.flags == 0
-                    && selected.cost_ref == 0
+                    && selected.cost_ref == expected.cost_ref
             })
             .ok_or(TriggerTargetError::StaleProjection)?;
+        if let Some(announcement) = &self.deflect {
+            if selected.subject.is_some() {
+                return Err(TriggerTargetError::StaleProjection);
+            }
+            return if index == 0 {
+                Ok(TriggerTargetChoice::PayDeflect {
+                    announcement: (**announcement).clone(),
+                    amount: expected.cost_ref,
+                })
+            } else {
+                Ok(TriggerTargetChoice::DeclineDeflect)
+            };
+        }
         match (selected.subject, expected.subject) {
             (Some(handle), Some(target))
                 if cache.resolve_handle(context.world, handle) == Some(target) =>
@@ -234,10 +315,34 @@ impl TriggerTargetBallot {
                     return Err(TriggerTargetError::StaleRequest);
                 };
                 let announcement = single_target(role.bind.index, target);
-                triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
+                if self.capture.payment_required {
+                    let offered = triggers.target_offers(
+                        &self.capture,
+                        context.host,
+                        &TargetBindings::new(),
+                    )?;
+                    if !offered.iter().any(|offer| {
+                        offer.bind == role.bind.index && offer.candidates.contains(&target)
+                    }) {
+                        return Err(TriggerTargetError::StaleRequest);
+                    }
+                } else {
+                    triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
+                }
                 Ok(TriggerTargetChoice::Announce(announcement))
             }
             (None, None) if expected.kind == TriggerActionKind::Accept as u16 => {
+                if self.capture.is_reflexive()
+                    || triggers.declaration(&self.capture)?.targets.is_empty()
+                {
+                    let announcement = Announcement {
+                        accepted: true,
+                        targets: TargetBindings::new(),
+                        payment: None,
+                    };
+                    triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
+                    return Ok(TriggerTargetChoice::Announce(announcement));
+                }
                 Ok(TriggerTargetChoice::Accepted(AcceptedTriggerTarget {
                     request: self.request,
                     capture: self.capture.clone(),
@@ -292,6 +397,7 @@ impl TriggerTargetBallot {
             capture,
             stage: TriggerTargetStage::Target,
             actions,
+            deflect: None,
         }))
     }
 }

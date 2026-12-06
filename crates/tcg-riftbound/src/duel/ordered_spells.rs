@@ -1,4 +1,6 @@
-use crate::spells::{OrderedStrikeProgress, OrderedStrikeResponse, PreparedOrderedStrike};
+use crate::spells::{
+    OrderedStrikeGroupResponse, OrderedStrikeProgress, OrderedStrikeResponse, PreparedOrderedStrike,
+};
 
 use super::*;
 
@@ -34,6 +36,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         response: OrderedStrikeResponse,
     ) -> Result<PrioritySubmission> {
+        self.submit_ordered_strike_group(
+            actor,
+            OrderedStrikeGroupResponse {
+                request: response.request,
+                options: &[response.option],
+            },
+        )
+    }
+
+    pub fn submit_ordered_strike_group(
+        &mut self,
+        actor: SeatId,
+        response: OrderedStrikeGroupResponse<'_>,
+    ) -> Result<PrioritySubmission> {
         self.require_no_pending_triggers()?;
         let ProjectedChoice::OrderedStrike { window, ballot } = &self.projected_choice else {
             return Err(BallotError::StaleRequest.into());
@@ -52,7 +68,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             resources: None,
             facts: &self.facts,
         });
-        let progress = self.rules.spells.declare_ordered_strike(
+        let progress = self.rules.spells.declare_ordered_strike_group(
             &SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -96,6 +112,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         drop(board);
         self.record_announced(actor, id, ordinal)?;
         self.invalidate_priority_ballot();
+        if matches!(
+            prepared.option().origin,
+            crate::spells::SpellOrigin::Concealed { .. }
+        ) {
+            self.hidden.prune_moved(&self.entry.world);
+            self.rebuild_observers(None)?;
+        }
         Ok(id)
     }
 }

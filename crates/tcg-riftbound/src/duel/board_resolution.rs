@@ -5,8 +5,8 @@ use tcg_ir::{
 
 use crate::{
     battlefield_effects::{
-        BoardDeparture, DeathBatch, DeathProgress, DeathReceipt, DeathTurn,
-        OrdinaryBattlefieldEffects, PendingDeaths,
+        BoardDeparture, BoardEffectReceipt, DeathBatch, DeathProgress, DeathReceipt, DeathTurn,
+        PendingDeaths,
     },
     deployment::PendingDeploymentDestroy,
     history::MovedUnitCandidate,
@@ -25,7 +25,27 @@ const DEATH_PAYLOAD: ResumePayload = {
 enum RequestSource {
     Effect(u64),
     Cleanup(ChainId),
+    AnnouncedBuff(ChainId),
     CardCost,
+    Combat,
+}
+
+#[derive(Clone)]
+struct CombatChoice {
+    showdown: ShowdownStart,
+    roster: Vec<crate::combat::CombatUnit>,
+    outcome: crate::combat::CombatOutcome,
+    rules: crate::combat::AssignmentRules,
+    selected: Vec<DeathChoice>,
+}
+
+impl CombatChoice {
+    fn matches(&self, input: CombatInput<'_>) -> bool {
+        self.showdown == input.showdown
+            && self.roster == input.roster
+            && &self.outcome == input.outcome
+            && self.rules == input.rules
+    }
 }
 
 #[derive(Clone)]
@@ -57,9 +77,32 @@ pub(super) struct Resolution {
     request: Option<(NonZeroU32, RequestSource)>,
     card_cost: Option<PaidCardDestroy>,
     needs_sweep: Option<SeatId>,
+    combat_choice: Option<Box<CombatChoice>>,
 }
 
 impl Resolution {
+    pub(super) fn combat_turn(&self, active: SeatId, turn: u32) -> DeathTurn<'_> {
+        DeathTurn {
+            active,
+            turn: u64::from(turn),
+            registrations: &self.registrations,
+            hourglass_order: &self.hourglass_order,
+        }
+    }
+
+    pub(super) fn combat_choices(&self, input: CombatInput<'_>) -> Result<&[DeathChoice]> {
+        if self.pending.is_some() {
+            return Err(MatchError::PendingDeathReplacement.into());
+        }
+        let Some(choice) = &self.combat_choice else {
+            return Ok(&[]);
+        };
+        if !choice.matches(input) {
+            return Err(BallotError::StaleRequest.into());
+        }
+        Ok(&choice.selected)
+    }
+
     pub(super) fn clear_turn_registrations(&mut self) {
         self.registrations.clear();
     }
@@ -86,10 +129,95 @@ impl Resolution {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn combat_can_replace_deaths(&self) -> bool {
+        !self.board_resolution.hourglass_order.is_empty()
+            || !self.board_resolution.registrations.is_empty()
+            || (0..self.world().seat_count())
+                .filter_map(SeatId::new)
+                .any(|seat| {
+                    self.zones()
+                        .owned(seat, SeatZone::Legend)
+                        .and_then(|legend| self.world().members(legend))
+                        .is_some_and(|legends| {
+                            legends.iter().any(|&id| {
+                                self.world().entity(id).is_some_and(|state| {
+                                    self.rules
+                                        .battlefield_effects
+                                        .has_legend_recall(state.definition)
+                                })
+                            })
+                        })
+                })
+    }
+
+    pub(super) fn suspend_combat_death(
+        &mut self,
+        input: CombatInput<'_>,
+        pending: PendingDeaths,
+    ) -> Result<()> {
+        self.board_resolution.combat_choice.get_or_insert_with(|| {
+            Box::new(CombatChoice {
+                showdown: input.showdown,
+                roster: input.roster.to_vec(),
+                outcome: input.outcome.clone(),
+                rules: input.rules,
+                selected: Vec::new(),
+            })
+        });
+        self.board_resolution.pending = Some(pending);
+        self.issue_death_request(RequestSource::Combat)
+    }
+
+    pub(super) fn has_combat_death_choice(&self) -> bool {
+        self.board_resolution.combat_choice.is_some()
+    }
+
+    pub(super) fn complete_combat_death_choices(&mut self) {
+        self.board_resolution.combat_choice = None;
+    }
+
+    /// Record the selected replacement before retrying the same combat assignment.
+    pub fn submit_combat_death_replacement(
+        &mut self,
+        actor: SeatId,
+        response: PriorityResponse,
+    ) -> Result<()> {
+        if !matches!(
+            self.check_death_response(actor, response)?,
+            RequestSource::Combat
+        ) || self.turn.priority().window() != Window::FinishShowdown
+        {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let pending = self
+            .board_resolution
+            .pending
+            .as_ref()
+            .ok_or(BallotError::StaleRequest)?;
+        let selected = *pending
+            .options_for(actor)
+            .get(usize::from(response.option))
+            .ok_or(BallotError::InvalidOption)?;
+        self.board_resolution
+            .combat_choice
+            .as_mut()
+            .ok_or(BallotError::StaleRequest)?
+            .selected
+            .push(selected);
+        self.board_resolution.pending = None;
+        self.board_resolution.request = None;
+        Ok(())
+    }
+
     pub(super) fn register_entry_for_board_effects(&mut self, entry: EnteredDeployment) {
-        let definition = &self.pack.cards[entry.definition.0 as usize];
-        let card = &self.pack.strings[definition.card_id.to_native() as usize];
-        if card.as_str() == "riftbound:zhonya-s-hourglass" {
+        if self.rules.damage.has_rule(entry.definition) && !self.damage_effects.credits.is_empty() {
+            self.board_resolution.affects_lethality(entry.actor);
+        }
+        if self
+            .rules
+            .battlefield_effects
+            .has_gear_recall(entry.definition)
+        {
             let order = &mut self.board_resolution.hourglass_order;
             order.retain(|source| self.entry.world.resolve_entity(*source).is_some());
             order.push(entry.object);
@@ -143,7 +271,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 }
                 Ok(ChainProgress::CleaningUp { id, entered: None })
             }
-            RequestSource::CardCost => Err(BallotError::StaleRequest.into()),
+            RequestSource::AnnouncedBuff(id) => {
+                if self
+                    .turn
+                    .priority()
+                    .chain()
+                    .last()
+                    .is_none_or(|entry| entry.id != id)
+                {
+                    return Err(BallotError::StaleRequest.into());
+                }
+                match self.continue_deaths(index)? {
+                    DeathProgress::Applied(receipt) => {
+                        self.commit_death_receipt(&receipt)?;
+                        self.sweep_board_lethal_with(Some(source))?;
+                    }
+                    DeathProgress::Awaiting(next) => {
+                        self.board_resolution.pending = Some(next);
+                        self.issue_death_request(source)?;
+                    }
+                }
+                self.rebuild_observers(None)?;
+                Ok(ChainProgress::Announced(id))
+            }
+            RequestSource::CardCost | RequestSource::Combat => {
+                Err(BallotError::StaleRequest.into())
+            }
         }
     }
 
@@ -284,22 +437,75 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             };
             return Ok(HostStep::Complete(applied(count, None)));
         }
-        let receipt = self
-            .rules
-            .battlefield_effects
-            .apply(
-                &mut CombatState {
-                    world: &mut self.entry.world,
-                    facts: &mut self.facts,
-                    model: &self.board,
-                    history: self.turn.history(),
-                    pools: Some(&self.resources),
-                },
-                origin.actor,
-                intent,
-                &OrdinaryBattlefieldEffects,
-            )
-            .map_err(|error| VmError::HostFailure(error.to_string()))?;
+        self.resolve_damage_or_board_intent(origin, intent, Vec::new())
+    }
+
+    pub(super) fn apply_board_intent(
+        &mut self,
+        origin: Origin,
+        intent: &VmIntent,
+    ) -> std::result::Result<BoardEffectReceipt, VmError> {
+        self.apply_board_intent_with_prevention(origin, intent, &[])?
+            .map_err(|_| VmError::InvalidChoice)
+    }
+
+    pub(super) fn apply_board_intent_with_prevention(
+        &mut self,
+        origin: Origin,
+        intent: &VmIntent,
+        answers: &[super::damage_rules::PreventionAnswer],
+    ) -> std::result::Result<
+        std::result::Result<BoardEffectReceipt, super::damage_rules::PreventionElection>,
+        VmError,
+    > {
+        let effect_source = (!matches!(intent, VmIntent::DealDamageBatch { .. })
+            && self.turn.priority().chain().last().is_some_and(|entry| {
+                origin.chain_item == Some(entry.id.get())
+                    && matches!(
+                        entry.payload,
+                        Item::Spell(_) | Item::Trigger { .. } | Item::Activation(_)
+                    )
+            }))
+        .then_some(origin.source);
+        let damage = super::damage_rules::SpellDamagePolicy {
+            rules: &self.rules.damage,
+            fields: self.damage_fields(),
+            effect_source,
+            shields: self.damage_effects.shields.clone().into(),
+            global: &self.damage_effects.global,
+            answers,
+            awaiting: None.into(),
+        };
+        let attempted = self.rules.battlefield_effects.apply(
+            &mut CombatState {
+                world: &mut self.entry.world,
+                facts: &mut self.facts,
+                model: &self.board,
+                history: self.turn.history(),
+                pools: Some(&self.resources),
+            },
+            origin.actor,
+            intent,
+            &damage,
+        );
+        let receipt = match attempted {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                if let Some(choice) = damage.awaiting.into_inner() {
+                    return Ok(Err(choice));
+                }
+                return Err(VmError::HostFailure(error.to_string()));
+            }
+        };
+        self.damage_effects.shields = damage.shields.into_inner();
+        self.damage_effects
+            .shields
+            .retain(|shield| shield.has_remaining());
+        for mark in &receipt.marks {
+            self.damage_effects
+                .credits
+                .record(mark.draft.target.lki.entity, mark.draft.actor);
+        }
         if !receipt.marks.is_empty() || !receipt.departures.is_empty() {
             self.board_resolution.needs_sweep = Some(origin.actor);
         }
@@ -317,7 +523,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             )
             .map_err(host_error)?;
         }
-        Ok(HostStep::Complete(receipt.vm_outcome()))
+        Ok(Ok(receipt))
     }
 
     pub(super) fn resume_board_intent(
@@ -366,6 +572,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn sweep_board_lethal(&mut self) -> Result<bool> {
+        self.sweep_board_lethal_with(None)
+    }
+
+    pub(super) fn settle_spell_buff_donor(&mut self, item: ChainId, actor: SeatId) -> Result<()> {
+        self.board_resolution.affects_lethality(actor);
+        self.sweep_board_lethal_with(Some(RequestSource::AnnouncedBuff(item)))?;
+        Ok(())
+    }
+
+    fn sweep_board_lethal_with(&mut self, source: Option<RequestSource>) -> Result<bool> {
         if self.board_resolution.pending.is_some() {
             return Ok(false);
         }
@@ -375,11 +591,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         loop {
             match self.begin_deaths(DeathBatch::Cleanup { actor })? {
                 DeathProgress::Awaiting(pending) => {
-                    let Window::CleaningUp(id) = self.turn.priority().window() else {
-                        return Err(MatchError::Window(self.turn.priority().window()).into());
+                    let source = match (source, self.turn.priority().window()) {
+                        (Some(source), _) => source,
+                        (None, Window::CleaningUp(id)) => RequestSource::Cleanup(id),
+                        (None, window) => return Err(MatchError::Window(window).into()),
                     };
                     self.board_resolution.pending = Some(pending);
-                    self.issue_death_request(RequestSource::Cleanup(id))?;
+                    self.issue_death_request(source)?;
                     return Ok(false);
                 }
                 DeathProgress::Applied(receipt) => {
@@ -394,6 +612,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn begin_deaths(&mut self, batch: DeathBatch<'_>) -> Result<DeathProgress> {
+        let lethal = super::damage_rules::LethalDamagePolicy {
+            controllers: self
+                .rules
+                .damage
+                .lethal_controllers(&self.view(), self.zones()),
+            credits: &self.damage_effects.credits,
+        };
         let context = DeathTurn {
             active: self.turn.active(),
             turn: u64::from(self.turn.turn()),
@@ -410,7 +635,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             },
             batch,
             context,
-            &OrdinaryBattlefieldEffects,
+            &lethal,
         )?)
     }
 
@@ -425,6 +650,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .options_for(actor)
             .get(index)
             .ok_or(BallotError::InvalidOption)?;
+        let lethal = super::damage_rules::LethalDamagePolicy {
+            controllers: self
+                .rules
+                .damage
+                .lethal_controllers(&self.view(), self.zones()),
+            credits: &self.damage_effects.credits,
+        };
         let context = DeathTurn {
             active: self.turn.active(),
             turn: u64::from(self.turn.turn()),
@@ -440,7 +672,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 pools: Some(&self.resources),
             },
             context,
-            &OrdinaryBattlefieldEffects,
+            &lethal,
             pending,
             actor,
             choice,
@@ -457,10 +689,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     fn commit_death_receipt(&mut self, receipt: &DeathReceipt) -> Result<()> {
         self.board_resolution.pending = None;
         self.board_resolution.request = None;
+        self.commit_paid_death_replacements(&receipt.replacements, receipt.pools_after.as_deref())?;
         self.board_resolution
             .registrations
             .retain(|registration| !receipt.consumed_registrations.contains(registration));
         for exit in &receipt.original.departures {
+            self.damage_effects
+                .credits
+                .forget(exit.draft.before.lki.entity);
             self.observe_board_departure(
                 exit.draft.before.lki.location.zone,
                 exit.draft.destination,
@@ -472,21 +708,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 exit.draft.destination,
             )?;
         }
-        for replaced in &receipt.replacements {
-            self.observe_board_departure(
-                replaced.before.lki.location.zone,
-                replaced.destination,
-                replaced.arrived,
-            )?;
-            if let Some(gear) = replaced.gear_death {
-                self.capture_board_exit(
-                    gear.draft.actor,
-                    gear.draft.before.lki,
-                    gear.draft.destination,
-                )?;
-            }
-        }
+        self.capture_death_replacements(&receipt.replacements)?;
         for event in receipt.original.death_events() {
+            self.record_split_damage_death(event.payload);
             self.record_death_move(event.payload)?;
             let before = event.payload.draft.before;
             let captured = Event {
@@ -502,11 +726,67 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }),
                     from: Some(before.lki.location.zone),
                     to: Some(event.payload.draft.destination),
-                    completed: None,
+                    ..Committed::default()
                 },
                 lki: event.lki,
             };
             self.capture_death_event(&captured, before)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn capture_combat_death_replacements(
+        &mut self,
+        replacements: &crate::battlefield_effects::CombatReplacements,
+    ) -> Result<()> {
+        self.board_resolution
+            .registrations
+            .retain(|registration| !replacements.consumed_registrations.contains(registration));
+        self.capture_death_replacements(&replacements.applied)
+    }
+
+    pub(super) fn commit_paid_death_replacements(
+        &mut self,
+        replacements: &[crate::battlefield_effects::AppliedDeathReplacement],
+        pools: Option<&ResourcePools>,
+    ) -> Result<()> {
+        let Some(pools) = pools else {
+            return Ok(());
+        };
+        self.resources = pools.clone();
+        for replacement in replacements.iter().filter(|replacement| {
+            replacement.choice.kind == crate::battlefield_effects::ReplacementKind::LegendRecall
+        }) {
+            self.spend_unit_buff(replacement.choice.target)?;
+            let controller = replacement.before.controller();
+            self.capture_orientation_change(controller, replacement.choice.source)?;
+            if replacement.exhausted {
+                self.capture_orientation_change(controller, replacement.choice.target)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn capture_death_replacements(
+        &mut self,
+        replacements: &[crate::battlefield_effects::AppliedDeathReplacement],
+    ) -> Result<()> {
+        for replaced in replacements {
+            self.damage_effects
+                .credits
+                .forget(replaced.before.lki.entity);
+            self.observe_board_departure(
+                replaced.before.lki.location.zone,
+                replaced.destination,
+                replaced.arrived,
+            )?;
+            if let Some(gear) = replaced.gear_death {
+                self.capture_board_exit(
+                    gear.draft.actor,
+                    gear.draft.before.lki,
+                    gear.draft.destination,
+                )?;
+            }
         }
         Ok(())
     }

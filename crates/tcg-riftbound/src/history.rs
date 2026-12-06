@@ -13,6 +13,7 @@ use tcg_ir::{
 use tcg_pack::game_pack::ArchivedCardDef;
 
 use super::{has_type, pack_symbol, scoring::UnitScoringKind};
+use crate::points::{ScoreTrack, VICTORY_SCORE};
 
 /// Pre-move state for a committed zone change, available even for tokens which
 /// cease to exist after reaching the destination.
@@ -25,8 +26,12 @@ pub struct MovedUnitCandidate {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TurnHistory {
-    counts: [[i32; 6]; SeatId::MAX_SEATS as usize],
-    metrics: [Option<u32>; 6],
+    counts: [[i32; 7]; SeatId::MAX_SEATS as usize],
+    metrics: [Option<u32>; 7],
+    started_metric: Option<u32>,
+    victory_gap_metric: Option<u32>,
+    turns_started: [u32; 2],
+    scores: Option<ScoreTrack>,
     physical_plays: [PhysicalPlays; SeatId::MAX_SEATS as usize],
     permanent_sites: Vec<(SeatId, EntityRef)>,
     physical_play_symbols: Option<PhysicalPlaySymbols>,
@@ -100,6 +105,7 @@ const PLAYED_TO_BATTLEFIELD: usize = 2;
 const OPPOSING_UNITS_TO_TRASH: usize = 3;
 const HOLD_POINTS: usize = 4;
 const FINALIZED_NON_TOKEN_SPELLS: usize = 5;
+const FINALIZED_NON_TOKEN_GEARS: usize = 6;
 
 impl TurnHistory {
     pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
@@ -123,7 +129,7 @@ impl TurnHistory {
             (_, None) => return Err(HistoryError::MissingSymbol("another_card_played_this_turn")),
         };
         Ok(Self {
-            counts: [[0; 6]; SeatId::MAX_SEATS as usize],
+            counts: [[0; 7]; SeatId::MAX_SEATS as usize],
             metrics: [
                 Some(symbol("metric", "turn_played_card_type_entries")?),
                 Some(symbol("metric", "turn_conquered_battlefields")?),
@@ -131,7 +137,12 @@ impl TurnHistory {
                 Some(symbol("metric", "turn_opposing_units_to_trash")?),
                 pack_symbol(pack, "metric", "turn_hold_points"),
                 pack_symbol(pack, "metric", "turn_finalized_non_token_spells"),
+                pack_symbol(pack, "metric", "turn_finalized_non_token_gears"),
             ],
+            started_metric: pack_symbol(pack, "metric", "turns_started"),
+            victory_gap_metric: pack_symbol(pack, "metric", "nearest_opponent_victory_gap"),
+            turns_started: [0; 2],
+            scores: None,
             physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
             permanent_sites: Vec::new(),
             physical_play_symbols,
@@ -145,9 +156,31 @@ impl TurnHistory {
         })
     }
 
+    pub(crate) fn with_match(mut self, scores: ScoreTrack, turns_started: [u32; 2]) -> Self {
+        self.scores = Some(scores);
+        self.turns_started = turns_started;
+        self
+    }
+
+    pub(crate) const fn scores(&self) -> &ScoreTrack {
+        self.scores.as_ref().expect("match history is initialized")
+    }
+
+    pub(crate) fn scores_mut(&mut self) -> &mut ScoreTrack {
+        self.scores.as_mut().expect("match history is initialized")
+    }
+
+    pub(crate) const fn turns_started(&self) -> [u32; 2] {
+        self.turns_started
+    }
+
+    pub(crate) fn set_turns_started(&mut self, seat: usize, started: u32) {
+        self.turns_started[seat] = started;
+    }
+
     /// Reset the shared turn window when the game begins its next turn.
     pub fn start_turn(&mut self) {
-        self.counts.fill([0; 6]);
+        self.counts.fill([0; 7]);
         self.physical_plays.fill(PhysicalPlays::None);
         self.permanent_sites.clear();
     }
@@ -169,11 +202,27 @@ impl TurnHistory {
     }
 
     pub fn player_metric(&self, player: SeatId, metric: u32) -> Option<i32> {
+        let seat = self.seat_index(player).ok()?;
+        if self.started_metric == Some(metric) {
+            return self
+                .turns_started
+                .get(seat)
+                .map(|&started| i32::try_from(started).unwrap_or(i32::MAX));
+        }
+        if self.victory_gap_metric == Some(metric) {
+            let scores = self.scores.as_ref()?;
+            let gap = (0..self.seat_count)
+                .filter_map(SeatId::new)
+                .filter(|&other| other != player)
+                .filter_map(|other| scores.points(other).ok())
+                .map(|score| VICTORY_SCORE.get().abs_diff(score))
+                .min()?;
+            return i32::try_from(gap).ok();
+        }
         let index = self
             .metrics
             .iter()
             .position(|&known| known == Some(metric))?;
-        let seat = self.seat_index(player).ok()?;
         Some(self.counts[seat][index])
     }
 
@@ -220,6 +269,10 @@ impl TurnHistory {
             if spell {
                 counts[FINALIZED_NON_TOKEN_SPELLS] =
                     counts[FINALIZED_NON_TOKEN_SPELLS].saturating_add(1);
+            }
+            if gear {
+                counts[FINALIZED_NON_TOKEN_GEARS] =
+                    counts[FINALIZED_NON_TOKEN_GEARS].saturating_add(1);
             }
             if let Some(symbols) = self.physical_play_symbols
                 && entries > 0

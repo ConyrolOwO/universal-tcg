@@ -255,7 +255,7 @@ fn v136_flash_and_bellows_match_tournament_declaration_windows() {
                     panic!("V136 finalizes a paid declaration after two target groups");
                 };
                 assert_eq!(repeated.groups(), &[Vec::<EntityRef>::new(), Vec::new()]);
-                assert_eq!(repeated.power_domain(), RuneDomain::Mind);
+                assert_eq!(repeated.power_domain(), Some(RuneDomain::Mind));
                 assert_eq!(
                     repeated.fee(),
                     RepeatDecision::Pay {

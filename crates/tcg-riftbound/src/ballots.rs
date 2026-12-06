@@ -264,6 +264,7 @@ impl PriorityAction {
                 }) | match option.origin {
                     SpellOrigin::Hand => 0,
                     SpellOrigin::Trash => SPELL_FLOW,
+                    SpellOrigin::InstructedTrash => 0,
                     SpellOrigin::Concealed { .. } => SPELL_CONCEALED,
                 },
                 aux: match option.origin {
@@ -532,12 +533,14 @@ impl PriorityChoices<'_, '_> {
         }
         if main {
             push_spells(&mut ballot, private.spells)?;
-            for &option in private.gear_activations {
-                if option.actor != actor {
-                    return Err(BallotError::WrongSeat);
-                }
-                ballot.push(PriorityAction::ActivateGear(option))?;
+        }
+        for &option in private.gear_activations {
+            if option.actor != actor {
+                return Err(BallotError::WrongSeat);
             }
+            ballot.push(PriorityAction::ActivateGear(option))?;
+        }
+        if main {
             ballot.push(PriorityAction::EndTurn)?;
         } else {
             ballot.push(PriorityAction::Pass)?;

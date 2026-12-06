@@ -91,7 +91,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let (history, priority) = self.turn.history_and_priority();
         let board = DeploymentBoard {
             board: &self.board,
-            fields: &self.fields,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
             services: BoardServices {
                 history,
                 resources: None,
@@ -115,8 +115,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         source: EntityRef,
     ) -> Result<()> {
-        if let Some(kind) = self.event_kind("orientation_changed") {
-            self.capture_event(&board_event(kind, actor, Some(source)), |_, _| 0)?;
+        if let Some(kind) = self.event_kind("orientation_changed")
+            && let Some(controller) = self.controller(source)
+        {
+            let mut event = board_event(kind, actor, None);
+            event.payload.subject = Some(TriggerSubject {
+                object: source,
+                controller,
+            });
+            self.capture_event(&event, |_, _| 0)?;
         }
         Ok(())
     }
@@ -160,7 +167,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<Option<NonZeroU32>> {
         let board = DeploymentBoard {
             board: &self.board,
-            fields: &self.fields,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
             services: BoardServices {
                 history: self.turn.history(),
                 resources: None,
@@ -221,7 +228,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<Vec<DeploymentResourceOption>> {
         let board = DeploymentBoard {
             board: &self.board,
-            fields: &self.fields,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
             services: BoardServices {
                 history: self.turn.history(),
                 resources: None,

@@ -110,19 +110,31 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Progress::NeedChoice(ballot) = progress else {
             return Ok(());
         };
-        let Some(Item::Spell(spell)) = self
+        let Some(entry) = self
             .turn
             .priority()
             .chain()
             .last()
             .filter(|item| item.id == id)
-            .map(|item| &item.payload)
         else {
             return Ok(());
         };
-        let Some(opponent) = spell.declared_player() else {
+        let opponent = match &entry.payload {
+            Item::Spell(spell) => spell.declared_player(),
+            Item::Trigger { prepared, .. } => prepared.player_target(),
+            _ => None,
+        };
+        let Some(opponent) = opponent else {
             return Ok(());
         };
+        let actor = entry.controller;
+        if self
+            .information
+            .revealed_hand(id, opponent, actor)
+            .is_none()
+        {
+            return Ok(());
+        }
         if self
             .revealed_hand_choice
             .as_ref()
@@ -139,7 +151,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Err(VmError::InvalidChoice.into());
         };
-        let actor = spell.paid.actor;
         if ballot.request.player != actor
             || candidates.is_empty()
             || candidates

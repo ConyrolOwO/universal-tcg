@@ -28,6 +28,7 @@ pub use death::{
     AppliedDeathReplacement, DeathBatch, DeathChoice, DeathProgress, DeathReceipt, DeathTurn,
     PendingDeaths, ReplacementKind,
 };
+pub(crate) use death::{CombatReplacementProgress, CombatReplacements};
 
 #[cfg(test)]
 #[path = "battlefield_effects/tests.rs"]
@@ -249,6 +250,8 @@ pub struct BattlefieldEffects<'p> {
     hand: u32,
     unit_dies: EventKind,
     gear_dies: Option<EventKind>,
+    legend_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
+    legend_recall_runes: Option<std::sync::Arc<crate::resources::RuneRules>>,
 }
 
 impl<'p> BattlefieldEffects<'p> {
@@ -260,6 +263,13 @@ impl<'p> BattlefieldEffects<'p> {
             pack_symbol(pack, namespace, name).ok_or(BattlefieldEffectError::MissingSymbol(name))
         };
         let event = |id| u16::try_from(id).ok().map(EventKind);
+        let legend_recall = death::legend_recall_slots(pack);
+        let legend_recall_runes = (!legend_recall.is_empty())
+            .then(|| {
+                crate::resources::RuneRules::read_archived(pack, zones).map(std::sync::Arc::new)
+            })
+            .transpose()
+            .map_err(|_| BattlefieldEffectError::InvalidReplacement("legend recall payment"))?;
         Ok(Self {
             pack,
             board: CombatApplication::from_archive(pack, zones)?,
@@ -271,6 +281,8 @@ impl<'p> BattlefieldEffects<'p> {
             unit_dies: event(get("event", "unit_dies")?)
                 .ok_or(BattlefieldEffectError::MissingSymbol("unit_dies"))?,
             gear_dies: pack_symbol(pack, "event", "gear_dies").and_then(event),
+            legend_recall: legend_recall.into(),
+            legend_recall_runes,
         })
     }
 
@@ -686,8 +698,8 @@ impl<'p> BattlefieldEffects<'p> {
                     .ok_or(CombatApplyError::InvalidSeat(seat))?,
             );
         }
-        // The V136 Cleanup scan uses A.base, B.base, battlefield.1, battlefield.2.
-        zones.extend(self.zones.fields);
+        // The V136 Cleanup scan visits the bases and then the battlefields in board order.
+        zones.extend(self.zones.active_battlefields(state.world));
         Ok(zones)
     }
 
@@ -695,7 +707,7 @@ impl<'p> BattlefieldEffects<'p> {
         let view = state.view();
         let zone = view.entity_zone(card)?;
         let owner = state.world.zone(zone)?.owner;
-        if !self.zones.fields.contains(&zone)
+        if !self.zones.is_battlefield(state.world, zone)
             && owner.and_then(|owner| self.zones.owned(owner, SeatZone::Base)) != Some(zone)
         {
             return None;
