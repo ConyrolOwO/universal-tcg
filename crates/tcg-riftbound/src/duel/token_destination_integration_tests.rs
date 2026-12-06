@@ -52,11 +52,11 @@ fn replay_roost(pack: &PackView<'_>, answer: Option<u16>, budget: usize) -> Roos
     let definition = duel.world().resolve_entity(roost).unwrap().definition;
     let price = printed_box(pack.body, definition).unwrap();
     duel.resources
-        .set(A, duel.runes.energy(), price.energy)
+        .set(A, duel.rules.runes.energy(), price.energy)
         .unwrap();
     if let PowerRequirement::OneOf { amount, domains } = price.power {
         duel.resources
-            .set(A, duel.runes.power(domains[0]), amount)
+            .set(A, duel.rules.runes.power(domains[0]), amount)
             .unwrap();
     }
     let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();

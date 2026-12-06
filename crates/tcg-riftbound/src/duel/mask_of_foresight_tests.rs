@@ -12,9 +12,11 @@ fn resolve_flash(
     recipient: EntityRef,
     resumed: Window,
 ) {
-    duel.resources.set(caster, duel.runes.energy(), 2).unwrap();
     duel.resources
-        .set(caster, duel.runes.power(RuneDomain::Mind), 1)
+        .set(caster, duel.rules.runes.energy(), 2)
+        .unwrap();
+    duel.resources
+        .set(caster, duel.rules.runes.power(RuneDomain::Mind), 1)
         .unwrap();
     let spell = duel
         .cast(SpellChoice {

@@ -57,7 +57,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let view = self.view();
         let context = self.trigger_target_context(&view);
         let ballot = TriggerTargetBallot::offer(
-            &self.triggers,
+            &self.rules.triggers,
             &context,
             request,
             |seat, card, location, zone| self.private_visibility(seat, card, location, zone),
@@ -86,11 +86,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or(TriggerTargetError::WrongSeat)?;
         let view = self.view();
         let context = self.trigger_target_context(&view);
-        match ballot.bind(&self.triggers, &context, observer, chooser, response)? {
+        match ballot.bind(&self.rules.triggers, &context, observer, chooser, response)? {
             TriggerTargetChoice::Accepted(accepted) => {
                 self.require_ordinary_trigger_targets(request.index)?;
                 let next = accepted.target_ballot(
-                    &self.triggers,
+                    &self.rules.triggers,
                     &context,
                     self.next_priority_request()?,
                     |seat, card, location, zone| {
@@ -186,6 +186,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or(MatchError::MissingSymbol("Deflect"))?;
         let view = self.view();
         let offers = self
+            .rules
             .triggers
             .target_offers(capture, &view, &TargetBindings::new())?;
         for &target in offers.iter().flat_map(|offer| &offer.candidates) {

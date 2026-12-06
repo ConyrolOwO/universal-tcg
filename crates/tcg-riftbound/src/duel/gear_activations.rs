@@ -312,14 +312,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
     ) -> Result<Vec<GearActivationOption>> {
         if !self.turn.priority().allows(actor, Timing::Main)
-            || self.gear_activations.profiles.is_empty()
+            || self.rules.gear_activations.profiles.is_empty()
         {
             return Ok(Vec::new());
         }
         let board = self.view();
         let mut options = Vec::new();
         for source in board.entities() {
-            for profile in &self.gear_activations.profiles {
+            for profile in &self.rules.gear_activations.profiles {
                 if let Some((option, _)) =
                     self.gear_activation_plan(&board, actor, source, profile)?
                 {
@@ -371,16 +371,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     resource, amount, ..
                 } if exhaust.is_none() => {
                     let amount = u32::try_from(eval.int(amount.index).map_err(VmError::from)?)?;
-                    if resource.id == u32::from(self.runes.energy().0)
+                    if resource.id == u32::from(self.rules.runes.energy().0)
                         && energy.is_none()
                         && power.is_none()
                     {
                         energy = Some(amount);
                     } else if power.is_none() {
-                        let Some(domain) = RuneDomain::ALL
-                            .into_iter()
-                            .find(|domain| resource.id == u32::from(self.runes.power(*domain).0))
-                        else {
+                        let Some(domain) = RuneDomain::ALL.into_iter().find(|domain| {
+                            resource.id == u32::from(self.rules.runes.power(*domain).0)
+                        }) else {
                             return Ok(None);
                         };
                         power = Some((amount, domain));
@@ -415,8 +414,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 }
             }),
         };
-        let Some(mut costs) = self.deployment.legend_resources().quote_box(
-            &self.runes,
+        let Some(mut costs) = self.rules.deployment.legend_resources().quote_box(
+            &self.rules.runes,
             &self.entry.world,
             &self.resources,
             actor,
@@ -463,6 +462,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .priority()
             .check_announcement(choice.actor, Timing::Main)?;
         let profile = self
+            .rules
             .gear_activations
             .profiles
             .iter()
@@ -478,7 +478,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             actor: choice.actor,
             source: choice.source,
             timing: request.grant.timing,
-            runes: &self.runes,
+            runes: &self.rules.runes,
         };
         let paid = play::play(
             &mut self.entry.world,

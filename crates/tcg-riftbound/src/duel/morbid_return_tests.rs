@@ -62,7 +62,7 @@ fn v136_morbid_return_keeps_trash_order_and_locks_the_declared_incarnation() {
         let next = leave_and_return(&mut duel, next, banish, trash);
         let opponent = place(&mut duel, "riftbound:veteran-poro", b, enemy_trash);
         let private = place(&mut duel, "riftbound:veteran-poro", b, enemy_hand);
-        let energy = duel.runes.energy();
+        let energy = duel.rules.runes.energy();
         duel.resources.set(a, energy, 2).unwrap();
         let PrioritySubmission::SpellTarget(request) = choose_visible_spell(&mut duel, a, spell)
         else {

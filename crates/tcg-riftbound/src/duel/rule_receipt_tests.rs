@@ -23,7 +23,7 @@ fn fixture<'p>(pack: &PackView<'p>) -> Duel<'p, Xoshiro256PlusPlus> {
 }
 
 fn fund(duel: &mut Duel<'_, Xoshiro256PlusPlus>, player: SeatId) {
-    let energy = duel.runes.energy();
+    let energy = duel.rules.runes.energy();
     duel.resources.set(player, energy, 20).unwrap();
     for domain in [
         RuneDomain::Body,
@@ -33,7 +33,7 @@ fn fund(duel: &mut Duel<'_, Xoshiro256PlusPlus>, player: SeatId) {
         RuneDomain::Mind,
         RuneDomain::Order,
     ] {
-        let power: ResourceId = duel.runes.power(domain);
+        let power: ResourceId = duel.rules.runes.power(domain);
         duel.resources.set(player, power, 5).unwrap();
     }
 }

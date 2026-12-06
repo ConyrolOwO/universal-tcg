@@ -20,6 +20,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .take()
             .ok_or(MatchError::Window(priority.window()))?;
         let result = self
+            .rules
             .showdown_members
             .begin_combat(&mut ledger, &self.view());
         self.showdown_ledger = Some(ledger);
@@ -39,6 +40,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let attacker = ledger.attacker();
         let opening = !ledger.has_role_designations();
         let subjects = self
+            .rules
             .showdown_members
             .capture_role_gains(&mut ledger, &self.view());
         self.showdown_ledger = Some(ledger);
@@ -57,14 +59,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     pub(super) fn observe_showdown_move(&mut self, from: ZoneId, to: ZoneId) -> Result<()> {
         if let Some(mut ledger) = self.showdown_ledger.take() {
-            let result = self
-                .showdown_members
-                .after_zone_move(&mut ledger, &self.view(), from, to);
+            let result =
+                self.rules
+                    .showdown_members
+                    .after_zone_move(&mut ledger, &self.view(), from, to);
             self.showdown_ledger = Some(ledger);
             result?;
         }
         let zones = self.zones();
-        if self.gear_activations.has_auras()
+        if self.rules.gear_activations.has_auras()
             && [from, to].into_iter().any(|zone| {
                 zones.fields.contains(&zone)
                     || (0..self.entry.world.seat_count()).any(|seat| {
@@ -82,7 +85,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(ledger) = self.showdown_ledger.take() else {
             return Ok(());
         };
-        for event in self.showdown_members.end_events(ledger, &self.view()) {
+        for event in self.rules.showdown_members.end_events(ledger, &self.view()) {
             self.capture_event(&event, |_, _| 0)?;
         }
         Ok(())
@@ -98,11 +101,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !self.is_live(target) {
             return Ok(applied(0, None));
         }
-        if counter != self.showdown_members.empowered_counter() {
+        if counter != self.rules.showdown_members.empowered_counter() {
             self.facts.set_counter(target, counter, amount);
             return Ok(applied(1, None));
         }
-        let changed = self.showdown_members.set_empowered(
+        let changed = self.rules.showdown_members.set_empowered(
             &mut self.entry.world,
             &mut self.facts,
             actor,
@@ -123,7 +126,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<()> {
         self.observe_showdown_move(from, to)?;
         if let Some(object) = arrived
-            && self.showdown_members.clear_empower_after_move(
+            && self.rules.showdown_members.clear_empower_after_move(
                 &mut self.entry.world,
                 &mut self.facts,
                 from,
@@ -170,7 +173,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let origin_field = self.fields.iter().find(|site| site.site == location.zone);
             if (origin_field.is_none() && base != Some(location.zone))
                 || (!zones.fields.contains(&destination) && base != Some(destination))
-                || derived.is_some_and(|stats| stats.restrictions & self.move_restriction != 0)
+                || derived
+                    .is_some_and(|stats| stats.restrictions & self.rules.move_restriction != 0)
             {
                 continue;
             }
@@ -290,6 +294,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let candidate = (actor, site);
         if !self.move_contests.contains(&candidate)
             && self
+                .rules
                 .movement
                 .showdown_at(&self.entry.world, &self.fields, actor, site)
                 .is_some()
@@ -306,7 +311,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         while let Some((actor, site)) = self.move_contests.front().copied() {
             if let Some(showdown) =
-                self.movement
+                self.rules
+                    .movement
                     .showdown_at(&self.entry.world, &self.fields, actor, site)
             {
                 self.open_showdown_members(showdown, false)?;

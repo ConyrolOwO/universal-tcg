@@ -216,6 +216,7 @@ fn actual_v136_own_deathknell_preserves_the_departed_source_site() {
         let remote = place(&mut duel, "riftbound:veteran-poro", b, zones.fields[0]);
         destroy(&mut duel, b, remote, vec![spirit]);
         let offers = duel
+            .rules
             .triggers
             .target_offers(
                 &duel.pending_triggers()[0],

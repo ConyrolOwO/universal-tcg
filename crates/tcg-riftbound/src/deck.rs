@@ -30,13 +30,26 @@ pub fn validate_constructed(
     pack: &PackView<'_>,
     deck: &DeckSpec,
 ) -> Result<ResolvedDeck, Vec<DeckViolation>> {
+    let validator = constructed_validator(pack).map_err(|error| vec![error])?;
+    validate_constructed_with(&validator, deck)
+}
+
+pub(crate) fn constructed_validator<'a>(
+    pack: &PackView<'a>,
+) -> Result<DeckValidator<'a>, DeckViolation> {
     if pack.header.game_id != "riftbound" {
-        return Err(vec![DeckViolation::GameMismatch {
+        return Err(DeckViolation::GameMismatch {
             deck: "riftbound".into(),
             pack: pack.header.game_id.into(),
-        }]);
+        });
     }
-    let validator = DeckValidator::new(pack).map_err(|error| vec![error])?;
+    DeckValidator::new(pack)
+}
+
+pub(crate) fn validate_constructed_with(
+    validator: &DeckValidator<'_>,
+    deck: &DeckSpec,
+) -> Result<ResolvedDeck, Vec<DeckViolation>> {
     let mut identity_checked = false;
     let result = validator.validate_with(deck, |context| match context.constraint {
         ArchivedConstraint::Format {

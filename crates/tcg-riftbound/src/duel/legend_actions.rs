@@ -98,7 +98,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
-        let added = self.deployment.legend_resources().commit(
+        let added = self.rules.deployment.legend_resources().commit(
             &mut self.entry.world,
             &mut self.resources,
             priority,
@@ -122,7 +122,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn clear_legend_resources(&mut self) -> Result<()> {
-        self.deployment
+        self.rules
+            .deployment
             .legend_resources()
             .clear_turn(&mut self.resources)?;
         Ok(())
@@ -169,11 +170,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let context = DeploymentContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
-            runes: &self.runes,
+            runes: &self.rules.runes,
             board: &board,
         };
         let Some(pending) =
-            self.deployment
+            self.rules
+                .deployment
                 .resource_payment(&context, self.turn.priority(), choice)?
         else {
             return Ok(None);
@@ -226,11 +228,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
-        Ok(self.deployment.resource_payment_options(
+        Ok(self.rules.deployment.resource_payment_options(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),

@@ -70,7 +70,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         };
         let capture = &self.pending_triggers[index];
-        if self.triggers.declaration(capture)?.player_target.is_none() {
+        if self
+            .rules
+            .triggers
+            .declaration(capture)?
+            .player_target
+            .is_none()
+        {
             return Ok(None);
         }
         let chooser = capture.chooser;
@@ -93,7 +99,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let placement = self.opponent_placement();
         let host = self.view();
         let Some(ballot) = OpponentBallot::offer(
-            &self.triggers,
+            &self.rules.triggers,
             &OpponentBallotContext {
                 world: &self.entry.world,
                 host: &host,
@@ -131,7 +137,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let placement = self.opponent_placement();
         let host = self.view();
         let player = ballot.bind(
-            &self.triggers,
+            &self.rules.triggers,
             &OpponentBallotContext {
                 world: &self.entry.world,
                 host: &host,

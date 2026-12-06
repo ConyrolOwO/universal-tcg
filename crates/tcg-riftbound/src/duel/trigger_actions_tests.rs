@@ -344,6 +344,7 @@ fn native_recurve_bow_keeps_a_taxed_trigger_pending_for_the_payment_flow() {
     assert!(duel.turn.priority().chain().is_empty());
     // The existing authoritative API can still place an already validated target.
     let bind = duel
+        .rules
         .triggers
         .declaration(&duel.pending_triggers()[0])
         .unwrap()

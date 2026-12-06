@@ -16,7 +16,7 @@ const SNAPSHOT: &str = "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9
 
 // V1's actual published Constructed Bashful Bloom fixture, with the chosen
 // champion extracted from main and all the remaining physical order retained.
-fn deck() -> DeckSpec {
+pub(crate) fn deck() -> DeckSpec {
     let entry = |slug, count| DeckEntry {
         card_id: format!("riftbound:{slug}"),
         count,
@@ -108,13 +108,13 @@ fn v136_oracle_opening_fixed_and_random_first() {
     let pack = read_pack(&archive).unwrap();
     assert_eq!(pack.header.snapshot_id, SNAPSHOT);
     let deck = deck();
+    let prepared = PreparedOpening::new(&pack, [&deck, &deck]).unwrap();
     for (fixture, fixed, first, answers) in [
         (SEED_1, Some(A), A, [[3, 0].as_slice(), [2].as_slice()]),
         (SEED_2, None, B, [[3, 1].as_slice(), [].as_slice()]),
     ] {
         let words = tape(fixture);
-        let mut game =
-            Opening::new(&pack, [&deck, &deck], fixed, ScriptedRng::new(&words)).unwrap();
+        let mut game = prepared.start(fixed, ScriptedRng::new(&words)).unwrap();
         assert!(matches!(
             game.finish_empty_beginning(),
             Err(OpeningError::WrongPhase)
@@ -747,4 +747,87 @@ fn v136_whole_bashful_mirror_conquer_and_hold_reaches_eight() {
         .unwrap();
     assert_eq!((id, orientation), (40, READY));
     assert_eq!(duel.turn().priority().window(), Window::Ended);
+}
+
+#[test]
+#[ignore = "requires the real V136 Constructed archive in TCG_RIFTBOUND_SETUP_PACK"]
+fn prepared_opening_preserves_physical_deal_and_seat_local_ballots_across_starts() {
+    let archive = archive();
+    let pack = read_pack(&archive).unwrap();
+    let first_deck = deck();
+    let mut second_deck = deck();
+    for section in ["main", "runes", "battlefields"] {
+        second_deck.sections.get_mut(section).unwrap().reverse();
+    }
+    let decks = [&first_deck, &second_deck];
+    let prepared = PreparedOpening::new(&pack, decks).unwrap();
+    assert!(matches!(
+        prepared.start(None, ScriptedRng::new(&[])),
+        Err(OpeningError::Rng(_))
+    ));
+    for (fixture, fixed) in [(SEED_1, Some(A)), (SEED_2, None), (SEED_1, Some(A))] {
+        let words = tape(fixture);
+        let mut ordinary = Opening::new(&pack, decks, fixed, ScriptedRng::new(&words)).unwrap();
+        let mut repeated = prepared.start(fixed, ScriptedRng::new(&words)).unwrap();
+        for count in [2, 1] {
+            assert_same_opening(&ordinary, &repeated);
+            for game in [&mut ordinary, &mut repeated] {
+                let OpeningProgress::Mulligan { actor, request_id } = game.advance() else {
+                    panic!("expected mulligan");
+                };
+                let options = game.observe(actor).unwrap().candidates().unwrap();
+                let handles: Vec<_> = options
+                    .iter()
+                    .take(count)
+                    .map(|option| option.subject.unwrap())
+                    .collect();
+                game.submit_mulligan(actor, request_id, &handles).unwrap();
+            }
+        }
+        assert_same_opening(&ordinary, &repeated);
+        ordinary.finish_empty_beginning().unwrap();
+        repeated.finish_empty_beginning().unwrap();
+        assert_same_opening(&ordinary, &repeated);
+    }
+
+    let mut invalid = second_deck;
+    invalid.sections.remove("legend");
+    assert!(matches!(
+        PreparedOpening::new(&pack, [&first_deck, &invalid]),
+        Err(OpeningError::IllegalDeck { seat: B, .. })
+    ));
+    let bad_first = SeatId::new(2).unwrap();
+    assert!(
+        matches!(prepared.start(Some(bad_first), ScriptedRng::new(&[])), Err(OpeningError::InvalidFirstSeat(seat)) if seat == bad_first)
+    );
+    assert!(
+        matches!(Opening::new(&pack, [&invalid, &invalid], Some(bad_first), ScriptedRng::new(&[])), Err(OpeningError::InvalidFirstSeat(seat)) if seat == bad_first)
+    );
+}
+
+fn assert_same_opening(left: &Opening<ScriptedRng<'_>>, right: &Opening<ScriptedRng<'_>>) {
+    assert_eq!(left.progress, right.progress);
+    assert_eq!(left.zones(), right.zones());
+    assert_eq!(left.entry.battlefields, right.entry.battlefields);
+    assert_eq!(left.entry.extra_legends, right.entry.extra_legends);
+    assert_eq!(left.entry.rng.cursor(), right.entry.rng.cursor());
+    let a = &left.entry.world;
+    let b = &right.entry.world;
+    assert!(a.entities().eq(b.entities()));
+    assert_eq!(a.zone_count(), b.zone_count());
+    for zone in (0..a.zone_count()).map(ZoneId) {
+        assert_eq!(a.zone(zone), b.zone(zone));
+        assert_eq!(a.members(zone), b.members(zone));
+    }
+    for seat in SEATS {
+        let a = left.observe(seat).unwrap();
+        let b = right.observe(seat).unwrap();
+        assert_eq!(a.board, b.board);
+        assert_eq!(a.events, b.events);
+        assert_eq!(a.request_id, b.request_id);
+        let opposing_hand = left.zones().get(other(seat), SeatZone::Hand);
+        assert!(a.cards_in(opposing_hand).unwrap().is_empty());
+        let opposing_reserve = left.zones().get(other(seat), SeatZone::BattlefieldReserve);
+        assert_eq!(a.zone_total(opposing_reserve), None);
+    }
 }

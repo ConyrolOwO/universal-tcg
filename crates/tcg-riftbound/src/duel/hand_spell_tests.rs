@@ -83,8 +83,8 @@ fn verify_hand_spell(
         ]
     });
     let source = place(&mut duel, card, A, a_hand);
-    let body = duel.runes.power(RuneDomain::Body);
-    let energy = duel.runes.energy();
+    let body = duel.rules.runes.power(RuneDomain::Body);
+    let energy = duel.rules.runes.energy();
     duel.resources.set(A, energy, 1).unwrap();
     duel.resources.set(A, body, power).unwrap();
     assert!(

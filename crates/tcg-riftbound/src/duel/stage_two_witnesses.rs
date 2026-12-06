@@ -76,9 +76,9 @@ fn v136_progress_day_draws_exactly_the_top_four_for_its_caster_in_duel() {
         unreachable!();
     };
     let receipt = &cast.paid.receipt;
-    assert_eq!(receipt.spent_amount(A, duel.runes.energy()), 6);
+    assert_eq!(receipt.spent_amount(A, duel.rules.runes.energy()), 6);
     assert_eq!(
-        receipt.spent_amount(A, duel.runes.power(RuneDomain::Mind)),
+        receipt.spent_amount(A, duel.rules.runes.power(RuneDomain::Mind)),
         1
     );
     assert_eq!(duel.world().members(deck).unwrap(), original_deck);
@@ -146,22 +146,24 @@ fn v136_brittle_steel_pays_the_hand_or_flow_fee_and_destroys_borrowed_gear() {
         let gear = place(&mut duel, "riftbound:cloth-armor", A, b_base);
         duel.entry.world.set_controller(gear.entity, B).unwrap();
         let other = place(&mut duel, "riftbound:veteran-poro", B, b_base);
-        duel.resources.set(A, duel.runes.energy(), energy).unwrap();
         duel.resources
-            .set(A, duel.runes.power(RuneDomain::Fury), 1)
+            .set(A, duel.rules.runes.energy(), energy)
+            .unwrap();
+        duel.resources
+            .set(A, duel.rules.runes.power(RuneDomain::Fury), 1)
             .unwrap();
         let id = quote_target(&mut duel, spell, gear);
         let Item::Spell(cast) = &duel.turn.priority().chain()[0].payload else {
             unreachable!();
         };
         assert_eq!(
-            cast.paid.receipt.spent_amount(A, duel.runes.energy()),
+            cast.paid.receipt.spent_amount(A, duel.rules.runes.energy()),
             energy
         );
         assert_eq!(
             cast.paid
                 .receipt
-                .spent_amount(A, duel.runes.power(RuneDomain::Fury)),
+                .spent_amount(A, duel.rules.runes.power(RuneDomain::Fury)),
             1
         );
         resolve(&mut duel, id);

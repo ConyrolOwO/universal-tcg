@@ -76,14 +76,16 @@ fn v136_cull_resolves_each_controllers_real_untargeted_kill_in_turn_order() {
         let enemy = place(&mut duel, "riftbound:navori-scout", B, zones.fields[0]);
         let scout = place(&mut duel, "riftbound:soaring-scout", B, b_base);
         let spell = place(&mut duel, "riftbound:cull-the-weak", A, hand);
-        duel.resources.set(A, duel.runes.energy(), 13).unwrap();
         duel.resources
-            .set(A, duel.runes.power(RuneDomain::Order), 2)
+            .set(A, duel.rules.runes.energy(), 13)
+            .unwrap();
+        duel.resources
+            .set(A, duel.rules.runes.power(RuneDomain::Order), 2)
             .unwrap();
         let protector = if branch == "replacement" {
             let gear = place(&mut duel, "riftbound:zhonya-s-hourglass", A, hand);
             duel.resources
-                .set(A, duel.runes.power(RuneDomain::Calm), 4)
+                .set(A, duel.rules.runes.power(RuneDomain::Calm), 4)
                 .unwrap();
             let announced = duel
                 .deploy(DeploymentChoice {

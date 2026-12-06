@@ -12,7 +12,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &HideContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
             },
             &HideWindow {
                 priority: self.turn.priority(),
@@ -33,7 +33,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &mut HideContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
             },
             &HideWindow {
                 priority: self.turn.priority(),

@@ -449,9 +449,13 @@ fn v136_hidden_blade_resumes_on_the_protected_units_controller() {
         let target = place(&mut duel, "riftbound:harnessed-dragon", a, field);
         duel.entry.world.set_controller(target.entity, b).unwrap();
         let gear = hourglass.then(|| place(&mut duel, "riftbound:zhonya-s-hourglass", b, base));
-        duel.resources.set(a, duel.runes.energy(), 18).unwrap();
+        duel.resources
+            .set(a, duel.rules.runes.energy(), 18)
+            .unwrap();
         for domain in RuneDomain::ALL {
-            duel.resources.set(a, duel.runes.power(domain), 4).unwrap();
+            duel.resources
+                .set(a, duel.rules.runes.power(domain), 4)
+                .unwrap();
         }
         let protected = [vec![target]];
         if smite {
@@ -594,9 +598,13 @@ fn v136_avalanche_defers_simultaneous_deaths_until_hourglass_choice() {
     let second = place(&mut duel, "riftbound:veteran-poro", b, base_b);
     let gear = place(&mut duel, "riftbound:zhonya-s-hourglass", b, base_b);
     let card = place(&mut duel, "riftbound:avalanche", a, hand);
-    duel.resources.set(a, duel.runes.energy(), 10).unwrap();
+    duel.resources
+        .set(a, duel.rules.runes.energy(), 10)
+        .unwrap();
     for domain in RuneDomain::ALL {
-        duel.resources.set(a, duel.runes.power(domain), 2).unwrap();
+        duel.resources
+            .set(a, duel.rules.runes.power(domain), 2)
+            .unwrap();
     }
     let id = duel
         .cast(SpellChoice {
@@ -677,10 +685,12 @@ fn v136_showdown_end_preserves_a_relocated_witness_and_drops_a_returned_one() {
             zones.owned(caster, SeatZone::Hand).unwrap(),
         );
         duel.fields[0].controller = Some(b);
-        duel.resources.set(caster, duel.runes.energy(), 10).unwrap();
+        duel.resources
+            .set(caster, duel.rules.runes.energy(), 10)
+            .unwrap();
         for domain in RuneDomain::ALL {
             duel.resources
-                .set(caster, duel.runes.power(domain), 2)
+                .set(caster, duel.rules.runes.power(domain), 2)
                 .unwrap();
         }
         let mut movement = duel
@@ -824,9 +834,9 @@ fn v136_reaction_gear_skips_unannouncable_quick_draw() {
             place(&mut duel, "riftbound:veteran-poro", a, base);
         }
         let sword = place(&mut duel, "riftbound:long-sword", a, hand);
-        duel.resources.set(a, duel.runes.energy(), 2).unwrap();
+        duel.resources.set(a, duel.rules.runes.energy(), 2).unwrap();
         duel.resources
-            .set(a, duel.runes.power(RuneDomain::Fury), 1)
+            .set(a, duel.rules.runes.power(RuneDomain::Fury), 1)
             .unwrap();
         let PriorityPrompt::Choice { request, actor } = duel.open_priority(routes, &[]).unwrap()
         else {
@@ -894,9 +904,13 @@ fn v136_stupefy_keeps_a_real_unit_at_the_might_floor_until_the_turn_ends() {
     let victim = place(&mut duel, "riftbound:veteran-poro", b, base);
     let might = pack_symbol(pack.body, "stat", "might").unwrap();
     assert_eq!(duel.derived_stat(victim, might), Some(2));
-    duel.resources.set(a, duel.runes.energy(), 10).unwrap();
+    duel.resources
+        .set(a, duel.rules.runes.energy(), 10)
+        .unwrap();
     for domain in RuneDomain::ALL {
-        duel.resources.set(a, duel.runes.power(domain), 2).unwrap();
+        duel.resources
+            .set(a, duel.rules.runes.power(domain), 2)
+            .unwrap();
     }
     let top: Vec<_> = duel
         .world()
@@ -955,8 +969,8 @@ fn v136_paid_bellows_uses_two_target_requests_and_one_chain_item() {
     let base = zones.owned(b, SeatZone::Base).unwrap();
     let source = place(&mut duel, "riftbound:bellows-breath", a, hand);
     let target = place(&mut duel, "riftbound:veteran-poro", b, base);
-    let energy = duel.runes.energy();
-    let mind = duel.runes.power(RuneDomain::Mind);
+    let energy = duel.rules.runes.energy();
+    let mind = duel.rules.runes.power(RuneDomain::Mind);
     duel.resources.set(a, energy, 2).unwrap();
     duel.resources.set(a, mind, 2).unwrap();
     let route = |_: &WorldState, _: MoveRoute| RouteRule::default();
@@ -1105,10 +1119,10 @@ fn v136_daughter_activates_before_flash_targets_without_reopening_the_chain() {
         b,
         zones.owned(b, SeatZone::Hand).unwrap(),
     );
-    let energy = duel.runes.energy();
+    let energy = duel.rules.runes.energy();
     duel.resources.set(a, energy, 6).unwrap();
     duel.resources
-        .set(a, duel.runes.power(RuneDomain::Mind), 1)
+        .set(a, duel.rules.runes.power(RuneDomain::Mind), 1)
         .unwrap();
     duel.resources.set(b, energy, 2).unwrap();
     let lower = duel
@@ -1238,8 +1252,8 @@ fn v136_one_two_punch_keeps_each_remaining_role_after_a_real_retreat() {
         let enemy = place(&mut duel, "riftbound:navori-scout", b, zones.fields[0]);
         duel.fields[0].controller = Some(b);
         duel.sync_site_controllers();
-        let energy = duel.runes.energy();
-        let body = duel.runes.power(RuneDomain::Body);
+        let energy = duel.rules.runes.energy();
+        let body = duel.rules.runes.power(RuneDomain::Body);
         duel.resources.set(a, energy, 3).unwrap();
         duel.resources.set(a, body, 1).unwrap();
         let PrioritySubmission::OrderedStrike(first) = choose_visible_spell(&mut duel, a, spell)
@@ -1373,8 +1387,10 @@ fn v136_peak_guardian_buffs_live_incarnations_and_uses_its_resolution_site() {
         let hand_unit = place(&mut duel, "riftbound:veteran-poro", a, hand);
         duel.fields[0].controller = Some(a);
         duel.sync_site_controllers();
-        let power = duel.runes.power(RuneDomain::Order);
-        duel.resources.set(a, duel.runes.energy(), 16).unwrap();
+        let power = duel.rules.runes.power(RuneDomain::Order);
+        duel.resources
+            .set(a, duel.rules.runes.energy(), 16)
+            .unwrap();
         duel.resources.set(a, power, 3).unwrap();
         let id = duel
             .deploy(DeploymentChoice {
@@ -1553,7 +1569,7 @@ fn v136_life_from_stone_exhausts_the_chosen_unit_before_resuming_the_lower_spell
         a,
         zones.owned(a, SeatZone::Hand).unwrap(),
     );
-    let energy = duel.runes.energy();
+    let energy = duel.rules.runes.energy();
     let printed = printed_box(
         pack.body,
         duel.world().resolve_entity(premonition).unwrap().definition,
@@ -1562,7 +1578,7 @@ fn v136_life_from_stone_exhausts_the_chosen_unit_before_resuming_the_lower_spell
     duel.resources.set(a, energy, printed.energy).unwrap();
     if let PowerRequirement::OneOf { amount, domains } = printed.power {
         duel.resources
-            .set(a, duel.runes.power(domains[0]), amount)
+            .set(a, duel.rules.runes.power(domains[0]), amount)
             .unwrap();
     }
     duel.resources.set(b, energy, 1).unwrap();
@@ -1678,7 +1694,7 @@ fn v136_sacrifice_finishes_the_death_cost_before_the_spell_and_apnap_triggers() 
         duel.fields[0].controller = Some(a);
         duel.fields[1].controller = Some(b);
         duel.sync_site_controllers();
-        let energy = duel.runes.energy();
+        let energy = duel.rules.runes.energy();
         let gear = protected.then(|| {
             [0, 1].map(|_| {
                 let source = place(&mut duel, "riftbound:zhonya-s-hourglass", a, hand);
@@ -1687,7 +1703,7 @@ fn v136_sacrifice_finishes_the_death_cost_before_the_spell_and_apnap_triggers() 
                 duel.resources.set(a, energy, cost.energy).unwrap();
                 if let PowerRequirement::OneOf { amount, domains } = cost.power {
                     duel.resources
-                        .set(a, duel.runes.power(domains[0]), amount)
+                        .set(a, duel.rules.runes.power(domains[0]), amount)
                         .unwrap();
                 }
                 let id = duel
@@ -1853,13 +1869,15 @@ fn v136_cruel_patron_locks_its_battlefield_then_enters_before_paid_death_trigger
         duel.fields[0].controller = Some(a);
         duel.fields[1].controller = Some(b);
         duel.sync_site_controllers();
-        let energy = duel.runes.energy();
+        let energy = duel.rules.runes.energy();
         let hourglass = replacement.map(|_| {
             let gear = place(&mut duel, "riftbound:zhonya-s-hourglass", a, base);
             let smite = place(&mut duel, "riftbound:smite", a, hand);
             duel.resources.set(a, energy, 12).unwrap();
             for domain in RuneDomain::ALL {
-                duel.resources.set(a, duel.runes.power(domain), 2).unwrap();
+                duel.resources
+                    .set(a, duel.rules.runes.power(domain), 2)
+                    .unwrap();
             }
             let id = duel
                 .cast(SpellChoice {
@@ -2082,7 +2100,7 @@ fn v136_emperors_divide_binds_optional_group_to_one_battlefield() {
             field.controller = Some(a);
         }
         duel.sync_site_controllers();
-        let energy = duel.runes.energy();
+        let energy = duel.rules.runes.energy();
         duel.resources.set(a, energy, 2).unwrap();
         let PrioritySubmission::SpellTarget(request) = choose_visible_spell(&mut duel, a, spell)
         else {
@@ -2190,13 +2208,13 @@ fn v136_duel_flow_lightning_rush_goes_to_banish_on_resolution_or_counter() {
             zones.owned(b, SeatZone::Hand).unwrap(),
         );
         let original_deck = duel.world().members(a_deck).unwrap().to_vec();
-        let energy = duel.runes.energy();
-        let body = duel.runes.power(RuneDomain::Body);
+        let energy = duel.rules.runes.energy();
+        let body = duel.rules.runes.power(RuneDomain::Body);
         duel.resources.set(a, energy, 2).unwrap();
         duel.resources.set(a, body, 1).unwrap();
         duel.resources.set(b, energy, 4).unwrap();
         duel.resources
-            .set(b, duel.runes.power(RuneDomain::Calm), 4)
+            .set(b, duel.rules.runes.power(RuneDomain::Calm), 4)
             .unwrap();
 
         let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
@@ -2336,10 +2354,10 @@ fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
     }
     duel.sync_site_controllers();
     let expected_draw = duel.world().members(deck).unwrap()[0];
-    let energy = duel.runes.energy();
+    let energy = duel.rules.runes.energy();
     duel.resources.set(a, energy, 3).unwrap();
     duel.resources
-        .set(a, duel.runes.power(RuneDomain::Fury), 1)
+        .set(a, duel.rules.runes.power(RuneDomain::Fury), 1)
         .unwrap();
     duel.resources.set(b, energy, 2).unwrap();
     let lower = duel
@@ -2562,7 +2580,7 @@ fn v136_lightning_rush_keeps_the_inspected_prefix_private_and_trashes_the_remain
                 .unwrap();
         }
         let remaining = duel.world().members(deck).unwrap()[3..].to_vec();
-        duel.resources.set(a, duel.runes.energy(), 8).unwrap();
+        duel.resources.set(a, duel.rules.runes.energy(), 8).unwrap();
         let PrioritySubmission::Spell(id) = choose_visible_spell(&mut duel, a, source) else {
             panic!("the printed hand route has no targets");
         };
@@ -2688,11 +2706,11 @@ fn v136_sprite_fountain_resolves_its_queued_token_without_priority() {
     )
     .unwrap();
     duel.resources
-        .set(a, duel.runes.energy(), printed.energy)
+        .set(a, duel.rules.runes.energy(), printed.energy)
         .unwrap();
     if let PowerRequirement::OneOf { amount, domains } = printed.power {
         duel.resources
-            .set(a, duel.runes.power(domains[0]), amount)
+            .set(a, duel.rules.runes.power(domains[0]), amount)
             .unwrap();
     }
     let deployment = duel
@@ -2789,7 +2807,7 @@ fn v136_hide_placement_preserves_own_identity_and_only_projects_an_opponents_bac
     let pakaa = place(&mut duel, "riftbound:pakaa-cub", a, hand);
     duel.fields[0].controller = Some(a);
     duel.sync_site_controllers();
-    let power = duel.runes.power(RuneDomain::Mind);
+    let power = duel.rules.runes.power(RuneDomain::Mind);
     duel.resources.set(a, power, 1).unwrap();
     let route = |_: &WorldState, _: MoveRoute| RouteRule::default();
     let PriorityPrompt::Choice { request, actor } = duel.open_priority(route, &[]).unwrap() else {
@@ -2865,7 +2883,7 @@ fn v136_reveal_unit_spends_no_resources_and_preserves_the_pending_lower_spell() 
         duel.sync_site_controllers();
         let pakaa = place(&mut duel, "riftbound:pakaa-cub", a, hand);
         duel.resources
-            .set(a, duel.runes.power(RuneDomain::Mind), 1)
+            .set(a, duel.rules.runes.power(RuneDomain::Mind), 1)
             .unwrap();
         duel.hide(crate::hidden::HideChoice {
             actor: a,
@@ -2902,11 +2920,11 @@ fn v136_reveal_unit_spends_no_resources_and_preserves_the_pending_lower_spell() 
             let def = duel.world().resolve_entity(premonition).unwrap().definition;
             let cost = printed_box(pack.body, def).unwrap();
             duel.resources
-                .set(b, duel.runes.energy(), cost.energy)
+                .set(b, duel.rules.runes.energy(), cost.energy)
                 .unwrap();
             if let PowerRequirement::OneOf { amount, domains } = cost.power {
                 duel.resources
-                    .set(b, duel.runes.power(domains[0]), amount)
+                    .set(b, duel.rules.runes.power(domains[0]), amount)
                     .unwrap();
             }
             let id = duel
@@ -2923,8 +2941,8 @@ fn v136_reveal_unit_spends_no_resources_and_preserves_the_pending_lower_spell() 
             assert_eq!(duel.turn.priority().window(), Window::Main(a));
             None
         };
-        let energy = duel.runes.energy();
-        let body = duel.runes.power(RuneDomain::Body);
+        let energy = duel.rules.runes.energy();
+        let body = duel.rules.runes.power(RuneDomain::Body);
         duel.resources.set(a, energy, 3).unwrap();
         duel.resources.set(a, body, 2).unwrap();
         let PriorityPrompt::Choice { request, actor } = duel.open_priority(routes, &[]).unwrap()
@@ -3026,9 +3044,11 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
         let hunker = blocked.then(|| place(&mut duel, "riftbound:hunker-down", a, hand));
         duel.fields[0].controller = Some(a);
         duel.sync_site_controllers();
-        duel.resources.set(a, duel.runes.energy(), 8).unwrap();
+        duel.resources.set(a, duel.rules.runes.energy(), 8).unwrap();
         for domain in RuneDomain::ALL {
-            duel.resources.set(a, duel.runes.power(domain), 2).unwrap();
+            duel.resources
+                .set(a, duel.rules.runes.power(domain), 2)
+                .unwrap();
         }
         let id = duel
             .deploy(DeploymentChoice {
@@ -3052,6 +3072,7 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
             panic!("one actual entry effect");
         };
         let offers = duel
+            .rules
             .triggers
             .target_offers(capture, &duel.view(), &TargetBindings::new())
             .unwrap();
@@ -3100,7 +3121,7 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
                 Window::SpellPriority(a)
             );
             assert_ne!(
-                duel.view().effective(ally).unwrap().restrictions & duel.move_restriction,
+                duel.view().effective(ally).unwrap().restrictions & duel.rules.move_restriction,
                 0
             );
         }

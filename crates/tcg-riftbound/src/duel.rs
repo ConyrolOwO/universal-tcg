@@ -14,6 +14,8 @@ mod hidden_actions;
 mod layers;
 mod legend_actions;
 mod ordered_spells;
+#[cfg(test)]
+mod performance;
 mod player_information;
 mod prediction;
 #[cfg(test)]
@@ -34,6 +36,7 @@ use std::{
     error::Error,
     fmt,
     num::{NonZeroU16, NonZeroU32},
+    sync::Arc,
 };
 
 use tcg_core::{
@@ -84,7 +87,7 @@ use crate::{
         PriorityResponse,
     },
     battlefield_effects::{BattlefieldEffects, DeathChoice},
-    board_view::{BoardFacts, BoardModel, BoardServices, BoardView},
+    board_view::{BoardCatalog, BoardFacts, BoardModel, BoardServices, BoardView},
     combat_apply::{
         CombatApplication, CombatControl, CombatInput, CombatPolicy, CombatReceipt, CombatState,
         CombatVictory,
@@ -206,6 +209,7 @@ enum MatchError {
     PrioritySequenceExhausted,
     PendingDeathReplacement,
     PendingTokenPlay,
+    IncompatiblePreparedRules,
 }
 
 impl fmt::Display for MatchError {
@@ -226,6 +230,9 @@ impl fmt::Display for MatchError {
             Self::PendingDeathReplacement => f.write_str("death replacement requires a choice"),
             Self::PendingTokenPlay => {
                 f.write_str("queued token plays must finish before trigger placement")
+            }
+            Self::IncompatiblePreparedRules => {
+                f.write_str("prepared rules do not match the frozen pack and opening zones")
             }
         }
     }
@@ -467,6 +474,49 @@ impl<'a> DuelObservation<'a> {
     }
 }
 
+/// Immutable verified rules reused by matches of a frozen pack.
+pub struct DuelRules<'p> {
+    pack_sha256: [u8; 32],
+    zones: Zones,
+    board_catalog: Arc<BoardCatalog<'p>>,
+    site_relation: u32,
+    gear_activations: GearActivations<'p>,
+    move_restriction: u128,
+    movement: Movement<'p>,
+    runes: RuneRules,
+    spells: Spells<'p>,
+    deployment: Deployments<'p>,
+    combat: CombatApplication<'p>,
+    battlefield_effects: BattlefieldEffects<'p>,
+    showdown_members: ShowdownMemberRules<'p>,
+    triggers: Triggers<'p>,
+}
+
+impl<'p> DuelRules<'p> {
+    pub fn prepare(pack: &PackView<'p>, zones: Zones) -> Result<Arc<Self>> {
+        let site_relation =
+            pack_symbol(pack.body, "relation", "site").ok_or(MatchError::MissingSymbol("site"))?;
+        Ok(Arc::new(Self {
+            pack_sha256: pack.header.content_sha256,
+            zones,
+            board_catalog: BoardCatalog::from_archive(pack.body)?,
+            site_relation,
+            gear_activations: GearActivations::read(pack.body)?,
+            move_restriction: pack_symbol(pack.body, "action", "move")
+                .and_then(|action| 1u128.checked_shl(action))
+                .unwrap_or_default(),
+            movement: Movement::from_archive(pack.body, zones)?,
+            runes: RuneRules::read(pack, zones)?,
+            spells: Spells::from_pack(pack.body, zones)?,
+            deployment: Deployments::from_pack(pack.body, zones)?,
+            combat: CombatApplication::from_archive(pack.body, zones)?,
+            battlefield_effects: BattlefieldEffects::from_archive(pack.body, zones)?,
+            showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
+            triggers: Triggers::from_archive(pack.body)?,
+        }))
+    }
+}
+
 /// Holds one frozen pack and the real physical and random state from opening.
 /// Methods accepting raw entity references are for the authoritative host.
 /// A native Riftbound match. Cloning copies its current control flow and
@@ -474,35 +524,26 @@ impl<'a> DuelObservation<'a> {
 #[derive(Clone)]
 pub struct Duel<'p, R> {
     pack: &'p ArchivedGamePack,
+    rules: Arc<DuelRules<'p>>,
     entry: DuelEntry<R>,
     turn: TurnFlow<Item>,
     resources: ResourcePools,
     board: BoardModel<'p>,
     hidden: HiddenCards<'p>,
     runtime_layers: Vec<LayerRule>,
-    gear_activations: GearActivations<'p>,
     layer_sequence: u64,
-    move_restriction: u128,
     move_contests: VecDeque<(SeatId, ZoneId)>,
     facts: BoardFacts,
     fields: [BattlefieldControl; 2],
-    movement: Movement<'p>,
-    runes: RuneRules,
-    spells: Spells<'p>,
-    deployment: Deployments<'p>,
-    combat: CombatApplication<'p>,
-    battlefield_effects: BattlefieldEffects<'p>,
     board_resolution: board_resolution::Resolution,
     token_plays: TokenPlays,
     predict: Predict,
     prediction_request: Option<prediction::PredictionRequest>,
     deck_inspection: Option<DeckInspection>,
     revealed_hand_choice: Option<RevealedHandChoice>,
-    showdown_members: ShowdownMemberRules<'p>,
     showdown_ledger: Option<ShowdownMembers>,
     combat_role_order: Option<SeatId>,
     combat_victory_dispatched: bool,
-    triggers: Triggers<'p>,
     pending_triggers: Vec<CapturedTrigger>,
     usage: UsageTracker,
     resolving: Option<(ChainId, Vm<'p>)>,
@@ -525,56 +566,57 @@ pub struct Duel<'p, R> {
 
 impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn from_opening(pack: &PackView<'p>, entry: DuelEntry<R>) -> Result<Self> {
+        let rules = DuelRules::prepare(pack, entry.zones)?;
+        Self::from_prepared(pack, entry, rules)
+    }
+
+    /// Create fresh match state with a verified read-only ruleset.
+    pub fn from_prepared(
+        pack: &PackView<'p>,
+        entry: DuelEntry<R>,
+        rules: Arc<DuelRules<'p>>,
+    ) -> Result<Self> {
         let zones = entry.zones;
+        if rules.pack_sha256 != pack.header.content_sha256 || rules.zones != zones {
+            return Err(MatchError::IncompatiblePreparedRules.into());
+        }
         let turn = TurnFlow::from_opening(pack.body, &entry)?;
         let mut successful_draws = [0; 2];
         if turn.phase() == TurnPhase::Main {
             successful_draws[usize::from(turn.active().index())] = 1;
         }
         let mut facts = BoardFacts::default();
-        let relation =
-            pack_symbol(pack.body, "relation", "site").ok_or(MatchError::MissingSymbol("site"))?;
         for field in entry.battlefields {
-            facts.set_associated_zone(field.card, relation, Some(field.site));
+            facts.set_associated_zone(field.card, rules.site_relation, Some(field.site));
             facts.set_site_controller(field.card, None);
         }
         let fields = zones.fields.map(|site| BattlefieldControl {
             site,
             controller: None,
         });
+        let board = BoardModel::from_catalog(Arc::clone(&rules.board_catalog));
         Ok(Self {
             pack: pack.body,
+            rules,
             entry,
             turn,
             resources: ResourcePools::default(),
-            board: BoardModel::from_archive(pack.body)?,
+            board,
             hidden: HiddenCards::from_pack(pack.body, zones)?,
             runtime_layers: Vec::new(),
-            gear_activations: GearActivations::read(pack.body)?,
             layer_sequence: 0,
-            move_restriction: pack_symbol(pack.body, "action", "move")
-                .and_then(|action| 1u128.checked_shl(action))
-                .unwrap_or_default(),
             move_contests: VecDeque::new(),
             facts,
             fields,
-            movement: Movement::from_archive(pack.body, zones)?,
-            runes: RuneRules::read(pack, zones)?,
-            spells: Spells::from_pack(pack.body, zones)?,
-            deployment: Deployments::from_pack(pack.body, zones)?,
-            combat: CombatApplication::from_archive(pack.body, zones)?,
-            battlefield_effects: BattlefieldEffects::from_archive(pack.body, zones)?,
             board_resolution: board_resolution::Resolution::default(),
             token_plays: TokenPlays::default(),
             predict: Predict::new(zones),
             prediction_request: None,
             deck_inspection: None,
             revealed_hand_choice: None,
-            showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
             showdown_ledger: None,
             combat_role_order: None,
             combat_victory_dispatched: false,
-            triggers: Triggers::from_archive(pack.body)?,
             pending_triggers: Vec::new(),
             usage: UsageTracker::default(),
             resolving: None,
@@ -621,7 +663,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         event: &Event<Committed<'_>>,
         additional_instances: impl Fn(u32, &LkiSnapshot) -> u16,
     ) -> Result<usize> {
-        let captures = self.triggers.capture(
+        let captures = self.rules.triggers.capture(
             &self.entry.world,
             &self.view(),
             event,
@@ -636,7 +678,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         event: &Event<Committed<'_>>,
         before: crate::combat_apply::UnitBeforeCombatEvent,
     ) -> Result<usize> {
-        let captures = self.triggers.capture_death(
+        let captures = self.rules.triggers.capture_death(
             &self.entry.world,
             &self.view(),
             event,
@@ -656,7 +698,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let mut updated_usage = None;
         for mut capture in captures {
             if let Some(limit) = capture.usage
-                && self.triggers.declaration(&capture)?.usage_on_capture
+                && self.rules.triggers.declaration(&capture)?.usage_on_capture
             {
                 let turn = u64::from(self.turn.turn());
                 let attempt = UsageAttempt {
@@ -765,9 +807,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Err(MatchError::InvalidTriggerChoice.into());
         }
         let captured = self.pending_triggers[index].clone();
-        let prepared =
-            self.triggers
-                .prepare_with_player(captured, &self.view(), announcement, player)?;
+        let prepared = self.rules.triggers.prepare_with_player(
+            captured,
+            &self.view(),
+            announcement,
+            player,
+        )?;
         self.finish_prepared_trigger(index, prepared)
     }
 
@@ -1016,20 +1061,20 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             },
         };
         let choices = PriorityChoices {
-            deployments: &self.deployment,
-            movement: &self.movement,
+            deployments: &self.rules.deployment,
+            movement: &self.rules.movement,
             fields: &self.fields,
         };
         let ballot = choices.build_with_private_options(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
                 board: &board,
             },
             &self.turn,
             request,
-            layers::move_rules(&self.board, self.move_restriction, routes),
+            layers::move_rules(&self.board, self.rules.move_restriction, routes),
             PriorityPrivateOptions {
                 spells: &spells.options,
                 gear_activations: &gear_activations,
@@ -1283,7 +1328,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn rune(&mut self, actor: SeatId, action: RuneAction) -> Result<PaymentReceipt> {
-        let receipt = self.runes.commit(
+        let receipt = self.rules.runes.commit(
             &mut self.entry.world,
             &mut self.resources,
             self.turn.priority_mut(),
@@ -1387,7 +1432,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let mut pending = Vec::new();
         let sites = self.entry.battlefields;
         let global = board_event(kind, actor, None);
-        pending.extend(self.triggers.capture_filtered(
+        pending.extend(self.rules.triggers.capture_filtered(
             &self.entry.world,
             &self.view(),
             &global,
@@ -1397,7 +1442,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )?);
         for site in sites {
             let event = board_event(kind, actor, Some(site.card));
-            pending.extend(self.triggers.capture_filtered(
+            pending.extend(self.rules.triggers.capture_filtered(
                 &self.entry.world,
                 &self.view(),
                 &event,
@@ -1426,7 +1471,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         {
             let event = board_event(kind, score.actor, Some(site.card));
             let source = site.card;
-            let captured = self.triggers.capture_filtered(
+            let captured = self.rules.triggers.capture_filtered(
                 &self.entry.world,
                 &self.view(),
                 &event,
@@ -1514,10 +1559,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         command: MoveCommand,
         rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
     ) -> Result<PreparedMove> {
-        let rules = layers::move_rules(&self.board, self.move_restriction, rules);
-        Ok(self
-            .movement
-            .prepare(&self.entry.world, &self.turn, &self.fields, command, rules)?)
+        let rules = layers::move_rules(&self.board, self.rules.move_restriction, rules);
+        Ok(self.rules.movement.prepare(
+            &self.entry.world,
+            &self.turn,
+            &self.fields,
+            command,
+            rules,
+        )?)
     }
 
     pub fn commit_move<'m>(
@@ -1526,14 +1575,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         picks: &[u16],
         rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
     ) -> Result<MoveCommit<'m>> {
-        let rules = layers::move_rules(&self.board, self.move_restriction, rules);
+        let rules = layers::move_rules(&self.board, self.rules.move_restriction, rules);
         let mut state = MoveState {
             world: &mut self.entry.world,
             turn: &mut self.turn,
             resources: &mut self.resources,
             fields: &mut self.fields,
         };
-        let result = self.movement.commit(&mut state, request, picks, rules)?;
+        let result = self
+            .rules
+            .movement
+            .commit(&mut state, request, picks, rules)?;
         self.sync_site_controllers();
         Ok(result)
     }
@@ -1545,7 +1597,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         has_pending_attack: bool,
     ) -> Result<bool> {
         self.require_no_pending_triggers()?;
-        let Some(showdown) = moved.showdown(&self.movement, &self.entry.world, &self.fields) else {
+        let Some(showdown) = moved.showdown(&self.rules.movement, &self.entry.world, &self.fields)
+        else {
             return Ok(false);
         };
         self.open_showdown_members(showdown, has_pending_attack)?;
@@ -1557,7 +1610,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         showdown: ShowdownStart,
         has_pending_attack: bool,
     ) -> Result<()> {
-        let ledger = self.showdown_members.open(&self.view(), showdown)?;
+        let ledger = self.rules.showdown_members.open(&self.view(), showdown)?;
         self.turn.priority_mut().open_showdown(
             showdown.battlefield,
             showdown.attacker,
@@ -1594,7 +1647,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             history: self.turn.history(),
             pools: Some(&self.resources),
         };
-        Ok(self.combat.apply(&mut state, input, policy)?)
+        Ok(self.rules.combat.apply(&mut state, input, policy)?)
     }
 
     pub fn capture_combat_deaths(&mut self, combat: &CombatReceipt) -> Result<()> {
@@ -1631,7 +1684,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             history: self.turn.history(),
             pools: Some(&self.resources),
         };
-        let victory = self.combat.victory(&state, receipt)?;
+        let victory = self.rules.combat.victory(&state, receipt)?;
         if !self.combat_victory_dispatched
             && let Some(result) = victory
             && let Some(winner) = result.winner
@@ -1662,7 +1715,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             history: self.turn.history(),
             pools: Some(&self.resources),
         };
-        let control = self.combat.control_change(&state, self.fields[index])?;
+        let control = self
+            .rules
+            .combat
+            .control_change(&state, self.fields[index])?;
         self.fields[index] = control.next;
         self.sync_site_controllers();
         Ok(control)
@@ -1693,11 +1749,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let id = self.spells.cast(
+        let id = self.rules.spells.cast(
             &mut SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             priority,
@@ -1723,11 +1779,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 facts: &self.facts,
             },
         };
-        let id = self.deployment.announce(
+        let id = self.rules.deployment.announce(
             &mut DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
                 board: &board,
             },
             priority,
@@ -1751,11 +1807,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 facts: &self.facts,
             },
         };
-        Ok(self.deployment.optional_payment(
+        Ok(self.rules.deployment.optional_payment(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -1793,11 +1849,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 facts: &self.facts,
             },
         };
-        let id = self.deployment.submit_optional_payment(
+        let id = self.rules.deployment.submit_optional_payment(
             &mut DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
                 board: &board,
             },
             priority,
@@ -1839,11 +1895,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     resources: None,
                     facts: &self.facts,
                 });
-                let vm = self.spells.start_resolution(
+                let vm = self.rules.spells.start_resolution(
                     &SpellContext {
                         world: &mut self.entry.world,
                         pools: &mut self.resources,
-                        rune_rules: &self.runes,
+                        rune_rules: &self.rules.runes,
                         board: &board,
                     },
                     priority,
@@ -1883,11 +1939,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     },
                 };
                 priority.begin_resolution(id)?;
-                let entered = self.deployment.finish_entry(
+                let entered = self.rules.deployment.finish_entry(
                     &mut DeploymentContext {
                         world: &mut self.entry.world,
                         pools: &mut self.resources,
-                        runes: &self.runes,
+                        runes: &self.rules.runes,
                         board: &board,
                     },
                     priority,
@@ -1908,6 +1964,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             }
             Item::Trigger { prepared, .. } => {
                 let vm = self
+                    .rules
                     .triggers
                     .revalidate(prepared, &self.view(), fizzle)?
                     .map(|trigger| trigger.start(self.pack, id.get()))
@@ -2003,7 +2060,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 continue;
             }
             let offers =
-                self.triggers
+                self.rules
+                    .triggers
                     .target_offers(pending, &self.view(), &TargetBindings::new())?;
             if let [target] = offers.as_slice()
                 && target.candidates.len() < usize::from(target.count[0])
@@ -2070,7 +2128,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .last()
             .expect("resolving item exists");
         let arrived = if let Item::Spell(spell) = &item.payload {
-            self.spells.discard_resolved(&mut self.entry.world, spell)?
+            self.rules
+                .spells
+                .discard_resolved(&mut self.entry.world, spell)?
         } else {
             None
         };
@@ -2133,6 +2193,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 },
             );
             let sources = self
+                .rules
                 .deployment
                 .local_play_costs()
                 .matching_first_play_sources(
@@ -2604,6 +2665,7 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             } => self.channel_from_effect(player, from, to, u32::try_from(count)?, orientation),
             VmIntent::CounterChainItem { .. } => {
                 let countered = self
+                    .rules
                     .spells
                     .counter(
                         &mut self.entry.world,

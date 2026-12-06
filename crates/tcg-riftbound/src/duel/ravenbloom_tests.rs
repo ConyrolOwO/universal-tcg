@@ -45,9 +45,9 @@ fn v136_ravenbloom_observes_a_completed_spell_and_its_bonus_expires() {
             (!countered).then(|| place(&mut duel, "riftbound:ravenbloom-student", B, b_base));
         let spell = place(&mut duel, "riftbound:progress-day", A, a_hand);
         let original = duel.derived_stat(student, might).unwrap();
-        duel.resources.set(A, duel.runes.energy(), 6).unwrap();
+        duel.resources.set(A, duel.rules.runes.energy(), 6).unwrap();
         duel.resources
-            .set(A, duel.runes.power(RuneDomain::Mind), 1)
+            .set(A, duel.rules.runes.power(RuneDomain::Mind), 1)
             .unwrap();
         let PrioritySubmission::Spell(id) = choose_visible_spell(&mut duel, A, spell) else {
             panic!("Progress Day must enter the Chain first");
@@ -58,9 +58,11 @@ fn v136_ravenbloom_observes_a_completed_spell_and_its_bonus_expires() {
         if countered {
             let b_hand = zones.owned(B, SeatZone::Hand).unwrap();
             let wall = place(&mut duel, "riftbound:wind-wall", B, b_hand);
-            duel.resources.set(B, duel.runes.energy(), 10).unwrap();
             duel.resources
-                .set(B, duel.runes.power(RuneDomain::Calm), 8)
+                .set(B, duel.rules.runes.energy(), 10)
+                .unwrap();
+            duel.resources
+                .set(B, duel.rules.runes.power(RuneDomain::Calm), 8)
                 .unwrap();
             assert_eq!(submit_pass(&mut duel, A), Window::SpellPriority(B));
             let counter = duel

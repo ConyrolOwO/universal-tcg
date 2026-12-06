@@ -15,7 +15,10 @@ use tcg_core::{
 };
 use tcg_pack::{ArchivedGamePack, DeckSpec, PackView};
 
-use crate::{deck::validate_constructed, pack_symbol};
+use crate::{
+    deck::{constructed_validator, validate_constructed_with},
+    pack_symbol,
+};
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
@@ -156,7 +159,7 @@ impl VisibleFaces {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpeningEvent {
@@ -307,6 +310,45 @@ impl<R: Clone> Clone for DuelEntry<R> {
     }
 }
 
+/// A validated pair of physical deck lists tied to the archive used to prepare them.
+/// Each start creates an independent world and both observers from the supplied RNG.
+pub struct PreparedOpening<'pack> {
+    pack: &'pack ArchivedGamePack,
+    decks: [PreparedDeck; 2],
+}
+
+impl<'pack> PreparedOpening<'pack> {
+    /// Preserve the incoming order of entries and copies in each dealt section.
+    pub fn new(pack: &PackView<'pack>, decks: [&DeckSpec; 2]) -> Result<Self, OpeningError> {
+        let validator = constructed_validator(pack).map_err(|error| OpeningError::IllegalDeck {
+            seat: A,
+            violations: vec![error],
+        })?;
+        let validate = |seat, deck| {
+            validate_constructed_with(&validator, deck)
+                .map_err(|violations| OpeningError::IllegalDeck { seat, violations })
+        };
+        let validated = [validate(A, decks[0])?, validate(B, decks[1])?];
+        let index = card_index(pack.body, &validated)?;
+        Ok(Self {
+            pack: pack.body,
+            decks: [
+                PreparedDeck::new(A, decks[0], &index)?,
+                PreparedDeck::new(B, decks[1], &index)?,
+            ],
+        })
+    }
+
+    pub fn start<R: RngSource + Clone>(
+        &self,
+        first: Option<SeatId>,
+        rng: R,
+    ) -> Result<Opening<R>, OpeningError> {
+        check_first(first)?;
+        Opening::start(self, first, rng)
+    }
+}
+
 pub struct Opening<R> {
     entry: DuelEntry<R>,
     progress: OpeningProgress,
@@ -319,22 +361,22 @@ impl<R: RngSource + Clone> Opening<R> {
         pack: &PackView<'_>,
         decks: [&DeckSpec; 2],
         first: Option<SeatId>,
+        rng: R,
+    ) -> Result<Self, OpeningError> {
+        check_first(first)?;
+        Self::start(&PreparedOpening::new(pack, decks)?, first, rng)
+    }
+
+    fn start(
+        prepared: &PreparedOpening<'_>,
+        first: Option<SeatId>,
         mut rng: R,
     ) -> Result<Self, OpeningError> {
-        if let Some(seat) = first.filter(|seat| !SEATS.contains(seat)) {
-            return Err(OpeningError::InvalidFirstSeat(seat));
-        }
-        let validate = |seat, deck: &DeckSpec| {
-            validate_constructed(pack, deck)
-                .map_err(|violations| OpeningError::IllegalDeck { seat, violations })
-        };
-        let validated = [validate(A, decks[0])?, validate(B, decks[1])?];
         let mut world = WorldState::new(2)?;
-        let zones = create_zones(&mut world, pack.body)?;
-        let index = card_index(pack.body, &validated)?;
+        let zones = create_zones(&mut world, prepared.pack)?;
         let extra_legends = [
-            deal_deck(&mut world, zones, A, decks[0], &index)?,
-            deal_deck(&mut world, zones, B, decks[1], &index)?,
+            prepared.decks[0].deal(&mut world, zones)?,
+            prepared.decks[1].deal(&mut world, zones)?,
         ];
         let mut events = Events::default();
         for seat in SEATS {
@@ -620,48 +662,65 @@ fn create_zones(world: &mut WorldState, pack: &ArchivedGamePack) -> Result<Zones
     })
 }
 
-fn deal_deck(
-    world: &mut WorldState,
-    zones: Zones,
-    seat: SeatId,
-    deck: &DeckSpec,
-    index: &CardIndex<'_>,
-) -> Result<Vec<CardDefId>, OpeningError> {
-    for (section, role) in [
-        ("legend", SeatZone::Legend),
-        ("chosen_champion", SeatZone::Champion),
-        ("main", SeatZone::Deck),
-        ("runes", SeatZone::RuneDeck),
-        ("battlefields", SeatZone::BattlefieldReserve),
-    ] {
-        let zone = zones.get(seat, role);
-        for entry in deck.sections.get(section).into_iter().flatten() {
-            let &(definition, keywords) = index
-                .get(entry.card_id.as_str())
-                .ok_or(OpeningError::InvalidPack("cards"))?;
-            for _ in 0..entry.count {
-                world.add_entity(
-                    EntityState {
-                        definition,
-                        owner: seat,
-                        controller: seat,
-                        orientation: READY,
-                        keywords,
-                        ..EntityState::default()
-                    },
-                    bottom(world, zone),
-                )?;
+struct PreparedDeck {
+    cards: Vec<(SeatZone, EntityState)>,
+    extra_legends: Vec<CardDefId>,
+}
+
+impl PreparedDeck {
+    fn new(seat: SeatId, deck: &DeckSpec, index: &CardIndex<'_>) -> Result<Self, OpeningError> {
+        let resolve = |id: &str| {
+            index
+                .get(id)
+                .copied()
+                .ok_or(OpeningError::InvalidPack("cards"))
+        };
+        let mut cards = Vec::new();
+        for (section, role) in [
+            ("legend", SeatZone::Legend),
+            ("chosen_champion", SeatZone::Champion),
+            ("main", SeatZone::Deck),
+            ("runes", SeatZone::RuneDeck),
+            ("battlefields", SeatZone::BattlefieldReserve),
+        ] {
+            for entry in deck.sections.get(section).into_iter().flatten() {
+                let (definition, keywords) = resolve(&entry.card_id)?;
+                let state = EntityState {
+                    definition,
+                    owner: seat,
+                    controller: seat,
+                    orientation: READY,
+                    keywords,
+                    ..EntityState::default()
+                };
+                cards.extend(std::iter::repeat_n((role, state), usize::from(entry.count)));
             }
         }
+        let mut extra_legends = Vec::new();
+        for entry in deck.sections.get("extra_legends").into_iter().flatten() {
+            let (definition, _) = resolve(&entry.card_id)?;
+            extra_legends.extend(std::iter::repeat_n(definition, usize::from(entry.count)));
+        }
+        Ok(Self {
+            cards,
+            extra_legends,
+        })
     }
-    let mut extras = Vec::new();
-    for entry in deck.sections.get("extra_legends").into_iter().flatten() {
-        let &(card, _) = index
-            .get(entry.card_id.as_str())
-            .ok_or(OpeningError::InvalidPack("cards"))?;
-        extras.extend(std::iter::repeat_n(card, usize::from(entry.count)));
+
+    fn deal(&self, world: &mut WorldState, zones: Zones) -> Result<Vec<CardDefId>, OpeningError> {
+        for &(role, state) in &self.cards {
+            let zone = zones.get(state.owner, role);
+            world.add_entity(state, bottom(world, zone))?;
+        }
+        Ok(self.extra_legends.clone())
     }
-    Ok(extras)
+}
+
+fn check_first(first: Option<SeatId>) -> Result<(), OpeningError> {
+    if let Some(seat) = first.filter(|seat| !SEATS.contains(seat)) {
+        return Err(OpeningError::InvalidFirstSeat(seat));
+    }
+    Ok(())
 }
 
 fn other(seat: SeatId) -> SeatId {

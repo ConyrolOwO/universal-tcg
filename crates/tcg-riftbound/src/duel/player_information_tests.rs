@@ -97,7 +97,7 @@ fn v136_scuttle_declares_the_opponent_and_expires_facedown_visibility() {
     let future = place(&mut duel, "riftbound:hidden-blade", b, b_hand);
     let kill = place(&mut duel, "riftbound:vengeance", b, b_hand);
     let kill_definition = duel.world().resolve_entity(kill).unwrap().definition;
-    let hidden_power = duel.runes.power(RuneDomain::Fury);
+    let hidden_power = duel.rules.runes.power(RuneDomain::Fury);
     duel.resources.set(b, hidden_power, 2).unwrap();
     duel.hide(HideChoice {
         actor: b,
@@ -260,11 +260,11 @@ fn fund(
 ) {
     let price = printed_box(pack.body, definition).unwrap();
     duel.resources
-        .set(actor, duel.runes.energy(), price.energy)
+        .set(actor, duel.rules.runes.energy(), price.energy)
         .unwrap();
     if let PowerRequirement::OneOf { amount, domains } = price.power {
         duel.resources
-            .set(actor, duel.runes.power(domains[0]), amount)
+            .set(actor, duel.rules.runes.power(domains[0]), amount)
             .unwrap();
     }
 }

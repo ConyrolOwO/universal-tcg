@@ -64,9 +64,9 @@ fn v136_duel_bedeviling_declares_then_pays_then_resolves() {
             place(&mut duel, "riftbound:watchful-sentry", A, site);
         }
         place(&mut duel, "riftbound:watchful-sentry", B, other);
-        let energy = duel.runes.energy();
-        let chaos = duel.runes.power(RuneDomain::Chaos);
-        let calm = duel.runes.power(RuneDomain::Calm);
+        let energy = duel.rules.runes.energy();
+        let chaos = duel.rules.runes.power(RuneDomain::Chaos);
+        let calm = duel.rules.runes.power(RuneDomain::Calm);
         duel.resources.set(A, energy, 12).unwrap();
         duel.resources.set(A, chaos, 5).unwrap();
         let deployed = duel
@@ -281,7 +281,7 @@ fn v136_duel_bedeviling_reveal_locks_its_site_and_invalidates_a_departed_source(
         duel.sync_site_controllers();
         let stranger = place(&mut duel, CARD, A, hand);
         duel.resources
-            .set(A, duel.runes.power(RuneDomain::Chaos), 1)
+            .set(A, duel.rules.runes.power(RuneDomain::Chaos), 1)
             .unwrap();
         duel.hide(crate::hidden::HideChoice {
             actor: A,
@@ -362,7 +362,7 @@ fn v136_duel_bedeviling_reveal_locks_its_site_and_invalidates_a_departed_source(
 
         if withdrawn {
             let retreat = place(&mut duel, "riftbound:retreat", A, hand);
-            duel.resources.set(A, duel.runes.energy(), 3).unwrap();
+            duel.resources.set(A, duel.rules.runes.energy(), 3).unwrap();
             let upper = duel
                 .cast(SpellChoice {
                     actor: A,

@@ -108,7 +108,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return Ok(None);
             };
             let captured = &self.pending_triggers[index];
-            if self.triggers.declaration(captured)?.zone_target.is_none() {
+            if self
+                .rules
+                .triggers
+                .declaration(captured)?
+                .zone_target
+                .is_none()
+            {
                 return Ok(None);
             }
             (index, captured.chooser)
@@ -136,7 +142,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let view = self.view();
         let context = self.zone_trigger_context(&view);
         let ballot = ZoneTriggerBallot::offer(
-            &self.triggers,
+            &self.rules.triggers,
             &context,
             request,
             |seat, card, location, zone| self.private_visibility(seat, card, location, zone),
@@ -167,7 +173,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let view = self.view();
         let context = self.zone_trigger_context(&view);
         let funds = DeflectFunds {
-            runes: &self.runes,
+            runes: &self.rules.runes,
             pools: &self.resources,
             effective_amount: &|_, _| None,
         };
@@ -175,7 +181,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             ZoneTriggerChoice::Declare(ballot) => {
                 let request = ballot.request();
                 match ballot.bind(
-                    &self.triggers,
+                    &self.rules.triggers,
                     &context,
                     observer,
                     chooser,
@@ -187,7 +193,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     ZoneTriggerAnswer::Field(field) => {
                         let ballot = field.into_unit_ballot(
                             self.next_priority_request()?,
-                            &self.triggers,
+                            &self.rules.triggers,
                             &context,
                             &funds,
                         )?;
@@ -201,7 +207,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             ..request
                         };
                         match DeflectBallot::offer(
-                            &self.triggers,
+                            &self.rules.triggers,
                             &context,
                             &funds,
                             next,
@@ -228,7 +234,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             ZoneTriggerChoice::Deflect(ballot) => {
                 let index = ballot.request().index;
                 match ballot.bind(
-                    &self.triggers,
+                    &self.rules.triggers,
                     &context,
                     &funds,
                     observer,
@@ -240,7 +246,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         let paid = payment.commit(
                             &mut self.entry.world,
                             &mut self.resources,
-                            &self.runes,
+                            &self.rules.runes,
                             observer,
                             self.turn.priority(),
                         )?;
@@ -279,7 +285,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn zone_trigger_has_targets(&self, capture: &CapturedTrigger) -> Result<bool> {
         let view = self.view();
         for field in self.entry.battlefields.into_iter().map(DeclaredField::from) {
-            let targets = self.triggers.zone_target_offers(capture, &view, field)?;
+            let targets = self
+                .rules
+                .triggers
+                .zone_target_offers(capture, &view, field)?;
             if targets.iter().any(|&target| {
                 entity_visible_to(
                     &self.entry.world,

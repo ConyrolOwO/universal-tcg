@@ -48,6 +48,7 @@ fn open_combat(
     place(duel, "harnessed-dragon", A, field);
     let defender = place(duel, "veteran-poro", B, field);
     let start = duel
+        .rules
         .movement
         .showdown_at(duel.world(), &duel.fields, A, field)
         .unwrap();
@@ -126,7 +127,7 @@ fn v136_ambush_main_and_off_turn_check_presence_not_field_control() {
         open_combat(&mut duel, field, false);
         let zone = duel.zones().owned(B, SeatZone::Hand).unwrap();
         let unit = place(&mut duel, slug, B, zone);
-        duel.resources.set(B, duel.runes.energy(), 5).unwrap();
+        duel.resources.set(B, duel.rules.runes.energy(), 5).unwrap();
         let hand_a = duel.zones().owned(A, SeatZone::Hand).unwrap();
         let grand = place(&mut duel, "grand-strategem", A, hand_a);
         fund(&mut duel, RuneDomain::Order);
@@ -206,7 +207,7 @@ fn v136_ambush_restores_focus_and_attack_priority_after_its_immediate_chain() {
         place(&mut duel, "blossoming-dreamroot", B, other);
         let hand = duel.zones().owned(B, SeatZone::Hand).unwrap();
         let source = place(&mut duel, "soulspinner", B, hand);
-        duel.resources.set(B, duel.runes.energy(), 3).unwrap();
+        duel.resources.set(B, duel.rules.runes.energy(), 3).unwrap();
         let window = |seat| {
             if attack_priority {
                 Window::ShowdownPriority(seat)
@@ -241,7 +242,7 @@ fn v136_ambush_grim_apothecary_can_choose_itself_or_decline_before_focus_returns
         let defender = open_combat(&mut duel, field, false);
         let hand = duel.zones().owned(B, SeatZone::Hand).unwrap();
         let grim = place(&mut duel, "grim-apothecary", B, hand);
-        duel.resources.set(B, duel.runes.energy(), 3).unwrap();
+        duel.resources.set(B, duel.rules.runes.energy(), 3).unwrap();
         duel.pass(A).unwrap();
         let (_, entered) = ambush(&mut duel, grim, field);
         assert_eq!(duel.pending_triggers()[0].origin.source, entered);

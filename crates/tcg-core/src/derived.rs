@@ -3,8 +3,7 @@
 use std::fmt;
 
 use crate::{
-    CardDefId, ENTITY_CAPACITY, EntityId, EntityRef, EntityState, KeywordBitset, SeatId,
-    WorldState, ZoneId,
+    CardDefId, EntityId, EntityRef, EntityState, KeywordBitset, SeatId, WorldState, ZoneId,
 };
 
 pub const STAT_CAPACITY: usize = 16;
@@ -296,7 +295,7 @@ pub struct DerivedCache<B> {
     rules: Vec<LayerRule>,
     time: u64,
     key: Option<(u64, u64)>,
-    entries: Box<[DerivedEntity; ENTITY_CAPACITY]>,
+    entries: Vec<DerivedEntity>,
 }
 
 impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
@@ -307,10 +306,23 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
             rules: Vec::new(),
             time: 0,
             key: None,
-            entries: Box::new(
-                [DerivedEntity::from_base(EntityState::default(), BaseProperties::default());
-                    ENTITY_CAPACITY],
-            ),
+            entries: Vec::new(),
+        }
+    }
+
+    /// Copy the rules and their clock for a separate world. Cached results
+    /// belong to the source world, so the fork builds them on its first query.
+    pub fn fork_invalidated(&self) -> Self
+    where
+        B: Clone,
+    {
+        Self {
+            order: self.order.clone(),
+            base: self.base.clone(),
+            rules: self.rules.clone(),
+            time: self.time,
+            key: None,
+            entries: Vec::new(),
         }
     }
 
@@ -350,14 +362,19 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
             return Ok(false);
         }
         self.invalidate();
+        let entries = &mut self.entries;
+        entries.resize(
+            world.entity_index_bound(),
+            DerivedEntity::from_base(EntityState::default(), BaseProperties::default()),
+        );
         for (id, state) in world.entities() {
-            self.entries[usize::from(id.0)] =
+            entries[usize::from(id.0)] =
                 DerivedEntity::from_base(*state, (self.base)(state.definition));
         }
 
         for rule in &self.rules {
             if rule.active(world, self.time) {
-                apply_rule(&mut self.entries[..], rule, world)?;
+                apply_rule(&mut entries[..], rule, world)?;
             }
         }
         self.key = Some(key);
@@ -366,8 +383,11 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
 
     /// Read a refreshed entry for the given world and revision.
     pub fn entity(&self, world: &WorldState, id: EntityId) -> Option<&DerivedEntity> {
-        (self.key == Some(world.cache_key()) && world.entity(id).is_some())
-            .then(|| &self.entries[usize::from(id.0)])
+        if self.key == Some(world.cache_key()) && world.entity(id).is_some() {
+            self.entries.get(usize::from(id.0))
+        } else {
+            None
+        }
     }
 
     pub fn get(
@@ -701,6 +721,52 @@ mod tests {
             13
         );
         assert_eq!(provider_calls.get(), 8);
+    }
+
+    #[test]
+    fn invalidated_fork_uses_its_own_entries_rules_and_clock() {
+        let (world, source, _, _) = fixture();
+        let mut original = DerivedCache::new(LayerOrder::new(&[0]).unwrap(), base);
+        let mut timed = rule(
+            0,
+            0,
+            LayerPredicate::Entity(source),
+            LayerOp::AddStat {
+                index: 0,
+                amount: 10,
+            },
+        );
+        timed.duration = LayerDuration::Until(5);
+        original.replace_rules(vec![timed]).unwrap();
+        original.set_time(4);
+        assert!(original.refresh(&world).unwrap());
+
+        let branch_world = world.clone();
+        let mut branch = original.fork_invalidated();
+        assert!(branch.entries.is_empty());
+        assert!(branch.entity(&world, source.entity).is_none());
+        assert!(branch.entity(&branch_world, source.entity).is_none());
+        let stat_value =
+            |cache: &DerivedCache<_>, world| cache.entity(world, source.entity).unwrap().stats[0];
+        assert!(branch.refresh(&branch_world).unwrap());
+        assert_eq!(branch.entries.len(), branch_world.entity_index_bound());
+        assert_eq!(stat_value(&branch, &branch_world), 13);
+
+        branch.set_time(5);
+        assert!(branch.refresh(&branch_world).unwrap());
+        assert_eq!(stat_value(&branch, &branch_world), 3);
+        branch
+            .replace_rules(vec![rule(
+                0,
+                0,
+                LayerPredicate::Entity(source),
+                LayerOp::SetStat { index: 0, value: 9 },
+            )])
+            .unwrap();
+        assert!(branch.refresh(&branch_world).unwrap());
+        assert_eq!(stat_value(&branch, &branch_world), 9);
+        assert!(!original.refresh(&world).unwrap());
+        assert_eq!(stat_value(&original, &world), 13);
     }
 
     #[test]

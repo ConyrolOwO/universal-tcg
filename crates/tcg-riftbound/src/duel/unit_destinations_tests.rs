@@ -90,8 +90,12 @@ fn place(
 }
 
 fn fund(duel: &mut Duel<'_, Xoshiro256PlusPlus>, domain: RuneDomain) {
-    duel.resources.set(A, duel.runes.energy(), 12).unwrap();
-    duel.resources.set(A, duel.runes.power(domain), 5).unwrap();
+    duel.resources
+        .set(A, duel.rules.runes.energy(), 12)
+        .unwrap();
+    duel.resources
+        .set(A, duel.rules.runes.power(domain), 5)
+        .unwrap();
 }
 
 fn normal_route(_: &WorldState, _: MoveRoute) -> RouteRule {
@@ -238,7 +242,8 @@ fn v136_occupied_enemy_placement_requires_a_unit_and_opens_combat() {
         assert_eq!(destinations(&mut duel, source), [base, friendly, enemy]);
         let (chain, entered) = play(&mut duel, source, enemy);
         assert!(
-            duel.movement
+            duel.rules
+                .movement
                 .showdown_at(duel.world(), &duel.fields, A, enemy)
                 .unwrap()
                 .combat

@@ -128,7 +128,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 },
                 ..basis
             };
-            captured.extend(self.triggers.capture(
+            captured.extend(self.rules.triggers.capture(
                 &self.entry.world,
                 &self.view(),
                 &event,

@@ -285,6 +285,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(HostStep::Complete(applied(count, None)));
         }
         let receipt = self
+            .rules
             .battlefield_effects
             .apply(
                 &mut CombatState {
@@ -399,7 +400,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             registrations: &self.board_resolution.registrations,
             hourglass_order: &self.board_resolution.hourglass_order,
         };
-        Ok(self.battlefield_effects.begin_deaths(
+        Ok(self.rules.battlefield_effects.begin_deaths(
             &mut CombatState {
                 world: &mut self.entry.world,
                 facts: &mut self.facts,
@@ -430,7 +431,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             registrations: &self.board_resolution.registrations,
             hourglass_order: &self.board_resolution.hourglass_order,
         };
-        Ok(self.battlefield_effects.resume_deaths(
+        Ok(self.rules.battlefield_effects.resume_deaths(
             &mut CombatState {
                 world: &mut self.entry.world,
                 facts: &mut self.facts,

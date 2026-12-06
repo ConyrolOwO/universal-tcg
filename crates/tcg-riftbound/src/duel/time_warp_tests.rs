@@ -38,9 +38,9 @@ fn v136_time_warp_banishes_and_inserts_exactly_one_turn_only_after_resolution() 
             panic!("the paid card should be the only Chain item");
         };
         let receipt = &cast.paid.receipt;
-        assert_eq!(receipt.spent_amount(a, duel.runes.energy()), 10);
+        assert_eq!(receipt.spent_amount(a, duel.rules.runes.energy()), 10);
         assert_eq!(
-            receipt.spent_amount(a, duel.runes.power(RuneDomain::Mind)),
+            receipt.spent_amount(a, duel.rules.runes.power(RuneDomain::Mind)),
             4
         );
         assert_eq!(duel.world().members(a_chain).unwrap(), &[source.entity]);
@@ -53,9 +53,11 @@ fn v136_time_warp_banishes_and_inserts_exactly_one_turn_only_after_resolution() 
         let resolved = if countered {
             let b_hand = zones.owned(b, SeatZone::Hand).unwrap();
             let wall = place(&mut duel, "riftbound:wind-wall", b, b_hand);
-            duel.resources.set(b, duel.runes.energy(), 10).unwrap();
             duel.resources
-                .set(b, duel.runes.power(RuneDomain::Calm), 8)
+                .set(b, duel.rules.runes.energy(), 10)
+                .unwrap();
+            duel.resources
+                .set(b, duel.rules.runes.power(RuneDomain::Calm), 8)
                 .unwrap();
             let upper = duel
                 .cast(SpellChoice {

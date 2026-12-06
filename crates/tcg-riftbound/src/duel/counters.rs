@@ -12,7 +12,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         counter: u32,
         amount: u16,
     ) -> Result<VmOutcome> {
-        if counter == self.showdown_members.empowered_counter()
+        if counter == self.rules.showdown_members.empowered_counter()
             && amount == 1
             && (targets.is_empty() || targets == [origin.source])
             && self.turn.priority().chain().last().is_some_and(|entry| {

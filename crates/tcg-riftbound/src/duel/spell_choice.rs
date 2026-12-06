@@ -21,11 +21,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        Ok(self.spells.discover(
+        Ok(self.rules.spells.discover(
             &SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -106,11 +106,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let declaration = self.spells.begin_declaration(
+        let declaration = self.rules.spells.begin_declaration(
             &SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -202,10 +202,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let mut context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
-            rune_rules: &self.runes,
+            rune_rules: &self.rules.runes,
             board: &board,
         };
         match self
+            .rules
             .spells
             .submit_spell_resource_choice(&context, priority, ballot, cache, response, request)?
         {
@@ -214,10 +215,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.publish_spell_declaration(declaration)
             }
             SpellResourceSelection::Activate(action) => {
-                let added =
-                    self.spells
-                        .commit_spell_resource(&mut context, priority, ballot, action)?;
+                let added = self.rules.spells.commit_spell_resource(
+                    &mut context,
+                    priority,
+                    ballot,
+                    action,
+                )?;
                 let next = self
+                    .rules
                     .spells
                     .refresh_spell_resources(&context, priority, ballot, request)?;
                 drop(board);
@@ -251,11 +256,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let declaration = self.spells.declare_spell_object(
+        let declaration = self.rules.spells.declare_spell_object(
             &SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -280,11 +285,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let payment = self.spells.commit_object_spell(
+        let payment = self.rules.spells.commit_object_spell(
             &mut SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             priority,
@@ -318,11 +323,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let id = self.spells.complete_spell_destroy(
+        let id = self.rules.spells.complete_spell_destroy(
             &mut SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             priority,
@@ -377,11 +382,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let prepared = self.spells.declare_target(
+        let prepared = self.rules.spells.declare_target(
             &SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -418,11 +423,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let next = self.spells.declare_repeat(
+        let next = self.rules.spells.declare_repeat(
             &SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -463,11 +468,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let next = self.spells.declare_repeat_targets(
+        let next = self.rules.spells.declare_repeat_targets(
             &SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -497,11 +502,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let id = self.spells.cast_repeated(
+        let id = self.rules.spells.cast_repeated(
             &mut SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             priority,
@@ -534,11 +539,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
-            rune_rules: &self.runes,
+            rune_rules: &self.rules.runes,
             board: &board,
         };
         for index in execution.next..spell.execution_count() {
-            let next = self.spells.start_execution(
+            let next = self.rules.spells.start_execution(
                 &context,
                 priority,
                 id,

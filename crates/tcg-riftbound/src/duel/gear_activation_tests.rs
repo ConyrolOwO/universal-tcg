@@ -30,11 +30,11 @@ fn deploy_gear(
     )
     .unwrap();
     duel.resources
-        .set(A, duel.runes.energy(), printed.energy)
+        .set(A, duel.rules.runes.energy(), printed.energy)
         .unwrap();
     if let PowerRequirement::OneOf { amount, domains } = printed.power {
         duel.resources
-            .set(A, duel.runes.power(domains[0]), amount)
+            .set(A, duel.rules.runes.power(domains[0]), amount)
             .unwrap();
     }
     let base = zones.owned(A, SeatZone::Base).unwrap();
@@ -139,8 +139,8 @@ fn v136_rage_amplifier_pays_then_empowers_its_own_live_aura() {
     let initial = duel.view().derived_stat(friendly, might).unwrap();
     let enemy_might = duel.view().derived_stat(enemy, might);
     let gear = deploy_gear(&mut duel, &pack, "riftbound:rage-amplifier");
-    let energy = duel.runes.energy();
-    let fury = duel.runes.power(RuneDomain::Fury);
+    let energy = duel.rules.runes.energy();
+    let fury = duel.rules.runes.power(RuneDomain::Fury);
     duel.resources.set(A, energy, 6).unwrap();
     assert!(duel.discover_gear_activations(A).unwrap().is_empty());
     duel.resources.set(A, fury, 1).unwrap();
@@ -185,7 +185,7 @@ fn v136_treasure_trove_pays_and_exhausts_then_only_destroys_its_original_incarna
         let mut duel = fixture(&pack);
         let zones = duel.zones();
         let gear = deploy_gear(&mut duel, &pack, "riftbound:treasure-trove");
-        let chaos = duel.runes.power(RuneDomain::Chaos);
+        let chaos = duel.rules.runes.power(RuneDomain::Chaos);
         duel.resources.set(A, chaos, 1).unwrap();
         let id = activate(&mut duel, gear, 0, 1);
         let Item::Activation(item) = &duel.turn.priority().chain()[0].payload else {

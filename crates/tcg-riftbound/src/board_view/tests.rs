@@ -368,6 +368,37 @@ fn v136_board_view_gust_rechecks_actual_live_might() {
         (false, false, false)
     );
 
+    let branch_world = world.clone();
+    let branch = model.clone();
+    assert_eq!(
+        branch
+            .view(&branch_world, services)
+            .derived_stat(unit, might),
+        Some(4)
+    );
+    branch.set_time(2);
+    assert_eq!(
+        branch
+            .view(&branch_world, services)
+            .derived_stat(unit, might),
+        Some(3)
+    );
+    assert_eq!(
+        model.view(&world, services).derived_stat(unit, might),
+        Some(4)
+    );
+    branch.replace_rules(Vec::new()).unwrap();
+    assert_eq!(
+        branch
+            .view(&branch_world, services)
+            .has_keyword(peer, ganking),
+        Some(true)
+    );
+    assert_eq!(
+        model.view(&world, services).has_keyword(peer, ganking),
+        Some(false)
+    );
+
     model.set_time(2);
     assert_eq!(
         evaluate(&spec, pack, &model.view(&world, services), source, unit),

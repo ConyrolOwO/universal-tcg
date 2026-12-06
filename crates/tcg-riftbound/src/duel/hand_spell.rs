@@ -78,11 +78,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             resources: None,
             facts: &self.facts,
         });
-        let id = self.spells.cast_with_opponent(
+        let id = self.rules.spells.cast_with_opponent(
             &mut SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             priority,

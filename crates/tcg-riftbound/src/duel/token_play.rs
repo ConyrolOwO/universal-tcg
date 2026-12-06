@@ -787,6 +787,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let play = entered.completed_play();
         let actor = play.actor;
         let sources = self
+            .rules
             .deployment
             .local_play_costs()
             .matching_first_play_sources(

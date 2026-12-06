@@ -70,7 +70,7 @@ fn layer_operation(pack: &ArchivedGamePack, modifier: VmModifier) -> Result<Laye
 impl<R: RngSource + Clone> Duel<'_, R> {
     /// Read the live assignment restriction while constructing the combat roster.
     pub fn can_assign_combat_damage(&self, unit: EntityRef) -> Option<bool> {
-        self.combat.can_assign_damage(&self.view(), unit)
+        self.rules.combat.can_assign_damage(&self.view(), unit)
     }
 
     pub(super) fn add_board_modifiers(
@@ -137,8 +137,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn install_board_layers(&self, runtime: impl Iterator<Item = LayerRule>) -> Result<()> {
-        let mut rules = self.showdown_members.witness_might_layers(&self.view())?;
-        rules.extend(self.gear_activations.aura_layers(&self.view())?);
+        let mut rules = self
+            .rules
+            .showdown_members
+            .witness_might_layers(&self.view())?;
+        rules.extend(self.rules.gear_activations.aura_layers(&self.view())?);
         rules.extend(runtime);
         Ok(self.board.replace_rules(rules)?)
     }

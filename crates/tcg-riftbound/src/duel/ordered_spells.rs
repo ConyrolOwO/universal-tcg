@@ -52,11 +52,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             resources: None,
             facts: &self.facts,
         });
-        let progress = self.spells.declare_ordered_strike(
+        let progress = self.rules.spells.declare_ordered_strike(
             &SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -83,11 +83,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             resources: None,
             facts: &self.facts,
         });
-        let id = self.spells.cast_ordered_strikes(
+        let id = self.rules.spells.cast_ordered_strikes(
             &mut SpellContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                rune_rules: &self.runes,
+                rune_rules: &self.rules.runes,
                 board: &board,
             },
             priority,

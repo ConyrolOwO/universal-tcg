@@ -146,6 +146,7 @@ fn seed_340_duel_binds_private_fire_payment_and_preserves_a_prior_pass() {
         option: fire,
     };
     let scope = duel
+        .rules
         .deployment
         .legend_resources()
         .resource_id(SpendingScope::Gear)

@@ -616,7 +616,10 @@ fn v136_native_duel_replays_bashful_seed_1_priority_actions() {
     };
     let played = item.paid.source;
     assert_eq!(played.entity.0 + 1, 5);
-    assert_eq!(item.paid.receipt.spent_amount(A, duel.runes.energy()), 2);
+    assert_eq!(
+        item.paid.receipt.spent_amount(A, duel.rules.runes.energy()),
+        2
+    );
     let committed = duel.world().snapshot(snapshot).unwrap();
     let error = duel.submit_priority(A, play, ordinary_route).err().unwrap();
     assert_eq!(
@@ -769,7 +772,7 @@ fn v136_native_duel_rejects_hidden_projection_and_hands_off_deferred_activation(
         .unwrap();
     // This focused transport case lets the authoritative caller provide a
     // verified activation with the printed four Energy available.
-    duel.resources.set(A, duel.runes.energy(), 4).unwrap();
+    duel.resources.set(A, duel.rules.runes.energy(), 4).unwrap();
     let known = DeferredAction {
         source: Some(legend),
         ticket: slot.slot_index,

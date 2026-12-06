@@ -34,11 +34,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
-        let Some(ballot) = self.deployment.object_payment(
+        let Some(ballot) = self.rules.deployment.object_payment(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
                 board: &board,
             },
             self.turn.priority(),
@@ -84,15 +84,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mut context = DeploymentContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
-            runes: &self.runes,
+            runes: &self.rules.runes,
             board: &board,
         };
         let prepared = self
+            .rules
             .deployment
             .declare_deployment_object(&context, priority, ballot, cache, answer)?;
-        let paid = self
-            .deployment
-            .commit_deployment_object(&mut context, priority, prepared)?;
+        let paid =
+            self.rules
+                .deployment
+                .commit_deployment_object(&mut context, priority, prepared)?;
         self.begin_card_cost_death(PaidCardDestroy::Deployment(paid), pools_before)
     }
 
@@ -113,11 +115,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
-        let id = self.deployment.complete_deployment_destroy(
+        let id = self.rules.deployment.complete_deployment_destroy(
             &mut DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
-                runes: &self.runes,
+                runes: &self.rules.runes,
                 board: &board,
             },
             priority,

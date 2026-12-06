@@ -224,6 +224,10 @@ impl WorldState {
         self.storage.entities()
     }
 
+    pub(crate) fn entity_index_bound(&self) -> usize {
+        usize::from(self.storage.entity_bound)
+    }
+
     pub(crate) const fn cache_key(&self) -> (u64, u64) {
         (self.identity, self.revision)
     }

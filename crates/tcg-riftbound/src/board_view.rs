@@ -170,14 +170,24 @@ impl BoardFacts {
 
 /// Archive rules and the single-world derived-property cache. World changes
 /// invalidate the underlying cache even inside a speculative payment.
-#[derive(Clone)]
 pub struct BoardModel<'p> {
     catalog: Arc<BoardCatalog<'p>>,
     derived: RefCell<DerivedCache<Box<dyn BaseReader>>>,
 }
 
-struct BoardCatalog<'p> {
+impl Clone for BoardModel<'_> {
+    fn clone(&self) -> Self {
+        Self {
+            catalog: Arc::clone(&self.catalog),
+            derived: RefCell::new(self.derived.borrow().fork_invalidated()),
+        }
+    }
+}
+
+pub(crate) struct BoardCatalog<'p> {
     printed: Vec<Printed<'p>>,
+    base: Arc<[BaseProperties]>,
+    layers: LayerOrder,
     types: BTreeSet<u32>,
     keywords: BTreeSet<u32>,
     traits: BTreeSet<u32>,
@@ -187,8 +197,8 @@ struct BoardCatalog<'p> {
     stats: BTreeSet<u32>,
 }
 
-impl<'p> BoardModel<'p> {
-    pub fn from_archive(pack: &'p ArchivedGamePack) -> Result<Self, BoardError> {
+impl<'p> BoardCatalog<'p> {
+    pub(crate) fn from_archive(pack: &'p ArchivedGamePack) -> Result<Arc<Self>, BoardError> {
         let symbols = |namespace| {
             pack.schema.symbols.iter().filter_map(move |symbol| {
                 let kind = pack.strings.get(symbol.kind.to_native() as usize)?.as_str();
@@ -228,10 +238,10 @@ impl<'p> BoardModel<'p> {
             .collect::<Result<Vec<_>, _>>()?;
 
         let base = printed.iter().map(|card| card.base).collect::<Arc<[_]>>();
-        let reader: Box<dyn BaseReader> =
-            Box::new(move |id| base.get(id.0 as usize).copied().unwrap_or_default());
-        let catalog = Arc::new(BoardCatalog {
+        Ok(Arc::new(Self {
             printed,
+            base,
+            layers: LayerOrder::new(&layers)?,
             types,
             keywords,
             traits: trait_ids,
@@ -239,11 +249,21 @@ impl<'p> BoardModel<'p> {
             relations: symbols("relation").map(|(id, _)| id).collect(),
             resources: symbols("resource").map(|(id, _)| id).collect(),
             stats,
-        });
-        Ok(Self {
-            catalog,
-            derived: RefCell::new(DerivedCache::new(LayerOrder::new(&layers)?, reader)),
-        })
+        }))
+    }
+}
+
+impl<'p> BoardModel<'p> {
+    pub fn from_archive(pack: &'p ArchivedGamePack) -> Result<Self, BoardError> {
+        Ok(Self::from_catalog(BoardCatalog::from_archive(pack)?))
+    }
+
+    pub(crate) fn from_catalog(catalog: Arc<BoardCatalog<'p>>) -> Self {
+        let base = Arc::clone(&catalog.base);
+        let reader: Box<dyn BaseReader> =
+            Box::new(move |id| base.get(id.0 as usize).copied().unwrap_or_default());
+        let derived = RefCell::new(DerivedCache::new(catalog.layers.clone(), reader));
+        Self { catalog, derived }
     }
 
     pub fn replace_rules(&self, rules: Vec<LayerRule>) -> Result<(), DerivedError> {
