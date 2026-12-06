@@ -79,7 +79,7 @@ impl From<DerivedError> for BoardError {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Printed<'p> {
     base: BaseProperties,
     stats: u16,
@@ -172,6 +172,11 @@ impl BoardFacts {
 /// invalidate the underlying cache even inside a speculative payment.
 #[derive(Clone)]
 pub struct BoardModel<'p> {
+    catalog: Arc<BoardCatalog<'p>>,
+    derived: RefCell<DerivedCache<Box<dyn BaseReader>>>,
+}
+
+struct BoardCatalog<'p> {
     printed: Vec<Printed<'p>>,
     types: BTreeSet<u32>,
     keywords: BTreeSet<u32>,
@@ -180,7 +185,6 @@ pub struct BoardModel<'p> {
     relations: BTreeSet<u32>,
     resources: BTreeSet<u32>,
     stats: BTreeSet<u32>,
-    derived: RefCell<DerivedCache<Box<dyn BaseReader>>>,
 }
 
 impl<'p> BoardModel<'p> {
@@ -226,7 +230,7 @@ impl<'p> BoardModel<'p> {
         let base = printed.iter().map(|card| card.base).collect::<Arc<[_]>>();
         let reader: Box<dyn BaseReader> =
             Box::new(move |id| base.get(id.0 as usize).copied().unwrap_or_default());
-        Ok(Self {
+        let catalog = Arc::new(BoardCatalog {
             printed,
             types,
             keywords,
@@ -235,6 +239,9 @@ impl<'p> BoardModel<'p> {
             relations: symbols("relation").map(|(id, _)| id).collect(),
             resources: symbols("resource").map(|(id, _)| id).collect(),
             stats,
+        });
+        Ok(Self {
+            catalog,
             derived: RefCell::new(DerivedCache::new(LayerOrder::new(&layers)?, reader)),
         })
     }
@@ -278,7 +285,7 @@ impl<'p> BoardModel<'p> {
     }
 
     fn card(&self, card: CardDefId) -> Option<&Printed<'p>> {
-        self.printed.get(card.0 as usize)
+        self.catalog.printed.get(card.0 as usize)
     }
 
     pub(crate) fn derived(
@@ -330,7 +337,7 @@ pub struct BoardView<'a, 'p> {
 impl<'p> BoardView<'_, 'p> {
     pub(crate) fn active_traits(&self, entity: EntityRef) -> Option<u128> {
         let mut traits = self.model.card(self.card_definition(entity)?)?.traits;
-        for &trait_id in &self.model.traits {
+        for &trait_id in &self.model.catalog.traits {
             if let Some(&active) = self.services.facts.traits.get(&(entity, trait_id)) {
                 let bit = 1_u128.checked_shl(trait_id)?;
                 if active {
@@ -448,7 +455,7 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn derived_stat(&self, entity: EntityRef, stat: u32) -> Option<i32> {
-        if !self.model.stats.contains(&stat) {
+        if !self.model.catalog.stats.contains(&stat) {
             return None;
         }
         let effective = self.effective(entity)?;
@@ -462,7 +469,7 @@ impl ExprHost for BoardView<'_, '_> {
 
     fn counter(&self, entity: EntityRef, counter: u32) -> Option<i32> {
         self.world.resolve_entity(entity)?;
-        self.model.counters.contains(&counter).then(|| {
+        self.model.catalog.counters.contains(&counter).then(|| {
             self.services
                 .facts
                 .counters
@@ -473,7 +480,9 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn resource_amount(&self, player: SeatId, resource: u32) -> Option<u32> {
-        if player.index() >= self.world.seat_count() || !self.model.resources.contains(&resource) {
+        if player.index() >= self.world.seat_count()
+            || !self.model.catalog.resources.contains(&resource)
+        {
             return None;
         }
         self.services
@@ -497,14 +506,14 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn has_card_type(&self, entity: EntityRef, card_type: u32) -> Option<bool> {
-        if !self.model.types.contains(&card_type) {
+        if !self.model.catalog.types.contains(&card_type) {
             return None;
         }
         Some(self.effective(entity)?.types & (1 << card_type) != 0)
     }
 
     fn has_trait(&self, entity: EntityRef, trait_id: u32) -> Option<bool> {
-        if !self.model.traits.contains(&trait_id) {
+        if !self.model.catalog.traits.contains(&trait_id) {
             return None;
         }
         let card = self.model.card(self.card_definition(entity)?)?;
@@ -519,14 +528,14 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn has_keyword(&self, entity: EntityRef, keyword: u32) -> Option<bool> {
-        if !self.model.keywords.contains(&keyword) {
+        if !self.model.catalog.keywords.contains(&keyword) {
             return None;
         }
         Some(self.effective(entity)?.keywords.contains(keyword as u8))
     }
 
     fn related(&self, relation: u32, from: EntityRef, to: EntityRef) -> Option<bool> {
-        if !self.model.relations.contains(&relation) {
+        if !self.model.catalog.relations.contains(&relation) {
             return None;
         }
         Some(

@@ -8,7 +8,7 @@ mod tests;
 
 pub mod opponent_ballot;
 
-use std::{collections::VecDeque, fmt};
+use std::{collections::VecDeque, fmt, sync::Arc};
 
 use crate::combat_apply::UnitBeforeCombatEvent;
 
@@ -250,7 +250,7 @@ impl From<EvalError> for TriggerError {
 #[derive(Clone)]
 pub struct Triggers<'p> {
     pack: &'p ArchivedGamePack,
-    cards: Vec<Vec<TriggerSpecRef<'p>>>,
+    cards: Arc<[Vec<TriggerSpecRef<'p>>]>,
     death_events: [Option<EventKind>; 2],
 }
 
@@ -290,7 +290,7 @@ impl<'p> Triggers<'p> {
                 }
                 Ok::<_, TriggerError>(triggers)
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Arc<[_]>, _>>()?;
         let death_events = ["unit_dies", "gear_dies"].map(|name| {
             crate::pack_symbol(pack, "event", name)
                 .and_then(|id| u16::try_from(id).ok())
