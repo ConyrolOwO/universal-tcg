@@ -68,6 +68,7 @@ mod reviewed_prefix_observations;
 mod reviewed_score_and_entry;
 mod reviewed_source_routes;
 mod reviewed_strikes_and_runes;
+mod reviewed_stun;
 mod reviewed_trigger_composition;
 mod score_observers;
 mod source;
@@ -698,6 +699,7 @@ fn lower_slot(
         || reviewed_prefix_observations::lower(slot, gameplay, card)?
         || reviewed_source_routes::lower(slot, gameplay, card)?
         || reviewed_strikes_and_runes::lower(slot, gameplay, card)?
+        || reviewed_stun::lower(slot, gameplay, card)?
     {
         return Ok(SlotState::GenericIr);
     }

@@ -37,7 +37,7 @@ keywords:
   - Unique
   - Vision
   - Weaponmaster
-traits: [Mech, champion, Dragon, Poro]
+traits: [Mech, champion, Dragon, Poro, Bird, Cat, Dog]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # Completion passes share the same play receipt and ordering ballot.
@@ -65,8 +65,15 @@ pack_projection:
     exclude:
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:masa-crashing-thunder', 'riftbound:pitiless-stalker']
+        card_ids: ['riftbound:daisy', 'riftbound:masa-crashing-thunder', 'riftbound:pitiless-stalker']
         names: [Stun]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:one-two-punch']
+        names: [Buff, Stun]
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]

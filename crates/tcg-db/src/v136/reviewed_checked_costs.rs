@@ -8,8 +8,8 @@ use crate::ir::{
     CardBehaviorIR,
     declarations::{
         CompletedPlayFilter, Cost, CostBundle, CostOverride, CostStage, Effect, EventFilter,
-        GrantDuration, Modifier, ObjectCostAction, PlayGrant, PlaySpec, RepeatCost, Restriction,
-        StatOperation, TargetSpec, TimingOverride, TriggerCapture, UsageLimit, UsageReset,
+        GrantDuration, Modifier, ObjectCostAction, PlayGrant, PlaySpec, RepeatCost, StatOperation,
+        TargetSpec, TimingOverride, TriggerCapture, UsageLimit, UsageReset,
     },
     expr::{
         BoolExpr, Comparison, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr,
@@ -21,6 +21,7 @@ use super::{
     LegacySlot, Unsupported,
     hidden::POWER_RESOURCES,
     instructions::{lower_body, lower_body_with_targets},
+    reviewed_stun::stun_targets,
     spells::install_hand_resolution,
 };
 
@@ -202,7 +203,7 @@ pub(super) fn lower(
                         all(vec![kind("unit"), zone("battlefield"), enemy()]),
                         1,
                     )],
-                    vec![stun()],
+                    vec![stun_targets(selected())],
                 ),
                 "riftbound:sea-monkey" => (
                     vec![resource("energy", 1)],
@@ -274,7 +275,7 @@ pub(super) fn lower(
         "riftbound:pitiless-stalker" => card.effects.push(
             Activation::new("rules-stun", "unit", vec![exhaust_source()]).effect(
                 vec![target(all(vec![board_object("unit"), enemy()]), 1)],
-                vec![stun()],
+                vec![stun_targets(selected())],
             ),
         ),
         "riftbound:resplendent-rostrum" => {
@@ -556,21 +557,6 @@ impl Activation {
             body,
         }
     }
-}
-
-fn stun() -> Instruction {
-    emit(Intent::AddGroupModifier {
-        targets: selected(),
-        layer: "restrictions".into(),
-        modifier: Box::new(Modifier::Restrict {
-            restriction: Restriction::Action {
-                action: "assign_combat_damage".into(),
-                by: None,
-                condition: None,
-            },
-        }),
-        duration: turn_end(),
-    })
 }
 
 fn empowered(present: bool) -> BoolExpr {

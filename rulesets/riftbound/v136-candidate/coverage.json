@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 535,
-  "exported_slots": 535,
-  "exported_executable_slots": 503,
+  "lowered_slots": 540,
+  "exported_slots": 540,
+  "exported_executable_slots": 508,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 828,
-  "exported_cards": 513,
+  "archived_candidate_slots": 836,
+  "exported_cards": 518,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 497,
+  "exported_executable_cards": 502,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -308,7 +308,7 @@
     "riftbound.xp_source_might_damage": 1
   },
   "blocked_by": {
-    "ability/attack": 5,
+    "ability/attack": 4,
     "ability/battlefield_score": 3,
     "ability/cards_discarded": 3,
     "ability/move": 1,
@@ -352,7 +352,6 @@
     "metadata.buff_play_cost": 2,
     "metadata.buff_transition_observer": 1,
     "metadata.burn_sequence_profile": 4,
-    "metadata.card_declaration": 1,
     "metadata.champion_recovery_profile": 2,
     "metadata.choice_spell": 1,
     "metadata.chosen_player_target": 8,
@@ -377,7 +376,6 @@
     "metadata.contextual_energy_declaration": 2,
     "metadata.contextual_placement_profile": 2,
     "metadata.copy_and_control_profile": 10,
-    "metadata.cost_entry_ready": 1,
     "metadata.counter_spell_target": 2,
     "metadata.death_deck_placement_version": 1,
     "metadata.deathknell_amplification_version": 2,
@@ -489,7 +487,6 @@
     "metadata.status_transition_orientation": 2,
     "metadata.stun_transition_observer": 3,
     "metadata.target_choice_observer": 3,
-    "metadata.target_filter": 1,
     "metadata.target_protection_version": 3,
     "metadata.temporary_might_action_profile": 1,
     "metadata.temporary_printed": 1,
@@ -527,7 +524,7 @@
     "riftbound.spend_buffs_to_channel": 1,
     "riftbound.spend_buffs_to_ready_and_buff": 1,
     "snapshot_keyword.no_intrinsic_header": 3,
-    "spell_target.filter": 4
+    "spell_target.filter": 3
   },
   "slot_results": [
     {
@@ -2948,12 +2945,12 @@
       "slot": "rules",
       "revision": "46a0fc61737e20ea867ef3fd7c5e1c66715aa7bfd243ad66fc2cb08c801cf632",
       "source_program_sha256": "c13d9a5aa97cb0f0b9705ebd976d105160aa764ddb48357c0ce3ccad206b5aad",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.cost_entry_ready",
-        "detail": "cost_entry_ready, cost_tag_attack, cost_tag_collection, self_play_cost_modifiers"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-attack-stun",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:dame-the-despoiler",
@@ -7095,12 +7092,11 @@
       "slot": "rules",
       "revision": "334b2a5d93f5ef68d410a4456394c412e455cad27f1ea449fd1f474030424e83",
       "source_program_sha256": "ba852a86f3892ab781d8082d106628b0292a1436ee9d9234969527e39169c40c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/attack",
-        "detail": "unsupported field \"combat_target\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-attack-stun"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:leona-zealot",
@@ -8386,12 +8382,12 @@
       "slot": "rules",
       "revision": "d0e7de8b6f5286881c6d7ef9428c841fcf6053be5531242d242179a7fa72af35",
       "source_program_sha256": "251b872e1892fc3c6c48efd36656051a9cff3b566b634f69ecd377400aff0174",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.card_declaration",
-        "detail": "card_declaration, pair_targets"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:onslaught",
@@ -10139,12 +10135,12 @@
       "slot": "rules",
       "revision": "0e4699f170b689012ce93eda22251c665d62a58b31443842051013fdd929b556",
       "source_program_sha256": "98ce22985546a7d0dd3ba1d4023013af84cc85d6e9c261ca4c3faa3254e5b35f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "spell_target.filter",
-        "detail": "implicit location for this legacy handler"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:runeblade-anvil",
@@ -11264,12 +11260,11 @@
       "slot": "rules",
       "revision": "2abb8e83def8b9c42c1447f0767cc6e72c67a182ff2268b4ac642e2309cd9d4c",
       "source_program_sha256": "855f115c6e6ab33ccfd92e1d008f8945e643243b19016c99924504bdcd1877a6",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.target_filter",
-        "detail": "the trigger body does not consume the declared target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-on-play-stun"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:solari-shrine",

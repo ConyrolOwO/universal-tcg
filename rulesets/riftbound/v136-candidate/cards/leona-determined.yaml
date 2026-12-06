@@ -1,0 +1,100 @@
+card: riftbound:leona-determined
+effects:
+- kind: triggered
+  id: rules-attack-stun
+  active_zones:
+  - battlefield
+  event:
+    event: attack
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: opponent
+          player:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: entity_zone
+              entity:
+                kind: root_candidate
+            filter:
+              kind: all
+              filters:
+              - kind: card_type
+                card_type: unit
+              - kind: entity
+                entity:
+                  kind: self
+        right:
+          kind: constant
+          value: 0
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: target
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: emit_intent
+      intent:
+        kind: add_group_modifier
+        targets:
+          kind: target
+          bind: target
+        layer: restrictions
+        modifier:
+          kind: restrict
+          restriction:
+            kind: action
+            action: assign_combat_damage
+            by: null
+            condition: null
+        duration:
+          kind: until_end_of_turn
+      bind: null
+    else: []
