@@ -12,6 +12,7 @@ use super::*;
 mod alternate;
 mod object_cost;
 mod ordered;
+mod ordered_pair;
 mod scoped;
 mod special;
 use crate::{

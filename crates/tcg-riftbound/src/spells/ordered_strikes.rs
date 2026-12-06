@@ -178,13 +178,16 @@ struct StrikeRole<'p> {
     candidates: Vec<StrikePick>,
 }
 
-struct StrikeRoles<'p>(Vec<StrikeRole<'p>>);
+struct StrikeRoles<'p> {
+    roles: Vec<StrikeRole<'p>>,
+    distinct_pair: bool,
+}
 
 impl StrikeRoles<'_> {
     fn revalidate(&self, chosen: &[StrikePick]) -> Result<(), SpellError> {
-        if chosen.len() > self.0.len()
+        if chosen.len() > self.roles.len()
             || self
-                .0
+                .roles
                 .iter()
                 .zip(chosen)
                 .any(|(role, target)| !role.candidates.contains(target))
@@ -194,14 +197,37 @@ impl StrikeRoles<'_> {
         Ok(())
     }
 
-    fn minimum_tax(&self, chosen: &[StrikePick]) -> u32 {
-        let remaining = &self.0[chosen.len()..];
+    fn minimum_tax(&self, chosen: &[StrikePick]) -> Option<u32> {
+        if self.distinct_pair {
+            let [first, second] = self.roles.as_slice() else {
+                return None;
+            };
+            let first = chosen
+                .first()
+                .map_or(first.candidates.as_slice(), std::slice::from_ref);
+            let second = chosen
+                .get(1)
+                .map_or(second.candidates.as_slice(), std::slice::from_ref);
+            return first
+                .iter()
+                .flat_map(|left| second.iter().map(move |right| (left, right)))
+                .filter(|(left, right)| left.object.entity != right.object.entity)
+                .map(|(left, right)| {
+                    if left.waives || right.waives {
+                        0
+                    } else {
+                        u32::from(left.deflect) + u32::from(right.deflect)
+                    }
+                })
+                .min();
+        }
+        let remaining = &self.roles[chosen.len()..];
         if chosen.iter().any(|pick| pick.waives)
             || remaining
                 .iter()
                 .any(|role| role.candidates.iter().any(|pick| pick.waives))
         {
-            return 0;
+            return Some(0);
         }
         let chosen = chosen.iter().map(|pick| u32::from(pick.deflect));
         let remaining = remaining.iter().filter_map(|role| {
@@ -210,11 +236,11 @@ impl StrikeRoles<'_> {
                 .map(|pick| u32::from(pick.deflect))
                 .min()
         });
-        chosen.chain(remaining).sum()
+        Some(chosen.chain(remaining).sum())
     }
 
     fn step(&self, chosen: &[StrikePick], payable: impl Fn(u32) -> bool) -> Option<OrderedStep> {
-        let role = self.0.get(chosen.len())?;
+        let role = self.roles.get(chosen.len())?;
         let mut prefix = chosen.to_vec();
         let candidates = role
             .candidates
@@ -222,7 +248,7 @@ impl StrikeRoles<'_> {
             .copied()
             .filter(|pick| {
                 prefix.push(*pick);
-                let allowed = payable(self.minimum_tax(&prefix));
+                let allowed = self.minimum_tax(&prefix).is_some_and(&payable);
                 prefix.pop();
                 allowed
             })
@@ -234,18 +260,24 @@ impl StrikeRoles<'_> {
     }
 }
 
-/// Identify the archived independent strike roles, including allowed reuse of
-/// the same object across roles. Constrained pairs use a different declaration.
-pub(super) fn is_ordered_strike(spec: &PlaySpecRef<'_>) -> bool {
+/// Signed pairs require distinct objects. The archived strike roles allow reuse.
+pub(super) fn has_ordered_targets(spec: &PlaySpecRef<'_>) -> bool {
     const ROLES: [&str; 6] = [
         "strike_1", "strike_2", "strike_3", "strike_4", "strike_5", "strike_6",
     ];
-    matches!(spec.targets.len(), 2 | 6)
-        && spec.repeat_costs.is_empty()
+    spec.repeat_costs.is_empty()
         && spec.chain_target.is_none()
-        && spec.targets.iter().zip(ROLES).all(|(role, name)| {
-            role.bind.value == name && role.count == [1, 1] && role.group_constraint.is_none()
-        })
+        && spec
+            .targets
+            .iter()
+            .all(|role| role.group_constraint.is_none())
+        && (spec.ordered_pair.is_some()
+            || (matches!(spec.targets.len(), 2 | 6)
+                && spec
+                    .targets
+                    .iter()
+                    .zip(ROLES)
+                    .all(|(role, name)| role.bind.value == name && role.count == [1, 1])))
 }
 
 impl<'p> Spells<'p> {
@@ -268,7 +300,7 @@ impl<'p> Spells<'p> {
             base: cost,
             spending,
         };
-        let tax = roles.minimum_tax(&[]);
+        let tax = roles.minimum_tax(&[]).ok_or(SpellError::WrongTargetShape)?;
         let payment =
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
                 quote.plan(pools, tax).is_some()
@@ -310,8 +342,9 @@ impl<'p> Spells<'p> {
             base: &cost,
             spending: SpendContext::from_priority(SpendPurpose::Spell, priority),
         };
-        if quote
-            .plan(context.pools, roles.minimum_tax(&chosen))
+        if roles
+            .minimum_tax(&chosen)
+            .and_then(|tax| quote.plan(context.pools, tax))
             .is_none()
         {
             return Err(SpellError::StaleDeclaration);
@@ -370,7 +403,7 @@ impl<'p> Spells<'p> {
         }
         let option = declaration.spell;
         let (roles, cost) = self.recheck_strikes(context, priority, option)?;
-        if declaration.chosen.len() != roles.0.len() {
+        if declaration.chosen.len() != roles.roles.len() {
             return Err(SpellError::WrongTargetShape);
         }
         roles.revalidate(&declaration.chosen)?;
@@ -382,8 +415,9 @@ impl<'p> Spells<'p> {
             base: &cost,
             spending: SpendContext::from_priority(SpendPurpose::Spell, priority),
         };
-        let costs = quote
-            .plan(context.pools, roles.minimum_tax(&declaration.chosen))
+        let costs = roles
+            .minimum_tax(&declaration.chosen)
+            .and_then(|tax| quote.plan(context.pools, tax))
             .ok_or(SpellError::Unaffordable)?;
         let targets: Vec<_> = declaration
             .chosen
@@ -410,7 +444,7 @@ impl<'p> Spells<'p> {
         option: SpellOption,
     ) -> Result<(StrikeRoles<'p>, BoxCost), SpellError> {
         let selected = self.select_spell(context, priority, option.actor, option.source)?;
-        if !is_ordered_strike(&selected.spec)
+        if !has_ordered_targets(&selected.spec)
             || selected.timing != option.timing
             || selected.origin != option.origin
         {
@@ -464,7 +498,10 @@ impl<'p> Spells<'p> {
                 candidates,
             });
         }
-        Ok(StrikeRoles(roles))
+        Ok(StrikeRoles {
+            roles,
+            distinct_pair: spec.ordered_pair.is_some(),
+        })
     }
 
     fn strike_pick(

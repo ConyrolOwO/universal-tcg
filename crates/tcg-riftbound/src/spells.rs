@@ -637,7 +637,7 @@ impl<'p> Spells<'p> {
         let selected = self.select_spell(context, priority, actor, source)?;
         let spec = &selected.spec;
         let route = selected.grant();
-        let ordered = ordered_strikes::is_ordered_strike(spec);
+        let ordered = ordered_strikes::has_ordered_targets(spec);
         let target = match (&spec.targets[..], &route.cost_override) {
             ([], _) => None,
             ([target], CostOverrideRef::Base | CostOverrideRef::Alternative(_))
@@ -1061,7 +1061,9 @@ impl<'p> Spells<'p> {
             &policy,
             &item.paid,
             targets,
-            if item.chain_target.is_some() || spec.targets.iter().all(|target| target.count[0] == 0)
+            if item.chain_target.is_some()
+                || spec.ordered_pair.is_some()
+                || spec.targets.iter().all(|target| target.count[0] == 0)
             {
                 FizzlePolicy::KeepIndependentEffects
             } else {
@@ -1257,7 +1259,7 @@ impl<'p> Spells<'p> {
     ) -> Result<SpellPlan<'p>, SpellError> {
         let selected = self.select_spell(context, priority, choice.actor, choice.source)?;
         let spec = &selected.spec;
-        if ordered_strikes::is_ordered_strike(spec)
+        if ordered_strikes::has_ordered_targets(spec)
             != matches!(additional, object_cost::AdditionalChoice::Ordered(_))
         {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
@@ -1430,7 +1432,9 @@ impl<'p> Spells<'p> {
         };
         if spec.declared_zone.is_some()
             || spec.modes.is_some()
-            || spec.ordered_pair.is_some()
+            || (spec.ordered_pair.is_some()
+                && (!ordered_strikes::has_ordered_targets(&spec)
+                    || !matches!(route.cost_override, CostOverrideRef::Base)))
             || route.target_filter.is_some()
             || !matches!(route.duration, GrantDurationRef::Static)
             || !route

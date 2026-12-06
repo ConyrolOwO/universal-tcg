@@ -31,7 +31,7 @@ fn first_strike(
     ballot
 }
 
-fn publish_strike(
+pub(super) fn publish_strike(
     world: &WorldState,
     ballot: &OrderedStrikeBallot,
     seat: SeatId,
@@ -43,7 +43,10 @@ fn publish_strike(
     observer
 }
 
-fn visible_targets(observer: &ObservationCache, world: &WorldState) -> Vec<(EntityRef, u16)> {
+pub(super) fn visible_targets(
+    observer: &ObservationCache,
+    world: &WorldState,
+) -> Vec<(EntityRef, u16)> {
     observer
         .observe_view()
         .candidates
@@ -60,7 +63,7 @@ fn visible_targets(observer: &ObservationCache, world: &WorldState) -> Vec<(Enti
         .collect()
 }
 
-fn choose_strike(
+pub(super) fn choose_strike(
     spells: &Spells<'_>,
     context: &SpellContext<'_, impl SpellState>,
     priority: &Priority<CastSpell>,

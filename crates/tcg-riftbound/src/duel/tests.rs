@@ -1192,6 +1192,138 @@ fn choose_visible_spell(
 }
 
 #[test]
+#[ignore = "requires a signed V136 540+ candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_one_two_punch_keeps_each_remaining_role_after_a_real_retreat() {
+    use crate::{resources::RuneDomain, spells::OrderedStrikeResponse};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let buff = pack_symbol(pack.body, "counter", "buff").unwrap();
+    for departing in [None, Some(a), Some(b)] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let base = zones.owned(a, SeatZone::Base).unwrap();
+        let hand = zones.owned(a, SeatZone::Hand).unwrap();
+        let spell = place(&mut duel, "riftbound:one-two-punch", a, hand);
+        let ally = place(&mut duel, "riftbound:watchful-sentry", a, base);
+        let enemy = place(&mut duel, "riftbound:navori-scout", b, zones.fields[0]);
+        duel.fields[0].controller = Some(b);
+        duel.sync_site_controllers();
+        let energy = duel.runes.energy();
+        let body = duel.runes.power(RuneDomain::Body);
+        duel.resources.set(a, energy, 3).unwrap();
+        duel.resources.set(a, body, 1).unwrap();
+        let PrioritySubmission::OrderedStrike(first) = choose_visible_spell(&mut duel, a, spell)
+        else {
+            panic!("the signed ordered pair begins with its friendly role");
+        };
+        let view = duel.observe(a).unwrap();
+        let (_, role, options) = view.ordered_strike().unwrap();
+        assert_eq!((role, options.len(), options[0].deflect), ("first", 1, 0));
+        let PrioritySubmission::OrderedStrike(second) = duel
+            .submit_ordered_strike(
+                a,
+                OrderedStrikeResponse {
+                    request: first,
+                    option: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("the enemy role uses its own ballot");
+        };
+        assert_ne!(first, second);
+        let view = duel.observe(a).unwrap();
+        let (_, role, options) = view.ordered_strike().unwrap();
+        assert_eq!((role, options.len(), options[0].deflect), ("second", 1, 1));
+        assert!(duel.observe(b).unwrap().ordered_strike().is_none());
+        let PrioritySubmission::Spell(lower) = duel
+            .submit_ordered_strike(
+                a,
+                OrderedStrikeResponse {
+                    request: second,
+                    option: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("both directions finalize as one item");
+        };
+        assert_eq!(duel.resources.amount(a, energy), Some(0));
+        assert_eq!(duel.resources.amount(a, body), Some(0));
+        assert_eq!(duel.turn.priority().chain().len(), 1);
+        if let Some(actor) = departing {
+            if actor == b {
+                assert_eq!(submit_pass(&mut duel, a), Window::SpellPriority(b));
+            }
+            let retreat = place(
+                &mut duel,
+                "riftbound:retreat",
+                actor,
+                zones.owned(actor, SeatZone::Hand).unwrap(),
+            );
+            let target = if actor == a { ally } else { enemy };
+            duel.resources.set(actor, energy, 3).unwrap();
+            let id = duel
+                .cast(SpellChoice {
+                    actor,
+                    source: retreat,
+                    targets: &[vec![target]],
+                    chain_target: None,
+                })
+                .unwrap();
+            submit_pass(&mut duel, actor);
+            assert_eq!(
+                submit_pass(&mut duel, SeatId::new(actor.index() ^ 1).unwrap()),
+                Window::ReadyToResolve(id)
+            );
+            duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                .unwrap();
+            assert_eq!(
+                duel.advance_effect(32).unwrap(),
+                ChainProgress::CleaningUp { id, entered: None }
+            );
+            assert_eq!(
+                duel.finish_chain_cleanup(id).unwrap(),
+                Window::SpellPriority(a)
+            );
+            assert!(duel.world().resolve_entity(target).is_none());
+        }
+        submit_pass(&mut duel, a);
+        assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(lower));
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp {
+                id: lower,
+                entered: None
+            }
+        );
+        assert_eq!(duel.finish_chain_cleanup(lower).unwrap(), Window::Main(a));
+        if departing == Some(a) {
+            let returned = duel.world().bind_entity(ally.entity).unwrap();
+            assert_eq!(duel.counter(returned, buff), Some(0));
+        } else {
+            assert_eq!(duel.counter(ally, buff), Some(1));
+        }
+        assert_eq!(
+            duel.can_assign_combat_damage(enemy),
+            if departing == Some(b) {
+                None
+            } else {
+                Some(false)
+            }
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires a signed V136 candidate at TCG_RIFTBOUND_V136_PACK"]
 fn v136_peak_guardian_buffs_live_incarnations_and_uses_its_resolution_site() {
     use crate::resources::RuneDomain;
