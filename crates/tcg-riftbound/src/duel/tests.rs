@@ -775,3 +775,75 @@ fn v136_showdown_end_preserves_a_relocated_witness_and_drops_a_returned_one() {
         assert!(duel.pending_triggers().is_empty());
     }
 }
+
+#[test]
+#[ignore = "requires the actual V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_reaction_gear_skips_unannouncable_quick_draw() {
+    use crate::{ballots::GEAR_REACTION, resources::RuneDomain};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    for legal_target in [false, true] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let hand = zones.owned(a, SeatZone::Hand).unwrap();
+        let base = zones.owned(a, SeatZone::Base).unwrap();
+        if legal_target {
+            place(&mut duel, "riftbound:veteran-poro", a, base);
+        }
+        let sword = place(&mut duel, "riftbound:long-sword", a, hand);
+        duel.resources.set(a, duel.runes.energy(), 2).unwrap();
+        duel.resources
+            .set(a, duel.runes.power(RuneDomain::Fury), 1)
+            .unwrap();
+        let PriorityPrompt::Choice { request, actor } = duel.open_priority(routes, &[]).unwrap()
+        else {
+            panic!("the turn is in Main");
+        };
+        assert_eq!(actor, a);
+        let view = duel.observe(a).unwrap();
+        let option = view
+            .candidates()
+            .unwrap()
+            .iter()
+            .position(|candidate| {
+                candidate.kind == PriorityActionKind::PlayGear as u16
+                    && candidate.flags == GEAR_REACTION
+                    && candidate.subject.and_then(|handle| {
+                        duel.entry.observers[0].resolve_handle(duel.world(), handle)
+                    }) == Some(sword)
+            })
+            .unwrap();
+        let PrioritySubmission::Deployment(chain) = duel
+            .submit_priority(
+                a,
+                PriorityResponse {
+                    request,
+                    option: option as u16,
+                },
+                routes,
+            )
+            .unwrap()
+        else {
+            panic!("Reaction Gear follows the native deployment path");
+        };
+        assert_eq!(duel.turn.priority().window(), Window::ReadyToResolve(chain));
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(duel.pending_triggers().len(), 1);
+        assert_eq!(duel.world().locate(sword.entity).unwrap().zone, base);
+        if legal_target {
+            assert!(duel.finish_chain_cleanup(chain).is_err());
+            assert_eq!(duel.pending_triggers().len(), 1);
+            duel.begin_trigger_placement().unwrap();
+        } else {
+            assert_eq!(duel.finish_chain_cleanup(chain).unwrap(), Window::Main(a));
+            assert!(duel.pending_triggers().is_empty());
+        }
+    }
+}

@@ -97,6 +97,7 @@ pub struct DeploymentChoice {
 pub struct DeploymentOption {
     pub choice: DeploymentChoice,
     pub kind: DeploymentKind,
+    pub timing: Timing,
     pub energy: u32,
     pub power: u32,
 }
@@ -268,6 +269,7 @@ pub struct Deployments<'p> {
     unit_type: u32,
     printed_types: PrintedCardFilter,
     main_timing: u16,
+    reaction_timing: u16,
     deploy_keyword: u8,
 }
 
@@ -287,6 +289,8 @@ impl<'p> Deployments<'p> {
             },
             main_timing: u16::try_from(symbol("timing", "own_main_priority")?)
                 .map_err(|_| DeploymentError::MissingSymbol("own_main_priority"))?,
+            reaction_timing: u16::try_from(symbol("timing", "reaction")?)
+                .map_err(|_| DeploymentError::MissingSymbol("reaction"))?,
             deploy_keyword: u8::try_from(symbol("keyword", "Deploy")?)
                 .map_err(|_| DeploymentError::MissingSymbol("Deploy"))?,
         })
@@ -298,21 +302,26 @@ impl<'p> Deployments<'p> {
         priority: &Priority<T>,
         actor: SeatId,
     ) -> Vec<DeploymentOption> {
-        if priority.window() != Window::Main(actor) {
+        let window = priority.window();
+        if window.seat() != Some(actor) {
             return Vec::new();
         }
+        let main = matches!(window, Window::Main(_));
         let Some(base) = self.zones.owned(actor, SeatZone::Base) else {
             return Vec::new();
         };
         let destinations = std::iter::once(base)
             .chain(self.zones.fields.into_iter().filter(|&field| {
-                context.board.battlefield_controller(context.world, field) == Some(actor)
+                main && context.board.battlefield_controller(context.world, field) == Some(actor)
             }))
             .collect::<Vec<_>>();
         let mut units = Vec::new();
         let mut gear = Vec::new();
         // V136 presents the non-accelerated destinations before the accelerated ones.
-        for origin in [SeatZone::Hand, SeatZone::Champion] {
+        for origin in [SeatZone::Hand, SeatZone::Champion]
+            .into_iter()
+            .take(if main { 2 } else { 1 })
+        {
             let Some(cards) = self
                 .zones
                 .owned(actor, origin)
@@ -324,7 +333,7 @@ impl<'p> Deployments<'p> {
                 let Some(source) = context.world.bind_entity(entity) else {
                     continue;
                 };
-                for accelerate in [false, true] {
+                for accelerate in [false, true].into_iter().take(if main { 2 } else { 1 }) {
                     for &destination in &destinations {
                         let choice = DeploymentChoice {
                             actor,
@@ -340,6 +349,7 @@ impl<'p> Deployments<'p> {
                             list.push(DeploymentOption {
                                 choice,
                                 kind: plan.kind,
+                                timing: plan.timing,
                                 energy: plan.energy,
                                 power: plan.power,
                             });
@@ -361,7 +371,7 @@ impl<'p> Deployments<'p> {
         let plan = self.prepare(context, priority, choice, false)?;
         let payment = DeploymentPayment {
             runes: context.runes,
-            timing: self.main_timing,
+            timing: plan.request.grant.timing,
         };
         Ok(play::quote_play(
             context.world,
@@ -457,7 +467,7 @@ impl<'p> Deployments<'p> {
     ) -> Result<ChainId, DeploymentError> {
         let payment = DeploymentPayment {
             runes: context.runes,
-            timing: self.main_timing,
+            timing: plan.request.grant.timing,
         };
         let paid = play::play(context.world, context.pools, &payment, &plan.request)?;
         let item = AnnouncedDeployment {
@@ -473,7 +483,7 @@ impl<'p> Deployments<'p> {
             orientation: plan.orientation,
         };
         // Preparation checked the exact window, actor and remaining Chain ID.
-        Ok(priority.announce_immediate(choice.actor, Timing::Main, item.into())?)
+        Ok(priority.announce_immediate(choice.actor, plan.timing, item.into())?)
     }
 
     pub fn finish_entry<T>(
@@ -554,7 +564,6 @@ impl<'p> Deployments<'p> {
             destination,
             accelerate,
         } = choice;
-        priority.check_announcement(actor, Timing::Main)?;
         let world = &*context.world;
         let entity = world
             .resolve_entity(source)
@@ -581,6 +590,9 @@ impl<'p> Deployments<'p> {
         } else {
             DeploymentKind::Gear
         };
+        if kind == DeploymentKind::Unit {
+            priority.check_announcement(actor, Timing::Main)?;
+        }
         if entity.owner != actor
             || entity.controller != actor
             || (Some(origin) != self.zones.owned(actor, SeatZone::Hand)
@@ -615,6 +627,7 @@ impl<'p> Deployments<'p> {
             DeploymentKind::Gear => READY,
         };
         let mut cost = printed_box(self.pack, id)?;
+        let mut timing = Timing::Main;
         let mut acceleration = None;
         let mut optional_calm = None;
         if let Some(spec) = &spec {
@@ -631,7 +644,7 @@ impl<'p> Deployments<'p> {
                 actor,
                 source,
             };
-            validate_default(spec, origin_kind, &eval)?;
+            timing = validate_default(spec, kind, origin_kind, &eval)?;
             let printed = self
                 .pack
                 .strings
@@ -661,6 +674,12 @@ impl<'p> Deployments<'p> {
         } else if accelerate {
             return Err(DeploymentError::UnavailableAccelerate);
         }
+        priority.check_announcement(actor, timing)?;
+        let timing_id = if timing == Timing::Reaction {
+            self.reaction_timing
+        } else {
+            self.main_timing
+        };
         let mut optional_payment = if elect_optional {
             let elected = optional_calm.ok_or(DeploymentError::InvalidOptionalPayment)?;
             let payment = elected.payment();
@@ -702,7 +721,7 @@ impl<'p> Deployments<'p> {
                 source,
                 grant: PlayGrant {
                     origin_kinds: vec![origin_kind],
-                    timing: self.main_timing,
+                    timing: timing_id,
                     delivery: Delivery::Queued { zone: chain },
                 },
                 modes: Vec::new(),
@@ -711,6 +730,7 @@ impl<'p> Deployments<'p> {
             },
             origin,
             kind,
+            timing,
             definition: id,
             orientation,
             energy: cost.energy,
@@ -763,6 +783,7 @@ struct DeploymentPlan {
     request: PlayRequest,
     origin: ZoneId,
     kind: DeploymentKind,
+    timing: Timing,
     definition: CardDefId,
     orientation: u8,
     energy: u32,
@@ -773,9 +794,10 @@ struct DeploymentPlan {
 
 fn validate_default(
     spec: &PlaySpecRef<'_>,
+    kind: DeploymentKind,
     origin: u8,
     eval: &EvalContext<'_, '_, impl ExprHost>,
-) -> Result<(), DeploymentError> {
+) -> Result<Timing, DeploymentError> {
     let unsupported = || DeploymentError::Unsupported(spec.card);
     let grant = spec.default.as_ref().ok_or_else(unsupported)?;
     if spec.additional_cost.is_some()
@@ -788,8 +810,6 @@ fn validate_default(
         || grant.exit_replacement.is_some()
         || !matches!(grant.cost_override, CostOverrideRef::Base)
         || !matches!(grant.duration, GrantDurationRef::Static)
-        || !(matches!(grant.timing, TimingRef::Inherit)
-            || matches!(grant.timing, TimingRef::Named(symbol) if symbol.name == "own_main_priority"))
     {
         return Err(unsupported());
     }
@@ -805,7 +825,14 @@ fn validate_default(
     {
         return Err(DeploymentError::InvalidSource);
     }
-    Ok(())
+    match grant.timing {
+        TimingRef::Inherit => Ok(Timing::Main),
+        TimingRef::Named(symbol) if symbol.name == "own_main_priority" => Ok(Timing::Main),
+        TimingRef::Named(symbol) if kind == DeploymentKind::Gear && symbol.name == "reaction" => {
+            Ok(Timing::Reaction)
+        }
+        _ => Err(unsupported()),
+    }
 }
 
 fn orientation_code(orientation: Orientation, card: CardDefId) -> Result<u8, DeploymentError> {

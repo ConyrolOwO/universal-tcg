@@ -15,7 +15,7 @@ use tcg_ir::{
 use tcg_pack::ArchivedSlotStatus;
 
 use crate::{
-    ballots::{ACCELERATE, PriorityActionKind},
+    ballots::{ACCELERATE, GEAR_REACTION, PriorityActionKind},
     duel::{Duel, DuelObservation, PriorityPrompt},
     movement::RouteRule,
     priority::{ChainId, Window},
@@ -146,6 +146,9 @@ fn normalized_native(
             None,
             candidate.flags == ACCELERATE,
         ),
+        code if code == PriorityActionKind::PlayGear as u16 && candidate.flags == GEAR_REACTION => {
+            ("play_gear", Some(candidate.aux), Some("reaction"), false)
+        }
         code if code == PriorityActionKind::PlayGear as u16 => {
             // Ordinary native Gear is only quoted in its controller's Main.
             // Some Gear also has a separate activated ability. Prefer its

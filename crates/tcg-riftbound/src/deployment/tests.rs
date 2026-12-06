@@ -17,6 +17,9 @@ use crate::{
     setup::{DuelEntry, Opening},
 };
 
+#[path = "tests/reaction.rs"]
+mod reaction;
+
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 const SNAPSHOT: &str = "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f";

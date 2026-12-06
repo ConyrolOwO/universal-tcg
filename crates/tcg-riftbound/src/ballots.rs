@@ -35,6 +35,7 @@ pub enum PriorityActionKind {
 }
 
 pub const ACCELERATE: u16 = 1;
+pub const GEAR_REACTION: u16 = 1;
 pub const NO_ZONE: u16 = u16::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -217,10 +218,10 @@ impl PriorityAction {
                 } as u16,
                 subject: Some(option.choice.source),
                 aux: u16::from(option.choice.destination.0),
-                flags: if option.choice.accelerate {
-                    ACCELERATE
-                } else {
-                    0
+                flags: match option.kind {
+                    DeploymentKind::Unit if option.choice.accelerate => ACCELERATE,
+                    DeploymentKind::Gear if option.timing == Timing::Reaction => GEAR_REACTION,
+                    _ => 0,
                 },
                 ..ActionSpec::default()
             },
@@ -350,11 +351,22 @@ impl PriorityChoices<'_, '_> {
         };
         let mut ballot = PriorityBallot::new(request, actor, window);
         let main = matches!(window, Window::Main(_));
+        let deployments = self.deployments.options(deployment, priority, actor);
+        let gear = || {
+            deployments
+                .iter()
+                .copied()
+                .filter(|option| option.kind == DeploymentKind::Gear)
+        };
         if main {
             if flow.phase() != TurnPhase::Main || flow.active() != actor {
                 return Err(BallotError::WrongWindow(window));
             }
-            for choice in self.deployments.options(deployment, priority, actor) {
+            for choice in deployments
+                .iter()
+                .copied()
+                .filter(|option| option.kind == DeploymentKind::Unit)
+            {
                 ballot.push(PriorityAction::Deploy(choice))?;
             }
             let destinations = self
@@ -367,6 +379,9 @@ impl PriorityChoices<'_, '_> {
         }
         if !main {
             push_spells(&mut ballot, spells)?;
+            for choice in gear() {
+                ballot.push(PriorityAction::Deploy(choice))?;
+            }
             for &action in deferred {
                 ballot.push(PriorityAction::Unsupported(action))?;
             }
@@ -383,6 +398,9 @@ impl PriorityChoices<'_, '_> {
             ballot.push(PriorityAction::Rune(action))?;
         }
         if main {
+            for choice in gear() {
+                ballot.push(PriorityAction::Deploy(choice))?;
+            }
             for &action in deferred {
                 ballot.push(PriorityAction::Unsupported(action))?;
             }

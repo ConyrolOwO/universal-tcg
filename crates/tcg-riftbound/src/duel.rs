@@ -1323,12 +1323,34 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if !self.sweep_board_lethal()? {
             return Ok(Window::CleaningUp(id));
         }
+        self.drop_unannouncable_trigger()?;
         self.require_no_pending_triggers()?;
         if let Some(winner) = self.turn.scores().winner(self.threshold) {
             self.turn.finish(winner);
             return Ok(Window::Ended);
         }
         Ok(self.turn.priority_mut().finish_cleanup(id)?)
+    }
+
+    fn drop_unannouncable_trigger(&mut self) -> Result<()> {
+        use tcg_ir::{trigger_spec::read_trigger_spec, vm::TargetBindings};
+
+        let [pending] = self.pending_triggers.as_slice() else {
+            return Ok(());
+        };
+        let spec = read_trigger_spec(self.pack, pending.donor_definition, pending.slot)?;
+        if pending.optional || spec.is_none_or(|spec| spec.targets.len() != 1) {
+            return Ok(());
+        }
+        let offers = self
+            .triggers
+            .target_offers(pending, &self.view(), &TargetBindings::new())?;
+        if let [target] = offers.as_slice()
+            && target.candidates.len() < usize::from(target.count[0])
+        {
+            self.pending_triggers.clear();
+        }
+        Ok(())
     }
 
     fn run_effect(
