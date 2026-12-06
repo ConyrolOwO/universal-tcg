@@ -15,6 +15,7 @@ pub mod history;
 pub mod main_deck;
 pub mod movement;
 pub mod points;
+pub mod predict;
 pub mod priority;
 pub mod resources;
 pub mod scoring;
