@@ -62,10 +62,11 @@ use crate::{
         CombatVictory,
     },
     deployment::{
-        AnnouncedDeployment, DeploymentChoice, DeploymentContext, DeploymentState, Deployments,
-        EnteredDeployment, OptionalDeploymentOption, PendingDeploymentPayment,
+        AnnouncedDeployment, DeploymentChoice, DeploymentContext, DeploymentError, DeploymentState,
+        Deployments, EnteredDeployment, OptionalDeploymentOption, PendingDeploymentPayment,
     },
     legend_resources::AddedLegendResource,
+    local_play_costs::PlayCostDestination,
     main_deck::{self, DeckAction, DeckOutcome, DeckRequest},
     movement::{
         BattlefieldControl, MoveCommand, MoveCommit, MoveReceipt, MoveRoute, MoveState, Movement,
@@ -1610,6 +1611,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     fn record_announced(&mut self, actor: SeatId, id: ChainId, ordinal: NonZeroU16) -> Result<()> {
+        let active = self.turn.active();
         let (history, priority) = self.turn.history_and_priority();
         let item = priority
             .chain()
@@ -1635,6 +1637,32 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ),
             Item::Trigger { .. } => unreachable!("trigger placement does not record a card play"),
         };
+        if let Some(destination) = destination {
+            let board = self.board.view(
+                &self.entry.world,
+                BoardServices {
+                    history,
+                    resources: None,
+                    facts: &self.facts,
+                },
+            );
+            let sources = self
+                .deployment
+                .local_play_costs()
+                .matching_first_play_sources(
+                    &board,
+                    PlayCostDestination {
+                        actor,
+                        active,
+                        object: played.object,
+                        destination,
+                    },
+                )
+                .map_err(DeploymentError::from)?;
+            for source in sources {
+                history.record_permanent_at(actor, source)?;
+            }
+        }
         history.record_play(self.pack, &self.entry.world, &played, destination)?;
         self.ordinals[usize::from(actor.index())] = ordinal.get();
         Ok(())
@@ -1741,6 +1769,9 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
             .iter()
             .find(|field| field.site == zone)
             .and_then(|field| field.controller)
+    }
+    fn has_played_permanent_at(&self, actor: SeatId, source: EntityRef) -> bool {
+        self.services.history.has_played_permanent_at(actor, source)
     }
 }
 

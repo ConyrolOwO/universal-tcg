@@ -13,6 +13,7 @@ pub mod duel;
 pub mod empower;
 pub mod history;
 pub mod legend_resources;
+pub mod local_play_costs;
 pub mod main_deck;
 pub mod movement;
 pub mod points;

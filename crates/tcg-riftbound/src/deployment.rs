@@ -27,6 +27,7 @@ use crate::{
         LegendResourceAction, LegendResourceError, LegendResources, SpendContext, SpendPurpose,
         SpendingScope,
     },
+    local_play_costs::{LocalPlayCostError, LocalPlayCosts, PlayCostDestination},
     pack_symbol,
     priority::{ChainId, Priority, PriorityError, Timing, Window},
     resources::{BoxCost, PowerRequirement, ResourceError, RuneDomain, RuneRules, printed_box},
@@ -51,6 +52,10 @@ pub trait DeploymentState {
     fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's;
 
     fn battlefield_controller(&self, world: &WorldState, zone: ZoneId) -> Option<SeatId>;
+
+    fn has_played_permanent_at(&self, _actor: SeatId, _source: EntityRef) -> bool {
+        false
+    }
 
     /// Apply continuous adjustments to the combined price of the selected play.
     fn adjust_printed_box(
@@ -226,6 +231,7 @@ pub enum DeploymentError {
     Priority(PriorityError),
     Resource(ResourceError),
     LegendResource(LegendResourceError),
+    LocalPlayCost(LocalPlayCostError),
     Payment(PlayError),
     World(WorldError),
     Vm(VmError),
@@ -259,6 +265,7 @@ impl fmt::Display for DeploymentError {
             Self::Priority(error) => error.fmt(f),
             Self::Resource(error) => error.fmt(f),
             Self::LegendResource(error) => error.fmt(f),
+            Self::LocalPlayCost(error) => error.fmt(f),
             Self::Payment(error) => error.fmt(f),
             Self::World(error) => error.fmt(f),
             Self::Vm(error) => error.fmt(f),
@@ -288,6 +295,11 @@ impl From<LegendResourceError> for DeploymentError {
         Self::LegendResource(error)
     }
 }
+impl From<LocalPlayCostError> for DeploymentError {
+    fn from(error: LocalPlayCostError) -> Self {
+        Self::LocalPlayCost(error)
+    }
+}
 impl From<PlayError> for DeploymentError {
     fn from(error: PlayError) -> Self {
         Self::Payment(error)
@@ -308,6 +320,7 @@ pub struct Deployments<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,
     legends: LegendResources<'p>,
+    local_play_costs: LocalPlayCosts<'p>,
     unit_type: u32,
     printed_types: PrintedCardFilter,
     main_timing: u16,
@@ -324,6 +337,7 @@ impl<'p> Deployments<'p> {
             pack,
             zones,
             legends: LegendResources::from_archive(pack, zones)?,
+            local_play_costs: LocalPlayCosts::from_archive(pack, zones)?,
             unit_type,
             printed_types: PrintedCardFilter {
                 card_types: vec![unit_type, symbol("card_type", "gear")?],
@@ -341,6 +355,10 @@ impl<'p> Deployments<'p> {
 
     pub const fn legend_resources(&self) -> &LegendResources<'p> {
         &self.legends
+    }
+
+    pub const fn local_play_costs(&self) -> &LocalPlayCosts<'p> {
+        &self.local_play_costs
     }
 
     pub fn options<T>(
@@ -845,6 +863,18 @@ impl<'p> Deployments<'p> {
             None
         };
         context.board.adjust_printed_box(world, choice, &mut cost);
+        cost.energy = self.local_play_costs.quote(
+            &context.board.expressions(world),
+            PlayCostDestination {
+                actor,
+                active: priority.active(),
+                object: source,
+                destination,
+            },
+            u32::from(context.runes.energy().0),
+            cost.energy,
+            |battlefield| context.board.has_played_permanent_at(actor, battlefield),
+        )?;
         let scope = deployment_scope(kind, priority);
         let ordinary = |pools| {
             self.legends

@@ -28,6 +28,7 @@ pub struct TurnHistory {
     counts: [[i32; 6]; SeatId::MAX_SEATS as usize],
     metrics: [Option<u32>; 6],
     physical_plays: [PhysicalPlays; SeatId::MAX_SEATS as usize],
+    permanent_sites: Vec<(SeatId, EntityRef)>,
     physical_play_symbols: Option<PhysicalPlaySymbols>,
     seat_count: u8,
     base: u32,
@@ -132,6 +133,7 @@ impl TurnHistory {
                 pack_symbol(pack, "metric", "turn_finalized_non_token_spells"),
             ],
             physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
+            permanent_sites: Vec::new(),
             physical_play_symbols,
             seat_count,
             base: symbol("zone", "base")?,
@@ -147,6 +149,23 @@ impl TurnHistory {
     pub fn start_turn(&mut self) {
         self.counts.fill([0; 6]);
         self.physical_plays.fill(PhysicalPlays::None);
+        self.permanent_sites.clear();
+    }
+
+    pub fn has_played_permanent_at(&self, actor: SeatId, source: EntityRef) -> bool {
+        self.permanent_sites.contains(&(actor, source))
+    }
+
+    pub fn record_permanent_at(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<(), HistoryError> {
+        self.seat_index(actor)?;
+        if !self.has_played_permanent_at(actor, source) {
+            self.permanent_sites.push((actor, source));
+        }
+        Ok(())
     }
 
     pub fn player_metric(&self, player: SeatId, metric: u32) -> Option<i32> {
