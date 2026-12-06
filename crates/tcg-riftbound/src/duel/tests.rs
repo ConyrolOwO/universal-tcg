@@ -2270,3 +2270,179 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
         assert_eq!(duel.finish_chain_cleanup(effect).unwrap(), Window::Main(a));
     }
 }
+
+#[test]
+#[ignore = "requires TCG_RIFTBOUND_V136_PACK"]
+fn actual_v136_pitiless_combat_contribution_expires_at_end_of_turn() {
+    use tcg_ir::activation_spec::read_activation_spec;
+    use tcg_pack::game_pack::PackBytes;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let mut aligned = PackBytes::with_capacity(bytes.len());
+    aligned.extend_from_slice(&bytes);
+    let pack = read_pack(&aligned).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let site = zones.fields[0];
+    let base = zones.owned(a, SeatZone::Base).unwrap();
+    let stalker = place(&mut duel, "riftbound:pitiless-stalker", a, base);
+    let attacker = place(&mut duel, "riftbound:veteran-poro", a, base);
+    let defender = place(&mut duel, "riftbound:arena-kingpin", b, site);
+    duel.fields[0].controller = Some(b);
+
+    let definition = duel.world().resolve_entity(stalker).unwrap().definition;
+    let slots = &pack.body.cards[definition.0 as usize].slots;
+    let activation = (slots.start.to_native()..slots.start.to_native() + slots.len.to_native())
+        .find_map(|slot| read_activation_spec(pack.body, definition, slot).unwrap())
+        .unwrap();
+    assert_eq!(activation.id.value, "rules-stun");
+    assert_eq!(activation.targets.len(), 1);
+    let mut effect = Vm::new(
+        pack.body,
+        definition,
+        activation.slot_index,
+        Origin {
+            actor: a,
+            source: stalker,
+            chain_item: Some(1),
+        },
+        [(activation.targets[0].bind.index, vec![defender])].into(),
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(
+        effect.advance(&mut duel, 20).unwrap(),
+        Progress::Complete(None)
+    );
+    assert_eq!(duel.can_assign_combat_damage(attacker), Some(true));
+    assert_eq!(duel.can_assign_combat_damage(defender), Some(false));
+
+    let catalog = CombatCatalog::from_archive(pack.body).unwrap();
+    for stunned in [true, false] {
+        let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+        let mut movement = duel
+            .prepare_move(
+                MoveCommand {
+                    actor: a,
+                    destination: site,
+                },
+                routes,
+            )
+            .unwrap();
+        let candidate = movement
+            .candidates()
+            .iter()
+            .position(|candidate| candidate.unit == attacker)
+            .unwrap();
+        let MoveCommit::Applied(moved) = duel
+            .commit_move(&mut movement, &[candidate as u16], routes)
+            .unwrap()
+        else {
+            panic!("combat attacker must move to the occupied site");
+        };
+        duel.capture_moved(moved).unwrap();
+        assert!(duel.open_move_showdown(moved, false).unwrap());
+        assert_eq!(duel.pass(a).unwrap(), Window::ShowdownFocus(b));
+        assert_eq!(duel.pass(b).unwrap(), Window::FinishShowdown);
+
+        let unrestricted = [(defender, b), (attacker, a)].map(|(unit, controller)| {
+            let definition = duel.world().resolve_entity(unit).unwrap().definition;
+            catalog
+                .read(definition)
+                .unwrap()
+                .unit(unit, controller, a, 0)
+                .unwrap()
+        });
+        assert!(unrestricted[0].might > unrestricted[1].might);
+        let roster = unrestricted.map(|mut unit| {
+            unit.contributes = duel.can_assign_combat_damage(unit.unit).unwrap();
+            unit
+        });
+        assert_eq!(roster[0].contributes, !stunned);
+        let rules = AssignmentRules::default();
+        let showdown = ShowdownStart {
+            battlefield: site,
+            attacker: a,
+            previous_controller: Some(b),
+            combat: true,
+        };
+        let mut combat = Combat::new(a, Some(b), true, roster, rules).unwrap();
+        let CombatProgress::Resolved(outcome) = combat.advance().unwrap() else {
+            panic!("a unit on each side gives one assignment per side");
+        };
+        assert_eq!(
+            outcome
+                .damage
+                .iter()
+                .filter(|hit| hit.target == attacker)
+                .count(),
+            usize::from(!stunned)
+        );
+        if stunned {
+            let mut invalid_combat = Combat::new(a, Some(b), true, unrestricted, rules).unwrap();
+            let CombatProgress::Resolved(invalid) = invalid_combat.advance().unwrap() else {
+                unreachable!()
+            };
+            assert!(
+                duel.apply_combat(
+                    CombatInput {
+                        showdown,
+                        roster: &unrestricted,
+                        outcome: invalid,
+                        rules
+                    },
+                    &OrdinaryCombat,
+                )
+                .is_err()
+            );
+            assert!(
+                duel.apply_combat(
+                    CombatInput {
+                        showdown,
+                        roster: &roster,
+                        outcome: invalid,
+                        rules
+                    },
+                    &OrdinaryCombat,
+                )
+                .is_err()
+            );
+        }
+        let receipt = duel
+            .apply_combat(
+                CombatInput {
+                    showdown,
+                    roster: &roster,
+                    outcome,
+                    rules,
+                },
+                &OrdinaryCombat,
+            )
+            .unwrap();
+        if !stunned {
+            assert_eq!(receipt.deaths.len(), 1);
+            assert_eq!(receipt.deaths[0].before.lki.entity, attacker);
+            break;
+        }
+        assert!(receipt.deaths.is_empty());
+        assert_eq!(duel.world().locate(attacker.entity).unwrap().zone, base);
+        assert_eq!(duel.can_assign_combat_damage(defender), Some(false));
+        duel.update_showdown_control().unwrap();
+        duel.finish_showdown().unwrap();
+        for actor in [a, b] {
+            duel.begin_ending(actor).unwrap();
+            duel.finish_ending().unwrap();
+            assert_eq!(duel.can_assign_combat_damage(defender), Some(true));
+            duel.awaken(false).unwrap();
+            duel.finish_beginning().unwrap();
+            duel.channel(2, 0).unwrap();
+            duel.draw_for_turn().unwrap();
+            duel.finish_draw().unwrap();
+        }
+    }
+}

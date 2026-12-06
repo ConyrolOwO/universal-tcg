@@ -252,6 +252,7 @@ pub struct CombatApplication<'p> {
     zones: Zones,
     damage: u32,
     unit_type: u32,
+    no_combat_damage: u128,
     non_token_permanent: PrintedCardFilter,
     death_event: EventKind,
 }
@@ -271,6 +272,9 @@ impl<'p> CombatApplication<'p> {
             zones,
             unit_type,
             damage: symbol("counter", "damage")?,
+            no_combat_damage: pack_symbol(pack, "action", "assign_combat_damage")
+                .and_then(|action| 1u128.checked_shl(action))
+                .unwrap_or_default(),
             death_event: EventKind(death_event),
             non_token_permanent: PrintedCardFilter {
                 card_types: vec![unit_type, symbol("card_type", "gear")?],
@@ -278,6 +282,16 @@ impl<'p> CombatApplication<'p> {
                 stat_bounds: Vec::new(),
             },
         })
+    }
+
+    /// Whether this object's current derived restrictions permit contributing damage.
+    pub fn can_assign_damage(&self, board: &BoardView<'_, '_>, unit: EntityRef) -> Option<bool> {
+        if !board.has_card_type(unit, self.unit_type)? {
+            return None;
+        }
+        board
+            .effective(unit)
+            .map(|derived| derived.restrictions & self.no_combat_damage == 0)
     }
 
     /// Use the identical transition as commitment and roll back the world and
@@ -398,14 +412,21 @@ impl<'p> CombatApplication<'p> {
         if field.len() != input.roster.len() {
             return Err(CombatApplyError::StaleRoster);
         }
+        let mut restricted = false;
         for (&unit, profile) in field.iter().zip(input.roster) {
             let before = self.snapshot(state, unit)?;
+            let cannot_assign = before
+                .lki
+                .derived
+                .is_some_and(|derived| derived.restrictions & self.no_combat_damage != 0);
             if unit != profile.unit
                 || before.controller() != profile.controller
                 || before.marked != profile.marked
+                || (profile.contributes && cannot_assign)
             {
                 return Err(CombatApplyError::StaleRoster);
             }
+            restricted |= cannot_assign;
         }
         let allowed: BTreeSet<_> = field.into_iter().collect();
         let mut targets = BTreeSet::new();
@@ -413,6 +434,9 @@ impl<'p> CombatApplication<'p> {
             if hit.amount == 0 || !allowed.contains(&hit.target) || !targets.insert(hit.target) {
                 return Err(CombatApplyError::InvalidOutcome);
             }
+        }
+        if restricted {
+            check_damage_budgets(&state.view(), input)?;
         }
         let mut departures = BTreeSet::new();
         if input
@@ -746,6 +770,26 @@ impl<'p> CombatApplication<'p> {
                 .any(|&kind| crate::has_type(card, kind));
         Ok(printed_permanent_only && !self.non_token_permanent.matches(self.pack, id)?)
     }
+}
+
+fn check_damage_budgets(
+    board: &BoardView<'_, '_>,
+    input: CombatInput<'_>,
+) -> Result<(), CombatApplyError> {
+    let mut budget = [0u64; 2];
+    for profile in input.roster.iter().filter(|profile| profile.contributes) {
+        budget[usize::from(profile.controller.index())] += u64::from(profile.might);
+    }
+    for hit in &input.outcome.damage {
+        let target_seat = board
+            .controller(hit.target)
+            .ok_or(CombatApplyError::InvalidOutcome)?;
+        let assigner = usize::from(opponent(target_seat).index());
+        budget[assigner] = budget[assigner]
+            .checked_sub(u64::from(hit.amount))
+            .ok_or(CombatApplyError::InvalidOutcome)?;
+    }
+    Ok(())
 }
 
 fn opponent(seat: SeatId) -> SeatId {

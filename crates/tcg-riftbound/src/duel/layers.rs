@@ -49,7 +49,7 @@ fn layer_operation(pack: &ArchivedGamePack, modifier: VmModifier) -> Result<Laye
         },
         VmModifier::Restriction(reference) => {
             let action = tcg_ir::static_spec::unconditional_action_restriction(pack, reference)?
-                .filter(|action| action.name == "move")
+                .filter(|action| matches!(action.name, "move" | "assign_combat_damage"))
                 .and_then(|action| 1u128.checked_shl(action.id))
                 .ok_or_else(|| {
                     VmError::HostFailure("unsupported active action restriction".into())
@@ -68,6 +68,11 @@ fn layer_operation(pack: &ArchivedGamePack, modifier: VmModifier) -> Result<Laye
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    /// Read the live assignment restriction while constructing the combat roster.
+    pub fn can_assign_combat_damage(&self, unit: EntityRef) -> Option<bool> {
+        self.combat.can_assign_damage(&self.view(), unit)
+    }
+
     pub(super) fn add_board_modifiers(
         &mut self,
         targets: &[EntityRef],
