@@ -1,8 +1,18 @@
-use crate::spells::{SpellDeclaration, SpellDiscovery, SpellOption, SpellTargetResponse};
+use crate::spells::{
+    PreparedRepeatedSpell, SpellDeclaration, SpellDiscovery, SpellOption, SpellRepeatProgress,
+    SpellRepeatResponse, SpellRepeatStep, SpellTargetResponse,
+};
 
 use super::*;
 
-impl<R: RngSource + Clone> Duel<'_, R> {
+#[derive(Clone, Copy)]
+pub(super) struct SpellExecution {
+    pub id: ChainId,
+    pub next: u16,
+    pub fizzle: FizzlePolicy,
+}
+
+impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub(super) fn discover_spells(&mut self, actor: SeatId) -> Result<SpellDiscovery> {
         let board = self.board.spells(BoardServices {
             history: self.turn.history(),
@@ -43,6 +53,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
     }
 
+    pub(super) fn spell_repeat(&self) -> Option<&SpellRepeatBallot> {
+        match &self.projected_choice {
+            ProjectedChoice::SpellRepeat { window, ballot }
+                if *window == self.turn.priority().window() && self.pending_triggers.is_empty() =>
+            {
+                Some(ballot)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn spell_repeat_target(&self) -> Option<&SpellRepeatTargets> {
+        match &self.projected_choice {
+            ProjectedChoice::SpellRepeatTargets { window, pending }
+                if *window == self.turn.priority().window() && self.pending_triggers.is_empty() =>
+            {
+                Some(pending)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn select_spell(&mut self, option: SpellOption) -> Result<PrioritySubmission> {
         let request = self.next_priority_request()?;
         let board = self.board.spells(BoardServices {
@@ -67,15 +99,39 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 Ok(PrioritySubmission::Spell(self.cast(prepared.choice())?))
             }
             SpellDeclaration::Target(ballot) => {
+                self.publish_spell_target(ballot)?;
+                Ok(PrioritySubmission::SpellTarget(request))
+            }
+            SpellDeclaration::Repeat(ballot) => {
                 self.rebuild_observers(Some(ballot.projection()))?;
                 self.priority_sequence = request.get();
-                self.projected_choice = ProjectedChoice::SpellTarget {
+                self.projected_choice = ProjectedChoice::SpellRepeat {
                     window: self.turn.priority().window(),
                     ballot,
                 };
-                Ok(PrioritySubmission::SpellTarget(request))
+                Ok(PrioritySubmission::SpellRepeat(request))
             }
         }
+    }
+
+    fn publish_spell_target(&mut self, ballot: SpellTargetBallot) -> Result<()> {
+        self.rebuild_observers(Some(ballot.projection()))?;
+        self.priority_sequence = ballot.request().get();
+        self.projected_choice = ProjectedChoice::SpellTarget {
+            window: self.turn.priority().window(),
+            ballot,
+        };
+        Ok(())
+    }
+
+    fn publish_repeat_target(&mut self, pending: SpellRepeatTargets) -> Result<()> {
+        self.rebuild_observers(Some(pending.projection()))?;
+        self.priority_sequence = pending.request().get();
+        self.projected_choice = ProjectedChoice::SpellRepeatTargets {
+            window: self.turn.priority().window(),
+            pending,
+        };
+        Ok(())
     }
 
     /// Bind the actor's private continuation before paying and opening the Chain.
@@ -116,5 +172,169 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )?;
         drop(board);
         self.cast(prepared.choice())
+    }
+
+    /// Record the seat's choice of whether to Repeat, without paying yet.
+    pub fn submit_spell_repeat(
+        &mut self,
+        actor: SeatId,
+        response: SpellRepeatResponse,
+    ) -> Result<PrioritySubmission> {
+        self.require_no_pending_triggers()?;
+        let request = self.next_priority_request()?;
+        let ProjectedChoice::SpellRepeat { window, ballot } = &self.projected_choice else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        if *window != self.turn.priority().window() {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let cache = self
+            .entry
+            .observers
+            .get(usize::from(actor.index()))
+            .ok_or(BallotError::WrongSeat)?;
+        let board = self.board.spells(BoardServices {
+            history: self.turn.history(),
+            resources: None,
+            facts: &self.facts,
+        });
+        let next = self.spells.declare_repeat(
+            &SpellContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                rune_rules: &self.runes,
+                board: &board,
+            },
+            self.turn.priority(),
+            ballot,
+            cache,
+            response,
+            request,
+        )?;
+        drop(board);
+        match next {
+            SpellRepeatStep::Skip(ballot) => self.publish_spell_target(ballot)?,
+            SpellRepeatStep::Pay(pending) => self.publish_repeat_target(pending)?,
+        }
+        Ok(PrioritySubmission::SpellTarget(request))
+    }
+
+    /// Bind one ordered Repeat target group and pay only after the last group.
+    pub fn submit_spell_repeat_target(
+        &mut self,
+        actor: SeatId,
+        response: SpellTargetResponse<'_>,
+    ) -> Result<SpellRepeatSubmission> {
+        self.require_no_pending_triggers()?;
+        let request = self.next_priority_request()?;
+        let ProjectedChoice::SpellRepeatTargets { window, pending } = &self.projected_choice else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        if *window != self.turn.priority().window() {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let cache = self
+            .entry
+            .observers
+            .get(usize::from(actor.index()))
+            .ok_or(BallotError::WrongSeat)?;
+        let board = self.board.spells(BoardServices {
+            history: self.turn.history(),
+            resources: None,
+            facts: &self.facts,
+        });
+        let next = self.spells.declare_repeat_targets(
+            &SpellContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                rune_rules: &self.runes,
+                board: &board,
+            },
+            self.turn.priority(),
+            pending,
+            cache,
+            response,
+            request,
+        )?;
+        drop(board);
+        match next {
+            SpellRepeatProgress::Targets(pending) => {
+                self.publish_repeat_target(pending)?;
+                Ok(SpellRepeatSubmission::Target(request))
+            }
+            SpellRepeatProgress::Ready(prepared) => Ok(SpellRepeatSubmission::Spell(
+                self.cast_repeated_spell(&prepared)?,
+            )),
+        }
+    }
+
+    fn cast_repeated_spell(&mut self, repeated: &PreparedRepeatedSpell) -> Result<ChainId> {
+        let actor = repeated.option().actor;
+        let ordinal = self.next_ordinal(actor)?;
+        let (history, priority) = self.turn.history_and_priority();
+        let board = self.board.spells(BoardServices {
+            history,
+            resources: None,
+            facts: &self.facts,
+        });
+        let id = self.spells.cast_repeated(
+            &mut SpellContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                rune_rules: &self.runes,
+                board: &board,
+            },
+            priority,
+            repeated,
+        )?;
+        drop(board);
+        self.record_announced(actor, id, ordinal)?;
+        self.invalidate_priority_ballot();
+        Ok(id)
+    }
+
+    pub(super) fn start_repeated_execution(&mut self, id: ChainId) -> Result<Option<Vm<'p>>> {
+        let Some(execution) = self.repeat_execution else {
+            return Ok(None);
+        };
+        let priority = self.turn.priority();
+        let item = priority
+            .chain()
+            .last()
+            .filter(|item| item.id == id && execution.id == id)
+            .ok_or(MatchError::NoResolution)?;
+        let Item::Spell(spell) = &item.payload else {
+            return Err(MatchError::NoResolution.into());
+        };
+        let board = self.board.spells(BoardServices {
+            history: self.turn.history(),
+            resources: None,
+            facts: &self.facts,
+        });
+        let context = SpellContext {
+            world: &mut self.entry.world,
+            pools: &mut self.resources,
+            rune_rules: &self.runes,
+            board: &board,
+        };
+        for index in execution.next..spell.execution_count() {
+            let next = self.spells.start_execution(
+                &context,
+                priority,
+                id,
+                spell,
+                index,
+                execution.fizzle,
+            )?;
+            if next.is_some() {
+                self.repeat_execution = Some(SpellExecution {
+                    next: index + 1,
+                    ..execution
+                });
+                return Ok(next);
+            }
+        }
+        self.repeat_execution = None;
+        Ok(None)
     }
 }

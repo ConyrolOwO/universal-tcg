@@ -72,8 +72,8 @@ use crate::{
     setup::{DuelEntry, SeatZone, Zones},
     showdown_members::{ShowdownMemberRules, ShowdownMembers},
     spells::{
-        CastSpell, CounterResult, SpellChainItem, SpellChoice, SpellContext, SpellGap,
-        SpellTargetBallot, Spells,
+        CastSpell, CounterResult, RepeatDecision, SpellChainItem, SpellChoice, SpellContext,
+        SpellGap, SpellRepeatBallot, SpellRepeatTargets, SpellTargetBallot, Spells,
     },
     triggers::{
         Announcement, CapturedTrigger, Committed, PreparedTrigger, TriggerSubject, Triggers,
@@ -189,6 +189,8 @@ pub enum PriorityPrompt {
     Choice { request: NonZeroU32, actor: SeatId },
     DeploymentPayment { request: NonZeroU32, actor: SeatId },
     SpellTarget { request: NonZeroU32, actor: SeatId },
+    SpellRepeat { request: NonZeroU32, actor: SeatId },
+    SpellRepeatTarget { request: NonZeroU32, actor: SeatId },
     DeathReplacement { request: NonZeroU32, actor: SeatId },
     Predict { request: NonZeroU32, actor: SeatId },
 }
@@ -199,11 +201,18 @@ pub enum PrioritySubmission {
     DeploymentPayment(NonZeroU32),
     Spell(ChainId),
     SpellTarget(NonZeroU32),
+    SpellRepeat(NonZeroU32),
     Move(PreparedMove),
     Rune(PaymentReceipt),
     EndTurn,
     Passed(Window),
     Unsupported(DeferredAction),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpellRepeatSubmission {
+    Target(NonZeroU32),
+    Spell(ChainId),
 }
 
 enum ProjectedChoice {
@@ -222,6 +231,14 @@ enum ProjectedChoice {
         window: Window,
         ballot: SpellTargetBallot,
     },
+    SpellRepeat {
+        window: Window,
+        ballot: SpellRepeatBallot,
+    },
+    SpellRepeatTargets {
+        window: Window,
+        pending: SpellRepeatTargets,
+    },
 }
 
 pub struct DuelObservation<'a> {
@@ -231,6 +248,8 @@ pub struct DuelObservation<'a> {
     ballot: Option<&'a PriorityBallot>,
     deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
     spell_target: Option<NonZeroU32>,
+    spell_repeat: Option<(NonZeroU32, &'a [RepeatDecision])>,
+    spell_repeat_target: Option<NonZeroU32>,
     death_replacement: Option<(NonZeroU32, &'a [DeathChoice])>,
     prediction: Option<NonZeroU32>,
     predict: &'a Predict,
@@ -268,6 +287,12 @@ impl<'a> DuelObservation<'a> {
     }
     pub fn spell_target_request(&self) -> Option<NonZeroU32> {
         self.spell_target
+    }
+    pub fn spell_repeat(&self) -> Option<(NonZeroU32, &'a [RepeatDecision])> {
+        self.spell_repeat
+    }
+    pub fn spell_repeat_target_request(&self) -> Option<NonZeroU32> {
+        self.spell_repeat_target
     }
     pub fn choice_schema(&self) -> Option<ChoiceSchema> {
         self.candidates.and(self.board.choice_schema)
@@ -313,6 +338,7 @@ pub struct Duel<'p, R> {
     pending_triggers: Vec<CapturedTrigger>,
     usage: UsageTracker,
     resolving: Option<(ChainId, Vm<'p>)>,
+    repeat_execution: Option<spell_choice::SpellExecution>,
     ordinals: [u16; 2],
     completed_ordinals: [u16; 2],
     threshold: NonZeroU32,
@@ -366,6 +392,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             pending_triggers: Vec::new(),
             usage: UsageTracker::default(),
             resolving: None,
+            repeat_execution: None,
             ordinals: [0; 2],
             completed_ordinals: [0; 2],
             threshold: THRESHOLD,
@@ -526,6 +553,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
         if self.deployment_payment().is_some()
             || self.spell_target().is_some()
+            || self.spell_repeat().is_some()
+            || self.spell_repeat_target().is_some()
             || self.board_resolution.has_pending()
             || self.predict.pending_player().is_some()
         {
@@ -569,6 +598,18 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(PriorityPrompt::SpellTarget {
                 request: ballot.request(),
                 actor: ballot.option().actor,
+            });
+        }
+        if let Some(ballot) = self.spell_repeat() {
+            return Ok(PriorityPrompt::SpellRepeat {
+                request: ballot.request(),
+                actor: ballot.option().actor,
+            });
+        }
+        if let Some(pending) = self.spell_repeat_target() {
+            return Ok(PriorityPrompt::SpellRepeatTarget {
+                request: pending.request(),
+                actor: pending.option().actor,
             });
         }
         let window = self.turn.priority().window();
@@ -684,12 +725,22 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .spell_target()
             .filter(|ballot| ballot.option().actor == seat)
             .map(SpellTargetBallot::request);
+        let spell_repeat = self
+            .spell_repeat()
+            .filter(|ballot| ballot.option().actor == seat)
+            .map(|ballot| (ballot.request(), ballot.options_for(seat)));
+        let spell_repeat_target = self
+            .spell_repeat_target()
+            .filter(|pending| pending.option().actor == seat)
+            .map(SpellRepeatTargets::request);
         let prediction = self
             .prediction_request
             .filter(|pending| pending.actor == seat)
             .map(|pending| pending.request);
         let candidates = (ballot.is_some()
             || spell_target.is_some()
+            || spell_repeat.is_some()
+            || spell_repeat_target.is_some()
             || prediction.is_some()
             || matches!(self.projected_choice, ProjectedChoice::External))
         .then_some(board.candidates)
@@ -699,6 +750,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ballot,
             candidates,
             spell_target,
+            spell_repeat,
+            spell_repeat_target,
             prediction,
             predict: &self.predict,
             world: &self.entry.world,
@@ -1250,6 +1303,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 )?;
                 priority.begin_resolution(id)?;
                 drop(board);
+                self.repeat_execution =
+                    (spell.execution_count() > 1).then_some(spell_choice::SpellExecution {
+                        id,
+                        next: 1,
+                        fizzle,
+                    });
+                let vm = if vm.is_some() {
+                    vm
+                } else {
+                    self.start_repeated_execution(id)?
+                };
                 if let Some(vm) = vm {
                     self.resolving = Some((id, vm));
                     Ok(ChainProgress::Effect(Progress::Running))
@@ -1307,6 +1371,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn advance_effect(&mut self, steps: usize) -> Result<ChainProgress> {
+        if self.resolving.is_none()
+            && let Some(execution) = self.repeat_execution
+        {
+            if let Some(vm) = self.start_repeated_execution(execution.id)? {
+                self.resolving = Some((execution.id, vm));
+            } else {
+                return self.finish_spell(execution.id);
+            }
+        }
         self.run_effect(|vm, host| {
             for _ in 0..steps {
                 let next = vm.step(host)?;
@@ -1372,12 +1445,23 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let progress = execute(&mut vm, self);
         if let Some(winner) = self.terminal_after_effect.take() {
             self.turn.finish(winner);
+            self.repeat_execution = None;
             return Ok(ChainProgress::Finished(winner));
         }
         match progress {
             Ok(Progress::Complete(_)) => {
                 self.clear_predict_request()?;
-                self.finish_spell(id)
+                match self.start_repeated_execution(id) {
+                    Ok(Some(next)) => {
+                        self.resolving = Some((id, next));
+                        Ok(ChainProgress::Effect(Progress::Running))
+                    }
+                    Ok(None) => self.finish_spell(id),
+                    Err(error) => {
+                        self.resolving = Some((id, vm));
+                        Err(error)
+                    }
+                }
             }
             outcome => {
                 self.resolving = Some((id, vm));
@@ -1513,6 +1597,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ProjectedChoice::Priority { .. }
                 | ProjectedChoice::DeploymentPayment { .. }
                 | ProjectedChoice::SpellTarget { .. }
+                | ProjectedChoice::SpellRepeat { .. }
+                | ProjectedChoice::SpellRepeatTargets { .. }
         ) {
             self.projected_choice = ProjectedChoice::None;
         }

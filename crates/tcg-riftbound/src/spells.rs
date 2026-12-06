@@ -1,7 +1,14 @@
 //! Archived default-route spells and their Chain entry receipts.
 
+mod repeat_choice;
 #[cfg(test)]
 mod tests;
+
+pub use repeat_choice::{
+    PreparedRepeatedSpell, RepeatDecision, SPELL_REPEAT_PAY_ACTION, SPELL_REPEAT_SKIP_ACTION,
+    SpellRepeatBallot, SpellRepeatProgress, SpellRepeatResponse, SpellRepeatStep,
+    SpellRepeatTargets,
+};
 
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, ops::Range};
 
@@ -93,6 +100,7 @@ pub enum SpellGapReason {
     Declaration,
     PaymentChoice,
     TargetTax,
+    TargetReselection,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -111,6 +119,7 @@ pub struct SpellDiscovery {
 pub enum SpellDeclaration {
     Ready(PreparedSpell),
     Target(SpellTargetBallot),
+    Repeat(SpellRepeatBallot),
 }
 
 /// A finalized ordinary declaration ready for the native commit and Chain.
@@ -135,22 +144,45 @@ impl PreparedSpell {
 }
 
 pub const SPELL_TARGET_ACTION: u16 = 0x220;
-const SINGLE_TARGET_SCHEMA: ChoiceSchema = ChoiceSchema::Set { min: 1, max: 1 };
 
 pub struct SpellTargetResponse<'a> {
     pub request: NonZeroU32,
     pub options: &'a [u16],
 }
 
-/// A single-target declaration, kept off the Chain until its actor answers.
+/// One declared target group, kept off the Chain until its actor answers.
 pub struct SpellTargetBallot {
     request: NonZeroU32,
     option: SpellOption,
     window: Window,
+    schema: ChoiceSchema,
     actions: Vec<ActionSpec>,
 }
 
 impl SpellTargetBallot {
+    fn new(
+        request: NonZeroU32,
+        option: SpellOption,
+        window: Window,
+        group: SpellTargetGroup,
+    ) -> Self {
+        Self {
+            request,
+            option,
+            window,
+            schema: group.schema,
+            actions: group
+                .candidates
+                .into_iter()
+                .map(|target| ActionSpec {
+                    kind: SPELL_TARGET_ACTION,
+                    subject: Some(target),
+                    ..ActionSpec::default()
+                })
+                .collect(),
+        }
+    }
+
     pub const fn request(&self) -> NonZeroU32 {
         self.request
     }
@@ -162,7 +194,7 @@ impl SpellTargetBallot {
     pub fn projection(&self) -> Ballot<'_> {
         Ballot {
             active: self.option.actor,
-            schema: SINGLE_TARGET_SCHEMA,
+            schema: self.schema,
             actions: &self.actions,
         }
     }
@@ -173,7 +205,7 @@ impl SpellTargetBallot {
         cache: &ObservationCache,
         seat: SeatId,
         response: SpellTargetResponse<'_>,
-    ) -> Result<EntityRef, SpellError> {
+    ) -> Result<Vec<EntityRef>, SpellError> {
         let view = cache.observe_view();
         if seat != self.option.actor || view.viewer != seat {
             return Err(SpellError::WrongTargetSeat);
@@ -181,27 +213,43 @@ impl SpellTargetBallot {
         if response.request != self.request {
             return Err(SpellError::StaleDeclaration);
         }
-        let [index] = response.options else {
-            return Err(SpellError::WrongTargetShape);
-        };
-        let index = usize::from(*index);
-        let requested = self
-            .actions
-            .get(index)
-            .ok_or(SpellError::WrongTargetShape)?;
         let visible = view
             .candidates
             .filter(|choices| {
-                choices.len() == self.actions.len()
-                    && view.choice_schema == Some(SINGLE_TARGET_SCHEMA)
+                choices.len() == self.actions.len() && view.choice_schema == Some(self.schema)
             })
-            .and_then(|choices| choices.get(index))
-            .filter(|choice| choice.kind == requested.kind)
-            .and_then(|choice| choice.subject)
-            .and_then(|handle| cache.resolve_handle(world, handle))
-            .filter(|&target| requested.subject == Some(target))
             .ok_or(SpellError::StaleDeclaration)?;
-        Ok(visible)
+        if view
+            .cards
+            .first()
+            .is_some_and(|card| cache.resolve_handle(world, card.handle).is_none())
+        {
+            return Err(SpellError::StaleDeclaration);
+        }
+        let indices: Vec<_> = (0..self.actions.len()).map(|index| index as u16).collect();
+        if !self.schema.accepts_selection(&indices, response.options) {
+            return Err(SpellError::WrongTargetShape);
+        }
+        response
+            .options
+            .iter()
+            .map(|&index| {
+                let index = usize::from(index);
+                visible
+                    .get(index)
+                    .filter(|choice| {
+                        choice.kind == self.actions[index].kind
+                            && choice.target.is_none()
+                            && choice.cost_ref == 0
+                            && choice.aux == 0
+                            && choice.flags == 0
+                    })
+                    .and_then(|choice| choice.subject)
+                    .and_then(|handle| cache.resolve_handle(world, handle))
+                    .filter(|&target| self.actions[index].subject == Some(target))
+                    .ok_or(SpellError::StaleDeclaration)
+            })
+            .collect()
     }
 }
 
@@ -211,10 +259,15 @@ pub struct CastSpell {
     pub paid: PaidPlay,
     resolve_slot: u32,
     chain_target: Option<ChainTargetChoice>,
+    execution_count: u16,
     declared_objects: Vec<EntityRef>,
 }
 
 impl CastSpell {
+    pub const fn execution_count(&self) -> u16 {
+        self.execution_count
+    }
+
     /// Save a subsequent public target declaration for other spells that inspect this Chain item.
     pub fn record_target_declarations(&mut self, objects: &[EntityRef]) {
         self.declared_objects.extend_from_slice(objects);
@@ -262,6 +315,7 @@ pub enum SpellError {
     InvalidSource,
     WrongTargetShape,
     WrongTargetSeat,
+    ExecutionIndex(u16),
     StaleDeclaration,
     NeedsRule(SpellGapReason),
     Unaffordable,
@@ -285,6 +339,9 @@ impl fmt::Display for SpellError {
             Self::InvalidSource => f.write_str("spell source is outside its eligible zone"),
             Self::WrongTargetShape => f.write_str("spell targets do not match the declaration"),
             Self::WrongTargetSeat => f.write_str("spell target request belongs to another seat"),
+            Self::ExecutionIndex(index) => {
+                write!(f, "spell execution index {index} is unavailable")
+            }
             Self::StaleDeclaration => f.write_str("spell declaration is no longer current"),
             Self::NeedsRule(reason) => write!(f, "spell declaration needs {reason:?} handling"),
             Self::Unaffordable => f.write_str("insufficient resources for this spell"),
@@ -374,7 +431,7 @@ impl<'p> Spells<'p> {
         })
     }
 
-    /// Quote eligible ordinary spells in the acting hand's physical order.
+    /// Quote eligible default-route spells in the acting hand's physical order.
     pub fn discover(
         &self,
         context: &SpellContext<'_, impl SpellState>,
@@ -402,7 +459,7 @@ impl<'p> Spells<'p> {
                 continue;
             }
             let source = world.bind_entity(id).ok_or(SpellError::InvalidSource)?;
-            match self.preview_ordinary(context, priority, actor, source) {
+            match self.preview_spell(context, priority, actor, source) {
                 Ok(preview) => discovery.options.push(preview.option),
                 Err(
                     SpellError::WrongTargetShape
@@ -422,7 +479,7 @@ impl<'p> Spells<'p> {
         Ok(discovery)
     }
 
-    /// Recheck the posted fee and open the next ordinary spell declaration.
+    /// Recheck the posted fee and open the next signed spell declaration.
     pub fn begin_declaration(
         &self,
         context: &SpellContext<'_, impl SpellState>,
@@ -430,33 +487,26 @@ impl<'p> Spells<'p> {
         option: SpellOption,
         request: NonZeroU32,
     ) -> Result<SpellDeclaration, SpellError> {
-        let preview = self.preview_ordinary(context, priority, option.actor, option.source)?;
+        let preview = self.preview_spell(context, priority, option.actor, option.source)?;
         if preview.option != option {
             return Err(SpellError::StaleDeclaration);
         }
-        if preview.targets.is_empty() {
-            return Ok(SpellDeclaration::Ready(PreparedSpell {
+        let window = priority.window();
+        Ok(match preview.step {
+            PreviewStep::Ready => SpellDeclaration::Ready(PreparedSpell {
                 option,
                 targets: Vec::new(),
-            }));
-        }
-        Ok(SpellDeclaration::Target(SpellTargetBallot {
-            request,
-            option,
-            window: priority.window(),
-            actions: preview
-                .targets
-                .into_iter()
-                .map(|target| ActionSpec {
-                    kind: SPELL_TARGET_ACTION,
-                    subject: Some(target),
-                    ..ActionSpec::default()
-                })
-                .collect(),
-        }))
+            }),
+            PreviewStep::Target(group) => {
+                SpellDeclaration::Target(SpellTargetBallot::new(request, option, window, group))
+            }
+            PreviewStep::Repeat(quote) => {
+                SpellDeclaration::Repeat(SpellRepeatBallot::new(request, option, window, quote))
+            }
+        })
     }
 
-    /// Bind exactly one projected target and re-quote against the live board.
+    /// Bind one projected target group and re-quote against the live board.
     pub fn declare_target(
         &self,
         context: &SpellContext<'_, impl SpellState>,
@@ -469,34 +519,44 @@ impl<'p> Spells<'p> {
         if ballot.window != priority.window() {
             return Err(SpellError::StaleDeclaration);
         }
-        let target = ballot.bind(context.world, cache, seat, response)?;
+        let targets = ballot.bind(context.world, cache, seat, response)?;
         let option = ballot.option;
-        let preview = self.preview_ordinary(context, priority, option.actor, option.source)?;
-        if preview.option != option || !preview.targets.contains(&target) {
+        let preview = self.preview_spell(context, priority, option.actor, option.source)?;
+        if preview.option != option {
             return Err(SpellError::StaleDeclaration);
         }
+        let group = match preview.step {
+            PreviewStep::Target(group) => group,
+            PreviewStep::Repeat(_) => self.repeat_target_group(context, priority, option)?,
+            PreviewStep::Ready => return Err(SpellError::StaleDeclaration),
+        };
+        self.recheck_group(context, option, &group, &targets)?;
         Ok(PreparedSpell {
             option,
-            targets: vec![vec![target]],
+            targets: vec![targets],
         })
     }
 
-    fn preview_ordinary(
+    fn preview_spell(
         &self,
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
         actor: SeatId,
         source: EntityRef,
-    ) -> Result<OrdinarySpell, SpellError> {
+    ) -> Result<SpellPreview, SpellError> {
         let DefaultSpell { spec, timing, .. } =
             self.default_spell(context, priority, actor, source)?;
         let route = spec.default.as_ref().expect("validated default route");
         let target = match (&spec.targets[..], &route.cost_override) {
             ([], _) => None,
-            ([target], CostOverrideRef::Base) if target.count == [1, 1] => Some(target),
+            ([target], CostOverrideRef::Base)
+                if matches!(target.count, [1, 1] | [0, 2] | [0, 3]) =>
+            {
+                Some(target)
+            }
             _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
-        if spec.chain_target.is_some() || !spec.repeat_costs.is_empty() {
+        if spec.chain_target.is_some() {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
         }
         let world = &*context.world;
@@ -528,27 +588,90 @@ impl<'p> Spells<'p> {
         {
             return Err(SpellError::Unaffordable);
         }
-        let mut targets = Vec::new();
-        if let Some(rule) = target {
-            targets = self.ordinary_targets(world, &eval, rule)?;
-            if targets.is_empty() {
-                return Err(SpellError::WrongTargetShape);
+        let step = match (&spec.repeat_costs[..], target) {
+            ([], None) => PreviewStep::Ready,
+            ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
+            ([repeat], Some(rule)) if rule.count == [0, 3] => {
+                PreviewStep::Repeat(self.repeat_fee(context, &eval, &cost, repeat)?)
             }
-        }
-        let power = match cost.power {
-            PowerRequirement::None => 0,
-            PowerRequirement::OneOf { amount, .. } => amount,
+            _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
-        Ok(OrdinarySpell {
+        Ok(SpellPreview {
             option: SpellOption {
                 actor,
                 source,
                 timing,
                 energy: cost.energy,
-                power,
+                power: power_amount(&cost.power),
             },
-            targets,
+            step,
         })
+    }
+
+    fn target_group(
+        &self,
+        world: &WorldState,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
+    ) -> Result<SpellTargetGroup, SpellError> {
+        let candidates = self.ordinary_targets(world, eval, rule)?;
+        let available =
+            u16::try_from(candidates.len()).map_err(|_| SpellError::WrongTargetShape)?;
+        let [min, max] = rule.count;
+        if available < min {
+            return Err(SpellError::WrongTargetShape);
+        }
+        Ok(SpellTargetGroup {
+            candidates,
+            schema: ChoiceSchema::Set {
+                min,
+                max: max.min(available),
+            },
+        })
+    }
+
+    fn recheck_group(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        option: SpellOption,
+        group: &SpellTargetGroup,
+        chosen: &[EntityRef],
+    ) -> Result<(), SpellError> {
+        if !group.schema.accepts_selection(&group.candidates, chosen) {
+            return Err(SpellError::StaleDeclaration);
+        }
+        let source = context
+            .world
+            .resolve_entity(option.source)
+            .ok_or(SpellError::StaleDeclaration)?;
+        let spec = read_play_spec(self.pack, source.definition)?
+            .ok_or(SpellError::Unsupported(source.definition))?;
+        let [rule] = &spec.targets[..] else {
+            return Err(SpellError::WrongTargetShape);
+        };
+        let Some(constraint) = rule.group_constraint else {
+            return Ok(());
+        };
+        let view = context.board.expressions(context.world);
+        let empty = Bindings::new();
+        let bindings = TargetBindings::from([(rule.bind.index, chosen.to_vec())]);
+        let eval = EvalContext {
+            program: spec.program(),
+            pack: self.pack,
+            host: &view,
+            registers: &empty,
+            inputs: &empty,
+            targets: &bindings,
+            actor: option.actor,
+            source: option.source,
+        };
+        if !eval
+            .group(constraint.index, chosen)
+            .map_err(VmError::from)?
+        {
+            return Err(SpellError::WrongTargetShape);
+        }
+        Ok(())
     }
 
     fn available_payment_source(
@@ -715,7 +838,17 @@ impl<'p> Spells<'p> {
         choice: SpellChoice<'_>,
     ) -> Result<ChainId, SpellError> {
         let plan = self.prepare(context, priority, choice)?;
-        let policy = self.policy(context, &plan);
+        self.commit_cast(context, priority, &plan, 1)
+    }
+
+    fn commit_cast(
+        &self,
+        context: &mut SpellContext<'_, impl SpellState>,
+        priority: &mut Priority<impl SpellChainItem>,
+        plan: &SpellPlan<'p>,
+        execution_count: u16,
+    ) -> Result<ChainId, SpellError> {
+        let policy = self.policy(context, plan);
         let paid = play::play(context.world, context.pools, &policy, &plan.request)?;
         let item = CastSpell {
             definition: plan.spec.card,
@@ -727,6 +860,7 @@ impl<'p> Spells<'p> {
             paid,
             resolve_slot: plan.resolve_slot,
             chain_target: plan.chain_target,
+            execution_count,
         };
         // The insertion was checked during preparation with this exclusive borrow.
         Ok(priority.announce(plan.request.actor, plan.timing, item.into())?)
@@ -742,33 +876,63 @@ impl<'p> Spells<'p> {
         item: &CastSpell,
         fizzle: FizzlePolicy,
     ) -> Result<Option<Vm<'p>>, SpellError> {
+        self.start_execution(context, priority, id, item, 0, fizzle)
+    }
+
+    /// Start this execution against the current world. A subsequent Repeat
+    /// execution starts after the previous VM ends, while the item still resolves.
+    pub fn start_execution(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        id: ChainId,
+        item: &CastSpell,
+        index: u16,
+        fizzle: FizzlePolicy,
+    ) -> Result<Option<Vm<'p>>, SpellError> {
+        if index >= item.execution_count() {
+            return Err(SpellError::ExecutionIndex(index));
+        }
+        if index != 0 && priority.window() != Window::Resolving(id) {
+            return Err(PriorityError::WrongWindow(priority.window()).into());
+        }
         let spec = read_play_spec(self.pack, item.definition)?
             .ok_or(SpellError::Unsupported(item.definition))?;
+        let targets = spec
+            .resolution_targets(&item.paid.receipt, &item.paid.targets)?
+            .nth(usize::from(index))
+            .ok_or(SpellError::ExecutionIndex(index))?;
         let policy = SpellPolicy {
             rules: self,
             board: context.board,
             rune_rules: context.rune_rules,
             spec: &spec,
-            announced: announced_bindings(&spec, &item.paid.targets),
+            announced: announced_bindings(&spec, targets),
             timing: u16::MAX,
         };
-        let CheckedTargets::Resolve(groups) = play::revalidate_targets(
+        let CheckedTargets::Resolve(groups) = play::revalidate_selected_targets(
             context.world,
             &policy,
             &item.paid,
-            if item.chain_target.is_some() {
+            targets,
+            if item.chain_target.is_some() || spec.targets.iter().all(|target| target.count[0] == 0)
+            {
                 FizzlePolicy::KeepIndependentEffects
             } else {
                 fizzle
             },
-            GroupInvalidPolicy::LoseGroup,
+            if spec.repeat_costs.is_empty() {
+                GroupInvalidPolicy::LoseGroup
+            } else {
+                GroupInvalidPolicy::Reselect
+            },
         ) else {
             return Ok(None);
         };
         let mut targets = TargetBindings::new();
         for (spec, group) in spec.targets.iter().zip(groups) {
             let CheckedGroup::Targets(group) = group else {
-                unreachable!("LoseGroup does not offer reselection")
+                return Err(SpellError::NeedsRule(SpellGapReason::TargetReselection));
             };
             targets.insert(spec.bind.index, group);
         }
@@ -1169,9 +1333,27 @@ struct DefaultSpell<'p> {
     chain: ZoneId,
 }
 
-struct OrdinarySpell {
+struct SpellPreview {
     option: SpellOption,
-    targets: Vec<EntityRef>,
+    step: PreviewStep,
+}
+
+struct SpellTargetGroup {
+    schema: ChoiceSchema,
+    candidates: Vec<EntityRef>,
+}
+
+enum PreviewStep {
+    Ready,
+    Target(SpellTargetGroup),
+    Repeat(repeat_choice::RepeatQuote),
+}
+
+fn power_amount(power: &PowerRequirement) -> u32 {
+    match power {
+        PowerRequirement::None => 0,
+        PowerRequirement::OneOf { amount, .. } => *amount,
+    }
 }
 
 fn signed_payment_sources(

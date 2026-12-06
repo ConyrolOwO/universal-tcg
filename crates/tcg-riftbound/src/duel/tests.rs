@@ -909,3 +909,141 @@ fn v136_stupefy_keeps_a_real_unit_at_the_might_floor_until_the_turn_ends() {
     assert_eq!(duel.finish_ending().unwrap(), b);
     assert_eq!(duel.derived_stat(victim, might), Some(2));
 }
+
+#[test]
+#[ignore = "requires the real V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_paid_bellows_uses_two_target_requests_and_one_chain_item() {
+    use crate::{resources::RuneDomain, spells::SpellRepeatResponse, spells::SpellTargetResponse};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let hand = zones.owned(a, SeatZone::Hand).unwrap();
+    let base = zones.owned(b, SeatZone::Base).unwrap();
+    let source = place(&mut duel, "riftbound:bellows-breath", a, hand);
+    let target = place(&mut duel, "riftbound:veteran-poro", b, base);
+    let energy = duel.runes.energy();
+    let mind = duel.runes.power(RuneDomain::Mind);
+    duel.resources.set(a, energy, 2).unwrap();
+    duel.resources.set(a, mind, 2).unwrap();
+    let route = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let PriorityPrompt::Choice { request, .. } = duel.open_priority(route, &[]).unwrap() else {
+        panic!("first Main");
+    };
+    let view = duel.observe(a).unwrap();
+    let option =
+        view.candidates()
+            .unwrap()
+            .iter()
+            .position(|candidate| {
+                candidate.kind == PriorityActionKind::PlaySpell as u16
+                    && candidate.subject.and_then(|handle| {
+                        duel.entry.observers[0].resolve_handle(duel.world(), handle)
+                    }) == Some(source)
+            })
+            .unwrap() as u16;
+    let PrioritySubmission::SpellRepeat(request) = duel
+        .submit_priority(a, PriorityResponse { request, option }, route)
+        .unwrap()
+    else {
+        panic!("Bellows requires its actual Repeat fee choice");
+    };
+    let fee = duel.observe(a).unwrap();
+    assert_eq!(
+        fee.spell_repeat(),
+        Some((
+            request,
+            &[
+                RepeatDecision::Pay {
+                    energy: 1,
+                    power: 1
+                },
+                RepeatDecision::Skip
+            ][..]
+        ))
+    );
+    assert!(duel.observe(b).unwrap().spell_repeat().is_none());
+    let pay = SpellRepeatResponse { request, option: 0 };
+    assert!(duel.submit_spell_repeat(b, pay).is_err());
+    let PrioritySubmission::SpellTarget(first) = duel.submit_spell_repeat(a, pay).unwrap() else {
+        panic!("payment intent opens the first target group");
+    };
+    assert_eq!(
+        duel.observe(a).unwrap().spell_repeat_target_request(),
+        Some(first)
+    );
+    assert_eq!(
+        duel.observe(a).unwrap().choice_schema(),
+        Some(ChoiceSchema::Set { min: 0, max: 1 })
+    );
+    assert_eq!(duel.resources.amount(a, energy), Some(2));
+    assert_eq!(duel.resources.amount(a, mind), Some(2));
+    assert!(duel.turn.priority().chain().is_empty());
+    let first_group = SpellTargetResponse {
+        request: first,
+        options: &[0],
+    };
+    let SpellRepeatSubmission::Target(second) =
+        duel.submit_spell_repeat_target(a, first_group).unwrap()
+    else {
+        panic!("the second group has its own request");
+    };
+    assert_ne!(first, second);
+    assert!(
+        duel.submit_spell_repeat_target(
+            a,
+            SpellTargetResponse {
+                request: first,
+                options: &[0]
+            }
+        )
+        .is_err()
+    );
+    assert!(duel.turn.priority().chain().is_empty());
+    let SpellRepeatSubmission::Spell(id) = duel
+        .submit_spell_repeat_target(
+            a,
+            SpellTargetResponse {
+                request: second,
+                options: &[0],
+            },
+        )
+        .unwrap()
+    else {
+        panic!("the two groups are now committed in one Chain item");
+    };
+    assert_eq!(duel.turn.priority().chain().len(), 1);
+    assert_eq!(duel.resources.amount(a, energy), Some(0));
+    assert_eq!(duel.resources.amount(a, mind), Some(0));
+    assert_eq!(
+        duel.world().locate(source.entity).unwrap().zone,
+        zones.owned(a, SeatZone::Chain).unwrap()
+    );
+    submit_pass(&mut duel, a);
+    submit_pass(&mut duel, b);
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    let damage = pack_symbol(pack.body, "counter", "damage").unwrap();
+    assert_eq!(
+        duel.advance_effect(32).unwrap(),
+        ChainProgress::Effect(Progress::Running)
+    );
+    assert_eq!(duel.counter(target, damage), Some(1));
+    assert_eq!(duel.turn.priority().window(), Window::Resolving(id));
+    assert_eq!(
+        duel.advance_effect(32).unwrap(),
+        ChainProgress::CleaningUp { id, entered: None }
+    );
+    assert_eq!(duel.counter(target, damage), Some(2));
+    assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+    assert_eq!(
+        duel.world().locate(target.entity).unwrap().zone,
+        zones.owned(b, SeatZone::Trash).unwrap()
+    );
+}
