@@ -83,7 +83,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         chooser: SeatId,
         index: usize,
     ) -> Result<Option<PriorityPrompt>> {
-        if self.targeted_trigger().is_some() || self.opponent_trigger().is_some() {
+        if self.targeted_trigger().is_some()
+            || self.opponent_trigger().is_some()
+            || self.zone_trigger_choice().is_some()
+        {
             return Err(BallotError::StaleRequest.into());
         }
         let request = self.next_priority_request()?;

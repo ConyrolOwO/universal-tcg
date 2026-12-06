@@ -36,6 +36,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         chooser: SeatId,
         index: usize,
     ) -> Result<Option<PriorityPrompt>> {
+        if self.zone_trigger_choice().is_some() {
+            return Err(TriggerTargetError::StaleRequest.into());
+        }
         if let Some(ballot) = self.targeted_trigger() {
             let request = ballot.request();
             if request.chooser != chooser {
@@ -211,12 +214,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(prompt)
     }
 
-    fn remove_unavailable_trigger(&mut self, index: usize) -> Result<TriggerTargetSubmission> {
+    pub(super) fn remove_unavailable_trigger(
+        &mut self,
+        index: usize,
+    ) -> Result<TriggerTargetSubmission> {
         self.pending_triggers.remove(index);
         self.finish_targeted_trigger(None)
     }
 
-    fn finish_targeted_trigger(
+    pub(super) fn finish_targeted_trigger(
         &mut self,
         chain: Option<ChainId>,
     ) -> Result<TriggerTargetSubmission> {

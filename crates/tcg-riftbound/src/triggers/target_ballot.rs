@@ -150,6 +150,7 @@ impl TriggerTargetBallot {
         let capture = pending_capture(context.placement, request)?.clone();
         let spec = triggers.declaration(&capture)?;
         if spec.finalization_cost.is_some()
+            || spec.zone_target.is_some()
             || !matches!(spec.targets.as_slice(), [target] if target.count == [1, 1])
         {
             return Err(TriggerTargetError::Unsupported);
@@ -310,7 +311,7 @@ fn action(kind: TriggerActionKind, subject: Option<EntityRef>) -> ActionSpec {
     }
 }
 
-fn pending_capture(
+pub(super) fn pending_capture(
     placement: TriggerPlacementWindow<'_>,
     request: TriggerTargetRequest,
 ) -> Result<&CapturedTrigger, TriggerTargetError> {

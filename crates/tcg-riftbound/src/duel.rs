@@ -22,6 +22,7 @@ mod spell_choice;
 mod tests;
 mod token_play;
 mod trigger_actions;
+mod zone_trigger_actions;
 
 use std::{
     collections::VecDeque,
@@ -65,6 +66,7 @@ pub use player_information::InformationEvent;
 pub use token_play::TokenDestinationResponse;
 use token_play::{QueuedTokenPlay, TokenDestinationBallot, TokenPlays};
 pub use trigger_actions::{TriggerTargetPrompt, TriggerTargetSubmission};
+pub use zone_trigger_actions::{ZoneTriggerPrompt, ZoneTriggerStep};
 
 use crate::{
     ballots::{
@@ -238,6 +240,7 @@ pub enum PriorityPrompt {
     SpellCostReplacement { request: NonZeroU32, actor: SeatId },
     TriggerTarget(TriggerTargetPrompt),
     TriggerOpponent { request: NonZeroU32, actor: SeatId },
+    TriggerZone(ZoneTriggerPrompt),
     TokenDestination { request: NonZeroU32, actor: SeatId },
     OrderedStrike { request: NonZeroU32, actor: SeatId },
     SpellRepeat { request: NonZeroU32, actor: SeatId },
@@ -282,6 +285,7 @@ enum ProjectedChoice {
     External,
     TriggerTarget(TriggerTargetBallot),
     TriggerOpponent(crate::triggers::opponent_ballot::OpponentBallot),
+    TriggerZone(Box<zone_trigger_actions::ZoneTriggerChoice>),
     TokenDestination(TokenDestinationBallot),
     Priority {
         turn: u32,
@@ -325,7 +329,9 @@ pub struct DuelObservation<'a> {
     information: crate::information::InformationView<'a, 'a>,
     information_events: &'a [InformationEvent],
     declared_chain_players: Vec<(ChainId, SeatId)>,
+    chain: &'a [crate::priority::ChainEntry<Item>],
     opponent_request: Option<NonZeroU32>,
+    zone_trigger: Option<ZoneTriggerPrompt>,
     token_destination: Option<(NonZeroU32, &'a [ZoneId])>,
     hidden_reserve: ZoneId,
     candidates: Option<&'a [CandidateAction]>,
@@ -669,6 +675,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let prepared =
             self.triggers
                 .prepare_with_player(captured, &self.view(), announcement, player)?;
+        self.finish_prepared_trigger(index, prepared)
+    }
+
+    fn finish_prepared_trigger(
+        &mut self,
+        index: usize,
+        prepared: Option<PreparedTrigger>,
+    ) -> Result<Option<ChainId>> {
         let placed = if let Some(prepared) = prepared {
             let mut usage = self.usage.clone();
             let capture = &prepared.capture;
@@ -702,7 +716,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.pending_triggers.remove(index);
         if matches!(
             self.projected_choice,
-            ProjectedChoice::TriggerTarget(_) | ProjectedChoice::TriggerOpponent(_)
+            ProjectedChoice::TriggerTarget(_)
+                | ProjectedChoice::TriggerOpponent(_)
+                | ProjectedChoice::TriggerZone(_)
         ) {
             self.invalidate_priority_ballot();
         }
@@ -725,6 +741,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || self.spell_object().is_some()
             || self.targeted_trigger().is_some()
             || self.opponent_trigger().is_some()
+            || self.zone_trigger_choice().is_some()
             || self.token_destination().is_some()
             || self.ordered_strike().is_some()
             || self.spell_repeat().is_some()
@@ -792,6 +809,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 actor: request.chooser,
             });
         }
+        if let Some(choice) = self.zone_trigger_choice() {
+            return Ok(PriorityPrompt::TriggerZone(choice.prompt()));
+        }
         if let Some(ballot) = self.token_destination() {
             return Ok(PriorityPrompt::TokenDestination {
                 request: ballot.request(),
@@ -854,6 +874,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         self.open_queued_move_contest()?;
         if self.turn.priority().window() == Window::PlacingTriggers {
+            if let Some(prompt) = self.open_sole_zone_trigger()? {
+                return Ok(prompt);
+            }
             if let Some(prompt) = self.open_sole_opponent_trigger()? {
                 return Ok(prompt);
             }
@@ -998,6 +1021,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 ballot.request().chooser == seat && cache.is_current(&self.entry.world)
             })
             .map(|ballot| ballot.request().request);
+        let zone_trigger = self
+            .zone_trigger_choice()
+            .map(|choice| choice.prompt())
+            .filter(|prompt| prompt.actor == seat && cache.is_current(&self.entry.world));
         let token_destination = self
             .token_destination()
             .filter(|ballot| ballot.actor() == seat && cache.is_current(&self.entry.world))
@@ -1039,6 +1066,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || spell_object.is_some()
             || trigger_target.is_some()
             || opponent_request.is_some()
+            || zone_trigger.is_some()
             || token_destination.is_some()
             || ordered_strike.is_some()
             || spell_repeat.is_some()
@@ -1053,6 +1081,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             information: self.information_view(),
             information_events: &self.information_events,
             opponent_request,
+            zone_trigger,
             token_destination,
             declared_chain_players: self
                 .turn
@@ -1066,6 +1095,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     _ => None,
                 })
                 .collect(),
+            chain: self.turn.priority().chain(),
             ballot,
             candidates,
             deployment_resources,
@@ -1812,7 +1842,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let mut unavailable = Vec::new();
         for (index, pending) in self.pending_triggers.iter().enumerate() {
             let spec = read_trigger_spec(self.pack, pending.donor_definition, pending.slot)?;
-            if spec.is_none_or(|spec| spec.targets.len() != 1) {
+            let Some(spec) = spec.filter(|spec| spec.targets.len() == 1) else {
+                continue;
+            };
+            if spec.zone_target.is_some() {
+                if !self.zone_trigger_has_targets(pending)? {
+                    unavailable.push(index);
+                }
                 continue;
             }
             let offers =
@@ -1838,6 +1874,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let progress = execute(&mut vm, self);
         if let Some(winner) = self.terminal_after_effect.take() {
             self.turn.finish(winner);
+            self.clear_zone_return()?;
             self.clear_finished_information()?;
             self.repeat_execution = None;
             return Ok(ChainProgress::Finished(winner));
@@ -1845,6 +1882,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         match progress {
             Ok(Progress::Complete(_)) => {
                 self.clear_predict_request()?;
+                self.clear_zone_return()?;
                 match self.start_repeated_execution(id) {
                     Ok(Some(next)) => {
                         self.resolving = Some((id, next));
@@ -1863,6 +1901,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.sync_vm_death_prompt(&progress)?;
                 self.sync_predict_request(&progress)?;
                 self.sync_deck_inspection(&progress)?;
+                self.sync_zone_return(&progress)?;
                 Ok(ChainProgress::Effect(progress))
             }
         }

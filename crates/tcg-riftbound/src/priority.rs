@@ -357,11 +357,19 @@ impl<T> Priority<T> {
         controller: SeatId,
         payload: T,
     ) -> Result<ChainId, PriorityError> {
+        self.check_trigger_placement(controller)?;
+        self.push(controller, payload)
+    }
+
+    pub(crate) fn check_trigger_placement(&self, controller: SeatId) -> Result<(), PriorityError> {
         check_seat(controller)?;
         if self.window != Window::PlacingTriggers {
             return Err(PriorityError::WrongWindow(self.window));
         }
-        self.push(controller, payload)
+        self.sequence
+            .checked_add(1)
+            .ok_or(PriorityError::SequenceExhausted)?;
+        Ok(())
     }
 
     pub fn finish_trigger_placement(&mut self) -> Result<Window, PriorityError> {

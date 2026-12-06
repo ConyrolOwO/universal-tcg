@@ -12,6 +12,7 @@ pub use object_cost::{
     PaidSpellObject, PendingSpellDestroy, PreparedObjectSpell, SPELL_OBJECT_COST_ACTION,
     SpellObjectAction, SpellObjectBallot, SpellObjectPayment, SpellObjectResponse,
 };
+pub(crate) use ordered_strikes::printed_deflect;
 pub use ordered_strikes::{
     ORDERED_DEFLECT_COMPONENT, OrderedStrikeBallot, OrderedStrikeOption, OrderedStrikeProgress,
     OrderedStrikeResponse, PreparedOrderedStrike,

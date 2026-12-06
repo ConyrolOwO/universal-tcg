@@ -531,12 +531,8 @@ impl<'p> Spells<'p> {
                 .cards
                 .get(state.definition.0 as usize)
                 .ok_or(SpellError::InvalidSource)?;
-            PrintedDeflect {
-                pack: self.pack,
-                card,
-            }
-            .amount()
-            .ok_or(SpellError::NeedsRule(SpellGapReason::TargetTax))?
+            printed_deflect(self.pack, card)
+                .ok_or(SpellError::NeedsRule(SpellGapReason::TargetTax))?
         } else {
             0
         };
@@ -659,6 +655,10 @@ impl OrderedCost<'_, '_> {
         }));
         Some(result)
     }
+}
+
+pub(crate) fn printed_deflect(pack: &ArchivedGamePack, card: &ArchivedCardDef) -> Option<u16> {
+    PrintedDeflect { pack, card }.amount()
 }
 
 struct PrintedDeflect<'a> {

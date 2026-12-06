@@ -1,6 +1,7 @@
 //! Capture archived triggered abilities at committed Riftbound event boundaries.
 
 pub mod target_ballot;
+pub mod zone_ballot;
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,8 @@ use tcg_ir::{
     },
 };
 use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
+
+use zone_ballot::{DeclaredField, ZoneTargetSelection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TriggerSubject {
@@ -72,6 +75,7 @@ pub struct CapturedTrigger {
     pub payment_required: bool,
     pub ordinal: u16,
     pub total: u16,
+    completed_zone_lock: Option<ZoneId>,
 }
 
 impl CapturedTrigger {
@@ -104,6 +108,7 @@ pub struct PreparedTrigger {
     pub targets: TargetBindings,
     pub payment: Option<PaymentReceipt>,
     player_target: Option<SeatId>,
+    declared_field: Option<DeclaredField>,
 }
 
 impl PreparedTrigger {
@@ -111,7 +116,14 @@ impl PreparedTrigger {
         self.player_target
     }
 
+    pub fn declared_field(&self) -> Option<DeclaredField> {
+        self.declared_field
+    }
+
     pub fn start(mut self, pack: &ArchivedGamePack, chain_item: u32) -> Result<Vm<'_>, VmError> {
+        self.capture
+            .captures
+            .extend(self.declared_field.map(|field| VmValue::Zone(field.zone)));
         self.capture
             .captures
             .extend(self.player_target.map(VmValue::Player));
@@ -130,6 +142,7 @@ impl PreparedTrigger {
 
     fn request(&self) -> TriggerRequest {
         let mut captures = self.capture.captures.clone();
+        captures.extend(self.declared_field.map(|field| VmValue::Zone(field.zone)));
         captures.extend(self.player_target.map(VmValue::Player));
         TriggerRequest {
             origin: self.capture.origin,
@@ -189,6 +202,7 @@ pub enum TriggerError {
     InvalidCapture,
     InvalidTargets,
     InvalidPlayerTarget,
+    InvalidZoneTarget,
     Mandatory,
     PaymentReceipt,
 }
@@ -202,6 +216,7 @@ impl fmt::Display for TriggerError {
             Self::InvalidCapture => f.write_str("invalid captured trigger"),
             Self::InvalidTargets => f.write_str("invalid trigger target announcement"),
             Self::InvalidPlayerTarget => f.write_str("invalid trigger opponent declaration"),
+            Self::InvalidZoneTarget => f.write_str("invalid trigger zone declaration"),
             Self::Mandatory => f.write_str("this trigger cannot be declined"),
             Self::PaymentReceipt => {
                 f.write_str("trigger payment receipt does not match the declaration")
@@ -456,7 +471,7 @@ impl<'p> Triggers<'p> {
         let source_context = context(self.pack, spec, host, origin, &inputs);
         if condition_matches(spec, &source_context)? {
             let chooser = choose(spec, &source_context)?;
-            collected.push(record(
+            let mut capture = record(
                 spec,
                 event.kind,
                 donor.source,
@@ -464,7 +479,18 @@ impl<'p> Triggers<'p> {
                 chooser,
                 captures,
                 None,
-            ));
+            );
+            if let Some(lock) = spec
+                .zone_target
+                .as_ref()
+                .and_then(|zone| zone.completed_play_lock.as_ref())
+                && let Some(placement) = event.payload.completed.and_then(|play| play.placement)
+                && host.zone_kind(placement.origin) == Some(lock.origin_kind.id)
+            {
+                capture.completed_zone_lock =
+                    Some(event.payload.to.ok_or(TriggerError::InvalidCapture)?);
+            }
+            collected.push(capture);
         }
         Ok(())
     }
@@ -555,6 +581,42 @@ impl<'p> Triggers<'p> {
         announcement: Announcement,
         player_target: Option<SeatId>,
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
+        self.prepare_declaration(captured, host, announcement, player_target, None)
+    }
+
+    /// The caller has finalized any target tax required by the game.
+    pub fn prepare_zone_selection(
+        &self,
+        captured: CapturedTrigger,
+        host: &impl ExprHost,
+        selection: ZoneTargetSelection,
+    ) -> Result<Option<PreparedTrigger>, TriggerError> {
+        if host.entity_zone(selection.target) != Some(selection.field.zone) {
+            return Err(TriggerError::InvalidZoneTarget);
+        }
+        let role = self
+            .declaration(&captured)?
+            .zone_target
+            .as_ref()
+            .ok_or(TriggerError::InvalidZoneTarget)?
+            .target
+            .index;
+        let announcement = Announcement {
+            accepted: true,
+            targets: TargetBindings::from([(role, vec![selection.target])]),
+            payment: None,
+        };
+        self.prepare_declaration(captured, host, announcement, None, Some(selection.field))
+    }
+
+    fn prepare_declaration(
+        &self,
+        captured: CapturedTrigger,
+        host: &impl ExprHost,
+        announcement: Announcement,
+        player_target: Option<SeatId>,
+        declared_field: Option<DeclaredField>,
+    ) -> Result<Option<PreparedTrigger>, TriggerError> {
         let spec = self.declaration(&captured)?;
         if !announcement.accepted {
             if !spec.optional {
@@ -566,6 +628,9 @@ impl<'p> Triggers<'p> {
             if player_target.is_some() {
                 return Err(TriggerError::InvalidPlayerTarget);
             }
+            if declared_field.is_some() {
+                return Err(TriggerError::InvalidZoneTarget);
+            }
             return Ok(None);
         }
         if spec.player_target.is_some() != player_target.is_some()
@@ -576,7 +641,12 @@ impl<'p> Triggers<'p> {
         if spec.finalization_cost.is_some() != announcement.payment.is_some() {
             return Err(TriggerError::PaymentReceipt);
         }
-        let inputs = bindings(spec, &captured.captures);
+        if spec.zone_target.is_some() != declared_field.is_some()
+            || declared_field.is_some_and(|field| !self.field_matches(spec, &captured, host, field))
+        {
+            return Err(TriggerError::InvalidZoneTarget);
+        }
+        let inputs = announcement_bindings(spec, &captured, declared_field);
         let view = SnapshotView {
             host,
             data: captured.lki(),
@@ -621,7 +691,100 @@ impl<'p> Triggers<'p> {
             targets: announcement.targets,
             payment: announcement.payment,
             player_target,
+            declared_field,
         }))
+    }
+
+    /// Study only legal units in the exact physical zone's current order.
+    pub fn zone_target_offers(
+        &self,
+        capture: &CapturedTrigger,
+        host: &impl ExprHost,
+        field: DeclaredField,
+    ) -> Result<Vec<EntityRef>, TriggerError> {
+        let spec = self.declaration(capture)?;
+        let declaration = spec
+            .zone_target
+            .as_ref()
+            .ok_or(TriggerError::InvalidZoneTarget)?;
+        if !self.field_matches(spec, capture, host, field) {
+            return Ok(Vec::new());
+        }
+        let [target] = spec.targets.as_slice() else {
+            return Err(TriggerError::InvalidZoneTarget);
+        };
+        if target.bind.index != declaration.target.index
+            || target.count != [1, 1]
+            || target.group_constraint.is_some()
+        {
+            return Err(TriggerError::InvalidZoneTarget);
+        }
+        let inputs = announcement_bindings(spec, capture, Some(field));
+        let view = SnapshotView {
+            host,
+            data: capture.lki(),
+        };
+        let context = context(self.pack, spec, &view, capture.origin, &inputs);
+        let mut candidates = Vec::new();
+        for entity in host
+            .zone_members(field.zone)
+            .ok_or(TriggerError::InvalidZoneTarget)?
+        {
+            if host.is_live(entity) && target.matches_announcement(&context, entity)? {
+                candidates.push(entity);
+            }
+        }
+        Ok(candidates)
+    }
+
+    /// The original site and captured source lineage are available before the
+    /// target itself is revalidated for public invalidation facts.
+    pub fn declared_field_valid(
+        &self,
+        prepared: &PreparedTrigger,
+        host: &impl ExprHost,
+    ) -> Result<bool, TriggerError> {
+        let spec = self.declaration(&prepared.capture)?;
+        Ok(prepared
+            .declared_field
+            .is_none_or(|field| self.field_matches(spec, &prepared.capture, host, field)))
+    }
+
+    fn field_matches(
+        &self,
+        spec: &TriggerSpecRef<'_>,
+        capture: &CapturedTrigger,
+        host: &impl ExprHost,
+        field: DeclaredField,
+    ) -> bool {
+        let Some(declaration) = &spec.zone_target else {
+            return false;
+        };
+        let current_site = host.is_live(field.anchor)
+            && crate::pack_symbol(self.pack, "zone", "battlefields").is_some_and(|kind| {
+                host.entity_zone(field.anchor)
+                    .and_then(|zone| host.zone_kind(zone))
+                    == Some(kind)
+            })
+            && crate::pack_symbol(self.pack, "relation", "site").is_some_and(|relation| {
+                host.associated_zone(relation, field.anchor) == Some(field.zone)
+            });
+        if !current_site || host.zone_kind(field.zone) != Some(declaration.zone_kind.id) {
+            return false;
+        }
+        let Some(locked) = capture.completed_zone_lock else {
+            return true;
+        };
+        let Some(lock) = &declaration.completed_play_lock else {
+            return false;
+        };
+        locked == field.zone
+            && (!lock.require_live_source
+                || (host.is_live(capture.origin.source)
+                    && active_source(host, spec, capture.origin.source)
+                    && lock.source_card_type.as_ref().is_none_or(|kind| {
+                        host.has_card_type(capture.origin.source, kind.id) == Some(true)
+                    })))
     }
 
     /// Return each declaration's legal individual targets. A ballot containing
@@ -633,6 +796,9 @@ impl<'p> Triggers<'p> {
         selected: &TargetBindings,
     ) -> Result<Vec<TriggerTargetOffer>, TriggerError> {
         let spec = self.declaration(capture)?;
+        if spec.zone_target.is_some() {
+            return Err(TriggerError::InvalidZoneTarget);
+        }
         let inputs = bindings(spec, &capture.captures);
         let view = SnapshotView {
             host,
@@ -672,7 +838,8 @@ impl<'p> Triggers<'p> {
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
         let capture = &prepared.capture;
         let spec = self.declaration(capture)?;
-        let inputs = bindings(spec, &capture.captures);
+        let invalid_field = !self.declared_field_valid(&prepared, host)?;
+        let inputs = announcement_bindings(spec, capture, prepared.declared_field);
         let view = SnapshotView {
             host,
             data: capture.lki(),
@@ -691,7 +858,12 @@ impl<'p> Triggers<'p> {
                 .into_iter()
                 .flatten()
             {
-                if !host.is_live(entity) {
+                if invalid_field
+                    || !host.is_live(entity)
+                    || prepared
+                        .declared_field
+                        .is_some_and(|field| host.entity_zone(entity) != Some(field.zone))
+                {
                     continue;
                 }
                 match group.matches_resolution(&context, entity) {
@@ -748,6 +920,7 @@ fn record(
         payment_required: spec.finalization_cost.is_some(),
         ordinal: 1,
         total: 1,
+        completed_zone_lock: None,
     }
 }
 
@@ -769,6 +942,18 @@ fn bindings(spec: &TriggerSpecRef<'_>, captures: &[VmValue]) -> Bindings {
         .zip(captures.first().cloned())
         .into_iter()
         .collect()
+}
+
+fn announcement_bindings(
+    spec: &TriggerSpecRef<'_>,
+    capture: &CapturedTrigger,
+    field: Option<DeclaredField>,
+) -> Bindings {
+    let mut inputs = bindings(spec, &capture.captures);
+    if let Some((declaration, field)) = spec.zone_target.as_ref().zip(field) {
+        inputs.insert(declaration.bind.index, VmValue::Zone(field.zone));
+    }
+    inputs
 }
 
 fn context<'a, 'p, H: ExprHost>(

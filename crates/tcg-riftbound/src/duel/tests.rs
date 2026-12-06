@@ -6,6 +6,8 @@ mod player_information_tests;
 mod rule_receipt_tests;
 #[path = "token_destination_integration_tests.rs"]
 mod token_destination_integration_tests;
+#[path = "zone_trigger_integration_tests.rs"]
+mod zone_trigger_integration_tests;
 
 use tcg_core::{EntityState, random::Xoshiro256PlusPlus};
 use tcg_ir::vm::TargetBindings;

@@ -7,7 +7,8 @@ use tcg_core::{
     observation::ActionSpec,
     play::{
         CostBundle, Delivery, Payment, PaymentContext, PaymentReceipt, PlayError, PlayGrant,
-        PlayPolicy, PlayRequest, ResourceId, ResourcePools, play,
+        PlayPolicy, PlayRequest, ResourceId, ResourcePools, TriggerPaymentRequest,
+        pay_trigger_payment, play,
     },
 };
 use tcg_pack::{
@@ -402,6 +403,27 @@ impl RuneRules {
         Some(CostBundle {
             stages: vec![stage],
         })
+    }
+
+    pub(crate) fn pay_trigger_cost(
+        &self,
+        world: &mut WorldState,
+        pools: &mut ResourcePools,
+        actor: SeatId,
+        source: EntityRef,
+        costs: &CostBundle,
+    ) -> Result<PaymentReceipt, PlayError> {
+        pay_trigger_payment(
+            world,
+            pools,
+            &ImmediateRune(self),
+            &TriggerPaymentRequest {
+                actor,
+                source,
+                targets: &[],
+                costs,
+            },
+        )
     }
 
     fn live_runes<'a>(
