@@ -1,1 +1,29 @@
+# Rust
 /target/
+**/*.rs.bk
+
+# Python / AI
+.venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.npz
+
+# Node / UI
+node_modules/
+dist/
+.vite/
+
+# 数据库、运行时二进制包与临时日志（走外置目录 / Releases）
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.tcgpak
+*.log
+*.jsonl
