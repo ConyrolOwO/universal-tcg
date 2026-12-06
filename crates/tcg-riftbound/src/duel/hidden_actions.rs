@@ -1,4 +1,7 @@
-use crate::hidden::{HiddenSite, HideChoice, HideContext, HideOption, HideWindow};
+use crate::hidden::{
+    HiddenSite, HiddenUnitChoice, HiddenUnitOption, HiddenUnitWindow, HideChoice, HideContext,
+    HideOption, HideWindow, RevealedUnit,
+};
 
 use super::*;
 
@@ -42,5 +45,44 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )?;
         self.rebuild_observers(None)?;
         Ok(receipt)
+    }
+
+    pub(super) fn discover_revealed_units(&self, actor: SeatId) -> Vec<HiddenUnitOption> {
+        let sites = self.fields.map(HiddenSite::from);
+        self.hidden.unit_options(
+            &self.entry.world,
+            self.turn.priority(),
+            &unit_window(self.turn.turn(), &sites),
+            actor,
+        )
+    }
+
+    pub(super) fn reveal_unit(&mut self, choice: HiddenUnitChoice) -> Result<RevealedUnit> {
+        self.require_no_pending_triggers()?;
+        let sites = self.fields.map(HiddenSite::from);
+        let ordinal = self.next_ordinal(choice.actor)?;
+        let window = unit_window(self.turn.turn(), &sites);
+        let unit = self.hidden.announce_unit(
+            &mut self.entry.world,
+            &mut self.resources,
+            self.turn.priority_mut(),
+            &window,
+            choice,
+        )?;
+        self.record_announced(choice.actor, unit.chain, ordinal)?;
+        self.rebuild_observers(None)?;
+        Ok(unit)
+    }
+}
+
+fn unit_window(turn: u32, sites: &[HiddenSite; 2]) -> HiddenUnitWindow<'_> {
+    HiddenUnitWindow {
+        turn,
+        sites,
+        allows_unit: &|world, choice| {
+            world
+                .members(choice.destination)
+                .is_some_and(|members| members.len() < usize::from(u16::MAX))
+        },
     }
 }

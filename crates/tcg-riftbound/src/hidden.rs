@@ -26,6 +26,13 @@ use crate::{
     setup::{SeatZone, Zones},
 };
 
+#[path = "hidden/reveal.rs"]
+mod reveal;
+
+pub use reveal::{
+    HiddenUnitChoice, HiddenUnitOption, HiddenUnitWindow, RevealUnitError, RevealedUnit,
+};
+
 #[cfg(test)]
 #[path = "hidden/tests.rs"]
 mod tests;

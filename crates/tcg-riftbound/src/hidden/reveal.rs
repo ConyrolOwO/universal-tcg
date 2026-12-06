@@ -1,0 +1,334 @@
+//! Reveal and immediately queue one ordinary Unit at its original site.
+
+use tcg_core::{CardDefId, play::PlayGrant};
+use tcg_ir::play_spec::{CostOverrideRef, TimingRef, completed_play::ReceiptPlacement};
+use tcg_pack::ArchivedSlotStatus;
+
+use crate::{
+    deployment::AnnouncedDeployment,
+    has_type,
+    priority::{ChainId, PriorityError},
+};
+
+use super::*;
+
+#[cfg(test)]
+#[path = "reveal_tests.rs"]
+mod tests;
+
+const REVEAL_OBJECT: u16 = 0;
+const FACE_UP: u8 = 3;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HiddenUnitChoice {
+    pub actor: SeatId,
+    pub source: EntityRef,
+    pub destination: ZoneId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HiddenUnitOption {
+    pub choice: HiddenUnitChoice,
+    pub energy: u32,
+    pub power: u32,
+}
+
+pub struct HiddenUnitWindow<'a> {
+    pub turn: u32,
+    pub sites: &'a [HiddenSite; 2],
+    /// Apply live site and Unit play restrictions before offering a choice.
+    pub allows_unit: &'a dyn Fn(&WorldState, HiddenUnitChoice) -> bool,
+}
+
+impl HiddenUnitWindow<'_> {
+    fn placement<'a, T>(&'a self, priority: &'a Priority<T>) -> HideWindow<'a, T> {
+        HideWindow {
+            priority,
+            turn: self.turn,
+            sites: self.sites,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RevealedUnit {
+    pub chain: ChainId,
+    pub record: ConcealedRecord,
+    pub source: EntityRef,
+    pub opponent_back: HiddenBackHandle,
+}
+
+#[derive(Debug)]
+pub enum RevealUnitError {
+    Ineligible,
+    Unsupported(CardDefId),
+    Priority(PriorityError),
+    Spec(PlaySpecError),
+    Payment(PlayError),
+}
+
+impl fmt::Display for RevealUnitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ineligible => {
+                f.write_str("the facedown Unit cannot be played at the locked site")
+            }
+            Self::Unsupported(card) => write!(
+                f,
+                "card {} requires a different facedown Unit declaration",
+                card.0
+            ),
+            Self::Priority(error) => error.fmt(f),
+            Self::Spec(error) => error.fmt(f),
+            Self::Payment(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RevealUnitError {}
+
+impl HiddenCards<'_> {
+    pub fn unit_options<T>(
+        &self,
+        world: &WorldState,
+        priority: &Priority<T>,
+        window: &HiddenUnitWindow<'_>,
+        viewer: SeatId,
+    ) -> Vec<HiddenUnitOption> {
+        self.ready_to_reveal(world, &window.placement(priority), viewer)
+            .filter_map(|record| {
+                let choice = HiddenUnitChoice {
+                    actor: viewer,
+                    source: record.source,
+                    destination: record.placement.locked_zone,
+                };
+                self.unit_grant(world, window, choice, record).ok()?;
+                Some(HiddenUnitOption {
+                    choice,
+                    energy: 0,
+                    power: 0,
+                })
+            })
+            .collect()
+    }
+
+    pub fn announce_unit<T: From<AnnouncedDeployment>>(
+        &mut self,
+        world: &mut WorldState,
+        pools: &mut ResourcePools,
+        priority: &mut Priority<T>,
+        window: &HiddenUnitWindow<'_>,
+        choice: HiddenUnitChoice,
+    ) -> Result<RevealedUnit, RevealUnitError> {
+        priority
+            .check_announcement(choice.actor, Timing::Reaction)
+            .map_err(RevealUnitError::Priority)?;
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.record.source == choice.source)
+            .ok_or(RevealUnitError::Ineligible)?;
+        let HiddenEntry { record, back } = self.entries[index];
+        if !self
+            .ready_to_reveal(world, &window.placement(priority), choice.actor)
+            .any(|entry| entry == record)
+        {
+            return Err(RevealUnitError::Ineligible);
+        }
+        let (definition, grant) = self.unit_grant(world, window, choice, record)?;
+        let request = PlayRequest {
+            actor: choice.actor,
+            source: choice.source,
+            grant,
+            modes: Vec::new(),
+            targets: Vec::new(),
+            costs: play::CostBundle {
+                stages: vec![vec![Payment::Objects {
+                    action: REVEAL_OBJECT,
+                    selection: TargetSelection {
+                        spec: TargetSpec {
+                            count: [1, 1],
+                            filter: 0,
+                            group_constraint: None,
+                        },
+                        objects: vec![choice.source],
+                    },
+                }]],
+            },
+        };
+        let paid = play::play(
+            world,
+            pools,
+            &RevealPayment {
+                record,
+                timing: request.grant.timing,
+            },
+            &request,
+        )
+        .map_err(RevealUnitError::Payment)?;
+        let source = paid.source;
+        let item = AnnouncedDeployment::revealed_unit(
+            paid,
+            definition,
+            choice.destination,
+            ReceiptPlacement {
+                origin: record.private_zone,
+                turn_player: priority.active(),
+            },
+        );
+        let chain = priority
+            .announce_immediate(choice.actor, Timing::Reaction, item.into())
+            .expect("phase, seat, and sequence were checked before the reveal");
+        self.entries.remove(index);
+        Ok(RevealedUnit {
+            chain,
+            record,
+            source,
+            opponent_back: back,
+        })
+    }
+
+    fn unit_grant(
+        &self,
+        world: &WorldState,
+        window: &HiddenUnitWindow<'_>,
+        choice: HiddenUnitChoice,
+        record: ConcealedRecord,
+    ) -> Result<(CardDefId, PlayGrant), RevealUnitError> {
+        if record.placement.locked_zone != choice.destination
+            || !(window.allows_unit)(world, choice)
+        {
+            return Err(RevealUnitError::Ineligible);
+        }
+        let definition = world
+            .resolve_entity(choice.source)
+            .ok_or(RevealUnitError::Ineligible)?
+            .definition;
+        let unsupported = || RevealUnitError::Unsupported(definition);
+        let unit_type = pack_symbol(self.pack, "card_type", "unit").ok_or_else(unsupported)?;
+        let gear_type = pack_symbol(self.pack, "card_type", "gear").ok_or_else(unsupported)?;
+        let card = self
+            .pack
+            .cards
+            .get(definition.0 as usize)
+            .ok_or_else(unsupported)?;
+        if !has_type(card, unit_type) || has_type(card, gear_type) {
+            return Err(unsupported());
+        }
+        let start = card.slots.start.to_native() as usize;
+        let end = start + card.slots.len.to_native() as usize;
+        let slots = self
+            .pack
+            .bytecode
+            .slots
+            .get(start..end)
+            .ok_or_else(unsupported)?;
+        if slots
+            .iter()
+            .any(|slot| matches!(slot.status, ArchivedSlotStatus::Unimplemented))
+        {
+            return Err(unsupported());
+        }
+        let spec = read_play_spec(self.pack, definition)
+            .map_err(RevealUnitError::Spec)?
+            .ok_or_else(unsupported)?;
+        let concealed = spec.concealed.as_ref().ok_or_else(unsupported)?;
+        // This route supports the archived free ordinary reveal. Additional
+        // selection phases, grants and alternate prices need their own host.
+        if !matches!(concealed.reveal_timing, TimingRef::Named(timing) if timing.name == "reaction")
+            || !matches!(concealed.reveal_base_cost, CostOverrideRef::Free)
+            || concealed.reveal_requires_target_candidate
+            || !spec.alt_routes.is_empty()
+            || spec.additional_cost.is_some()
+            || !spec.repeat_costs.is_empty()
+            || spec.entry_after_cost.is_some()
+            || spec.entry_orientation.is_some()
+            || !spec.targets.is_empty()
+            || spec.declared_zone.is_some()
+            || spec.chain_target.is_some()
+            || spec.ordered_pair.is_some()
+            || spec.modes.is_some()
+        {
+            return Err(unsupported());
+        }
+        let chain = self
+            .zones
+            .owned(choice.actor, SeatZone::Chain)
+            .ok_or(RevealUnitError::Ineligible)?;
+        let grant = concealed
+            .reveal_grant(
+                world,
+                &record,
+                self.timing,
+                Delivery::Queued { zone: chain },
+            )
+            .map_err(RevealUnitError::Spec)?;
+        Ok((definition, grant))
+    }
+}
+
+struct RevealPayment {
+    record: ConcealedRecord,
+    timing: u16,
+}
+
+impl PlayPolicy for RevealPayment {
+    fn timing_allows(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        timing: u16,
+    ) -> bool {
+        actor == self.record.actor
+            && source == self.record.source
+            && timing == self.timing
+            && current(world, self.record)
+    }
+
+    fn modes_allow(&self, _: &WorldState, _: SeatId, _: EntityRef, modes: &[u16]) -> bool {
+        modes.is_empty()
+    }
+
+    fn matches_target(
+        &self,
+        _: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        filter: u32,
+        target: EntityRef,
+    ) -> bool {
+        actor == self.record.actor
+            && source == self.record.source
+            && filter == 0
+            && target == source
+    }
+
+    fn matches_group(
+        &self,
+        _: &WorldState,
+        _: SeatId,
+        _: EntityRef,
+        _: u32,
+        _: &[EntityRef],
+    ) -> bool {
+        false
+    }
+
+    fn pay_objects(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        action: u16,
+        choices: &[EntityRef],
+    ) -> Result<(), PlayError> {
+        if action != REVEAL_OBJECT
+            || actor != self.record.actor
+            || choices != [self.record.source]
+            || !current(context.world(), self.record)
+        {
+            return Err(PlayError::IllegalTarget(self.record.source));
+        }
+        context.set_orientation(self.record.source, FACE_UP)
+    }
+}

@@ -245,6 +245,7 @@ pub enum PrioritySubmission {
     Rune(PaymentReceipt),
     LegendResource(AddedLegendResource),
     Hide(HideReceipt),
+    RevealUnit(crate::hidden::RevealedUnit),
     EndTurn,
     Passed(Window),
     Unsupported(DeferredAction),
@@ -745,6 +746,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let request = self.next_priority_request()?;
         let spells = self.discover_spells(actor)?;
         let hides = self.discover_hide_placements(actor);
+        let revealed_units = self.discover_revealed_units(actor);
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields,
@@ -772,6 +774,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             PriorityPrivateOptions {
                 spells: &spells.options,
                 hides: &hides,
+                revealed_units: &revealed_units,
             },
             deferred,
         )?;
@@ -820,6 +823,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 PrioritySubmission::LegendResource(self.activate_legend_resource(actor, action)?)
             }
             PriorityAction::Hide(option) => PrioritySubmission::Hide(self.hide(option.choice)?),
+            PriorityAction::RevealUnit(option) => {
+                PrioritySubmission::RevealUnit(self.reveal_unit(option.choice)?)
+            }
             PriorityAction::Spell(option) => return self.select_spell(option),
             PriorityAction::EndTurn => {
                 self.begin_ending(actor)?;

@@ -15,7 +15,7 @@ use crate::{
     deployment::{
         DeploymentContext, DeploymentKind, DeploymentOption, DeploymentState, Deployments,
     },
-    hidden::HideOption,
+    hidden::{HiddenUnitOption, HideOption},
     legend_resources::LegendResourceAction,
     movement::{BattlefieldControl, MoveCommand, MoveError, MoveRoute, Movement, RouteRule},
     priority::{Timing, Window},
@@ -38,6 +38,7 @@ pub enum PriorityActionKind {
 }
 
 pub const ACCELERATE: u16 = 1;
+pub const REVEALED_UNIT: u16 = 2;
 pub const GEAR_REACTION: u16 = 1;
 pub const SPELL_FLOW: u16 = 1 << 2;
 pub const NO_ZONE: u16 = u16::MAX;
@@ -71,6 +72,7 @@ pub enum PriorityAction {
     Rune(RuneAction),
     LegendResource(LegendResourceAction),
     Hide(HideOption),
+    RevealUnit(HiddenUnitOption),
     EndTurn,
     Pass,
     Unsupported(DeferredAction),
@@ -121,6 +123,7 @@ impl PriorityBallot {
             PriorityAction::Deploy(deployment) => Some((deployment.energy, deployment.power)),
             PriorityAction::Spell(spell) => Some((spell.energy, spell.power)),
             PriorityAction::Hide(hide) => Some((0, hide.power)),
+            PriorityAction::RevealUnit(unit) => Some((unit.energy, unit.power)),
             _ => None,
         };
         if let Some((energy, power)) = priced {
@@ -260,6 +263,13 @@ impl PriorityAction {
                 aux: u16::from(option.choice.site.0),
                 ..ActionSpec::default()
             },
+            Self::RevealUnit(option) => ActionSpec {
+                kind: PriorityActionKind::PlayUnit as u16,
+                subject: Some(option.choice.source),
+                aux: u16::from(option.choice.destination.0),
+                flags: REVEALED_UNIT,
+                ..ActionSpec::default()
+            },
             Self::EndTurn => ActionSpec {
                 kind: PriorityActionKind::EndTurn as u16,
                 ..ActionSpec::default()
@@ -343,6 +353,7 @@ pub struct PriorityChoices<'a, 'p> {
 pub struct PriorityPrivateOptions<'a> {
     pub spells: &'a [SpellOption],
     pub hides: &'a [HideOption],
+    pub revealed_units: &'a [HiddenUnitOption],
 }
 
 impl PriorityChoices<'_, '_> {
@@ -417,6 +428,7 @@ impl PriorityChoices<'_, '_> {
         }
         if !main {
             push_spells(&mut ballot, private.spells)?;
+            push_revealed_units(&mut ballot, private.revealed_units)?;
             for choice in gear() {
                 ballot.push(PriorityAction::Deploy(choice))?;
             }
@@ -436,6 +448,7 @@ impl PriorityChoices<'_, '_> {
             ballot.push(PriorityAction::Rune(action))?;
         }
         if main {
+            push_revealed_units(&mut ballot, private.revealed_units)?;
             for &option in private.hides {
                 if option.choice.actor != actor {
                     return Err(BallotError::WrongSeat);
@@ -473,6 +486,19 @@ fn push_spells(ballot: &mut PriorityBallot, spells: &[SpellOption]) -> Result<()
             return Err(BallotError::WrongSeat);
         }
         ballot.push(PriorityAction::Spell(spell))?;
+    }
+    Ok(())
+}
+
+fn push_revealed_units(
+    ballot: &mut PriorityBallot,
+    units: &[HiddenUnitOption],
+) -> Result<(), BallotError> {
+    for &unit in units {
+        if unit.choice.actor != ballot.actor() {
+            return Err(BallotError::WrongSeat);
+        }
+        ballot.push(PriorityAction::RevealUnit(unit))?;
     }
     Ok(())
 }

@@ -1863,6 +1863,172 @@ fn v136_hide_placement_preserves_own_identity_and_only_projects_an_opponents_bac
 }
 
 #[test]
+#[ignore = "requires a signed V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_reveal_unit_spends_no_resources_and_preserves_the_pending_lower_spell() {
+    use crate::{
+        ballots::REVEALED_UNIT,
+        resources::{PowerRequirement, RuneDomain, printed_box},
+    };
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    for with_lower in [false, true] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let hidden = zones.concealed[0];
+        let site = zones.fields[0];
+        let chain = zones.owned(a, SeatZone::Chain).unwrap();
+        let hand = zones.owned(a, SeatZone::Hand).unwrap();
+        place(&mut duel, "riftbound:watchful-sentry", a, site);
+        duel.fields[0].controller = Some(a);
+        duel.sync_site_controllers();
+        let pakaa = place(&mut duel, "riftbound:pakaa-cub", a, hand);
+        duel.resources
+            .set(a, duel.runes.power(RuneDomain::Mind), 1)
+            .unwrap();
+        duel.hide(crate::hidden::HideChoice {
+            actor: a,
+            source: pakaa,
+            site,
+        })
+        .unwrap();
+        assert!(duel.discover_revealed_units(a).is_empty());
+        let back = duel
+            .observe(b)
+            .unwrap()
+            .hidden_backs()
+            .next()
+            .unwrap()
+            .handle;
+        let hidden_handle = duel.observe(a).unwrap().cards_in(hidden).unwrap()[0].handle;
+
+        for ending in [a, b].into_iter().take(if with_lower { 1 } else { 2 }) {
+            duel.begin_ending(ending).unwrap();
+            duel.finish_ending().unwrap();
+            duel.awaken(false).unwrap();
+            duel.finish_beginning().unwrap();
+            duel.channel(duel.turn.base_channel_limit(), 0).unwrap();
+            duel.draw_for_turn().unwrap();
+            duel.finish_draw().unwrap();
+        }
+        let lower = if with_lower {
+            let premonition = place(
+                &mut duel,
+                "riftbound:premonition",
+                b,
+                zones.owned(b, SeatZone::Hand).unwrap(),
+            );
+            let def = duel.world().resolve_entity(premonition).unwrap().definition;
+            let cost = printed_box(pack.body, def).unwrap();
+            duel.resources
+                .set(b, duel.runes.energy(), cost.energy)
+                .unwrap();
+            if let PowerRequirement::OneOf { amount, domains } = cost.power {
+                duel.resources
+                    .set(b, duel.runes.power(domains[0]), amount)
+                    .unwrap();
+            }
+            let id = duel
+                .cast(SpellChoice {
+                    actor: b,
+                    source: premonition,
+                    targets: &[],
+                    chain_target: None,
+                })
+                .unwrap();
+            assert_eq!(submit_pass(&mut duel, b), Window::SpellPriority(a));
+            Some(id)
+        } else {
+            assert_eq!(duel.turn.priority().window(), Window::Main(a));
+            None
+        };
+        let energy = duel.runes.energy();
+        let body = duel.runes.power(RuneDomain::Body);
+        duel.resources.set(a, energy, 3).unwrap();
+        duel.resources.set(a, body, 2).unwrap();
+        let PriorityPrompt::Choice { request, actor } = duel.open_priority(routes, &[]).unwrap()
+        else {
+            panic!("the reveal has its owner's priority");
+        };
+        assert_eq!(actor, a);
+        let view = duel.observe(a).unwrap();
+        let (index, reveal) = view
+            .candidates()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .find(|(_, action)| {
+                action.kind == PriorityActionKind::PlayUnit as u16 && action.flags == REVEALED_UNIT
+            })
+            .unwrap();
+        assert_eq!(reveal.subject, Some(hidden_handle));
+        assert_eq!(reveal.aux, u16::from(site.0));
+        let cost = view.priority_cost(reveal.cost_ref).unwrap();
+        assert_eq!((cost.energy, cost.power), (0, 0));
+        assert!(duel.observe(b).unwrap().candidates().is_none());
+        assert!(
+            duel.observe(b)
+                .unwrap()
+                .cards_in(hidden)
+                .unwrap()
+                .is_empty()
+        );
+        let response = PriorityResponse {
+            request,
+            option: u16::try_from(index).unwrap(),
+        };
+        assert!(duel.submit_priority(b, response, routes).is_err());
+        let PrioritySubmission::RevealUnit(revealed) =
+            duel.submit_priority(a, response, routes).unwrap()
+        else {
+            panic!("expected the exposed unit to be queued");
+        };
+        assert!(duel.submit_priority(a, response, routes).is_err());
+        assert_eq!(revealed.opponent_back, back);
+        assert_eq!(revealed.record.source, pakaa);
+        assert_eq!(revealed.source.entity, pakaa.entity);
+        assert!(!duel.is_live(pakaa));
+        assert!(duel.observe(b).unwrap().hidden_backs().next().is_none());
+        assert_eq!(duel.observe(b).unwrap().cards_in(chain).unwrap().len(), 1);
+        assert_eq!(duel.resources.amount(a, energy), Some(3));
+        assert_eq!(duel.resources.amount(a, body), Some(2));
+        let id = revealed.chain;
+        assert_eq!(duel.turn.priority().window(), Window::ReadyToResolve(id));
+        let ChainProgress::CleaningUp {
+            id: entered_id,
+            entered: Some(entered),
+        } = duel
+            .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap()
+        else {
+            panic!("the paid face-up unit must enter immediately");
+        };
+        assert_eq!(entered_id, id);
+        assert_eq!(entered.object.entity, pakaa.entity);
+        assert_eq!(entered.destination, site);
+        assert_eq!(entered.orientation, crate::turn::EXHAUSTED);
+        assert_eq!(duel.ordinals[0], 1);
+        assert_eq!(duel.completed_ordinals[0], 1);
+        let resume = if lower.is_some() {
+            Window::SpellPriority(b)
+        } else {
+            Window::Main(a)
+        };
+        assert_eq!(duel.finish_chain_cleanup(id).unwrap(), resume);
+        assert_eq!(
+            duel.turn.priority().chain().last().map(|item| item.id),
+            lower
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires signed V136 Tideturner at TCG_RIFTBOUND_V136_PACK"]
 fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
     use crate::resources::RuneDomain;

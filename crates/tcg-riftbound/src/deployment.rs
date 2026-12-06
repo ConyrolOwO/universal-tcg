@@ -190,6 +190,23 @@ pub struct AnnouncedDeployment {
 }
 
 impl AnnouncedDeployment {
+    pub(crate) fn revealed_unit(
+        paid: PaidPlay,
+        definition: CardDefId,
+        destination: ZoneId,
+        placement: ReceiptPlacement,
+    ) -> Self {
+        Self {
+            paid,
+            definition,
+            kind: DeploymentKind::Unit,
+            destination,
+            placement,
+            optional_calm_paid: None,
+            orientation: EXHAUSTED,
+        }
+    }
+
     /// The ordinary card play is recorded after payment and ahead of entry.
     pub fn completed_play(&self, ordinal: NonZeroU16) -> CompletedPlay<'_> {
         CompletedPlay {

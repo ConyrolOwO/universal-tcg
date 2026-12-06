@@ -15,7 +15,7 @@ use tcg_ir::{
 use tcg_pack::ArchivedSlotStatus;
 
 use crate::{
-    ballots::{ACCELERATE, GEAR_REACTION, PriorityActionKind, SPELL_FLOW},
+    ballots::{ACCELERATE, GEAR_REACTION, PriorityActionKind, REVEALED_UNIT, SPELL_FLOW},
     duel::{Duel, DuelObservation, PriorityPrompt},
     legend_resources::{LEGEND_RESOURCE_ACTION, SpendingScope},
     movement::RouteRule,
@@ -141,6 +141,9 @@ fn normalized_native(
         .subject
         .map(|handle| physical_object(world, view, zones, handle));
     let (action, destination, timing, accelerate) = match kind {
+        code if code == PriorityActionKind::PlayUnit as u16 && candidate.flags == REVEALED_UNIT => {
+            ("play_unit", Some(candidate.aux), Some("reaction"), false)
+        }
         code if code == PriorityActionKind::PlayUnit as u16 => (
             "play_unit",
             Some(candidate.aux),
@@ -211,6 +214,9 @@ fn normalized_native(
     let hiding = kind == PriorityActionKind::Hide as u16;
     let other = match kind {
         code if code == PriorityActionKind::Hide as u16 => json!({"battlefield": destination}),
+        code if code == PriorityActionKind::PlayUnit as u16 && candidate.flags == REVEALED_UNIT => {
+            json!({"hidden": true})
+        }
         code if code == PriorityActionKind::PlaySpell as u16
             && candidate.flags & SPELL_FLOW != 0 =>
         {
