@@ -1,0 +1,262 @@
+use tcg_core::observation::ActionSpec;
+use tcg_ir::vm::{
+    ChoiceKind, PrefixInspection, PrefixResolution, PrefixSelection, PrintedCardFilter,
+};
+
+use crate::main_deck::{DeckCard, DeckEvent};
+
+use super::*;
+
+pub const INSPECT_DECK_CARD: u16 = 0x224;
+
+pub struct DeckInspectionResponse<'a> {
+    pub request: NonZeroU32,
+    pub options: &'a [u16],
+}
+
+pub(super) struct DeckInspection {
+    captured: PrefixInspection,
+    actions: Vec<ActionSpec>,
+    request: Option<(NonZeroU32, u64)>,
+}
+
+impl DeckInspection {
+    pub(super) fn prompt(&self) -> Option<(NonZeroU32, SeatId)> {
+        self.request
+            .map(|(request, _)| (request, self.captured.player()))
+    }
+
+    pub(super) fn visibility(&self, viewer: SeatId, card: EntityRef, zone: ZoneId) -> Option<bool> {
+        (viewer == self.captured.player()
+            && zone == self.captured.zone()
+            && self.captured.cards().contains(&card))
+        .then_some(true)
+    }
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn begin_optional_draw_inspection(
+        &mut self,
+        origin: Origin,
+        player: SeatId,
+        max_count: u16,
+        filter: &PrintedCardFilter,
+        zones: [ZoneId; 3],
+    ) -> Result<HostStep<VmOutcome>> {
+        let [deck, hand, trash] = zones;
+        if self.deck_inspection.is_some()
+            || player != origin.actor
+            || [
+                (SeatZone::Deck, deck),
+                (SeatZone::Hand, hand),
+                (SeatZone::Trash, trash),
+            ]
+            .into_iter()
+            .any(|(kind, zone)| self.zones().owned(player, kind) != Some(zone))
+        {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let Some(captured) = PrefixInspection::capture(
+            &self.entry.world,
+            self.pack,
+            player,
+            deck,
+            max_count,
+            PrefixSelection::LookThenOptionalDrawOne,
+            filter,
+        )?
+        else {
+            return Ok(HostStep::Complete(applied(0, None)));
+        };
+        let Some(request) = captured.request() else {
+            let resolved = captured.resolve(&self.entry.world, None)?;
+            return Ok(HostStep::Complete(
+                self.apply_optional_draw_inspection(player, resolved)?,
+            ));
+        };
+        let ChoiceKind::Entities { candidates, .. } = &request.kind else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        let actions = candidates
+            .iter()
+            .map(|&card| ActionSpec {
+                kind: INSPECT_DECK_CARD,
+                subject: Some(card),
+                ..ActionSpec::default()
+            })
+            .collect();
+        let payload = captured.payload();
+        self.deck_inspection = Some(DeckInspection {
+            captured,
+            actions,
+            request: None,
+        });
+        Ok(HostStep::NeedChoice { request, payload })
+    }
+
+    pub(super) fn sync_deck_inspection(&mut self, progress: &Progress) -> Result<()> {
+        let (Some(pending), Progress::NeedChoice(ballot)) = (&self.deck_inspection, progress)
+        else {
+            return Ok(());
+        };
+        if pending
+            .request
+            .is_some_and(|(_, ticket)| ticket == ballot.ticket)
+        {
+            return Ok(());
+        }
+        if pending.captured.request().as_ref() != Some(&ballot.request) {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let request = self.next_priority_request()?;
+        let actions = pending.actions.clone();
+        self.rebuild_observers(Some(ProjectionBallot {
+            active: ballot.request.player,
+            schema: ballot.request.kind.schema(),
+            actions: &actions,
+        }))?;
+        self.priority_sequence = request.get();
+        self.deck_inspection
+            .as_mut()
+            .expect("inspection is pending")
+            .request = Some((request, ballot.ticket));
+        Ok(())
+    }
+
+    pub fn submit_deck_inspection(
+        &mut self,
+        actor: SeatId,
+        response: DeckInspectionResponse<'_>,
+    ) -> Result<ChainProgress> {
+        let pending = self
+            .deck_inspection
+            .as_ref()
+            .ok_or(BallotError::StaleRequest)?;
+        let (request, ticket) = pending.request.ok_or(BallotError::StaleRequest)?;
+        if actor != pending.captured.player() {
+            return Err(BallotError::WrongSeat.into());
+        }
+        if request != response.request {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let observer = &self.entry.observers[usize::from(actor.index())];
+        let view = observer.observe_view();
+        let candidates = view.candidates.ok_or(BallotError::StaleProjection)?;
+        if response.options.len() > 1
+            || candidates.len() != pending.actions.len()
+            || view.choice_schema != Some(ChoiceSchema::Set { min: 0, max: 1 })
+        {
+            return Err(BallotError::InvalidOption.into());
+        }
+        let cards = response
+            .options
+            .iter()
+            .map(|&index| {
+                let actual = candidates
+                    .get(usize::from(index))
+                    .ok_or(BallotError::InvalidOption)?;
+                let expected = pending.actions[usize::from(index)];
+                let card = actual
+                    .subject
+                    .and_then(|handle| observer.resolve_handle(&self.entry.world, handle))
+                    .filter(|&card| expected.subject == Some(card) && expected.kind == actual.kind)
+                    .ok_or(BallotError::StaleProjection)?;
+                Ok(card)
+            })
+            .collect::<std::result::Result<Vec<_>, BallotError>>()?;
+        self.resume_effect(ticket, actor, &ChoiceAnswer::Entities(cards))
+    }
+
+    pub(super) fn resume_optional_draw_inspection(
+        &mut self,
+        origin: Origin,
+        payload: ResumePayload,
+        answer: &ChoiceAnswer,
+    ) -> Result<HostStep<VmOutcome>> {
+        let pending = self
+            .deck_inspection
+            .as_ref()
+            .ok_or(VmError::InvalidChoice)?;
+        if pending.captured.payload() != payload || pending.captured.player() != origin.actor {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let result = pending.captured.resolve(&self.entry.world, Some(answer))?;
+        let outcome = self.apply_optional_draw_inspection(origin.actor, result)?;
+        self.deck_inspection = None;
+        self.rebuild_observers(None)?;
+        Ok(HostStep::Complete(outcome))
+    }
+
+    fn apply_optional_draw_inspection(
+        &mut self,
+        player: SeatId,
+        result: PrefixResolution,
+    ) -> Result<VmOutcome> {
+        let zones = self.zones();
+        let hand = zones
+            .owned(player, SeatZone::Hand)
+            .ok_or(VmError::InvalidChoice)?;
+        let trash = zones
+            .owned(player, SeatZone::Trash)
+            .ok_or(VmError::InvalidChoice)?;
+        let world = &mut self.entry.world;
+        let mut draw = Vec::new();
+        let mut trashed = Vec::with_capacity(result.remainder.len());
+        let mark = world.begin()?;
+        let moved = (|| {
+            if let Some(card) = result.selected {
+                draw.push(move_to_end(world, card, hand)?);
+            }
+            for card in result.remainder {
+                trashed.push(move_to_end(world, card, trash)?);
+            }
+            Ok::<_, WorldError>(())
+        })();
+        if let Err(error) = moved {
+            world.rollback(mark)?;
+            return Err(error.into());
+        }
+        world.commit(mark)?;
+        let count = draw.len();
+        let mut events = Vec::new();
+        if !draw.is_empty() {
+            events.push(DeckEvent::Taken {
+                action: DeckAction::Draw,
+                cards: draw,
+            });
+        }
+        if !trashed.is_empty() {
+            events.push(DeckEvent::Trashed(trashed));
+        }
+        self.predict.retain_live(world);
+        self.deck_actions.push(DeckOutcome {
+            player,
+            count: count as u32,
+            winner: None,
+            events,
+        });
+        Ok(applied(count as i32, (count != 0).then_some(hand)))
+    }
+}
+
+fn move_to_end(
+    world: &mut WorldState,
+    card: EntityRef,
+    zone: ZoneId,
+) -> std::result::Result<DeckCard, WorldError> {
+    let definition = world
+        .resolve_entity(card)
+        .ok_or(WorldError::NoEntity(card.entity))?
+        .definition;
+    let slot = world.members(zone).ok_or(WorldError::NoZone(zone))?.len();
+    let slot = u16::try_from(slot).map_err(|_| WorldError::ZoneCapacity)?;
+    world.move_entity(
+        card.entity,
+        Location { zone, slot },
+        IncarnationChange::Advance,
+    )?;
+    let object = world
+        .bind_entity(card.entity)
+        .ok_or(WorldError::NoEntity(card.entity))?;
+    Ok(DeckCard { object, definition })
+}

@@ -1419,3 +1419,137 @@ fn v136_falling_star_projects_two_roles_and_one_paid_chain_item() {
         zones.owned(b, SeatZone::Trash).unwrap()
     );
 }
+
+#[test]
+#[ignore = "requires the signed V136 522+ candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_lightning_rush_keeps_the_inspected_prefix_private_and_trashes_the_remainder() {
+    use crate::main_deck::VisibleDeckEvent;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    for choose in [false, true] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let deck = zones.owned(a, SeatZone::Deck).unwrap();
+        let hand = zones.owned(a, SeatZone::Hand).unwrap();
+        let trash = zones.owned(a, SeatZone::Trash).unwrap();
+        let source = place(&mut duel, "riftbound:lightning-rush", a, hand);
+        let top = place(&mut duel, "riftbound:watchful-sentry", a, deck);
+        let middle = place(&mut duel, "riftbound:frozen-fortress", a, deck);
+        let third = place(&mut duel, "riftbound:long-sword", a, deck);
+        for card in [third, middle, top] {
+            duel.entry
+                .world
+                .move_entity(
+                    card.entity,
+                    Location {
+                        zone: deck,
+                        slot: 0,
+                    },
+                    IncarnationChange::Preserve,
+                )
+                .unwrap();
+        }
+        let remaining = duel.world().members(deck).unwrap()[3..].to_vec();
+        duel.resources.set(a, duel.runes.energy(), 8).unwrap();
+        let PrioritySubmission::Spell(id) = choose_visible_spell(&mut duel, a, source) else {
+            panic!("the printed hand route has no targets");
+        };
+        submit_pass(&mut duel, a);
+        assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(id));
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert!(matches!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::Effect(Progress::NeedChoice(_))
+        ));
+        let actor = duel.observe(a).unwrap();
+        let enemy = duel.observe(b).unwrap();
+        let request = actor.deck_inspection_request().unwrap();
+        assert_eq!(
+            actor.choice_schema(),
+            Some(ChoiceSchema::Set { min: 0, max: 1 })
+        );
+        assert_eq!(actor.cards_in(deck).unwrap().len(), 3);
+        assert_eq!(actor.candidates().unwrap().len(), 2);
+        assert!(enemy.deck_inspection_request().is_none());
+        assert!(enemy.candidates().is_none());
+        assert!(enemy.cards_in(deck).unwrap().is_empty());
+        assert!(
+            duel.submit_deck_inspection(
+                b,
+                DeckInspectionResponse {
+                    request,
+                    options: &[1]
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            duel.submit_deck_inspection(
+                a,
+                DeckInspectionResponse {
+                    request,
+                    options: &[0, 1]
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(
+            &duel.world().members(deck).unwrap()[..3],
+            &[top.entity, middle.entity, third.entity]
+        );
+        duel.submit_deck_inspection(
+            a,
+            DeckInspectionResponse {
+                request,
+                options: if choose { &[1] } else { &[] },
+            },
+        )
+        .unwrap();
+        assert_eq!(duel.world().members(deck).unwrap(), remaining);
+        let expected_trash = if choose {
+            vec![top.entity, middle.entity]
+        } else {
+            vec![top.entity, middle.entity, third.entity]
+        };
+        assert_eq!(duel.world().members(trash).unwrap(), expected_trash);
+        assert_eq!(
+            duel.world().locate(third.entity).unwrap().zone,
+            if choose { hand } else { trash }
+        );
+        let events: Vec<_> = duel.deck_actions.last().unwrap().visible_to(b).collect();
+        let trashed_defs: Vec<_> = expected_trash
+            .iter()
+            .map(|&card| duel.world().entity(card).unwrap().definition)
+            .collect();
+        let trash_event = VisibleDeckEvent::Trashed(trashed_defs);
+        if choose {
+            assert_eq!(
+                events,
+                [
+                    VisibleDeckEvent::Taken {
+                        action: DeckAction::Draw,
+                        count: 1,
+                        cards: vec![]
+                    },
+                    trash_event
+                ]
+            );
+        } else {
+            assert_eq!(events, [trash_event]);
+        }
+        assert!(duel.observe(a).unwrap().deck_inspection_request().is_none());
+        assert!(duel.observe(b).unwrap().cards_in(hand).unwrap().is_empty());
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp { id, entered: None }
+        );
+        assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+    }
+}

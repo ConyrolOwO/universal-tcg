@@ -79,6 +79,7 @@ pub enum DeckEvent {
         action: DeckAction,
         cards: Vec<DeckCard>,
     },
+    Trashed(Vec<DeckCard>),
     Recycled(Vec<DeckCard>),
     Shuffled,
     BurnOut {
@@ -94,6 +95,7 @@ pub enum VisibleDeckEvent {
         count: u16,
         cards: Vec<CardDefId>,
     },
+    Trashed(Vec<CardDefId>),
     Recycled(u16),
     Shuffled,
     BurnOut {
@@ -122,6 +124,9 @@ impl DeckOutcome {
                     Vec::new()
                 },
             },
+            DeckEvent::Trashed(cards) => {
+                VisibleDeckEvent::Trashed(cards.iter().map(|card| card.definition).collect())
+            }
             DeckEvent::Recycled(cards) => VisibleDeckEvent::Recycled(cards.len() as u16),
             DeckEvent::Shuffled => VisibleDeckEvent::Shuffled,
             DeckEvent::BurnOut { recycled } => VisibleDeckEvent::BurnOut {
