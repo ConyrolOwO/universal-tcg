@@ -1,8 +1,8 @@
-//! Fixed token plays create physical Chain objects before their producer finishes.
+//! Token plays stage physical Chain objects before their producer finishes.
 
 use std::{collections::VecDeque, fmt};
 
-use tcg_core::{EntityState, KeywordBitset};
+use tcg_core::{EntityState, KeywordBitset, observation::ActionSpec};
 use tcg_ir::vm::VmTokenDestination;
 
 use super::*;
@@ -12,6 +12,8 @@ use crate::{board_view::printed_list, deployment::DeploymentKind, setup::READY, 
 #[path = "token_play_tests.rs"]
 mod tests;
 
+const TOKEN_DESTINATION_ACTION: u16 = 261;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TokenPlayError {
     MissingSymbol(&'static str),
@@ -19,6 +21,8 @@ pub(super) enum TokenPlayError {
     InvalidDestination(ZoneId),
     InvalidTemplate(CardDefId),
     InvalidProducer,
+    WrongDestinationSeat,
+    StaleDestinationChoice,
     StaleToken(EntityRef),
     ChainCapacity,
     World(WorldError),
@@ -32,6 +36,8 @@ impl fmt::Display for TokenPlayError {
             Self::InvalidDestination(zone) => write!(f, "invalid fixed token destination {zone:?}"),
             Self::InvalidTemplate(card) => write!(f, "invalid token template {card:?}"),
             Self::InvalidProducer => f.write_str("token producer is not the resolving Chain item"),
+            Self::WrongDestinationSeat => f.write_str("token destination belongs to another seat"),
+            Self::StaleDestinationChoice => f.write_str("stale token destination choice"),
             Self::StaleToken(source) => {
                 write!(f, "pending token is no longer on the Chain {source:?}")
             }
@@ -51,9 +57,14 @@ impl From<WorldError> for TokenPlayError {
 
 #[derive(Clone, Copy)]
 pub(super) struct TokenRequest {
-    pub actor: SeatId,
-    pub definition: CardDefId,
-    pub destination: ZoneId,
+    batch: TokenBatch,
+    destination: ZoneId,
+}
+
+#[derive(Clone, Copy)]
+struct TokenBatch {
+    actor: SeatId,
+    definition: CardDefId,
     count: u16,
     ready: bool,
     requires_unit: bool,
@@ -89,13 +100,44 @@ impl TokenRequest {
             _ => return Err(TokenPlayError::InvalidProducer),
         };
         Ok(Self {
-            actor,
-            definition,
+            batch: TokenBatch {
+                actor,
+                definition,
+                count,
+                ready,
+                requires_unit,
+            },
             destination,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TokenChoiceRequest(TokenBatch);
+
+impl TokenChoiceRequest {
+    pub(super) fn from_intent(intent: &VmIntent, locked_zone: Option<ZoneId>) -> Option<Self> {
+        let VmIntent::PlayUnitTokens {
+            player,
+            token_card,
+            count,
+            destination,
+            ready,
+        } = *intent
+        else {
+            return None;
+        };
+        matches!(
+            destination.with_locked_zone(locked_zone),
+            VmTokenDestination::ChooseLegal
+        )
+        .then_some(Self(TokenBatch {
+            actor: player,
+            definition: token_card,
             count,
             ready,
-            requires_unit,
-        })
+            requires_unit: true,
+        }))
     }
 }
 
@@ -126,14 +168,7 @@ impl QueuedTokenPlay {
         let chain = zones
             .owned(self.actor, SeatZone::Chain)
             .ok_or(TokenPlayError::StaleToken(self.object))?;
-        let live = world.resolve_entity(self.object).is_some_and(|state| {
-            state.definition == self.definition
-                && state.owner == self.actor
-                && state.controller == self.actor
-        }) && world
-            .locate(self.object.entity)
-            .is_some_and(|location| location.zone == chain);
-        if !live {
+        if !is_chain_token(world, self.object, self.definition, self.actor, chain) {
             return Err(TokenPlayError::StaleToken(self.object));
         }
         let orientation = if self.requested_ready || additional_ready {
@@ -215,12 +250,108 @@ impl EnteredToken {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct TokenPlays {
-    pending: VecDeque<QueuedTokenPlay>,
+    pending: VecDeque<PendingToken>,
+}
+
+pub(super) struct TokenPlacementContext<'a> {
+    pub world: &'a WorldState,
+    pub zones: Zones,
+    pub fields: &'a [BattlefieldControl],
+    pub window: Window,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TokenDestinationResponse {
+    pub request: NonZeroU32,
+    pub option: u16,
+}
+
+pub(super) struct TokenDestinationBallot {
+    request: NonZeroU32,
+    window: Window,
+    token: PendingToken,
+    destinations: Vec<ZoneId>,
+    actions: Vec<ActionSpec>,
+}
+
+impl TokenDestinationBallot {
+    pub(super) const fn actor(&self) -> SeatId {
+        self.token.actor
+    }
+
+    pub(super) const fn request(&self) -> NonZeroU32 {
+        self.request
+    }
+
+    const fn window(&self) -> Window {
+        self.window
+    }
+
+    pub(super) fn options_for(&self, seat: SeatId) -> &[ZoneId] {
+        if seat == self.actor() {
+            &self.destinations
+        } else {
+            &[]
+        }
+    }
+
+    pub(super) fn projection(&self) -> ProjectionBallot<'_> {
+        ProjectionBallot {
+            active: self.actor(),
+            schema: ChoiceSchema::Option,
+            actions: &self.actions,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PendingToken {
+    actor: SeatId,
+    definition: CardDefId,
+    object: EntityRef,
+    destination: Option<ZoneId>,
+    producer: ChainId,
+    requested_ready: bool,
+    kind: DeploymentKind,
+}
+
+impl PendingToken {
+    fn placed(self) -> Option<QueuedTokenPlay> {
+        Some(QueuedTokenPlay {
+            actor: self.actor,
+            definition: self.definition,
+            object: self.object,
+            destination: self.destination?,
+            producer: self.producer,
+            requested_ready: self.requested_ready,
+            kind: self.kind,
+        })
+    }
+}
+
+fn is_chain_token(
+    world: &WorldState,
+    object: EntityRef,
+    definition: CardDefId,
+    actor: SeatId,
+    chain: ZoneId,
+) -> bool {
+    world.resolve_entity(object).is_some_and(|state| {
+        state.definition == definition && state.owner == actor && state.controller == actor
+    }) && world
+        .locate(object.entity)
+        .is_some_and(|location| location.zone == chain)
 }
 
 impl TokenPlays {
     pub(super) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    fn has_unplaced_front(&self) -> bool {
+        self.pending
+            .front()
+            .is_some_and(|token| token.destination.is_none())
     }
 
     /// The signed fixed destination may be hostile or uncontrolled. Inhibition
@@ -234,35 +365,206 @@ impl TokenPlays {
         request: TokenRequest,
         unit_play_restricted: bool,
     ) -> std::result::Result<VmOutcome, TokenPlayError> {
-        let actor = request.actor;
+        let actor = request.batch.actor;
         let destination = request.destination;
         if zones.owned(actor, SeatZone::Base) != Some(destination)
             && !zones.fields.contains(&destination)
         {
             return Err(TokenPlayError::InvalidDestination(destination));
         }
-        let chain = zones
-            .owned(actor, SeatZone::Chain)
-            .ok_or(TokenPlayError::InvalidDestination(destination))?;
-        let (kind, keywords) = template(pack, request)?;
-        if request.count == 0
-            || (kind == DeploymentKind::Unit
-                && zones.fields.contains(&destination)
-                && unit_play_restricted)
+        let (kind, keywords) = template(pack, request.batch)?;
+        if kind == DeploymentKind::Unit
+            && zones.fields.contains(&destination)
+            && unit_play_restricted
         {
             return Ok(applied(0, Some(destination)));
         }
+        self.create(
+            world,
+            zones,
+            producer,
+            request.batch,
+            Some(destination),
+            (kind, keywords),
+        )
+    }
+
+    pub(super) fn enqueue_choose_legal(
+        &mut self,
+        pack: &ArchivedGamePack,
+        world: &mut WorldState,
+        zones: Zones,
+        producer: ChainId,
+        request: TokenChoiceRequest,
+    ) -> std::result::Result<VmOutcome, TokenPlayError> {
+        self.create(
+            world,
+            zones,
+            producer,
+            request.0,
+            None,
+            template(pack, request.0)?,
+        )
+    }
+
+    /// Bind the sole legal destination directly; otherwise wait for its controller.
+    pub(super) fn prepare_destination(
+        &mut self,
+        context: TokenPlacementContext<'_>,
+        request: NonZeroU32,
+        permits_field: impl FnMut(SeatId, ZoneId) -> bool,
+    ) -> std::result::Result<Option<TokenDestinationBallot>, TokenPlayError> {
+        let Some((token, destinations)) = self.available_destinations(&context, permits_field)?
+        else {
+            return Ok(None);
+        };
+        if let [destination] = destinations.as_slice() {
+            self.bind_destination(Some(*destination));
+            return Ok(None);
+        }
+        let actions = destinations
+            .iter()
+            .map(|destination| ActionSpec {
+                kind: TOKEN_DESTINATION_ACTION,
+                subject: Some(token.object),
+                aux: u16::from(destination.0),
+                ..ActionSpec::default()
+            })
+            .collect();
+        Ok(Some(TokenDestinationBallot {
+            token,
+            destinations,
+            actions,
+            request,
+            window: context.window,
+        }))
+    }
+
+    pub(super) fn choose_destination(
+        &mut self,
+        context: TokenPlacementContext<'_>,
+        ballot: &TokenDestinationBallot,
+        cache: &ObservationCache,
+        response: TokenDestinationResponse,
+        permits_field: impl FnMut(SeatId, ZoneId) -> bool,
+    ) -> std::result::Result<(), TokenPlayError> {
+        let view = cache.observe_view();
+        if view.viewer != ballot.actor() {
+            return Err(TokenPlayError::WrongDestinationSeat);
+        }
+        let stale = TokenPlayError::StaleDestinationChoice;
+        if response.request != ballot.request() || ballot.window != context.window {
+            return Err(stale);
+        }
+        let (token, destinations) = self
+            .available_destinations(&context, permits_field)?
+            .ok_or(stale)?;
+        if token != ballot.token || destinations != ballot.options_for(view.viewer) {
+            return Err(stale);
+        }
+        let index = usize::from(response.option);
+        let destination = destinations.get(index).copied().ok_or(stale)?;
+        let candidate = view
+            .candidates
+            .filter(|choices| {
+                view.choice_schema == Some(ChoiceSchema::Option)
+                    && choices.len() == destinations.len()
+            })
+            .and_then(|choices| choices.get(index))
+            .filter(|candidate| {
+                candidate.kind == TOKEN_DESTINATION_ACTION
+                    && candidate.target.is_none()
+                    && candidate.aux == u16::from(destination.0)
+                    && candidate.flags == 0
+                    && candidate.cost_ref == 0
+            })
+            .and_then(|candidate| cache.resolve_handle(context.world, candidate.subject?))
+            .ok_or(stale)?;
+        if candidate != token.object {
+            return Err(stale);
+        }
+        self.bind_destination(Some(destination));
+        Ok(())
+    }
+
+    fn available_destinations(
+        &self,
+        context: &TokenPlacementContext<'_>,
+        mut permits_field: impl FnMut(SeatId, ZoneId) -> bool,
+    ) -> std::result::Result<Option<(PendingToken, Vec<ZoneId>)>, TokenPlayError> {
+        let Some(token) = self
+            .pending
+            .front()
+            .copied()
+            .filter(|next| next.destination.is_none())
+        else {
+            return Ok(None);
+        };
+        if !matches!(context.window, Window::CleaningUp(_)) {
+            return Err(TokenPlayError::InvalidProducer);
+        }
+        let chain = context
+            .zones
+            .owned(token.actor, SeatZone::Chain)
+            .ok_or(TokenPlayError::InvalidProducer)?;
+        if !is_chain_token(
+            context.world,
+            token.object,
+            token.definition,
+            token.actor,
+            chain,
+        ) {
+            return Err(TokenPlayError::StaleToken(token.object));
+        }
+        let base = context
+            .zones
+            .owned(token.actor, SeatZone::Base)
+            .ok_or(TokenPlayError::InvalidProducer)?;
+        let mut destinations = vec![base];
+        destinations.extend(context.zones.fields.into_iter().filter(|&site| {
+            context
+                .fields
+                .iter()
+                .any(|control| control.site == site && control.controller == Some(token.actor))
+                && permits_field(token.actor, site)
+        }));
+        Ok(Some((token, destinations)))
+    }
+
+    fn bind_destination(&mut self, destination: Option<ZoneId>) {
+        self.pending
+            .front_mut()
+            .expect("a pending token owns this placement")
+            .destination = destination;
+    }
+
+    fn create(
+        &mut self,
+        world: &mut WorldState,
+        zones: Zones,
+        producer: ChainId,
+        batch: TokenBatch,
+        destination: Option<ZoneId>,
+        (kind, keywords): (DeploymentKind, KeywordBitset),
+    ) -> std::result::Result<VmOutcome, TokenPlayError> {
+        if batch.count == 0 {
+            return Ok(applied(0, destination));
+        }
+        let actor = batch.actor;
+        let chain = zones
+            .owned(actor, SeatZone::Chain)
+            .ok_or(TokenPlayError::InvalidProducer)?;
         let occupied = world.members(chain).ok_or(WorldError::NoZone(chain))?.len();
         let end = occupied
-            .checked_add(usize::from(request.count))
+            .checked_add(usize::from(batch.count))
             .filter(|&end| end <= usize::from(u16::MAX) + 1)
             .ok_or(TokenPlayError::ChainCapacity)?;
         let savepoint = world.begin()?;
-        let mut new = Vec::with_capacity(usize::from(request.count));
+        let mut new = Vec::with_capacity(usize::from(batch.count));
         for slot in occupied..end {
             let token = world.add_entity(
                 EntityState {
-                    definition: request.definition,
+                    definition: batch.definition,
                     owner: actor,
                     controller: actor,
                     orientation: EXHAUSTED,
@@ -284,19 +586,19 @@ impl TokenPlays {
             let object = world
                 .bind_entity(physical)
                 .expect("new token exists in its Chain");
-            new.push(QueuedTokenPlay {
+            new.push(PendingToken {
                 actor,
-                definition: request.definition,
+                definition: batch.definition,
                 object,
                 destination,
                 producer,
-                requested_ready: request.ready,
+                requested_ready: batch.ready,
                 kind,
             });
         }
         world.commit(savepoint)?;
         self.pending.extend(new);
-        Ok(applied(i32::from(request.count), Some(destination)))
+        Ok(applied(i32::from(batch.count), destination))
     }
 
     /// Leave the next object queued if priority cannot admit the token.
@@ -304,7 +606,7 @@ impl TokenPlays {
         &mut self,
         promote: impl FnOnce(QueuedTokenPlay) -> std::result::Result<T, E>,
     ) -> std::result::Result<Option<T>, E> {
-        let Some(&next) = self.pending.front() else {
+        let Some(next) = self.pending.front().and_then(|next| next.placed()) else {
             return Ok(None);
         };
         let admitted = promote(next)?;
@@ -315,7 +617,7 @@ impl TokenPlays {
 
 fn template(
     pack: &ArchivedGamePack,
-    request: TokenRequest,
+    request: TokenBatch,
 ) -> std::result::Result<(DeploymentKind, KeywordBitset), TokenPlayError> {
     let invalid = TokenPlayError::InvalidTemplate(request.definition);
     let card = pack
@@ -348,9 +650,107 @@ fn template(
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn token_destination(&self) -> Option<&TokenDestinationBallot> {
+        match &self.projected_choice {
+            ProjectedChoice::TokenDestination(ballot)
+                if ballot.window() == self.turn.priority().window() =>
+            {
+                Some(ballot)
+            }
+            _ => None,
+        }
+    }
+
+    /// The current Chain item stays in cleanup while the token controller chooses.
+    pub(super) fn open_token_destination(&mut self) -> Result<bool> {
+        if !self.token_plays.has_unplaced_front() {
+            return Ok(false);
+        }
+        let request = self.next_priority_request()?;
+        let ballot = self.token_plays.prepare_destination(
+            TokenPlacementContext {
+                world: &self.entry.world,
+                zones: self.entry.zones,
+                fields: &self.fields,
+                window: self.turn.priority().window(),
+            },
+            request,
+            |_, _| true,
+        )?;
+        let Some(ballot) = ballot else {
+            return Ok(false);
+        };
+        self.rebuild_observers(Some(ballot.projection()))?;
+        self.priority_sequence = request.get();
+        self.projected_choice = ProjectedChoice::TokenDestination(ballot);
+        Ok(true)
+    }
+
+    /// Authenticate the published option and schedule the chosen token for entry.
+    pub fn submit_token_destination(
+        &mut self,
+        actor: SeatId,
+        response: TokenDestinationResponse,
+    ) -> Result<Window> {
+        let window = self.turn.priority().window();
+        let Window::CleaningUp(id) = window else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        let ProjectedChoice::TokenDestination(ballot) = &self.projected_choice else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        let cache = self
+            .entry
+            .observers
+            .get(usize::from(actor.index()))
+            .ok_or(BallotError::WrongSeat)?;
+        self.token_plays.choose_destination(
+            TokenPlacementContext {
+                world: &self.entry.world,
+                zones: self.entry.zones,
+                fields: &self.fields,
+                window,
+            },
+            ballot,
+            cache,
+            response,
+            |_, _| true,
+        )?;
+        let result = self
+            .promote_token_after_cleanup(id)
+            .and_then(|window| window.ok_or_else(|| TokenPlayError::DestinationChoice.into()));
+        if result.is_ok() {
+            self.invalidate_priority_ballot();
+        } else {
+            self.token_plays.bind_destination(None);
+        }
+        result
+    }
+
+    pub(super) fn emit_signed_token_play(
+        &mut self,
+        origin: Origin,
+        intent: &VmIntent,
+    ) -> Result<VmOutcome> {
+        if matches!(
+            intent,
+            VmIntent::PlayUnitTokens {
+                destination: VmTokenDestination::ChooseLegal,
+                ..
+            }
+        ) {
+            let request = TokenChoiceRequest::from_intent(intent, None)
+                .ok_or(TokenPlayError::DestinationChoice)?;
+            return self.emit_choose_legal_token_play(origin, request);
+        }
+        let request = TokenRequest::from_intent(intent, None)?;
+        self.validate_fixed_token_route(request)?;
+        self.emit_fixed_token_play(origin, intent, None, false)
+    }
+
     pub(super) fn validate_fixed_token_route(&self, request: TokenRequest) -> Result<()> {
-        let (kind, _) = template(self.pack, request)?;
-        self.check_token_contest(request.actor, request.destination, kind)
+        let (kind, _) = template(self.pack, request.batch)?;
+        self.check_token_contest(request.batch.actor, request.destination, kind)
     }
 
     fn check_token_contest(&self, actor: SeatId, site: ZoneId, kind: DeploymentKind) -> Result<()> {
@@ -410,6 +810,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.turn.priority_mut().finish_resolution(id)?;
         self.observe_showdown_move(entry.from, entry.destination)?;
         self.capture_completed_board_play(play, entry, None)?;
+        self.rebuild_observers(None)?;
         Ok(ChainProgress::CleaningUp {
             id,
             entered: Some(entry),
@@ -424,12 +825,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         locked_zone: Option<ZoneId>,
         unit_play_restricted: bool,
     ) -> Result<VmOutcome> {
-        let Window::Resolving(producer) = self.turn.priority().window() else {
-            return Err(TokenPlayError::InvalidProducer.into());
-        };
-        if origin.chain_item != Some(producer.get()) {
-            return Err(TokenPlayError::InvalidProducer.into());
-        }
+        let producer = self.token_producer(origin)?;
         Ok(self.token_plays.enqueue(
             self.pack,
             &mut self.entry.world,
@@ -440,11 +836,45 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )?)
     }
 
+    pub(super) fn emit_choose_legal_token_play(
+        &mut self,
+        origin: Origin,
+        request: TokenChoiceRequest,
+    ) -> Result<VmOutcome> {
+        let producer = self.token_producer(origin)?;
+        Ok(self.token_plays.enqueue_choose_legal(
+            self.pack,
+            &mut self.entry.world,
+            self.entry.zones,
+            producer,
+            request,
+        )?)
+    }
+
+    fn token_producer(&self, origin: Origin) -> Result<ChainId> {
+        let Window::Resolving(producer) = self.turn.priority().window() else {
+            return Err(TokenPlayError::InvalidProducer.into());
+        };
+        if origin.chain_item != Some(producer.get()) {
+            return Err(TokenPlayError::InvalidProducer.into());
+        }
+        Ok(producer)
+    }
+
     pub(super) fn promote_token_after_cleanup(&mut self, id: ChainId) -> Result<Option<Window>> {
+        if self.token_plays.has_unplaced_front() {
+            return Err(TokenPlayError::DestinationChoice.into());
+        }
         let priority = self.turn.priority_mut();
         let admitted = self.token_plays.promote(|token| {
             priority.resolve_queued_after_cleanup(id, token.actor, Item::Token(token))
         })?;
         Ok(admitted.map(Window::ReadyToResolve))
+    }
+}
+
+impl<'a> DuelObservation<'a> {
+    pub fn token_destination(&self) -> Option<(NonZeroU32, &'a [ZoneId])> {
+        self.token_destination
     }
 }

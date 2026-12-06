@@ -61,7 +61,8 @@ pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
 pub use legend_actions::CONTINUE_DEPLOYMENT_PAYMENT;
 use legend_actions::DeploymentResourceBallot;
 pub use player_information::InformationEvent;
-use token_play::{QueuedTokenPlay, TokenPlays, TokenRequest};
+pub use token_play::TokenDestinationResponse;
+use token_play::{QueuedTokenPlay, TokenDestinationBallot, TokenPlays};
 pub use trigger_actions::{TriggerTargetPrompt, TriggerTargetSubmission};
 
 use crate::{
@@ -236,6 +237,7 @@ pub enum PriorityPrompt {
     SpellCostReplacement { request: NonZeroU32, actor: SeatId },
     TriggerTarget(TriggerTargetPrompt),
     TriggerOpponent { request: NonZeroU32, actor: SeatId },
+    TokenDestination { request: NonZeroU32, actor: SeatId },
     OrderedStrike { request: NonZeroU32, actor: SeatId },
     SpellRepeat { request: NonZeroU32, actor: SeatId },
     SpellRepeatTarget { request: NonZeroU32, actor: SeatId },
@@ -279,6 +281,7 @@ enum ProjectedChoice {
     External,
     TriggerTarget(TriggerTargetBallot),
     TriggerOpponent(crate::triggers::opponent_ballot::OpponentBallot),
+    TokenDestination(TokenDestinationBallot),
     Priority {
         turn: u32,
         ballot: PriorityBallot,
@@ -322,6 +325,7 @@ pub struct DuelObservation<'a> {
     information_events: &'a [InformationEvent],
     declared_chain_players: Vec<(ChainId, SeatId)>,
     opponent_request: Option<NonZeroU32>,
+    token_destination: Option<(NonZeroU32, &'a [ZoneId])>,
     hidden_reserve: ZoneId,
     candidates: Option<&'a [CandidateAction]>,
     ballot: Option<&'a PriorityBallot>,
@@ -714,6 +718,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || self.spell_object().is_some()
             || self.targeted_trigger().is_some()
             || self.opponent_trigger().is_some()
+            || self.token_destination().is_some()
             || self.ordered_strike().is_some()
             || self.spell_repeat().is_some()
             || self.spell_repeat_target().is_some()
@@ -778,6 +783,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(PriorityPrompt::TriggerOpponent {
                 request: request.request,
                 actor: request.chooser,
+            });
+        }
+        if let Some(ballot) = self.token_destination() {
+            return Ok(PriorityPrompt::TokenDestination {
+                request: ballot.request(),
+                actor: ballot.actor(),
             });
         }
         if let Some(ballot) = self.deployment_resources() {
@@ -980,6 +991,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 ballot.request().chooser == seat && cache.is_current(&self.entry.world)
             })
             .map(|ballot| ballot.request().request);
+        let token_destination = self
+            .token_destination()
+            .filter(|ballot| ballot.actor() == seat && cache.is_current(&self.entry.world))
+            .map(|ballot| (ballot.request(), ballot.options_for(seat)));
         let ordered_strike = self
             .ordered_strike()
             .filter(|ballot| ballot.option().actor == seat);
@@ -1017,6 +1032,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || spell_object.is_some()
             || trigger_target.is_some()
             || opponent_request.is_some()
+            || token_destination.is_some()
             || ordered_strike.is_some()
             || spell_repeat.is_some()
             || spell_repeat_target.is_some()
@@ -1030,6 +1046,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             information: self.information_view(),
             information_events: &self.information_events,
             opponent_request,
+            token_destination,
             declared_chain_players: self
                 .turn
                 .priority()
@@ -1757,7 +1774,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if self.turn.priority().window() != Window::CleaningUp(id) {
             return Err(MatchError::Window(self.turn.priority().window()).into());
         }
+        if self.token_destination().is_some() {
+            return Ok(Window::CleaningUp(id));
+        }
         if !self.sweep_board_lethal()? {
+            return Ok(Window::CleaningUp(id));
+        }
+        if self.open_token_destination()? {
             return Ok(Window::CleaningUp(id));
         }
         if let Some(window) = self.promote_token_after_cleanup(id)? {
@@ -1998,6 +2021,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 | ProjectedChoice::SpellObject { .. }
                 | ProjectedChoice::TriggerTarget(_)
                 | ProjectedChoice::TriggerOpponent(_)
+                | ProjectedChoice::TokenDestination(_)
                 | ProjectedChoice::OrderedStrike { .. }
                 | ProjectedChoice::SpellRepeat { .. }
                 | ProjectedChoice::SpellRepeatTargets { .. }
@@ -2300,9 +2324,7 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         }
         let outcome = (|| match intent {
             VmIntent::PlayUnitTokens { .. } | VmIntent::QueueTokenPlays { .. } => {
-                let request = TokenRequest::from_intent(&intent, None)?;
-                self.validate_fixed_token_route(request)?;
-                self.emit_fixed_token_play(origin, &intent, None, false)
+                self.emit_signed_token_play(origin, &intent)
             }
             VmIntent::Draw { player, count } => {
                 self.take_cards(player, DeckAction::Draw, u32::try_from(count)?)
