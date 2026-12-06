@@ -163,6 +163,7 @@ impl From<EvalError> for LegendResourceError {
     }
 }
 
+#[derive(Clone)]
 struct SignedActivation<'p> {
     spec: ActivationSpecRef<'p>,
     scope: SpendingScope,
@@ -206,6 +207,7 @@ impl SignedActivation<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct LegendResources<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,

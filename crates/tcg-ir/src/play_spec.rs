@@ -597,7 +597,7 @@ pub enum GrantDurationRef<'a> {
     OneShotImmediate,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct EventFilterRef<'a> {
     pub event: SymbolRef<'a>,
     pub player: Option<ExprRef>,
@@ -621,17 +621,17 @@ pub fn read_event_filter(
     Reader { pack, program }.event(&ArchivedCellValue::Node(reference.node.into()))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CostBundleRef<'a> {
     pub stages: Vec<CostStageRef<'a>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CostStageRef<'a> {
     pub payments: Vec<PaymentRef<'a>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum PaymentRef<'a> {
     Resource {
         payer: Option<ExprRef>,
@@ -656,7 +656,7 @@ pub enum PaymentRef<'a> {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ObjectCostActionRef<'a> {
     Discard,
     Sacrifice,
@@ -702,7 +702,7 @@ pub struct PlayModeRef<'a> {
     pub body: Vec<u32>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TargetSpecRef<'a> {
     pub bind: TextRef<'a>,
     pub count: [u16; 2],

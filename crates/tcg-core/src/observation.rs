@@ -429,6 +429,21 @@ impl ObservationCache {
         })
     }
 
+    /// Fork the world with its seat projections and alias history. A cache
+    /// can bind responses to the clone only if it was current on the source.
+    pub fn clone_with_world<const N: usize>(
+        world: &WorldState,
+        caches: &[Self; N],
+    ) -> (WorldState, [Self; N]) {
+        let fork = world.clone();
+        let observers = caches.each_ref().map(|cache| {
+            let mut copy = cache.clone();
+            copy.world_key = cache.is_current(world).then(|| fork.cache_key());
+            copy
+        });
+        (fork, observers)
+    }
+
     /// Verify that the cache describes this committed world revision.
     pub fn is_current(&self, world: &WorldState) -> bool {
         !world.has_savepoint() && self.world_key == Some(world.cache_key())
@@ -1056,6 +1071,30 @@ mod tests {
         );
         assert_eq!(cache.observe_view().cards.len(), 1);
         world.rollback(trial).unwrap();
+    }
+
+    #[test]
+    fn world_fork_binds_current_projections_and_keeps_stale_aliases_inactive() {
+        let (mut world, named @ [board, _, _]) = fixture([0, 1, 2], 100);
+        let mut stale = ObservationCache::new(SeatId::default());
+        rebuild_fixture(&mut stale, &world, named);
+        let handle = stale.observe_view().cards[0].handle;
+        assert_eq!(stale.resolve_handle(&world, handle), Some(board));
+
+        world.set_orientation(board.entity, 7).unwrap();
+        let mut current = stale.clone();
+        rebuild_fixture(&mut current, &world, named);
+        let expected = view_bytes(current.observe_view());
+        let (mut fork, [copied_stale, copied_current]) =
+            ObservationCache::clone_with_world(&world, &[stale, current]);
+        assert_eq!(view_bytes(copied_current.observe_view()), expected);
+        assert_eq!(copied_current.resolve_handle(&fork, handle), Some(board));
+        assert_eq!(copied_current.resolve_handle(&world, handle), None);
+        assert_eq!(copied_stale.resolve_handle(&fork, handle), None);
+
+        fork.set_orientation(board.entity, 8).unwrap();
+        assert_eq!(copied_current.resolve_handle(&fork, handle), None);
+        assert_eq!(world.resolve_entity(board).unwrap().orientation, 7);
     }
 
     #[test]

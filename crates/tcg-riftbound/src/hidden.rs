@@ -164,6 +164,7 @@ struct HiddenEntry {
     back: HiddenBackHandle,
 }
 
+#[derive(Clone)]
 pub struct HiddenCards<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,

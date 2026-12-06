@@ -116,6 +116,7 @@ impl From<DeckActionError> for TurnError {
     }
 }
 
+#[derive(Clone)]
 pub struct TurnFlow<C> {
     zones: Zones,
     order: TurnOrder,

@@ -247,6 +247,7 @@ impl From<EvalError> for TriggerError {
     }
 }
 
+#[derive(Clone)]
 pub struct Triggers<'p> {
     pack: &'p ArchivedGamePack,
     cards: Vec<Vec<TriggerSpecRef<'p>>>,

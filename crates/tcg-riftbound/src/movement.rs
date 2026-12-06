@@ -244,6 +244,7 @@ impl From<HistoryError> for MoveError {
     }
 }
 
+#[derive(Clone)]
 pub struct Movement<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,

@@ -46,6 +46,7 @@ impl SpellPaymentPreview {
     }
 }
 
+#[derive(Clone)]
 pub struct SpellResourceBallot {
     request: NonZeroU32,
     option: SpellOption,

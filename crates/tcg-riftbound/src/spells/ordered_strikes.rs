@@ -45,6 +45,7 @@ impl PreparedOrderedStrike {
     }
 }
 
+#[derive(Clone)]
 pub struct OrderedStrikeBallot {
     request: NonZeroU32,
     spell: SpellOption,

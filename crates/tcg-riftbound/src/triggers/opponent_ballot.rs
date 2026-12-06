@@ -76,6 +76,7 @@ impl From<TriggerError> for OpponentBallotError {
     }
 }
 
+#[derive(Clone)]
 pub struct OpponentBallot {
     request: OpponentRequest,
     capture: CapturedTrigger,

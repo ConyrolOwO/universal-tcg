@@ -204,6 +204,7 @@ pub struct SpellTargetResponse<'a> {
 }
 
 /// One declared target group, kept off the Chain until its actor answers.
+#[derive(Clone)]
 pub struct SpellTargetBallot {
     request: NonZeroU32,
     option: SpellOption,
@@ -494,6 +495,7 @@ impl From<WorldError> for SpellError {
     }
 }
 
+#[derive(Clone)]
 pub struct Spells<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,

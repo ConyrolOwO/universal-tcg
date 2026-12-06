@@ -20,6 +20,7 @@ pub struct DeploymentObjectResponse {
     pub option: u16,
 }
 
+#[derive(Clone)]
 pub struct DeploymentObjectBallot {
     request: NonZeroU32,
     choice: DeploymentChoice,
@@ -83,6 +84,7 @@ impl DeploymentObjectBallot {
     }
 }
 
+#[derive(Clone)]
 pub struct PreparedDeploymentObject {
     choice: DeploymentChoice,
     window: Window,
@@ -102,6 +104,7 @@ impl PreparedDeploymentObject {
 
 /// The printed cost has been paid. The destination remains the one verified
 /// before the selected object entered the death reducer.
+#[derive(Clone)]
 pub struct PendingDeploymentDestroy {
     prepared: PreparedDeploymentObject,
     plan: DeploymentPlan,

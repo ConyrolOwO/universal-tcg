@@ -103,6 +103,7 @@ pub struct TriggerZoneTargetSpecRef<'a> {
     pub completed_play_lock: Option<CompletedPlayZoneLockRef<'a>>,
 }
 
+#[derive(Clone)]
 pub struct TriggerSpecRef<'a> {
     pub card: CardDefId,
     pub slot_index: u32,

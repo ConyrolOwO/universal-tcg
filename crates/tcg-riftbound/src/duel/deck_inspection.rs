@@ -14,6 +14,7 @@ pub struct DeckInspectionResponse<'a> {
     pub options: &'a [u16],
 }
 
+#[derive(Clone)]
 pub(super) struct DeckInspection {
     captured: PrefixInspection,
     actions: Vec<ActionSpec>,

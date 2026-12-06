@@ -36,6 +36,7 @@ pub fn unconditional_action_restriction(
     fields.symbol("action", "action").map(Some)
 }
 
+#[derive(Clone)]
 pub struct StaticSpecRef<'a> {
     pub card: CardDefId,
     pub slot_index: u32,

@@ -7,6 +7,7 @@ pub struct SpellOpponentResponse {
     pub option: u16,
 }
 
+#[derive(Clone)]
 pub struct SpellOpponentBallot {
     request: NonZeroU32,
     spell: SpellOption,

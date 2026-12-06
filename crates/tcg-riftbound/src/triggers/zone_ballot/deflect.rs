@@ -149,6 +149,7 @@ pub enum DeflectAnswer {
     Pay(DeflectPayment),
 }
 
+#[derive(Clone)]
 pub struct DeflectBallot {
     request: TriggerTargetRequest,
     capture: CapturedTrigger,

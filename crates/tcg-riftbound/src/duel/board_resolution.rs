@@ -28,6 +28,7 @@ enum RequestSource {
     CardCost,
 }
 
+#[derive(Clone)]
 pub(super) enum PaidCardDestroy {
     Spell(PendingSpellDestroy),
     Deployment(PendingDeploymentDestroy),
@@ -48,7 +49,7 @@ impl PaidCardDestroy {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Resolution {
     registrations: Vec<TurnReplacement>,
     hourglass_order: Vec<EntityRef>,

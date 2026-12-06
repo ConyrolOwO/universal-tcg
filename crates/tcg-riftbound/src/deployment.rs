@@ -355,6 +355,7 @@ impl From<VmError> for DeploymentError {
     }
 }
 
+#[derive(Clone)]
 pub struct Deployments<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,

@@ -66,7 +66,7 @@ pub enum PlayTurnRelation {
     Other,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CompletedPlayFilterRef<'a> {
     pub card_type: Option<SymbolRef<'a>>,
     pub card_only: bool,
@@ -80,13 +80,13 @@ pub struct CompletedPlayFilterRef<'a> {
     pub required_facts: Vec<SymbolRef<'a>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PrintedThresholdRef<'a> {
     pub stat: SymbolRef<'a>,
     pub minimum: u32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PaidResourceThresholdRef<'a> {
     pub resource: SymbolRef<'a>,
     pub minimum: u32,

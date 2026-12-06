@@ -249,12 +249,71 @@ fn verify_hand_spell(
             )
             .is_err()
         );
+        let mut fork = duel.clone();
+        for seat in [A, B] {
+            let original = duel.observe(seat).unwrap();
+            let copied = fork.observe(seat).unwrap();
+            assert_eq!(original.candidates(), copied.candidates());
+            assert_eq!(original.cards_in(b_hand), copied.cards_in(b_hand));
+            assert_eq!(original.choice_schema(), copied.choice_schema());
+            assert_eq!(
+                original.revealed_hand_request(),
+                copied.revealed_hand_request()
+            );
+            assert!(
+                original
+                    .information_events()
+                    .eq(copied.information_events())
+            );
+        }
+        assert_eq!(
+            fork.open_priority(routes, &[]).unwrap(),
+            duel.open_priority(routes, &[]).unwrap()
+        );
+        let original_rng = duel.entry.rng;
+        assert_eq!(fork.entry.rng, original_rng);
+        let mut expected_rng = original_rng;
+        assert_eq!(
+            fork.entry.rng.next_u64().unwrap(),
+            expected_rng.next_u64().unwrap()
+        );
+        assert_eq!(duel.entry.rng, original_rng);
+        assert_ne!(fork.entry.rng, original_rng);
+        assert!(fork.submit_revealed_hand(B, response).is_err());
+
+        let alternate = RevealedHandResponse {
+            option: 1,
+            ..response
+        };
+        let mut fork_result = fork.submit_revealed_hand(A, alternate).unwrap();
+        if matches!(fork_result, ChainProgress::Effect(Progress::Running)) {
+            fork_result = fork.advance_effect(64).unwrap();
+        }
+        assert_eq!(fork_result, ChainProgress::CleaningUp { id, entered: None });
+        assert_eq!(fork.finish_chain_cleanup(id).unwrap(), Window::Main(A));
+        assert_eq!(fork.observe(A).unwrap().cards_in(b_hand).unwrap(), []);
+        assert_eq!(
+            fork.world().members(b_deck).unwrap().last(),
+            Some(&targets[1].entity)
+        );
+        assert!(fork.world().resolve_entity(targets[0]).is_some());
+        assert!(fork.world().resolve_entity(targets[1]).is_none());
+        assert_eq!(duel.world().members(b_deck).unwrap(), original_decks[1]);
+        assert_eq!(
+            duel.observe(A).unwrap().revealed_hand_request(),
+            Some(request)
+        );
+        assert!(duel.world().resolve_entity(targets[1]).is_some());
+
         progress = duel.submit_revealed_hand(A, response).unwrap();
         assert!(duel.submit_revealed_hand(A, response).is_err());
         assert!(duel.observe(A).unwrap().candidates().is_none());
         if matches!(progress, ChainProgress::Effect(Progress::Running)) {
             progress = duel.advance_effect(64).unwrap();
         }
+        assert!(duel.world().resolve_entity(targets[0]).is_none());
+        assert!(duel.world().resolve_entity(targets[1]).is_some());
+        assert!(fork.world().resolve_entity(targets[0]).is_some());
     }
     for (owner, (deck, original)) in [a_deck, b_deck].into_iter().zip(original_decks).enumerate() {
         let mut expected = original;

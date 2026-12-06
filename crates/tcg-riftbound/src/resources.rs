@@ -135,6 +135,7 @@ impl fmt::Display for ResourceError {
 
 impl std::error::Error for ResourceError {}
 
+#[derive(Clone)]
 pub struct RuneRules {
     zones: [RuneZones; 2],
     energy: ResourceId,

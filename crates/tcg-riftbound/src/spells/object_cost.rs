@@ -35,6 +35,7 @@ pub struct SpellObjectResponse {
     pub option: u16,
 }
 
+#[derive(Clone)]
 pub struct SpellObjectBallot {
     request: NonZeroU32,
     spell: SpellOption,
@@ -132,6 +133,7 @@ impl SpellObjectBallot {
     }
 }
 
+#[derive(Clone)]
 pub struct PreparedObjectSpell {
     spell: SpellOption,
     window: Window,
@@ -164,6 +166,7 @@ pub enum SpellObjectPayment {
 
 /// Paid resources and one locked object. Destruction, including its
 /// replacement decision, occurs before the spell is announced.
+#[derive(Clone)]
 pub struct PendingSpellDestroy {
     prepared: PreparedObjectSpell,
     receipt: PaymentReceipt,

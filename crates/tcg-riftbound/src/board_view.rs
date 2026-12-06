@@ -29,7 +29,24 @@ use tcg_pack::{
 
 use crate::{history::TurnHistory, setup::READY, spells::SpellState, turn::EXHAUSTED};
 
-type BaseReader = Box<dyn FnMut(CardDefId) -> BaseProperties + Send + Sync>;
+trait BaseReader: FnMut(CardDefId) -> BaseProperties + Send + Sync {
+    fn clone_reader(&self) -> Box<dyn BaseReader>;
+}
+
+impl<F> BaseReader for F
+where
+    F: FnMut(CardDefId) -> BaseProperties + Clone + Send + Sync + 'static,
+{
+    fn clone_reader(&self) -> Box<dyn BaseReader> {
+        Box::new(self.clone())
+    }
+}
+
+impl Clone for Box<dyn BaseReader> {
+    fn clone(&self) -> Self {
+        (**self).clone_reader()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoardError {
@@ -62,7 +79,7 @@ impl From<DerivedError> for BoardError {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Printed<'p> {
     base: BaseProperties,
     stats: u16,
@@ -153,6 +170,7 @@ impl BoardFacts {
 
 /// Archive rules and the single-world derived-property cache. World changes
 /// invalidate the underlying cache even inside a speculative payment.
+#[derive(Clone)]
 pub struct BoardModel<'p> {
     printed: Vec<Printed<'p>>,
     types: BTreeSet<u32>,
@@ -162,7 +180,7 @@ pub struct BoardModel<'p> {
     relations: BTreeSet<u32>,
     resources: BTreeSet<u32>,
     stats: BTreeSet<u32>,
-    derived: RefCell<DerivedCache<BaseReader>>,
+    derived: RefCell<DerivedCache<Box<dyn BaseReader>>>,
 }
 
 impl<'p> BoardModel<'p> {
@@ -206,7 +224,7 @@ impl<'p> BoardModel<'p> {
             .collect::<Result<Vec<_>, _>>()?;
 
         let base = printed.iter().map(|card| card.base).collect::<Arc<[_]>>();
-        let reader: BaseReader =
+        let reader: Box<dyn BaseReader> =
             Box::new(move |id| base.get(id.0 as usize).copied().unwrap_or_default());
         Ok(Self {
             printed,

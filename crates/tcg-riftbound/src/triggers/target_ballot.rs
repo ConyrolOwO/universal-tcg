@@ -131,6 +131,7 @@ impl AcceptedTriggerTarget {
     }
 }
 
+#[derive(Clone)]
 pub struct TriggerTargetBallot {
     request: TriggerTargetRequest,
     capture: CapturedTrigger,

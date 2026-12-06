@@ -28,6 +28,7 @@ pub struct ZoneTriggerPrompt {
     pub step: ZoneTriggerStep,
 }
 
+#[derive(Clone)]
 pub(super) enum ZoneTriggerChoice {
     Declare(ZoneTriggerBallot),
     Deflect(DeflectBallot),

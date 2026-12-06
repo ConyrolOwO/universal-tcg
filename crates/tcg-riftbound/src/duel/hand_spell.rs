@@ -15,6 +15,7 @@ pub struct RevealedHandResponse {
     pub option: u16,
 }
 
+#[derive(Clone)]
 pub(super) struct RevealedHandChoice {
     item: ChainId,
     actor: SeatId,

@@ -86,6 +86,7 @@ impl fmt::Display for ShowdownMemberError {
 }
 impl std::error::Error for ShowdownMemberError {}
 
+#[derive(Clone)]
 pub struct ShowdownMemberRules<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,

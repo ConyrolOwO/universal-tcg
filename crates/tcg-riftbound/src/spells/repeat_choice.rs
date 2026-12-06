@@ -31,6 +31,7 @@ pub(super) struct RepeatQuote {
 }
 
 /// The paid choice precedes the decline when its combined signed cost is payable.
+#[derive(Clone)]
 pub struct SpellRepeatBallot {
     request: NonZeroU32,
     option: SpellOption,
@@ -153,6 +154,7 @@ pub enum SpellRepeatStep {
 }
 
 /// The paid route has two ordered groups. Both must be chosen before payment.
+#[derive(Clone)]
 pub struct SpellRepeatTargets {
     ballot: SpellTargetBallot,
     quote: RepeatQuote,

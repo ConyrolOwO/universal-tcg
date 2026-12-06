@@ -106,6 +106,7 @@ pub enum PriorityBallotState {
     Choice(PriorityBallot),
 }
 
+#[derive(Clone)]
 pub struct PriorityBallot {
     request: NonZeroU32,
     actor: SeatId,

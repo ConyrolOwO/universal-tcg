@@ -5,6 +5,7 @@ use super::*;
 
 pub const SELECT_CONTROLLED_UNIT: u16 = 0x27a;
 
+#[derive(Clone)]
 pub(super) struct ControlledUnitBallot {
     request: NonZeroU32,
     ticket: u64,

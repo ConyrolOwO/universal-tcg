@@ -248,6 +248,7 @@ impl From<VmError> for CombatApplyError {
     }
 }
 
+#[derive(Clone)]
 pub struct CombatApplication<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,

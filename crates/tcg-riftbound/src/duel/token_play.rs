@@ -266,6 +266,7 @@ pub struct TokenDestinationResponse {
     pub option: u16,
 }
 
+#[derive(Clone)]
 pub(super) struct TokenDestinationBallot {
     request: NonZeroU32,
     window: Window,

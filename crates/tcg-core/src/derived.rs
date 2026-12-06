@@ -289,6 +289,7 @@ impl std::error::Error for DerivedError {}
 ///
 /// The provider reads base properties from one frozen ruleset. Call invalidate
 /// if data behind the provider changes.
+#[derive(Clone)]
 pub struct DerivedCache<B> {
     order: LayerOrder,
     base: B,

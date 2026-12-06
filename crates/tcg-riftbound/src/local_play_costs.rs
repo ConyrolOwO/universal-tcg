@@ -45,6 +45,7 @@ impl fmt::Display for LocalPlayCostError {
 }
 impl std::error::Error for LocalPlayCostError {}
 
+#[derive(Clone)]
 pub struct LocalPlayCosts<'p> {
     sources: ZoneId,
     rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,

@@ -289,6 +289,24 @@ pub struct DuelEntry<R> {
     pub events: [Vec<OpeningEvent>; 2],
 }
 
+impl<R: Clone> Clone for DuelEntry<R> {
+    fn clone(&self) -> Self {
+        let (world, observers) = ObservationCache::clone_with_world(&self.world, &self.observers);
+        Self {
+            world,
+            rng: self.rng.clone(),
+            zones: self.zones,
+            battlefields: self.battlefields,
+            extra_legends: self.extra_legends.clone(),
+            first: self.first,
+            turns_started: self.turns_started,
+            priority: self.priority,
+            observers,
+            events: self.events.clone(),
+        }
+    }
+}
+
 pub struct Opening<R> {
     entry: DuelEntry<R>,
     progress: OpeningProgress,

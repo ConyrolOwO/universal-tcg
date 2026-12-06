@@ -238,6 +238,7 @@ impl From<WorldError> for BattlefieldEffectError {
     }
 }
 
+#[derive(Clone)]
 pub struct BattlefieldEffects<'p> {
     pack: &'p ArchivedGamePack,
     board: CombatApplication<'p>,

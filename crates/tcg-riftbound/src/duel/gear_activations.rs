@@ -54,10 +54,12 @@ impl ActivatedGear {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct GearActivations<'p> {
     profiles: Vec<Profile<'p>>,
 }
 
+#[derive(Clone)]
 struct Profile<'p> {
     spec: ActivationSpecRef<'p>,
     slot: u16,

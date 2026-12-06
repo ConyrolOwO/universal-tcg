@@ -303,6 +303,7 @@ pub enum SpellRepeatSubmission {
     Spell(ChainId),
 }
 
+#[derive(Clone)]
 enum ProjectedChoice {
     None,
     External,
@@ -468,6 +469,9 @@ impl<'a> DuelObservation<'a> {
 
 /// Holds one frozen pack and the real physical and random state from opening.
 /// Methods accepting raw entity references are for the authoritative host.
+/// A native Riftbound match. Cloning copies its current control flow and
+/// private decisions, preserving existing ballot and observation handles.
+#[derive(Clone)]
 pub struct Duel<'p, R> {
     pack: &'p ArchivedGamePack,
     entry: DuelEntry<R>,

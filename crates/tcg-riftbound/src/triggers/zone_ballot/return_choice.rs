@@ -25,6 +25,7 @@ pub struct ReturnChoiceContext {
     pub unit: EntityRef,
 }
 
+#[derive(Clone)]
 pub struct ReturnUnitBallot {
     request: NonZeroU32,
     context: ReturnChoiceContext,

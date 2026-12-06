@@ -59,6 +59,7 @@ impl std::error::Error for ActivationSpecError {
     }
 }
 
+#[derive(Clone)]
 pub struct ActivationSpecRef<'a> {
     pub card: CardDefId,
     pub slot_index: u32,

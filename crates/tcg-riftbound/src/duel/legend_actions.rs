@@ -12,6 +12,7 @@ mod tests;
 
 pub const CONTINUE_DEPLOYMENT_PAYMENT: u16 = 0x261;
 
+#[derive(Clone)]
 pub(super) struct DeploymentResourceBallot {
     request: NonZeroU32,
     window: Window,

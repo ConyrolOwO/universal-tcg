@@ -54,6 +54,7 @@ pub struct ZoneTriggerContext<'a, H> {
     pub fields: &'a [SelectedBattlefield; 2],
 }
 
+#[derive(Clone)]
 pub struct ZoneTriggerBallot {
     request: TriggerTargetRequest,
     capture: CapturedTrigger,
