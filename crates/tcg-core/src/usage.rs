@@ -8,6 +8,7 @@ use crate::{CardDefId, EntityId, EntityRef, SeatId, WorldState};
 pub enum UsageScope {
     PerIncarnation,
     PerEntity,
+    PerEntityPerPlayer,
     PerCardDefPerPlayer,
 }
 
@@ -74,6 +75,7 @@ impl std::error::Error for UsageError {}
 enum Instance {
     Incarnation(EntityRef),
     Entity(EntityId),
+    EntityAndSeat(EntityId, SeatId),
     CardAndSeat(CardDefId, SeatId),
 }
 
@@ -148,7 +150,7 @@ impl UsageTracker {
         self.counts.retain(|key, count| {
             let live = match key.instance {
                 Instance::Incarnation(reference) => world.resolve_entity(reference).is_some(),
-                Instance::Entity(id) => world.entity(id).is_some(),
+                Instance::Entity(id) | Instance::EntityAndSeat(id, _) => world.entity(id).is_some(),
                 Instance::CardAndSeat(_, _) => true,
             };
             live && count.epoch == epoch(count.reset, clock)
@@ -177,6 +179,9 @@ fn key(world: &WorldState, limit: UsageLimit, attempt: UsageAttempt) -> Result<K
     let instance = match limit.scope {
         UsageScope::PerIncarnation => Instance::Incarnation(attempt.source),
         UsageScope::PerEntity => Instance::Entity(attempt.source.entity),
+        UsageScope::PerEntityPerPlayer => {
+            Instance::EntityAndSeat(attempt.source.entity, attempt.actor)
+        }
         UsageScope::PerCardDefPerPlayer => Instance::CardAndSeat(entity.definition, attempt.actor),
     };
     Ok(Key {
@@ -244,7 +249,12 @@ mod tests {
             count: 1,
             reset: UsageReset::PerTurn,
         };
-        for limit in [incarnation, entity, definition] {
+        let physical_and_seat = UsageLimit {
+            scope: UsageScope::PerEntityPerPlayer,
+            count: 1,
+            reset: UsageReset::PerTurn,
+        };
+        for limit in [incarnation, entity, definition, physical_and_seat] {
             tracker.record(&world, limit, attempt).unwrap();
         }
 
@@ -262,7 +272,20 @@ mod tests {
         attempt.source = world.bind_entity(first).unwrap();
         assert_eq!(tracker.remaining(&world, incarnation, attempt), Ok(1));
         assert_eq!(tracker.remaining(&world, entity, attempt), Ok(1));
+        assert_eq!(tracker.remaining(&world, physical_and_seat, attempt), Ok(0));
+        assert_eq!(
+            tracker.remaining(
+                &world,
+                physical_and_seat,
+                UsageAttempt {
+                    actor: SeatId::new(1).unwrap(),
+                    ..attempt
+                }
+            ),
+            Ok(1)
+        );
         attempt.source = world.bind_entity(second).unwrap();
+        assert_eq!(tracker.remaining(&world, physical_and_seat, attempt), Ok(1));
         assert_eq!(tracker.remaining(&world, entity, attempt), Ok(2));
         assert_eq!(tracker.remaining(&world, definition, attempt), Ok(0));
         let other_seat = UsageAttempt {

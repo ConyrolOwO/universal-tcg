@@ -146,7 +146,9 @@ pub(super) fn check_int(ctx: &Context<'_>, scope: &Scope, expr: &IntExpr) -> Che
         IntExpr::Register { name } => scope.register(name, RegisterType::Int),
         IntExpr::Input { name } => scope.input(name, RegisterType::Int),
         IntExpr::Count { entities } => check_set(ctx, scope, entities),
-        IntExpr::MaxStat { entities, stat } | IntExpr::SumStat { entities, stat } => {
+        IntExpr::MaxStat { entities, stat }
+        | IntExpr::SumStat { entities, stat }
+        | IntExpr::SumPrintedStat { entities, stat } => {
             ctx.require("stat", stat)?;
             check_set(ctx, scope, entities)
         }
@@ -241,7 +243,11 @@ pub(super) fn check_bool(ctx: &Context<'_>, scope: &Scope, expr: &BoolExpr) -> C
 
 pub(super) fn check_group(ctx: &Context<'_>, scope: &Scope, expr: &GroupExpr) -> Check {
     match expr {
-        GroupExpr::SameZone {} => Ok(()),
+        GroupExpr::SameZone {} | GroupExpr::DistinctZones { .. } => Ok(()),
+        GroupExpr::CountAtMostStat { stat, source } => {
+            ctx.require("stat", stat)?;
+            check_entity(ctx, scope, source)
+        }
         GroupExpr::SumStat { stat, right, .. }
         | GroupExpr::SumNonnegativeStat { stat, right, .. } => {
             ctx.require("stat", stat)?;

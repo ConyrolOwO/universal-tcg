@@ -3,6 +3,7 @@ mod editorial;
 
 pub use editorial::{
     EditorialAuditInputs, EditorialAuditReport, audit_v136_editorial, describe_v136_yaml,
+    describe_v136_yaml_cards,
 };
 
 use std::{

@@ -92,7 +92,8 @@ mod yaml_audit;
 
 pub use yaml_audit::{
     EditorialAuditInputs, EditorialAuditReport, YamlAuditInputs, YamlAuditReport,
-    audit_v136_editorial, audit_v136_yaml, describe_v136_yaml, export_v136_yaml_ledger,
+    audit_v136_editorial, audit_v136_yaml, describe_v136_yaml, describe_v136_yaml_cards,
+    export_v136_yaml_ledger,
 };
 
 use std::{

@@ -7,6 +7,86 @@ use tcg_core::{EntityRef, SeatId, WorldState, ZoneId};
 use super::{PlaySpecError, Reader, SymbolRef, TextRef, invalid};
 use crate::{ArchivedCellValue, eval::ExprHost, vm::TargetBindings};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ZoneFirstRef<'a> {
+    pub target: TextRef<'a>,
+    pub bind: TextRef<'a>,
+    pub zone_kind: SymbolRef<'a>,
+    pub actor_controlled: bool,
+    pub actor_object_type: Option<SymbolRef<'a>>,
+    pub use_locked_zone: bool,
+    pub target_in_selected_zone: bool,
+    pub(crate) play_slot: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ZoneFirstChoice {
+    pub(crate) play_slot: u32,
+    pub(crate) bind: u32,
+    destination: ZoneId,
+}
+
+impl ZoneFirstRef<'_> {
+    pub fn allows_target(self, host: &impl ExprHost, selected: ZoneId, target: EntityRef) -> bool {
+        host.entity_zone(target)
+            .is_some_and(|zone| (zone == selected) == self.target_in_selected_zone)
+    }
+
+    /// Bind the physical zone after the game's destination and payment checks.
+    pub fn bind_choice(self, host: &impl ExprHost, destination: ZoneId) -> Option<ZoneFirstChoice> {
+        (host.zone_kind(destination) == Some(self.zone_kind.id)).then_some(ZoneFirstChoice {
+            play_slot: self.play_slot,
+            bind: self.bind.index,
+            destination,
+        })
+    }
+}
+
+impl ZoneFirstChoice {
+    pub const fn destination(self) -> ZoneId {
+        self.destination
+    }
+}
+
+pub(super) fn read_zone_first<'a>(
+    reader: Reader<'a>,
+    value: &ArchivedCellValue,
+    play_slot: u32,
+) -> Result<ZoneFirstRef<'a>, PlaySpecError> {
+    let fields = reader
+        .node(value, "zone_first")?
+        .expect_tag("zone_first")?
+        .shape(&[
+            "target",
+            "bind",
+            "zone_kind",
+            "actor_controlled",
+            "actor_object_type",
+            "use_locked_zone",
+            "target_in_selected_zone",
+        ])?;
+    Ok(ZoneFirstRef {
+        target: fields.text("target")?,
+        bind: fields.text("bind")?,
+        zone_kind: fields.symbol("zone_kind", "zone")?,
+        actor_controlled: fields
+            .optional_extension("actor_controlled", |_| fields.boolean("actor_controlled"))?
+            .unwrap_or(false),
+        actor_object_type: fields.optional_extension("actor_object_type", |value| {
+            reader.symbol(value, "card_type")
+        })?,
+        use_locked_zone: fields
+            .optional_extension("use_locked_zone", |_| fields.boolean("use_locked_zone"))?
+            .unwrap_or(false),
+        target_in_selected_zone: fields
+            .optional_extension("target_in_selected_zone", |_| {
+                fields.boolean("target_in_selected_zone")
+            })?
+            .unwrap_or(false),
+        play_slot,
+    })
+}
+
 #[derive(Debug)]
 pub struct DeclaredZoneRef<'a> {
     pub target: TextRef<'a>,

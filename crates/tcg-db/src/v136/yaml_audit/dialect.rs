@@ -14,7 +14,7 @@ use super::{
     invalid, sha256,
 };
 use crate::{
-    ir::validation::{ImmediateKind, SchemaDict, parse_schema_dict},
+    ir::validation::{ImmediateKind, SchemaDict, SymbolExclusions, parse_schema_dict},
     pack_compiler::{CompileError, CompiledPack},
     v136::source::LegacyRelease,
 };
@@ -38,6 +38,24 @@ struct HistoricalCompatibility {
     previous_schema_sha256: String,
     #[serde(default)]
     added_traits: BTreeSet<String>,
+    #[serde(default)]
+    added_keywords: BTreeSet<String>,
+    #[serde(default)]
+    added_events: BTreeSet<String>,
+    #[serde(default)]
+    added_actions: BTreeSet<String>,
+    #[serde(default)]
+    added_metrics: BTreeSet<String>,
+    #[serde(default)]
+    added_play_facts: BTreeSet<String>,
+    #[serde(default)]
+    added_stats: BTreeSet<String>,
+    #[serde(default)]
+    added_counters: BTreeSet<String>,
+    #[serde(default)]
+    added_layers: BTreeSet<String>,
+    #[serde(default)]
+    added_keyword_exclusion_cards: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -147,13 +165,54 @@ fn historical_schema(
 ) -> Result<String, MigrationError> {
     dictionary.cards = pack.slots.iter().map(|slot| slot.card_id.clone()).collect();
     dictionary.dialect_ops.clear();
-    for item in compatibility.added_traits {
-        if !dictionary.traits.remove(&item) {
+    remove_added_symbols(&mut dictionary.traits, compatibility.added_traits, "trait")?;
+    remove_added_symbols(
+        &mut dictionary.keywords,
+        compatibility.added_keywords,
+        "keyword",
+    )?;
+    remove_added_symbols(&mut dictionary.events, compatibility.added_events, "event")?;
+    remove_added_symbols(
+        &mut dictionary.actions,
+        compatibility.added_actions,
+        "action",
+    )?;
+    remove_added_symbols(
+        &mut dictionary.metrics,
+        compatibility.added_metrics,
+        "metric",
+    )?;
+    remove_added_symbols(
+        &mut dictionary.play_facts,
+        compatibility.added_play_facts,
+        "play fact",
+    )?;
+    for stat in compatibility.added_stats {
+        if dictionary
+            .stats
+            .remove(&stat)
+            .is_none_or(|entry| entry.payload_pointer.is_some())
+        {
             return Err(invalid(format!(
-                "attested historical trait addition is absent: {item}"
+                "attested runtime stat {stat:?} is absent or uses a payload projection"
             )));
         }
     }
+    remove_added_symbols(
+        &mut dictionary.counters,
+        compatibility.added_counters,
+        "counter",
+    )?;
+    let original_layers = dictionary.layers.len();
+    dictionary
+        .layers
+        .retain(|layer| !compatibility.added_layers.contains(layer));
+    if original_layers - dictionary.layers.len() != compatibility.added_layers.len() {
+        return Err(invalid(
+            "attested historical layer additions differ from the dictionary",
+        ));
+    }
+    remove_added_keyword_exclusions(&mut dictionary, compatibility.added_keyword_exclusion_cards)?;
     let hash = sha256(&serde_json::to_vec(&dictionary)?);
     if hash != compatibility.previous_schema_sha256 {
         return Err(invalid(
@@ -161,6 +220,51 @@ fn historical_schema(
         ));
     }
     Ok(hash)
+}
+
+fn remove_added_symbols(
+    symbols: &mut BTreeSet<String>,
+    additions: BTreeSet<String>,
+    namespace: &str,
+) -> Result<(), MigrationError> {
+    for item in additions {
+        if !symbols.remove(&item) {
+            return Err(invalid(format!(
+                "attested historical {namespace} addition is absent: {item}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn remove_added_keyword_exclusions(
+    dictionary: &mut SchemaDict,
+    mut cards: BTreeSet<String>,
+) -> Result<(), MigrationError> {
+    if cards.is_empty() {
+        return Ok(());
+    }
+    let Some(SymbolExclusions::Many(exclusions)) = dictionary
+        .pack_projection
+        .as_mut()
+        .and_then(|projection| projection.keyword_mask.as_mut())
+        .and_then(|keywords| keywords.exclude.as_mut())
+    else {
+        return Err(invalid("attested historical keyword exclusions are absent"));
+    };
+    exclusions.retain(|exclusion| {
+        exclusion.card_ids.len() != 1
+            || exclusion
+                .card_ids
+                .first()
+                .is_none_or(|card| !cards.remove(card))
+    });
+    if !cards.is_empty() {
+        return Err(invalid(format!(
+            "attested historical keyword exclusions are absent for {cards:?}"
+        )));
+    }
+    Ok(())
 }
 
 type Signature = (u32, Vec<u8>);

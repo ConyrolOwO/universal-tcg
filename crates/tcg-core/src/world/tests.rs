@@ -73,6 +73,13 @@ fn nested_commit_remains_undoable_and_wrong_order_preserves_state() {
         .move_entity(id, at(extra, 1), IncarnationChange::Advance)
         .unwrap();
     state.set_controller(id, SeatId::new(1).unwrap()).unwrap();
+    let moved_reference = state.bind_entity(id).unwrap();
+    let definition = CardDefId(24);
+    state.set_definition(id, definition).unwrap();
+    assert_eq!(
+        state.resolve_entity(moved_reference).unwrap().definition,
+        definition
+    );
     state
         .set_keywords(id, KeywordBitset::default().with(127, true).unwrap())
         .unwrap();

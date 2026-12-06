@@ -75,6 +75,7 @@ pub struct CompletedPlayFilterRef<'a> {
     pub minimum_paid: Vec<PaidResourceThresholdRef<'a>>,
     pub ordinal: Option<NonZeroU16>,
     pub origin_zone: Option<SymbolRef<'a>>,
+    pub excluded_origin_zone: Option<SymbolRef<'a>>,
     pub turn_player: Option<PlayTurnRelation>,
     pub paid_components: Vec<TextRef<'a>>,
     pub required_facts: Vec<SymbolRef<'a>>,
@@ -146,15 +147,21 @@ impl CompletedPlayFilterRef<'_> {
         if self.exclude_source && world.same_object(source, played.object) {
             return Ok(false);
         }
-        if self.origin_zone.is_some_and(|expected| {
-            placement
-                .and_then(|placement| world.zone(placement.origin))
-                .is_none_or(|origin| u32::from(origin.kind) != expected.id)
-        }) || self.turn_player.is_some_and(|relation| {
-            placement.is_none_or(|placement| {
-                (played.actor == placement.turn_player) != (relation == PlayTurnRelation::Own)
+        let origin_kind = placement
+            .and_then(|placement| world.zone(placement.origin))
+            .map(|origin| u32::from(origin.kind));
+        if self
+            .origin_zone
+            .is_some_and(|expected| origin_kind != Some(expected.id))
+            || self
+                .excluded_origin_zone
+                .is_some_and(|excluded| origin_kind.is_none_or(|kind| kind == excluded.id))
+            || self.turn_player.is_some_and(|relation| {
+                placement.is_none_or(|placement| {
+                    (played.actor == placement.turn_player) != (relation == PlayTurnRelation::Own)
+                })
             })
-        }) {
+        {
             return Ok(false);
         }
         if let Some(kind) = self.card_type
@@ -228,6 +235,7 @@ impl<'a> Reader<'a> {
                 "minimum_paid",
                 "ordinal",
                 "origin_zone",
+                "excluded_origin_zone",
                 "turn_player",
                 "paid_components",
                 "required_facts",
@@ -294,6 +302,8 @@ impl<'a> Reader<'a> {
             ordinal,
             origin_zone: fields
                 .optional_extension("origin_zone", |value| self.symbol(value, "zone"))?,
+            excluded_origin_zone: fields
+                .optional_extension("excluded_origin_zone", |value| self.symbol(value, "zone"))?,
             turn_player,
             paid_components,
             required_facts,

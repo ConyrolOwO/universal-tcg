@@ -334,6 +334,17 @@ pub fn describe_v136_yaml(
     cards: &Path,
     card: &str,
 ) -> Result<String, MigrationError> {
+    describe_v136_yaml_cards(catalog, snapshot, dictionary, cards, &[card])
+}
+
+/// Produce declaration digests for a mechanism batch using one compiled pack.
+pub fn describe_v136_yaml_cards(
+    catalog: &Path,
+    snapshot: &str,
+    dictionary: &Path,
+    cards: &Path,
+    card_ids: &[&str],
+) -> Result<String, MigrationError> {
     #[derive(Serialize)]
     struct Description<'a> {
         card: &'a str,
@@ -343,31 +354,42 @@ pub fn describe_v136_yaml(
         dialect_ops: BTreeSet<String>,
     }
     let pack = build_pack(catalog, snapshot, dictionary, &[cards])?;
-    let first = pack
-        .slots
-        .iter()
-        .find(|slot| slot.card_id == card)
-        .ok_or_else(|| invalid(format!("unknown compiled card {card}")))?;
     let compiled = compiled_declarations(&pack);
-    let selected: Declarations<'_> = compiled
-        .into_iter()
-        .filter(|((id, _), _)| *id == card)
-        .collect();
-    let declarations = selected
-        .values()
-        .filter(|slot| slot.status == SlotStatus::Executable)
-        .map(|slot| ComponentEvidence {
-            slot: slot.name.clone(),
-            ast_sha256: sha256(slot.ast_json.as_bytes()),
+    let descriptions = card_ids
+        .iter()
+        .map(|&card| {
+            let first = pack
+                .slots
+                .iter()
+                .find(|slot| slot.card_id == card)
+                .ok_or_else(|| invalid(format!("unknown compiled card {card}")))?;
+            let selected: Declarations<'_> = compiled
+                .range((card, "")..)
+                .take_while(|((id, _), _)| *id == card)
+                .map(|(&key, &value)| (key, value))
+                .collect();
+            let declarations = selected
+                .values()
+                .filter(|slot| slot.status == SlotStatus::Executable)
+                .map(|slot| ComponentEvidence {
+                    slot: slot.name.clone(),
+                    ast_sha256: sha256(slot.ast_json.as_bytes()),
+                })
+                .collect();
+            Ok(Description {
+                card,
+                gameplay_sha256: &first.gameplay_sha256,
+                schema_sha256: &pack.schema_sha256,
+                declarations,
+                dialect_ops: dialect_ops(&selected)?,
+            })
         })
-        .collect();
-    Ok(serde_json::to_string_pretty(&Description {
-        card,
-        gameplay_sha256: &first.gameplay_sha256,
-        schema_sha256: &pack.schema_sha256,
-        declarations,
-        dialect_ops: dialect_ops(&selected)?,
-    })?)
+        .collect::<Result<Vec<_>, MigrationError>>()?;
+    if let [only] = descriptions.as_slice() {
+        Ok(serde_json::to_string_pretty(only)?)
+    } else {
+        Ok(serde_json::to_string_pretty(&descriptions)?)
+    }
 }
 
 #[cfg(test)]

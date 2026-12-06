@@ -179,6 +179,7 @@ fn declaration(profile: Profile) -> (PlaySpec, TimingOverride, Vec<Instruction>)
             ordered_pair: Some(OrderedTargetPair {
                 first: FIRST.into(),
                 second: SECOND.into(),
+                distinct_locations: false,
             }),
             ..PlaySpec::default()
         },

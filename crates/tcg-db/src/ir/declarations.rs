@@ -36,11 +36,40 @@ pub struct PlaySpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_zone: Option<DeclaredZoneSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_first: Option<ZoneFirstSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ordered_pair: Option<OrderedTargetPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_disclosure: Option<ObjectDisclosure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_target: Option<ChainTarget>,
     #[serde(default)]
     pub modes: Option<ModeSelection>,
+}
+
+/// Optional selection of a hand card to disclose or a controlled board object.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectDisclosure {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub non_token: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_face_down: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<DisclosureSecondarySelection>,
+}
+
+/// Objects chosen after the ordinary targets when a disclosure was elected.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DisclosureSecondarySelection {
+    pub zone_kind: String,
+    pub card_type: String,
+    pub maximum: u16,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -49,6 +78,8 @@ pub struct TimedPlayDestination {
     pub timing: String,
     pub zone_kind: String,
     pub card_type: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_controller: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -74,6 +105,23 @@ pub struct DeclaredZoneSelection {
     pub public_zones: Vec<String>,
     pub target_controller_zones: Vec<String>,
     pub exclude_current: bool,
+}
+
+/// Lock a location first, then declare an object in the required location.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneFirstSelection {
+    pub bind: String,
+    pub target: String,
+    pub zone_kind: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub actor_controlled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_object_type: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_locked_zone: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_in_selected_zone: bool,
 }
 
 /// Select a physical zone before choosing the associated required target.
@@ -104,6 +152,8 @@ pub struct CompletedPlayZoneLock {
 pub struct OrderedTargetPair {
     pub first: String,
     pub second: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub distinct_locations: bool,
 }
 
 /// A finalized item declared before commitment and revalidated for resolution.
@@ -447,9 +497,14 @@ pub enum Modifier {
     },
     PlayCostDiscount {
         adjustment: ResourceDiscount,
-        destination: ZoneExpr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<ZoneExpr>,
         active_turn_only: bool,
         first_matching_play_each_turn: bool,
+    },
+    PlayCostIncrease {
+        resource: String,
+        amount: IntExpr,
     },
 }
 
@@ -554,6 +609,8 @@ pub struct CompletedPlayFilter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_zone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_origin_zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_player: Option<PlayTurnRelation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paid_components: Vec<String>,
@@ -595,8 +652,18 @@ pub enum TriggerCapture {
     EventOrigin,
     /// Capture the committed event's selected destination as `event_destination`.
     EventDestination,
+    /// Capture the committed event's numerical amount as `event_amount`.
+    EventAmount,
+    /// Bind both committed endpoints as `event_origin` and `event_destination`.
+    EventRoute,
     /// Bind the committed event's subject as the `event_subject` input.
     EventSubject,
+    /// Capture the event's subject and its destination independently.
+    EventDestinationSubject,
+    /// Use the committed event actor while retaining the ability's source.
+    EventActor,
+    /// Use the event actor and bind the subject as `event_actor_subject`.
+    EventActorSubject,
     /// The declaration belongs to a donor, but the triggered ability comes from its event subject.
     SubjectAsSource,
 }
@@ -702,6 +769,11 @@ pub enum UsageLimit {
         reset: UsageReset,
     },
     PerCardDefPerPlayer {
+        count: u16,
+        reset: UsageReset,
+    },
+    /// Reserve the ability's use for this player when the event is captured.
+    PerEntityPerPlayerOnCapture {
         count: u16,
         reset: UsageReset,
     },

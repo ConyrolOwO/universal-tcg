@@ -404,6 +404,24 @@ impl WorldState {
         Ok(())
     }
 
+    /// Replace an object's definition without leaving its current zone or changing its identity.
+    pub fn set_definition(
+        &mut self,
+        entity: EntityId,
+        definition: CardDefId,
+    ) -> Result<(), WorldError> {
+        let prior = self
+            .entity(entity)
+            .ok_or(WorldError::NoEntity(entity))?
+            .definition;
+        if definition != prior {
+            self.storage.entities[usize::from(entity.0)].definition = definition;
+            self.trail.record(UndoEntry::Definition { entity, prior });
+            self.changed();
+        }
+        Ok(())
+    }
+
     pub fn set_keywords(
         &mut self,
         entity: EntityId,
@@ -493,6 +511,9 @@ impl WorldState {
                 }
                 UndoEntry::Controller { entity, prior } => {
                     self.storage.entities[usize::from(entity.0)].controller = prior;
+                }
+                UndoEntry::Definition { entity, prior } => {
+                    self.storage.entities[usize::from(entity.0)].definition = prior;
                 }
                 UndoEntry::Keywords { entity, prior } => {
                     self.storage.entities[usize::from(entity.0)].keywords = prior;

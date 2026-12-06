@@ -129,11 +129,29 @@ pub struct PlaySpecRef<'a> {
     pub timed_destination: Option<TimedPlayDestinationRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub declared_zone: Option<declared_zone::DeclaredZoneRef<'a>>,
+    pub zone_first: Option<declared_zone::ZoneFirstRef<'a>>,
     pub chain_target: Option<chain_target::ChainTargetRef<'a>>,
     pub ordered_pair: Option<ordered_pair::OrderedTargetPairRef<'a>>,
+    pub object_disclosure: Option<ObjectDisclosureRef<'a>>,
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
     program: RuleProgram<'a>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObjectDisclosureRef<'a> {
+    pub card_type: Option<SymbolRef<'a>>,
+    pub keyword: Option<SymbolRef<'a>>,
+    pub non_token: bool,
+    pub allow_face_down: bool,
+    pub secondary: Option<DisclosureSecondaryRef<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DisclosureSecondaryRef<'a> {
+    pub zone: SymbolRef<'a>,
+    pub card_type: SymbolRef<'a>,
+    pub maximum: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,6 +159,7 @@ pub struct TimedPlayDestinationRef<'a> {
     pub timing: SymbolRef<'a>,
     pub zone_kind: SymbolRef<'a>,
     pub card_type: SymbolRef<'a>,
+    pub any_controller: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -709,6 +728,19 @@ pub struct TargetSpecRef<'a> {
     pub item_filter: ExprRef,
     pub group_constraint: Option<ExprRef>,
     pub stat_budget: Option<StatBudgetRef<'a>>,
+    pub distinct_zones: Option<DistinctZones>,
+    pub count_at_most_stat: Option<CountAtMostStatRef<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DistinctZones {
+    pub lock_at_announcement: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CountAtMostStatRef<'a> {
+    pub stat: SymbolRef<'a>,
+    pub source_target: TextRef<'a>,
 }
 
 impl TargetSpecRef<'_> {
@@ -717,7 +749,7 @@ impl TargetSpecRef<'_> {
         context: &EvalContext<'_, '_, impl ExprHost + ?Sized>,
         target: EntityRef,
     ) -> Result<bool, EvalError> {
-        context.filter(self.item_filter.index, target)
+        context.target_filter(self.item_filter.index, target)
     }
 
     pub fn matches_resolution(
@@ -817,8 +849,10 @@ pub fn read_play_spec(
         "timed_destination",
         "targets",
         "declared_zone",
+        "zone_first",
         "chain_target",
         "ordered_pair",
+        "object_disclosure",
         "modes",
     ])?;
     let default = fields.optional("default", |value| reader.grant(value, "default"))?;
@@ -879,12 +913,77 @@ pub fn read_play_spec(
     let ordered_pair = fields.optional_extension("ordered_pair", |value| {
         ordered_pair::read_ordered_pair(reader, value, &targets)
     })?;
+    let object_disclosure = fields.optional_extension("object_disclosure", |value| {
+        let fields = reader
+            .node(value, "object_disclosure")?
+            .expect_tag("object_disclosure")?
+            .shape(&[
+                "card_type",
+                "keyword",
+                "non_token",
+                "allow_face_down",
+                "secondary",
+            ])?;
+        let card_type =
+            fields.optional_extension("card_type", |value| reader.symbol(value, "card_type"))?;
+        let keyword =
+            fields.optional_extension("keyword", |value| reader.symbol(value, "keyword"))?;
+        let non_token = fields
+            .optional_extension("non_token", |_| fields.boolean("non_token"))?
+            .unwrap_or(false);
+        let allow_face_down = fields
+            .optional_extension("allow_face_down", |_| fields.boolean("allow_face_down"))?
+            .unwrap_or(false);
+        let secondary = fields.optional_extension("secondary", |value| {
+            let fields = reader
+                .node(value, "secondary")?
+                .expect_tag("secondary")?
+                .shape(&["zone_kind", "card_type", "maximum"])?;
+            Ok(DisclosureSecondaryRef {
+                zone: fields.symbol("zone_kind", "zone")?,
+                card_type: fields.symbol("card_type", "card_type")?,
+                maximum: fields.number("maximum")?,
+            })
+        })?;
+        if allow_face_down && (card_type.is_some() || keyword.is_some())
+            || secondary.is_some_and(|secondary| {
+                secondary.maximum == 0
+                    || !matches!(targets.as_slice(), [target] if target.count == [1, 1])
+            })
+        {
+            return Err(invalid("object_disclosure"));
+        }
+        Ok(ObjectDisclosureRef {
+            card_type,
+            keyword,
+            non_token,
+            allow_face_down,
+            secondary,
+        })
+    })?;
     if ordered_pair.is_some() && modes.is_some() {
         return Err(invalid("ordered_pair.targets"));
     }
     let declared_zone = fields.optional_extension("declared_zone", |value| {
         declared_zone::read_declared_zone(reader, value, slot_index)
     })?;
+    let zone_first = fields.optional_extension("zone_first", |value| {
+        declared_zone::read_zone_first(reader, value, slot_index)
+    })?;
+    if let Some(zone) = zone_first
+        && (!matches!(targets.as_slice(), [target] if target.bind == zone.target
+            && matches!(target.count, [0, 1] | [1, 1]) && target.bind != zone.bind)
+            || modes.is_some()
+            || ordered_pair.is_some()
+            || declared_zone.is_some()
+            || fields
+                .value("additional_cost")
+                .is_ok_and(|value| !matches!(value, ArchivedCellValue::Null))
+            || !repeat_costs.is_empty()
+            || zone.use_locked_zone && concealed.is_none())
+    {
+        return Err(invalid("zone_first"));
+    }
     if let Some(zone) = &declared_zone
         && (modes.is_some()
             || max_resolutions != 1
@@ -898,11 +997,13 @@ pub fn read_play_spec(
     let chain_target = fields.optional_extension("chain_target", |value| {
         chain_target::read_chain_target(reader, value, slot_index, &targets)
     })?;
-    if chain_target.is_some()
+    if let Some(chain_target) = &chain_target
         && (modes.is_some()
             || declared_zone.is_some()
             || ordered_pair.is_some()
-            || max_resolutions != 1)
+            || zone_first.is_some()
+            || (max_resolutions != 1
+                && (!targets.is_empty() || chain_target.after_target.is_some())))
     {
         return Err(invalid("chain_target"));
     }
@@ -922,8 +1023,10 @@ pub fn read_play_spec(
         timed_destination,
         targets,
         declared_zone,
+        zone_first,
         chain_target,
         ordered_pair,
+        object_disclosure,
         modes,
         definition,
         program,
@@ -944,11 +1047,14 @@ impl<'a> Reader<'a> {
         let fields = self
             .node(value, "timed_destination")?
             .expect_tag("timed_destination")?
-            .shape(&["timing", "zone_kind", "card_type"])?;
+            .shape(&["timing", "zone_kind", "card_type", "any_controller"])?;
         Ok(TimedPlayDestinationRef {
             timing: fields.symbol("timing", "timing")?,
             zone_kind: fields.symbol("zone_kind", "zone")?,
             card_type: fields.symbol("card_type", "card_type")?,
+            any_controller: fields
+                .optional_extension("any_controller", |_| fields.boolean("any_controller"))?
+                .unwrap_or(false),
         })
     }
 
@@ -1296,6 +1402,7 @@ impl<'a> Reader<'a> {
                 event.name,
                 "play_card"
                     | "completed_play"
+                    | "immediate_completed_play"
                     | "completed_play_before_observers"
                     | "completed_play_after_observers"
             )
@@ -1689,12 +1796,52 @@ impl<'a> Fields<'a> {
                 Some(group) if count == [0, u16::MAX] => self.reader.stat_budget(group)?,
                 _ => None,
             };
+            let distinct_zones = match group_constraint {
+                Some(group) => {
+                    let expression = self.reader.fields(self.reader.program.node(group.index)?)?;
+                    if expression.tag == symbol_tag("distinct_zones") {
+                        Some(DistinctZones {
+                            lock_at_announcement: expression
+                                .optional("lock_at_announcement", |value| {
+                                    let ArchivedCellValue::Bool(value) = value else {
+                                        return Err(invalid("lock_at_announcement"));
+                                    };
+                                    Ok(*value)
+                                })?
+                                .unwrap_or(false),
+                        })
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            let count_at_most_stat = if let Some(group) = group_constraint {
+                let expression = self.reader.fields(self.reader.program.node(group.index)?)?;
+                if expression.tag == symbol_tag("count_at_most_stat") {
+                    let source = self.reader.node(expression.value("source")?, "source")?;
+                    if source.tag == symbol_tag("target") {
+                        Some(CountAtMostStatRef {
+                            stat: expression.symbol("stat", "stat")?,
+                            source_target: source.text("bind")?,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             Ok(TargetSpecRef {
                 bind: fields.text("bind")?,
                 count,
                 item_filter: fields.expr("item_filter", ExprKind::Filter)?,
                 group_constraint,
                 stat_budget,
+                distinct_zones,
+                count_at_most_stat,
             })
         })?;
         unique(targets.iter().map(|target| target.bind), "targets.bind")?;
@@ -1739,6 +1886,8 @@ impl ExprKind {
             ],
             Self::Group => &[
                 "same_zone",
+                "distinct_zones",
+                "count_at_most_stat",
                 "sum_stat",
                 "sum_nonnegative_stat",
                 "all",
@@ -1767,6 +1916,7 @@ impl ExprKind {
                 "input",
                 "count",
                 "max_stat",
+                "sum_printed_stat",
                 "if",
                 "derived_stat",
                 "counter",
@@ -1798,6 +1948,7 @@ impl ExprKind {
                 "zone_kind",
                 "owned",
                 "entity_zone",
+                "associated",
                 "register",
                 "input",
                 "outcome_destination",
@@ -2523,6 +2674,7 @@ mod tests {
             }],
             ordinal: NonZeroU16::new(2),
             origin_zone: None,
+            excluded_origin_zone: None,
             turn_player: None,
             paid_components: Vec::new(),
             required_facts: Vec::new(),

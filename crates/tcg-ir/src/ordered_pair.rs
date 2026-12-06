@@ -9,6 +9,7 @@ use crate::{ArchivedCellValue, vm::TargetBindings};
 pub struct OrderedTargetPairRef<'a> {
     pub first: TextRef<'a>,
     pub second: TextRef<'a>,
+    pub distinct_locations: bool,
 }
 
 impl OrderedTargetPairRef<'_> {
@@ -67,10 +68,15 @@ pub(super) fn read_ordered_pair<'a>(
     let fields = reader
         .node(value, "ordered_pair")?
         .expect_tag("ordered_pair")?
-        .shape(&["first", "second"])?;
+        .shape(&["first", "second", "distinct_locations"])?;
     let pair = OrderedTargetPairRef {
         first: fields.text("first")?,
         second: fields.text("second")?,
+        distinct_locations: fields
+            .optional_extension("distinct_locations", |_| {
+                fields.boolean("distinct_locations")
+            })?
+            .unwrap_or(false),
     };
     if !matches!(targets, [first, second]
         if first.bind == pair.first && second.bind == pair.second
@@ -98,6 +104,7 @@ mod tests {
             ..first
         };
         let pair = OrderedTargetPairRef {
+            distinct_locations: false,
             first: TextRef {
                 index: 1,
                 value: "first",

@@ -128,6 +128,7 @@ pub(super) fn lower(
         ordered_pair: Some(OrderedTargetPair {
             first: FIRST.into(),
             second: SECOND.into(),
+            distinct_locations: false,
         }),
         repeat_costs: pin.profile.repeat().into_iter().collect(),
         ..PlaySpec::default()

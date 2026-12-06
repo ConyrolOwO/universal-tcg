@@ -498,6 +498,22 @@ pub fn pay_trigger_payment(
     Ok(receipt)
 }
 
+/// Stage a trigger payment inside an existing world transaction. The caller
+/// installs the returned pools only after the outer world transaction commits.
+pub fn stage_trigger_payment(
+    world: &mut WorldState,
+    pools: &ResourcePools,
+    policy: &impl PlayPolicy,
+    request: &TriggerPaymentRequest<'_>,
+) -> Result<ResourcePools, PlayError> {
+    let mut staged_pools = pools.clone();
+    let mut transaction = PaymentContext::new(world, &mut staged_pools, None)?;
+    attempt_trigger_payment(&mut transaction, policy, request)?;
+    transaction.commit()?;
+    drop(transaction);
+    Ok(staged_pools)
+}
+
 fn attempt_trigger_payment(
     context: &mut PaymentContext<'_>,
     policy: &impl PlayPolicy,

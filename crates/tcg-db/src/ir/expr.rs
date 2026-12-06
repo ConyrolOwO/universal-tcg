@@ -208,6 +208,10 @@ pub enum IntExpr {
         entities: Box<EntitySetExpr>,
         stat: String,
     },
+    SumPrintedStat {
+        entities: Box<EntitySetExpr>,
+        stat: String,
+    },
     If {
         condition: Box<BoolExpr>,
         then: Box<IntExpr>,
@@ -343,6 +347,14 @@ pub enum BoolExpr {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GroupExpr {
     SameZone {},
+    DistinctZones {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lock_at_announcement: bool,
+    },
+    CountAtMostStat {
+        stat: String,
+        source: EntityExpr,
+    },
     SumStat {
         stat: String,
         comparison: Comparison,

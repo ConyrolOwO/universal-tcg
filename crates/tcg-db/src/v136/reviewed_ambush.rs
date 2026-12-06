@@ -104,6 +104,7 @@ pub(super) fn lower(
             timing: "reaction".into(),
             zone_kind: "battlefield".into(),
             card_type: "unit".into(),
+            any_controller: false,
         }),
         ..PlaySpec::default()
     });

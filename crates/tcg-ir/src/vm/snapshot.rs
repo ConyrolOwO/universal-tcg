@@ -795,6 +795,16 @@ impl Reader<'_> {
                 .inputs
                 .insert(declared.bind.index, VmValue::Zone(*zone));
         }
+        if let Some(declared) = super::declared_entry(pack, card, program, "zone_first")?
+            .and_then(|play| play.zone_first)
+        {
+            let Some(VmValue::Zone(zone)) = inputs.get(&declared.bind.index) else {
+                return Err(invalid("frame is missing its preselected zone"));
+            };
+            frame
+                .inputs
+                .insert(declared.bind.index, VmValue::Zone(*zone));
+        }
         if let Some(declared) = super::declared_entry(pack, card, program, "chain_target")?
             .and_then(|play| play.chain_target)
         {
@@ -973,10 +983,15 @@ fn frame_arguments(
 ) -> Result<Vec<VmValue>> {
     if !matches!(program.slot().kind, ArchivedSlotKind::Subroutine) {
         if let Some(capture) = super::trigger_capture_input(pack, program)? {
-            let value = inputs
-                .get(&capture.name())
-                .ok_or_else(|| invalid("frame is missing its captured event input"))?;
-            return Ok(vec![value.clone()]);
+            return capture
+                .names()
+                .map(|name| {
+                    inputs
+                        .get(&name)
+                        .cloned()
+                        .ok_or_else(|| invalid("frame is missing its captured event input"))
+                })
+                .collect();
         }
         return Ok(Vec::new());
     }

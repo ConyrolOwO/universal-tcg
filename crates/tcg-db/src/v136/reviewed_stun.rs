@@ -180,6 +180,7 @@ pub(super) fn lower(
                     ordered_pair: Some(OrderedTargetPair {
                         first: FIRST.into(),
                         second: SECOND.into(),
+                        distinct_locations: false,
                     }),
                     ..PlaySpec::default()
                 },

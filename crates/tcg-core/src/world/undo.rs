@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{EntityState, KeywordBitset, Location};
-use crate::{EntityId, Incarnation, SeatId};
+use crate::{CardDefId, EntityId, Incarnation, SeatId};
 
 static NEXT_SAVEPOINT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -30,6 +30,10 @@ pub(super) enum UndoEntry {
     Controller {
         entity: EntityId,
         prior: SeatId,
+    },
+    Definition {
+        entity: EntityId,
+        prior: CardDefId,
     },
     Keywords {
         entity: EntityId,

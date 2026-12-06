@@ -79,8 +79,24 @@ pub enum TriggerCapture {
     SourceLastKnownOrigin,
     EventOrigin,
     EventDestination,
+    EventAmount,
+    EventRoute,
     EventSubject,
+    EventDestinationSubject,
+    EventActor,
+    EventActorSubject,
     SubjectAsSource,
+}
+
+pub(crate) fn event_pair_bindings(pack: &ArchivedGamePack, names: [&str; 2]) -> Option<[u32; 2]> {
+    let id = |name| {
+        pack.strings
+            .iter()
+            .position(|text| text.as_str() == name)?
+            .try_into()
+            .ok()
+    };
+    Some([id(names[0])?, id(names[1])?])
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,6 +141,7 @@ pub struct TriggerSpecRef<'a> {
     pub usage_on_capture: bool,
     pub body: Vec<u32>,
     capture_binding: Option<u32>,
+    pair_bindings: Option<[u32; 2]>,
     program: RuleProgram<'a>,
 }
 
@@ -143,6 +160,10 @@ impl fmt::Debug for TriggerSpecRef<'_> {
 impl TriggerCapture {
     pub const fn uses_last_known(self) -> bool {
         matches!(self, Self::SourceLastKnown | Self::SourceLastKnownOrigin)
+    }
+
+    pub const fn uses_event_actor(self) -> bool {
+        matches!(self, Self::EventActor | Self::EventActorSubject)
     }
 }
 
@@ -218,12 +239,20 @@ impl<'a> TriggerSpecRef<'a> {
         self.capture_binding
     }
 
+    pub fn pair_bindings(&self) -> Option<[u32; 2]> {
+        self.pair_bindings
+    }
+
     pub fn capture_event_subject<E>(
         &self,
         event: &Event<E>,
         subject: impl FnOnce(&E) -> Option<EntityRef>,
     ) -> Option<VmValue> {
-        if self.capture != TriggerCapture::EventSubject || !self.matches_dispatch(event) {
+        if !matches!(
+            self.capture,
+            TriggerCapture::EventSubject | TriggerCapture::EventActorSubject
+        ) || !self.matches_dispatch(event)
+        {
             return None;
         }
         subject(&event.payload).map(VmValue::Entity)
@@ -381,14 +410,36 @@ pub fn read_trigger_spec(
         Ok(value) if value.value == "event_destination" => {
             (TriggerCapture::EventDestination, Some(value.index))
         }
+        Ok(value) if value.value == "event_amount" => {
+            (TriggerCapture::EventAmount, Some(value.index))
+        }
+        Ok(value) if value.value == "event_route" => (TriggerCapture::EventRoute, None),
         Ok(value) if value.value == "event_subject" => {
             (TriggerCapture::EventSubject, Some(value.index))
+        }
+        Ok(value) if value.value == "event_destination_subject" => {
+            (TriggerCapture::EventDestinationSubject, None)
+        }
+        Ok(value) if value.value == "event_actor" => (TriggerCapture::EventActor, None),
+        Ok(value) if value.value == "event_actor_subject" => {
+            (TriggerCapture::EventActorSubject, Some(value.index))
         }
         Ok(value) if value.value == "subject_as_source" => (TriggerCapture::SubjectAsSource, None),
         Ok(value) if value.value == "current" => (TriggerCapture::Current, None),
         Err(PlaySpecError::MissingField("capture")) => (TriggerCapture::Current, None),
         Ok(_) => return Err(PlaySpecError::InvalidField("capture").into()),
         Err(error) => return Err(error.into()),
+    };
+    let pair_bindings = match capture {
+        TriggerCapture::EventRoute => Some(["event_origin", "event_destination"]),
+        TriggerCapture::EventDestinationSubject => Some(["event_subject", "event_destination"]),
+        _ => None,
+    }
+    .map(|names| event_pair_bindings(pack, names).ok_or(PlaySpecError::InvalidField("capture")))
+    .transpose()?;
+    let shadows_capture = |binding| {
+        Some(binding) == capture_binding
+            || pair_bindings.is_some_and(|pair| pair.contains(&binding))
     };
     let keyword = match fields.optional("keyword", |value| reader.symbol(value, "keyword")) {
         Ok(keyword) => keyword,
@@ -401,14 +452,14 @@ pub fn read_trigger_spec(
     }
     let player_target = read_player_target(pack, program)?;
     if player_target
-        .is_some_and(|PlayerTargetSpecRef::Opponent { bind }| Some(bind.index) == capture_binding)
+        .is_some_and(|PlayerTargetSpecRef::Opponent { bind }| shadows_capture(bind.index))
     {
         return Err(PlaySpecError::InvalidField("player_target.bind").into());
     }
     let zone_target = read_trigger_zone_target(pack, program)?;
     let targets = fields.targets()?;
     if zone_target.is_some_and(|selection| {
-        Some(selection.bind.index) == capture_binding
+        shadows_capture(selection.bind.index)
             || player_target.is_some_and(|PlayerTargetSpecRef::Opponent { bind }| {
                 selection.bind.index == bind.index
             })
@@ -434,6 +485,7 @@ pub fn read_trigger_spec(
         event,
         capture,
         capture_binding,
+        pair_bindings,
         keyword,
         optional: fields.boolean("optional")?,
         chooser: fields.optional_expr("chooser", ExprKind::Player)?,

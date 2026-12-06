@@ -51,6 +51,57 @@ pub struct StaticSpecRef<'a> {
 }
 
 impl<'p> StaticSpecRef<'p> {
+    /// Read the live actor and source predicates of a static target restriction.
+    pub fn prohibits_target(
+        &self,
+        host: &impl ExprHost,
+        provider: EntityRef,
+        actor: SeatId,
+        source: EntityRef,
+        target: EntityRef,
+    ) -> Result<bool, PlaySpecError> {
+        let Some(context) = self
+            .select(host, provider, target, None)
+            .map_err(|_| invalid("target restriction context"))?
+        else {
+            return Ok(false);
+        };
+        for modifier in self
+            .evaluate(&context, target)
+            .map_err(|_| invalid("target restriction modifier"))?
+        {
+            let VmModifier::Restriction(declaration) = modifier else {
+                continue;
+            };
+            let program = RuleProgram::new(self.pack, declaration.slot)?;
+            let reader = Reader {
+                pack: self.pack,
+                program,
+            };
+            let fields = reader.fields(program.node(declaration.node)?)?;
+            if fields.variant("restriction", &["action", "target"])? != "target" {
+                continue;
+            }
+            let fields = fields.shape(&["by", "source"])?;
+            if let Some(by) = fields.optional_expr("by", ExprKind::Player)?
+                && context
+                    .player_at(by.index, Some(target))
+                    .map_err(|_| invalid("target restriction actor"))?
+                    != actor
+            {
+                continue;
+            }
+            if let Some(filter) = fields.optional_expr("source", ExprKind::Filter)?
+                && !context
+                    .filter(filter.index, source)
+                    .map_err(|_| invalid("target restriction source"))?
+            {
+                continue;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
     /// Evaluate in the selected layer's view. The view supplies the source's
     /// effective controller and the candidate's properties at this layer.
     pub fn modifiers_for(
@@ -235,6 +286,7 @@ pub fn read_static_spec(
                 "restrict",
                 "grant_play",
                 "play_cost_discount",
+                "play_cost_increase",
             ],
         )?;
         Ok(index.to_native())

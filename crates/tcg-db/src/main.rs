@@ -20,7 +20,7 @@ use tcg_db::{
     snapshots::build_snapshots,
     v136::{
         EditorialAuditInputs, MigrationInputs, YamlAuditInputs, audit_v136_editorial,
-        audit_v136_yaml, describe_v136_yaml, export_v136_yaml_ledger, migrate_v136,
+        audit_v136_yaml, describe_v136_yaml_cards, export_v136_yaml_ledger, migrate_v136,
     },
 };
 
@@ -37,13 +37,19 @@ const USAGE: &str = "用法:
   tcg-db inspect-pack <frozen.tcgpak>
   tcg-db publish-release <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <pack-directory> <compiler-git-commit> <ruleset-git-commit> [card.yaml|directory]...
   tcg-db audit-v136-yaml <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <historical-coverage.json> <attested-coverage-sha256> <attested-pack-sha256>
+  tcg-db audit-v136-yaml --reviewed <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <reviewed-manifest.yaml> <reviewed-manifest-sha256> <witness-root> [<historical-ledger.json> <attested-ledger-sha256>] [--dialect-capabilities <native-capabilities.yaml> <attested-capabilities-sha256>]
   tcg-db export-v136-yaml-ledger <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <historical-coverage.json> <attested-coverage-sha256> <attested-pack-sha256>
-  tcg-db describe-v136-yaml <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <card-id>
+  tcg-db describe-v136-yaml <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <card-id>...
   tcg-db audit-v136-editorial <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <reviewed-manifest.yaml> <reviewed-manifest-sha256> <witness-root> [<historical-ledger.json> <attested-ledger-sha256>] [--dialect-capabilities <native-capabilities.yaml> <attested-capabilities-sha256>]
   tcg-db migrate-v136 <legacy.sqlite3> <legacy-release-id> <legacy-project> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output-directory>";
 
 fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    if matches!(args.as_slice(), [command, mode, ..] if command == "audit-v136-yaml" && mode == "--reviewed")
+    {
+        args[0] = "audit-v136-editorial".into();
+        args.remove(1);
+    }
     match args.as_slice() {
         [command, path] if command == "export-ir-schema" => {
             let result = (|| -> Result<(), Box<dyn std::error::Error>> {
@@ -149,18 +155,22 @@ fn main() -> ExitCode {
                 Err(error) => cli_result(Err(error)),
             }
         }
-        [command, catalog, snapshot, dictionary, cards, card]
-            if command == "describe-v136-yaml" =>
+        [command, catalog, snapshot, dictionary, cards, card_ids @ ..]
+            if command == "describe-v136-yaml" && !card_ids.is_empty() =>
         {
             cli_result((|| {
+                let card_ids = card_ids
+                    .iter()
+                    .map(|card| card.to_str().ok_or("card ID must be UTF-8"))
+                    .collect::<Result<Vec<_>, _>>()?;
                 println!(
                     "{}",
-                    describe_v136_yaml(
+                    describe_v136_yaml_cards(
                         Path::new(catalog),
                         snapshot.to_str().ok_or("snapshot ID must be UTF-8")?,
                         Path::new(dictionary),
                         Path::new(cards),
-                        card.to_str().ok_or("card ID must be UTF-8")?,
+                        &card_ids,
                     )?
                 );
                 Ok(())

@@ -692,6 +692,12 @@
           "type": "boolean",
           "default": false
         },
+        "excluded_origin_zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "minimum_paid": {
           "type": "array",
           "default": [],
@@ -1163,6 +1169,30 @@
       "required": [
         "entity",
         "destination"
+      ]
+    },
+    "DisclosureSecondarySelection": {
+      "description": "Objects chosen after the ordinary targets when a disclosure was elected.",
+      "type": "object",
+      "properties": {
+        "card_type": {
+          "type": "string"
+        },
+        "maximum": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "zone_kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "zone_kind",
+        "card_type",
+        "maximum"
       ]
     },
     "Effect": {
@@ -2322,6 +2352,43 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "distinct_zones"
+            },
+            "lock_at_announcement": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "count_at_most_stat"
+            },
+            "source": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "stat",
+            "source"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "comparison": {
               "$ref": "#/$defs/Comparison"
             },
@@ -3187,6 +3254,27 @@
             "kind": {
               "type": "string",
               "const": "sum_stat"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entities",
+            "stat"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entities": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "sum_printed_stat"
             },
             "stat": {
               "type": "string"
@@ -4875,7 +4963,14 @@
               "$ref": "#/$defs/ResourceDiscount"
             },
             "destination": {
-              "$ref": "#/$defs/ZoneExpr"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ZoneExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "first_matching_play_each_turn": {
               "type": "boolean"
@@ -4889,9 +4984,29 @@
           "required": [
             "kind",
             "adjustment",
-            "destination",
             "active_turn_only",
             "first_matching_play_each_turn"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/IntExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "play_cost_increase"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "resource",
+            "amount"
           ]
         }
       ]
@@ -5030,6 +5145,41 @@
           ]
         }
       ]
+    },
+    "ObjectDisclosure": {
+      "description": "Optional selection of a hand card to disclose or a controlled board object.",
+      "type": "object",
+      "properties": {
+        "allow_face_down": {
+          "type": "boolean"
+        },
+        "card_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyword": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "non_token": {
+          "type": "boolean"
+        },
+        "secondary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisclosureSecondarySelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "Operand": {
       "description": "调用或触发捕获的参数，每种参数明确携带自己的表达式类型。",
@@ -5210,6 +5360,9 @@
       "description": "Two distinct objects with required roles selected in order before quoting.",
       "type": "object",
       "properties": {
+        "distinct_locations": {
+          "type": "boolean"
+        },
         "first": {
           "type": "string"
         },
@@ -5531,6 +5684,16 @@
           ],
           "default": null
         },
+        "object_disclosure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObjectDisclosure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "ordered_pair": {
           "anyOf": [
             {
@@ -5560,6 +5723,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/TimedPlayDestination"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "zone_first": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ZoneFirstSelection"
             },
             {
               "type": "null"
@@ -6400,6 +6573,9 @@
     "TimedPlayDestination": {
       "type": "object",
       "properties": {
+        "any_controller": {
+          "type": "boolean"
+        },
         "card_type": {
           "type": "string"
         },
@@ -6555,9 +6731,34 @@
           "const": "event_destination"
         },
         {
+          "description": "Capture the committed event's numerical amount as `event_amount`.",
+          "type": "string",
+          "const": "event_amount"
+        },
+        {
+          "description": "Bind both committed endpoints as `event_origin` and `event_destination`.",
+          "type": "string",
+          "const": "event_route"
+        },
+        {
           "description": "Bind the committed event's subject as the `event_subject` input.",
           "type": "string",
           "const": "event_subject"
+        },
+        {
+          "description": "Capture the event's subject and its destination independently.",
+          "type": "string",
+          "const": "event_destination_subject"
+        },
+        {
+          "description": "Use the committed event actor while retaining the ability's source.",
+          "type": "string",
+          "const": "event_actor"
+        },
+        {
+          "description": "Use the event actor and bind the subject as `event_actor_subject`.",
+          "type": "string",
+          "const": "event_actor_subject"
         },
         {
           "description": "The declaration belongs to a donor, but the triggered ability comes from its event subject.",
@@ -6756,6 +6957,31 @@
             "kind": {
               "type": "string",
               "const": "per_card_def_per_player"
+            },
+            "reset": {
+              "$ref": "#/$defs/UsageReset"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "reset"
+          ]
+        },
+        {
+          "description": "Reserve the ability's use for this player when the event is captured.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "per_entity_per_player_on_capture"
             },
             "reset": {
               "$ref": "#/$defs/UsageReset"
@@ -6977,6 +7203,42 @@
             "outcome"
           ]
         }
+      ]
+    },
+    "ZoneFirstSelection": {
+      "description": "Lock a location first, then declare an object in the required location.",
+      "type": "object",
+      "properties": {
+        "actor_controlled": {
+          "type": "boolean"
+        },
+        "actor_object_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bind": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "target_in_selected_zone": {
+          "type": "boolean"
+        },
+        "use_locked_zone": {
+          "type": "boolean"
+        },
+        "zone_kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bind",
+        "target",
+        "zone_kind"
       ]
     }
   }

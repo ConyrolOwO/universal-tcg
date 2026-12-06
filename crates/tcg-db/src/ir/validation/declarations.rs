@@ -10,7 +10,7 @@ use super::super::{
         PlaySpec, PlayerTargetSpec, Replacement, Restriction, StaticAbility, Subroutine,
         TargetSpec, TimingOverride, TriggerCapture, UsageLimit, UsageReset,
     },
-    expr::{BoolExpr, PlayerExpr},
+    expr::{BoolExpr, EntityExpr, FilterExpr, PlayerExpr},
     instructions::RegisterType,
 };
 use super::{
@@ -59,6 +59,32 @@ pub(super) fn check_card(ctx: &Context<'_>, card: &CardBehaviorIR) -> Check {
 fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     let mut scope = Scope::default();
     check_targets(ctx, &mut scope, &play.targets)?;
+    if let Some(disclosure) = &play.object_disclosure {
+        if let Some(card_type) = &disclosure.card_type {
+            ctx.require("card_type", card_type)?;
+        }
+        if let Some(keyword) = &disclosure.keyword {
+            ctx.require("keyword", keyword)?;
+        }
+        if disclosure.allow_face_down
+            && (disclosure.card_type.is_some() || disclosure.keyword.is_some())
+        {
+            return Err(invalid(
+                "a face-down choice cannot depend on hidden properties",
+            ));
+        }
+        if let Some(secondary) = &disclosure.secondary {
+            ctx.require("zone", &secondary.zone_kind)?;
+            ctx.require("card_type", &secondary.card_type)?;
+            if secondary.maximum == 0
+                || !matches!(play.targets.as_slice(), [target] if target.count == [1, 1])
+            {
+                return Err(invalid(
+                    "a secondary disclosure selection needs one ordinary target and a positive maximum",
+                ));
+            }
+        }
+    }
     if let Some(destination) = &play.timed_destination {
         if play.default.is_none() {
             return Err(invalid("a timed destination requires a default play route"));
@@ -96,6 +122,26 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
             "an ordered pair requires two distinct required targets in role order",
         ));
     }
+    if let Some(zone) = &play.zone_first {
+        require_name(&zone.bind, "preselected zone")?;
+        if !matches!(play.targets.as_slice(), [target]
+            if target.bind == zone.target && matches!(target.count, [0, 1] | [1, 1]))
+            || scope.targets.contains_key(&zone.bind)
+            || play.declared_zone.is_some()
+            || play.chain_target.is_some()
+            || play.ordered_pair.is_some()
+            || play.modes.is_some()
+            || play.additional_cost.is_some()
+            || !play.repeat_costs.is_empty()
+            || zone.use_locked_zone && play.concealed.is_none()
+        {
+            return Err(invalid("a preselected zone needs one ordinary target role"));
+        }
+        ctx.require("zone", &zone.zone_kind)?;
+        if let Some(card_type) = &zone.actor_object_type {
+            ctx.require("card_type", card_type)?;
+        }
+    }
     if let Some(zone) = &play.declared_zone {
         require_name(&zone.bind, "declared zone")?;
         if scope.targets.get(&zone.target) != Some(&[1, 1])
@@ -116,6 +162,10 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         }
     }
 
+    let mut price_scope = scope.clone();
+    if let Some(cost) = &play.additional_cost {
+        check_cost(ctx, &mut price_scope, cost)?;
+    }
     if let Some(grant) = &play.default {
         if !matches!(
             grant.cost_override,
@@ -125,7 +175,7 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
                 "default play must use the snapshot base cost and may discount it",
             ));
         }
-        check_grant(ctx, &scope, grant)?;
+        check_grant_price(ctx, &scope, grant, &price_scope)?;
     }
     unique_names(
         "play route",
@@ -159,9 +209,7 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         check_cost_override(ctx, &mut scope.clone(), &concealed.reveal_base_cost)?;
     }
 
-    if let Some(cost) = &play.additional_cost {
-        check_cost(ctx, &mut scope, cost)?;
-    }
+    scope = price_scope;
     unique_names(
         "repeat cost",
         play.repeat_costs.iter().map(|item| item.id.as_str()),
@@ -224,13 +272,18 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         }
         scope.inputs.insert(zone.bind.clone(), RegisterType::Zone);
     }
+    if let Some(zone) = &play.zone_first {
+        scope.inputs.insert(zone.bind.clone(), RegisterType::Zone);
+    }
     if let Some(chain) = &play.chain_target {
         if play.modes.is_some()
             || play.declared_zone.is_some()
             || play.ordered_pair.is_some()
-            || max_resolutions != 1
+            || (max_resolutions != 1 && (!play.targets.is_empty() || chain.after_target.is_some()))
         {
-            return Err(invalid("a chain target binds to one ordinary resolution"));
+            return Err(invalid(
+                "a repeated chain target requires an independent declaration",
+            ));
         }
         check_chain_target(ctx, &mut scope, chain)?;
     }
@@ -310,6 +363,15 @@ fn check_chain_target(ctx: &Context<'_>, scope: &mut Scope, chain: &ChainTarget)
 }
 
 pub(super) fn check_grant(ctx: &Context<'_>, scope: &Scope, grant: &PlayGrant) -> Check {
+    check_grant_price(ctx, scope, grant, scope)
+}
+
+fn check_grant_price(
+    ctx: &Context<'_>,
+    scope: &Scope,
+    grant: &PlayGrant,
+    price_scope: &Scope,
+) -> Check {
     if let Some(id) = &grant.id {
         require_name(id, "play grant")?;
     }
@@ -331,7 +393,9 @@ pub(super) fn check_grant(ctx: &Context<'_>, scope: &Scope, grant: &PlayGrant) -
     if let GrantDuration::UntilEvent { event } = &grant.duration {
         check_event(ctx, &scope, event)?;
     }
-    check_cost_override(ctx, &mut scope, &grant.cost_override)
+    let mut price_scope = price_scope.clone();
+    price_scope.candidate = scope.candidate;
+    check_cost_override(ctx, &mut price_scope, &grant.cost_override)
 }
 
 fn check_cost_override(ctx: &Context<'_>, scope: &mut Scope, cost: &CostOverride) -> Check {
@@ -461,6 +525,28 @@ pub(super) fn check_mode(ctx: &Context<'_>, parent: &Scope, mode: &PlayMode) -> 
 fn check_static(ctx: &Context<'_>, ability: &StaticAbility) -> Check {
     check_zones(ctx, &ability.active_zones)?;
     ctx.require("layer", &ability.layer)?;
+    if matches!(ability.layer.as_str(), "self_stats" | "self_keywords") {
+        if !matches!(
+            ability.filter,
+            FilterExpr::Entity {
+                entity: EntityExpr::SelfEntity {}
+            }
+        ) {
+            return Err(invalid("self characteristic layers require a self filter"));
+        }
+        if ability
+            .modifiers
+            .iter()
+            .any(|modifier| match ability.layer.as_str() {
+                "self_stats" => !matches!(modifier, Modifier::Stat { .. }),
+                _ => !matches!(modifier, Modifier::AddKeyword { .. }),
+            })
+        {
+            return Err(invalid(
+                "self characteristic modifier does not match its layer",
+            ));
+        }
+    }
     let scope = Scope {
         candidate: true,
         ..Scope::default()
@@ -508,6 +594,10 @@ pub(super) fn check_modifier(ctx: &Context<'_>, scope: &Scope, modifier: &Modifi
         Modifier::SetController { player } => check_player(ctx, scope, player),
         Modifier::Restrict { restriction } => check_restriction(ctx, scope, restriction),
         Modifier::GrantPlay { grant } => check_grant(ctx, scope, grant),
+        Modifier::PlayCostIncrease { resource, amount } => {
+            ctx.require("resource", resource)?;
+            check_int(ctx, scope, amount)
+        }
         Modifier::PlayCostDiscount {
             adjustment,
             destination,
@@ -515,7 +605,9 @@ pub(super) fn check_modifier(ctx: &Context<'_>, scope: &Scope, modifier: &Modifi
         } => {
             ctx.require("resource", &adjustment.resource)?;
             check_int(ctx, scope, &adjustment.amount)?;
-            check_zone(ctx, scope, destination)
+            destination
+                .as_ref()
+                .map_or(Ok(()), |zone| check_zone(ctx, scope, zone))
         }
     }
 }
@@ -593,6 +685,7 @@ pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter
             event.event.as_str(),
             "play_card"
                 | "completed_play"
+                | "immediate_completed_play"
                 | "completed_play_before_observers"
                 | "completed_play_after_observers"
         ) || completed.ordinal == Some(0)
@@ -610,6 +703,14 @@ pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter
         }
         if let Some(zone) = &completed.origin_zone {
             ctx.require("zone", zone)?;
+        }
+        if let Some(zone) = &completed.excluded_origin_zone {
+            ctx.require("zone", zone)?;
+            if completed.origin_zone.as_ref() == Some(zone) {
+                return Err(invalid(
+                    "completed play both requires and excludes the same origin zone",
+                ));
+            }
         }
         unique_names(
             "paid component",
@@ -694,7 +795,6 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             body,
             ..
         } => {
-            check_event(ctx, &scope, event)?;
             if matches!(capture, TriggerCapture::SubjectAsSource) && event.subject.is_none() {
                 return Err(invalid(
                     "projecting the trigger source requires an event subject filter",
@@ -709,11 +809,35 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             if let Some(name) = captured_zone {
                 scope.inputs.insert(name.into(), RegisterType::Zone);
             }
-            if matches!(capture, TriggerCapture::EventSubject) {
+            if matches!(capture, TriggerCapture::EventAmount) {
+                scope
+                    .inputs
+                    .insert("event_amount".into(), RegisterType::Int);
+            }
+            if matches!(capture, TriggerCapture::EventRoute) {
+                for name in ["event_origin", "event_destination"] {
+                    scope.inputs.insert(name.into(), RegisterType::Zone);
+                }
+            }
+            if matches!(
+                capture,
+                TriggerCapture::EventSubject | TriggerCapture::EventDestinationSubject
+            ) {
                 scope
                     .inputs
                     .insert("event_subject".into(), RegisterType::Entity);
             }
+            if matches!(capture, TriggerCapture::EventDestinationSubject) {
+                scope
+                    .inputs
+                    .insert("event_destination".into(), RegisterType::Zone);
+            }
+            if matches!(capture, TriggerCapture::EventActorSubject) {
+                scope
+                    .inputs
+                    .insert("event_actor_subject".into(), RegisterType::Entity);
+            }
+            check_event(ctx, &scope, event)?;
             if let Some(keyword) = keyword {
                 ctx.require("keyword", keyword)?;
             }
@@ -800,17 +924,24 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
     check_targets(ctx, &mut scope, targets)?;
     check_condition(ctx, &scope, condition.as_ref())?;
     if let Some(limit) = usage_limit {
-        if matches!(limit, UsageLimit::PerIncarnationOnCapture { .. })
-            && !matches!(
-                effect,
-                Effect::Triggered {
-                    capture: TriggerCapture::Current
-                        | TriggerCapture::EventOrigin
-                        | TriggerCapture::EventDestination,
-                    ..
-                }
-            )
-        {
+        if matches!(
+            limit,
+            UsageLimit::PerIncarnationOnCapture { .. }
+                | UsageLimit::PerEntityPerPlayerOnCapture { .. }
+        ) && !matches!(
+            effect,
+            Effect::Triggered {
+                capture: TriggerCapture::Current
+                    | TriggerCapture::EventOrigin
+                    | TriggerCapture::EventDestination
+                    | TriggerCapture::EventAmount
+                    | TriggerCapture::EventRoute
+                    | TriggerCapture::EventSubject
+                    | TriggerCapture::EventActor
+                    | TriggerCapture::EventActorSubject,
+                ..
+            }
+        ) {
             return Err(invalid("capture usage requires a live triggered ability"));
         }
         check_usage_limit(ctx, limit)?;
@@ -839,7 +970,8 @@ fn check_usage_limit(ctx: &Context<'_>, limit: &UsageLimit) -> Check {
         UsageLimit::PerIncarnation { count, reset }
         | UsageLimit::PerIncarnationOnCapture { count, reset }
         | UsageLimit::PerEntity { count, reset }
-        | UsageLimit::PerCardDefPerPlayer { count, reset } => (count, reset),
+        | UsageLimit::PerCardDefPerPlayer { count, reset }
+        | UsageLimit::PerEntityPerPlayerOnCapture { count, reset } => (count, reset),
     };
     if *count == 0 {
         return Err(invalid("usage limit count must be positive"));

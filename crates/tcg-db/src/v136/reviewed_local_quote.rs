@@ -60,10 +60,10 @@ pub(super) fn lower(
                 amount: IntExpr::Constant { value: 1 },
                 floor: Some(0),
             },
-            destination: ZoneExpr::Associated {
+            destination: Some(ZoneExpr::Associated {
                 entity: EntityExpr::SelfEntity {},
                 relation: "site".into(),
-            },
+            }),
             active_turn_only: true,
             first_matching_play_each_turn: true,
         }],

@@ -102,9 +102,13 @@ pub enum VmModifier {
     PlayCostDiscount {
         resource: u32,
         discount: EvaluatedDiscount,
-        destination: ZoneId,
+        destination: Option<ZoneId>,
         active_turn_only: bool,
         first_matching_play_each_turn: bool,
+    },
+    PlayCostIncrease {
+        resource: u32,
+        amount: u32,
     },
 }
 
@@ -967,6 +971,13 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             t if t == symbol_tag("grant_play") => {
                 VmModifier::GrantPlay(self.declaration(args.node_id("grant")?)?)
             }
+            t if t == symbol_tag("play_cost_increase") => VmModifier::PlayCostIncrease {
+                resource: self.symbol(args, "resource", "resource")?,
+                amount: self
+                    .context
+                    .int_at(args.node_id("amount")?, candidate)?
+                    .max(0) as u32,
+            },
             t if t == symbol_tag("play_cost_discount") => {
                 let adjustment = Fields::node(self.program, args.node_id("adjustment")?)?;
                 let resource = self.symbol(adjustment, "resource", "resource")?;
@@ -982,9 +993,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 VmModifier::PlayCostDiscount {
                     resource,
                     discount: EvaluatedDiscount { amount, floor },
-                    destination: self
-                        .context
-                        .zone_at(args.node_id("destination")?, candidate)?,
+                    destination: args
+                        .optional_node("destination")?
+                        .map(|zone| self.context.zone_at(zone, candidate))
+                        .transpose()?,
                     active_turn_only: args.bool("active_turn_only")?,
                     first_matching_play_each_turn: args.bool("first_matching_play_each_turn")?,
                 }

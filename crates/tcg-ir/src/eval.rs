@@ -66,6 +66,11 @@ pub trait ExprHost {
         None
     }
 
+    /// Whether a spell or ability can announce a target under live restrictions.
+    fn allows_target(&self, _actor: SeatId, _source: EntityRef, _target: EntityRef) -> bool {
+        true
+    }
+
     /// An object may be known to have no controller. Such an object fails a
     /// controller predicate, while a missing host answer remains unavailable.
     fn controlled_by(&self, entity: EntityRef, player: SeatId) -> Option<bool> {
@@ -168,8 +173,18 @@ impl<H: ExprHost + ?Sized> EvalContext<'_, '_, H> {
         Evaluator::new(self).filter_for(node, candidate)
     }
 
+    pub fn target_filter(&self, node: u32, target: EntityRef) -> Result<bool> {
+        if !self.host.allows_target(self.actor, self.source, target) {
+            return Ok(false);
+        }
+        self.filter(node, target)
+    }
+
     /// Revalidate an announced target's live incarnation and resolution predicates.
     pub fn filter_at_resolution(&self, node: u32, candidate: EntityRef) -> Result<bool> {
+        if !self.host.allows_target(self.actor, self.source, candidate) {
+            return Ok(false);
+        }
         let mut evaluator = Evaluator::new(self);
         let root = self.program.node(node)?.tag.to_native();
         evaluator.declaration_conjunct_depth = Some(if root == tag::ALL { 2 } else { 1 });
@@ -519,13 +534,17 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 }
                 Ok(best.unwrap_or(0))
             }
-            tag::SUM_STAT => {
+            tag::SUM_STAT | tag::SUM_PRINTED_STAT => {
                 let stat = this.symbol(node, "stat", "stat")?;
                 this.set(node.child("entities")?)?
                     .into_iter()
                     .try_fold(0i32, |sum, entity| {
-                        sum.checked_add(this.derived_stat(entity, stat)?)
-                            .ok_or(EvalError::Overflow)
+                        let value = if node.tag == tag::SUM_PRINTED_STAT {
+                            this.printed_stat(entity, stat)?
+                        } else {
+                            this.derived_stat(entity, stat)?
+                        };
+                        sum.checked_add(value).ok_or(EvalError::Overflow)
                     })
             }
             tag::IF => {
@@ -548,14 +567,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             tag::PRINTED_STAT => {
                 let stat = this.symbol(node, "stat", "stat")?;
                 let entity = this.entity(node.child("entity")?)?;
-                let definition = this
-                    .context
-                    .host
-                    .card_definition(entity)
-                    .and_then(|card| this.context.pack.cards.get(card.0 as usize))
-                    .ok_or(EvalError::Unavailable("printed definition"))?;
-                crate::card_payload::printed_stat(definition, stat)
-                    .ok_or(EvalError::Unavailable("printed stat"))
+                this.printed_stat(entity, stat)
             }
             tag::PLAYER_RESOURCE => {
                 let resource = this.symbol(node, "resource", "resource")?;
@@ -844,6 +856,23 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 }
                 Ok(true)
             }
+            tag::DISTINCT_ZONES => {
+                let mut zones = Vec::new();
+                for &member in members {
+                    let zone = this.entity_zone(member)?;
+                    if zones.contains(&zone) {
+                        return Ok(false);
+                    }
+                    zones.push(zone);
+                }
+                Ok(true)
+            }
+            tag::COUNT_AT_MOST_STAT => {
+                let source = this.entity(node.child("source")?)?;
+                let stat = this.symbol(node, "stat", "stat")?;
+                let cap = this.derived_stat(source, stat)?.max(0) as usize;
+                Ok(members.len() <= cap)
+            }
             tag::SUM_STAT | tag::SUM_NONNEGATIVE_STAT => {
                 let stat = this.symbol(node, "stat", "stat")?;
                 let mut total = 0i64;
@@ -1010,6 +1039,17 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             .ok_or(EvalError::Unavailable("entity zone"))
     }
 
+    fn printed_stat(&self, entity: EntityRef, stat: u32) -> Result<i32> {
+        let definition = self
+            .context
+            .host
+            .card_definition(entity)
+            .and_then(|card| self.context.pack.cards.get(card.0 as usize))
+            .ok_or(EvalError::Unavailable("printed definition"))?;
+        crate::card_payload::printed_stat(definition, stat)
+            .ok_or(EvalError::Unavailable("printed stat"))
+    }
+
     fn derived_stat(&self, entity: EntityRef, stat: u32) -> Result<i32> {
         self.context
             .host
@@ -1092,7 +1132,7 @@ mod tag {
         OUTCOME_ACTUAL_COUNT = "outcome_actual_count", OUTCOME_EXCESS = "outcome_excess",
         CONSTANT = "constant", COUNT = "count", DERIVED_STAT = "derived_stat", PRINTED_STAT = "printed_stat",
         COUNTER = "counter",
-        MAX_STAT = "max_stat", IF = "if",
+        MAX_STAT = "max_stat", SUM_PRINTED_STAT = "sum_printed_stat", IF = "if",
         PLAYER_RESOURCE = "player_resource", PLAYER_METRIC = "player_metric", ADD = "add",
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
@@ -1107,7 +1147,8 @@ mod tag {
         CONTROLLED_BY = "controlled_by",
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",
         AT_DECLARATION = "at_declaration",
-        SAME_ZONE = "same_zone", SUM_STAT = "sum_stat", SUM_NONNEGATIVE_STAT = "sum_nonnegative_stat",
+        SAME_ZONE = "same_zone", DISTINCT_ZONES = "distinct_zones", COUNT_AT_MOST_STAT = "count_at_most_stat",
+        SUM_STAT = "sum_stat", SUM_NONNEGATIVE_STAT = "sum_nonnegative_stat",
         EQUAL = "equal", NOT_EQUAL = "not_equal",
         LESS = "less", LESS_OR_EQUAL = "less_or_equal", GREATER = "greater", GREATER_OR_EQUAL = "greater_or_equal",
     }

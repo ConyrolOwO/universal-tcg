@@ -15,7 +15,10 @@ use tcg_pack::game_pack::{ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
 use crate::{
     ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell, Opcode, ProgramError, RuleProgram,
     eval::{EvalContext, EvalError, ExprHost},
-    play_spec::{declared_zone::DeclaredZoneChoice, read_play_spec},
+    play_spec::{
+        declared_zone::{DeclaredZoneChoice, ZoneFirstChoice},
+        read_play_spec,
+    },
 };
 
 pub use choice::{Ballot, ChoiceAnswer, ChoiceKind, ChoiceRequest, SelectionVisibility};
@@ -639,10 +642,34 @@ impl<'p> Vm<'p> {
         let card_slots = entry_slots(pack, card, slot)?;
         let frame = Frame::open(pack, slot, targets, arguments, None)?;
         if declared_entry(pack, card, frame.program, "declared_zone")?.is_some()
+            || declared_entry(pack, card, frame.program, "zone_first")?.is_some()
             || declared_entry(pack, card, frame.program, "chain_target")?.is_some()
         {
             return Err(VmError::InvalidArguments(slot));
         }
+        Ok(Self::from_frame(pack, card, card_slots, origin, frame))
+    }
+
+    /// Start with the physical location locked before the object declaration.
+    pub fn new_with_preselected_zone(
+        pack: &'p ArchivedGamePack,
+        card: CardDefId,
+        slot: u32,
+        origin: Origin,
+        targets: TargetBindings,
+        choice: ZoneFirstChoice,
+    ) -> Result<Self, VmError> {
+        let card_slots = entry_slots(pack, card, slot)?;
+        let mut frame = Frame::open(pack, slot, targets, Vec::new(), None)?;
+        let declared = declared_entry(pack, card, frame.program, "zone_first")?
+            .and_then(|play| play.zone_first)
+            .ok_or(VmError::InvalidArguments(slot))?;
+        if declared.play_slot != choice.play_slot || declared.bind.index != choice.bind {
+            return Err(VmError::InvalidArguments(slot));
+        }
+        frame
+            .inputs
+            .insert(choice.bind, VmValue::Zone(choice.destination()));
         Ok(Self::from_frame(pack, card, card_slots, origin, frame))
     }
 
@@ -1607,12 +1634,43 @@ fn trigger_inputs(
     let mut inputs = Bindings::new();
     let mut arguments = arguments.into_iter();
     if let Some(capture) = trigger_capture_input(pack, program)? {
-        let value = match (capture, arguments.next()) {
-            (TriggerInput::Zone(_), Some(value @ VmValue::Zone(_)))
-            | (TriggerInput::Entity(_), Some(value @ VmValue::Entity(_))) => value,
-            _ => return Err(VmError::InvalidArguments(slot)),
-        };
-        inputs.insert(capture.name(), value);
+        match capture {
+            TriggerInput::Zone(name) => {
+                let Some(value @ VmValue::Zone(_)) = arguments.next() else {
+                    return Err(VmError::InvalidArguments(slot));
+                };
+                inputs.insert(name, value);
+            }
+            TriggerInput::Entity(name) => {
+                let Some(value @ VmValue::Entity(_)) = arguments.next() else {
+                    return Err(VmError::InvalidArguments(slot));
+                };
+                inputs.insert(name, value);
+            }
+            TriggerInput::Amount(name) => {
+                let Some(value @ VmValue::Int(_)) = arguments.next() else {
+                    return Err(VmError::InvalidArguments(slot));
+                };
+                inputs.insert(name, value);
+            }
+            TriggerInput::Route(names) => {
+                for name in names {
+                    let Some(value @ VmValue::Zone(_)) = arguments.next() else {
+                        return Err(VmError::InvalidArguments(slot));
+                    };
+                    inputs.insert(name, value);
+                }
+            }
+            TriggerInput::DestinationSubject([subject, destination]) => {
+                let (Some(entity @ VmValue::Entity(_)), Some(zone @ VmValue::Zone(_))) =
+                    (arguments.next(), arguments.next())
+                else {
+                    return Err(VmError::InvalidArguments(slot));
+                };
+                inputs.insert(subject, entity);
+                inputs.insert(destination, zone);
+            }
+        }
     }
     if let Some(selection) = read_trigger_zone_target(pack, program)
         .map_err(|_| VmError::Malformed("invalid trigger zone declaration"))?
@@ -1642,15 +1700,23 @@ fn trigger_inputs(
 
 #[derive(Clone, Copy)]
 enum TriggerInput {
+    Amount(u32),
     Zone(u32),
     Entity(u32),
+    Route([u32; 2]),
+    DestinationSubject([u32; 2]),
 }
 
 impl TriggerInput {
-    const fn name(self) -> u32 {
+    fn names(self) -> impl Iterator<Item = u32> {
         match self {
-            Self::Zone(name) | Self::Entity(name) => name,
+            Self::Amount(name) | Self::Zone(name) | Self::Entity(name) => [Some(name), None],
+            Self::Route([first, second]) | Self::DestinationSubject([first, second]) => {
+                [Some(first), Some(second)]
+            }
         }
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -1673,7 +1739,18 @@ fn trigger_capture_input(
         "event_origin" | "event_destination" | "source_last_known_origin" => {
             Some(TriggerInput::Zone(name))
         }
-        "event_subject" => Some(TriggerInput::Entity(name)),
+        "event_subject" | "event_actor_subject" => Some(TriggerInput::Entity(name)),
+        "event_amount" => Some(TriggerInput::Amount(name)),
+        "event_route" => Some(TriggerInput::Route(
+            crate::trigger_spec::event_pair_bindings(pack, ["event_origin", "event_destination"])
+                .ok_or(VmError::Malformed("missing event route binding"))?,
+        )),
+        "event_destination_subject" => Some(TriggerInput::DestinationSubject(
+            crate::trigger_spec::event_pair_bindings(pack, ["event_subject", "event_destination"])
+                .ok_or(VmError::Malformed(
+                    "missing event subject and destination bindings",
+                ))?,
+        )),
         _ => None,
     })
 }
@@ -1891,6 +1968,51 @@ fn immediate(
         t if t == symbol_tag("event") => Immediate::Event(symbol("event")?),
         _ => return Err(VmError::Malformed("unknown dialect argument type")),
     })
+}
+
+/// Decode an unconditional resolution composed of one native instruction.
+/// Hosts may use this shape for a synchronous hook outside an effect stack.
+pub fn single_dialect_invocation(
+    pack: &ArchivedGamePack,
+    program: RuleProgram<'_>,
+    operation: u16,
+) -> Result<Option<Vec<Immediate>>, VmError> {
+    let Some(root) = program
+        .root()
+        .filter(|root| root.tag.to_native() == symbol_tag("resolve"))
+    else {
+        return Ok(None);
+    };
+    let fields = Fields::new(program, program.operands_in(&root.fields)?);
+    let [instruction] = fields.list("body")? else {
+        return Ok(None);
+    };
+    let ArchivedCellValue::Instruction(index) = &instruction.value else {
+        return Err(VmError::Malformed("body entry is not an instruction"));
+    };
+    let index = index.to_native();
+    if program.opcode(index)? != Opcode::DialectOp {
+        return Ok(None);
+    }
+    let invocation = Fields::new(program, program.instruction_fields(index)?);
+    if unsigned(invocation.value("op_id")?)? != u64::from(operation) {
+        return Ok(None);
+    }
+    if !fields.list("targets")?.is_empty()
+        || fields.optional_node("condition")?.is_some()
+        || fields.optional_node("usage_limit")?.is_some()
+    {
+        return Err(VmError::Malformed(
+            "native hook must have an unconditional body",
+        ));
+    }
+    let arguments = invocation
+        .list("imm_args")?
+        .iter()
+        .map(|arg| immediate(pack, program, cell_node(&arg.value)?))
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_dialect_signature(pack, operation, &arguments)?;
+    Ok(Some(arguments))
 }
 
 fn validate_dialect_signature(

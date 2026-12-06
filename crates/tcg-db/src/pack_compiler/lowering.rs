@@ -326,12 +326,13 @@ fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> 
         | "private_zone"
         | "locked_zone"
         | "origin_zone"
+        | "excluded_origin_zone"
         | "origin_kind"
         | "owner_zone" => Some("zone"),
         "stat" => Some("stat"),
         "left" | "right" if variant == Some("swap_stats") => Some("stat"),
         "trait_id" | "trait_name" => Some("trait"),
-        "card_type" | "card_types" | "source_card_type" => Some("card_type"),
+        "card_type" | "card_types" | "source_card_type" | "actor_object_type" => Some("card_type"),
         "token_card" => Some("card"),
         "keyword" => Some("keyword"),
         "timing" => Some("timing"),
