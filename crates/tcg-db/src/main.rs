@@ -18,7 +18,7 @@ use tcg_db::{
     releases::publish_release,
     rule_blobs::migrate_rule_blobs,
     snapshots::build_snapshots,
-    v136::{MigrationInputs, migrate_v136},
+    v136::{MigrationInputs, YamlAuditInputs, audit_v136_yaml, migrate_v136},
 };
 
 const USAGE: &str = "用法:
@@ -33,6 +33,7 @@ const USAGE: &str = "用法:
   tcg-db build-pack <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output.tcgpak> [card.yaml|directory]...
   tcg-db inspect-pack <frozen.tcgpak>
   tcg-db publish-release <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <pack-directory> <compiler-git-commit> <ruleset-git-commit> [card.yaml|directory]...
+  tcg-db audit-v136-yaml <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <historical-coverage.json> <attested-coverage-sha256> <attested-pack-sha256>
   tcg-db migrate-v136 <legacy.sqlite3> <legacy-release-id> <legacy-project> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output-directory>";
 
 fn main() -> ExitCode {
@@ -102,6 +103,41 @@ fn main() -> ExitCode {
             })())
         }
         [command, path] if command == "inspect-pack" => cli_result(inspect_pack(Path::new(path))),
+        [
+            command,
+            source,
+            release,
+            catalog,
+            snapshot,
+            dictionary,
+            cards,
+            coverage,
+            coverage_sha,
+            pack_sha,
+        ] if command == "audit-v136-yaml" => {
+            let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
+                let report = audit_v136_yaml(&YamlAuditInputs {
+                    legacy_db: Path::new(source),
+                    legacy_release: release.to_str().ok_or("release ID must be UTF-8")?,
+                    catalog: Path::new(catalog),
+                    snapshot: snapshot.to_str().ok_or("snapshot ID must be UTF-8")?,
+                    dictionary: Path::new(dictionary),
+                    cards: Path::new(cards),
+                    coverage: Path::new(coverage),
+                    attested_coverage_sha256: coverage_sha
+                        .to_str()
+                        .ok_or("coverage SHA-256 must be UTF-8")?,
+                    attested_pack_sha256: pack_sha.to_str().ok_or("pack SHA-256 must be UTF-8")?,
+                })?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                Ok(report.meets_coverage_gate)
+            })();
+            match result {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(3),
+                Err(error) => cli_result(Err(error)),
+            }
+        }
         [
             command,
             source,

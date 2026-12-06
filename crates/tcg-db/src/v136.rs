@@ -88,6 +88,9 @@ mod token_composition;
 mod tokens;
 mod trash_replay;
 mod trigger_fees;
+mod yaml_audit;
+
+pub use yaml_audit::{YamlAuditInputs, YamlAuditReport, audit_v136_yaml};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -95,7 +98,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -108,7 +111,7 @@ use crate::{
         validation::{parse_schema_dict, validate_card_with_dictionary, validate_schema_dict},
     },
     legacy::LegacyError,
-    pack_compiler::SlotInspector,
+    pack_compiler::{CompileError, SlotInspector},
     pack_inputs::read_snapshot_inputs,
 };
 
@@ -126,6 +129,8 @@ pub enum MigrationError {
     Legacy(#[from] LegacyError),
     #[error(transparent)]
     Catalog(#[from] CatalogError),
+    #[error(transparent)]
+    Compile(#[from] CompileError),
     #[error(transparent)]
     Yaml(#[from] serde_saphyr::Error),
     #[error("{0}")]
@@ -199,7 +204,7 @@ struct SlotResult {
     reason: Option<Unsupported>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SlotState {
     BaseRules,
