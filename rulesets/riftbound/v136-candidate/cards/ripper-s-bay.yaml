@@ -1,0 +1,25 @@
+card: riftbound:ripper-s-bay
+effects:
+  - kind: triggered
+    id: rules-return
+    active_zones: [battlefields]
+    event:
+      event: unit_returned_to_hand
+      from: {kind: associated, entity: {kind: self}, relation: site}
+    capture: event_actor
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: resource
+              resource: energy
+              amount: {kind: constant, value: 1}
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player: {kind: actor}
+          from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+          to: {kind: owned, zone: runes, owner: {kind: actor}}
+          count: {kind: constant, value: 1}
+          orientation: exhausted

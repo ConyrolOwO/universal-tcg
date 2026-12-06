@@ -1,0 +1,82 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:astral-heron",
+      "case": "test_heron_discounts_only_the_next_card_and_requires_battlefield_at_completion",
+      "module": "tests.test_riftbound_astral_quote.PublishedAstralQuoteTests",
+      "case_sha256": "d676b39d51f139032b6605ff399c5c3b33941f403417f953559aa9257208e174",
+      "program_sha256": "a41f0d3592972d97b4c793819c0b4a552022ddbc0b20d90efc876168ca587aa5"
+    },
+    {
+      "card": "riftbound:astral-heron",
+      "case": "test_countered_card_does_not_trigger_the_heron",
+      "module": "tests.test_riftbound_astral_quote.PublishedAstralQuoteTests",
+      "case_sha256": "c95c780e388478ad9a7bbd97552667db472dab3fc8710b05e27b621552802dea",
+      "program_sha256": "a41f0d3592972d97b4c793819c0b4a552022ddbc0b20d90efc876168ca587aa5"
+    },
+    {
+      "card": "riftbound:astral-heron",
+      "case": "test_queued_instructed_unit_consumes_discount_after_alternate_base_cost",
+      "module": "tests.test_riftbound_astral_quote.PublishedAstralQuoteTests",
+      "case_sha256": "5e42bbf5b55458498b38444fc480f3e206567445509ac564d238557df77cecef",
+      "program_sha256": "a41f0d3592972d97b4c793819c0b4a552022ddbc0b20d90efc876168ca587aa5"
+    },
+    {
+      "card": "riftbound:hwei-brooding-painter",
+      "case": "test_hwei_uses_the_exact_discarded_cards_type",
+      "module": "tests.test_riftbound_movement_followups.PublishedMovementFollowupTests",
+      "case_sha256": "e3d37892bed62a28cc76065ffe62deacc77f9542175e1c9710febf3c05014023",
+      "program_sha256": "7f932450bd938cdd9c44c205d5c7f06b1b88f9325c8381c3692644bbf6cac2f0"
+    },
+    {
+      "card": "riftbound:hard-bargain",
+      "case": "test_bargain_can_collect_energy_from_one_spell_and_counter_the_other",
+      "module": "tests.test_riftbound_printed_repeat_spells.PublishedPrintedRepeatSpellTests",
+      "case_sha256": "7a18d04e8aedfa0360e1177a8c2b59987ff91f4471b3569bb97ce8560d942118",
+      "program_sha256": "8934088588562151a8c5e8205b6caa6f4979917c95f65c8d8676399d8e93e067"
+    },
+    {
+      "card": "riftbound:hard-bargain",
+      "case": "test_bargain_rechecks_the_same_target_after_its_first_execution_counters_it",
+      "module": "tests.test_riftbound_printed_repeat_spells.PublishedPrintedRepeatSpellTests",
+      "case_sha256": "4330a619b0593867c583bffa6d78c36d1457e40ccfe0175c7de2882762235632",
+      "program_sha256": "8934088588562151a8c5e8205b6caa6f4979917c95f65c8d8676399d8e93e067"
+    },
+    {
+      "card": "riftbound:hard-bargain",
+      "case": "test_bargain_accepts_an_immediate_add_during_its_resolution",
+      "module": "tests.test_riftbound_printed_repeat_spells.PublishedPrintedRepeatSpellTests",
+      "case_sha256": "d0de060493c3e8495a6f97239165fc26abeb229994aab11bc7062175fab4c379",
+      "program_sha256": "8934088588562151a8c5e8205b6caa6f4979917c95f65c8d8676399d8e93e067"
+    },
+    {
+      "card": "riftbound:ezreal-prodigy",
+      "case": "test_signed_rebate_and_native_discard_then_draw",
+      "module": "tests.test_riftbound_optional_resource_rebates.PublishedOptionalResourceRebateTests",
+      "case_sha256": "da07d148582dd208bed5614241c2ea4730f7c02a223a4687393168dd773ee074",
+      "program_sha256": "bf6a7e474929b0dae4d9c2f028aa2a0c724ace2103b7df974f02998318bcee03"
+    },
+    {
+      "card": "riftbound:ezreal-prodigy",
+      "case": "test_two_ezreals_can_reduce_one_accelerate_fee_to_zero",
+      "module": "tests.test_riftbound_optional_resource_rebates.PublishedOptionalResourceRebateTests",
+      "case_sha256": "58e8e793077793fc75452eaffe6ff24481c0cf3ef161ae2ded31c66776769ff8",
+      "program_sha256": "bf6a7e474929b0dae4d9c2f028aa2a0c724ace2103b7df974f02998318bcee03"
+    },
+    {
+      "card": "riftbound:ezreal-prodigy",
+      "case": "test_deflect_is_still_a_mandatory_additional_power",
+      "module": "tests.test_riftbound_optional_resource_rebates.PublishedOptionalResourceRebateTests",
+      "case_sha256": "3de93989e2f75bc8cd2a2a81cb7c2a3db1bc65023e4552ea7994fa4523b035c2",
+      "program_sha256": "bf6a7e474929b0dae4d9c2f028aa2a0c724ace2103b7df974f02998318bcee03"
+    }
+  ],
+  "result": {
+    "passed": 10,
+    "failed": 0,
+    "skipped": 0
+  }
+}

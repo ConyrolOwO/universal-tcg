@@ -1,0 +1,63 @@
+card: riftbound:get-excited
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+  - bind: target
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - {kind: zone_kind, zone: battlefield}
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter: &in_hand {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+      right: {kind: constant, value: 1}
+    then:
+    - op: select_cards
+      player: {kind: actor}
+      filter: *in_hand
+      count: [1, 1]
+      visibility: private_search
+      bind: discarded
+    - op: for_each
+      entities: {kind: register, name: discarded}
+      bind: card
+      body:
+      - op: bind
+        bind: damage
+        value:
+          kind: int
+          value: {kind: printed_stat, entity: {kind: register, name: card}, stat: energy}
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: register, name: discarded}
+          to: {kind: owned, zone: trash, owner: {kind: actor}}
+          position: bottom
+          reason: discard
+          preserve_orientation: true
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: victim
+        body:
+        - op: emit_intent
+          intent:
+            kind: deal_damage
+            target: {kind: entity, entity: {kind: register, name: victim}}
+            amount: {kind: register, name: damage}
+    else: []

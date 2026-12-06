@@ -1,0 +1,68 @@
+card: riftbound:akshan-mischievous
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+  - id: optional_power
+    max_repetitions: 1
+    extra_resolutions: 0
+    extra_mode_selections: 0
+    cost:
+      stages:
+      - payments:
+        - {kind: resource, resource: power_body, amount: {kind: constant, value: 2}}
+effects:
+- kind: triggered
+  id: rules-weaponmaster
+  active_zones: &board [base, battlefield]
+  event:
+    event: completed_play
+    player: {kind: actor}
+    subject: &source {kind: entity, entity: {kind: self}}
+    completed_play: {card_type: unit}
+  optional: true
+  targets:
+  - bind: equipment
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - &board_gear
+        kind: all
+        filters:
+        - {kind: card_type, card_type: gear}
+        - kind: any_of
+          filters:
+          - {kind: zone_kind, zone: base}
+          - {kind: zone_kind, zone: battlefield}
+      - {kind: keyword, keyword: Equip}
+      - {kind: controlled_by, player: {kind: actor}}
+  body:
+  - op: dialect_op
+    op_id: resolve_weaponmaster
+    imm_args: [{kind: text, value: equipment}]
+- kind: triggered
+  id: rules-borrow-gear
+  active_zones: *board
+  event:
+    event: completed_play
+    player: {kind: actor}
+    subject: *source
+    completed_play:
+      card_type: unit
+      paid_components: [optional_power]
+  targets:
+  - bind: gear
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - *board_gear
+      - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+  body:
+  - op: dialect_op
+    op_id: borrow_declared_gear
+    imm_args: [{kind: text, value: gear}]

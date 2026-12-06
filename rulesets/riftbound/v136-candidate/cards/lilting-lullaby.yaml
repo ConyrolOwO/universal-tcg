@@ -1,0 +1,21 @@
+card: riftbound:lilting-lullaby
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  chain_target:
+    bind: counter_item
+    valid: counter_item_valid
+    kinds: [card]
+    card_type: spell
+    opponent_only: false
+    printed_limits: []
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: dialect_op
+        op_id: counter_and_lock_spell_player
+        imm_args: [{kind: zone, id: trash}]

@@ -1,0 +1,23 @@
+card: riftbound:diana-lunari
+effects:
+  - kind: triggered
+    id: rules-showdown
+    active_zones: [battlefield]
+    event:
+      event: showdown_began_here
+      to: {kind: entity_zone, entity: {kind: self}}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: resource
+              resource: energy
+              amount: {kind: constant, value: 1}
+    body:
+      - op: emit_intent
+        intent:
+          kind: inspect_top
+          player: {kind: actor}
+          zone: {kind: owned, zone: deck, owner: {kind: actor}}
+      - op: dialect_op
+        op_id: reveal_top_and_draw_spell

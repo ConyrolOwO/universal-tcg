@@ -1,0 +1,77 @@
+card: riftbound:smoke-and-mirrors
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: declared
+  targets:
+    - bind: first
+      count: [1, 1]
+      item_filter: &controlled_unit
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - kind: any_of
+            filters:
+              - {kind: zone_kind, zone: base}
+              - {kind: zone_kind, zone: battlefield}
+    - bind: second
+      count: [1, 1]
+      item_filter: *controlled_unit
+  ordered_pair:
+    first: first
+    second: second
+    distinct_locations: true
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - kind: compare
+              comparison: {kind: equal}
+              left: {kind: count, entities: {kind: target, bind: first}}
+              right: {kind: constant, value: 1}
+            - kind: compare
+              comparison: {kind: equal}
+              left: {kind: count, entities: {kind: target, bind: second}}
+              right: {kind: constant, value: 1}
+            - kind: any
+              conditions:
+                - kind: matches
+                  entity: {kind: target, bind: first}
+                  filter: {kind: keyword, keyword: Temporary}
+                - kind: matches
+                  entity: {kind: target, bind: second}
+                  filter: {kind: keyword, keyword: Temporary}
+        then:
+          - op: emit_intent
+            intent:
+              kind: move_along_routes
+              routes:
+                - entity: {kind: target, bind: first}
+                  destination: {kind: entity_zone, entity: {kind: target, bind: second}}
+                - entity: {kind: target, bind: second}
+                  destination: {kind: entity_zone, entity: {kind: target, bind: first}}
+              reason: relocate
+              preserve_orientation: true
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

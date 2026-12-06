@@ -1,0 +1,72 @@
+card: riftbound:brutalizer
+static_abilities:
+- id: rules-attached-might
+  active_zones: &board [base, battlefield]
+  filter:
+    kind: all
+    filters:
+    - {kind: card_type, card_type: unit}
+    - {kind: related_from, relation: attached, entity: {kind: self}}
+    - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation: {kind: add}
+    amount:
+      kind: if
+      condition:
+        kind: compare
+        comparison: {kind: equal}
+        left: {kind: counter, entity: {kind: self}, counter: attached_this_turn}
+        right: {kind: constant, value: 1}
+      then: {kind: constant, value: 3}
+      else: {kind: constant, value: 1}
+effects:
+- kind: activated
+  id: rules-equip
+  active_zones: *board
+  timing: {kind: named, timing: own_main_priority}
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: {kind: actor}
+        resource: power_calm
+        amount: {kind: constant, value: 1}
+  targets:
+  - bind: host
+    count: [1, 1]
+    item_filter: &friendly_unit
+      kind: all
+      filters:
+      - &on_board
+        kind: any_of
+        filters:
+        - {kind: zone_kind, zone: base}
+        - {kind: zone_kind, zone: battlefield}
+      - {kind: card_type, card_type: unit}
+      - {kind: controlled_by, player: {kind: actor}}
+      - {kind: not, filter: {kind: related_from, relation: attached, entity: {kind: self}}}
+  condition:
+    kind: matches
+    entity: {kind: self}
+    filter:
+      kind: all
+      filters:
+      - *on_board
+      - {kind: card_type, card_type: gear}
+      - {kind: controlled_by, player: {kind: actor}}
+  body:
+  - op: emit_intent
+    intent:
+      kind: attach
+      relation: attached
+      attachment: {kind: self}
+      host: {kind: target, bind: host}
+      attachment_filter:
+        kind: all
+        filters:
+        - *on_board
+        - {kind: card_type, card_type: gear}
+      host_filter: *friendly_unit

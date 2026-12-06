@@ -1,0 +1,14 @@
+card: riftbound:the-candlelit-sanctum
+effects:
+  - kind: triggered
+    id: rules-private-conquer
+    active_zones: [battlefields]
+    event:
+      event: battlefield_conquer
+      subject: {kind: entity, entity: {kind: self}}
+    capture: event_actor
+    body:
+      - op: dialect_op
+        op_id: predict_deck_prefix
+        imm_args:
+          - {kind: int, value: 2}

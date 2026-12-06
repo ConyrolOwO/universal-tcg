@@ -1,0 +1,57 @@
+card: riftbound:tail-cloaked-matriarch
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 2}}
+            - {kind: resource, resource: power_chaos, amount: {kind: constant, value: 1}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: {kind: counter, entity: {kind: self}, counter: empowered}
+      right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter: {kind: all, filters: [{kind: entity, entity: {kind: self}}]}
+          counter: empowered
+          amount: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: became_empowered
+      subject: {kind: entity, entity: {kind: self}}
+    optional: true
+    targets:
+      - bind: unit
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+            - kind: compare
+              comparison: {kind: less_or_equal}
+              left: {kind: printed_stat, entity: {kind: current_target}, stat: energy}
+              right: {kind: constant, value: 3}
+            - kind: compare
+              comparison: {kind: less_or_equal}
+              left: {kind: printed_stat, entity: {kind: current_target}, stat: power}
+              right: {kind: constant, value: 1}
+    body:
+      - op: dialect_op
+        op_id: offer_instructed_unit
+        imm_args:
+          - {kind: zone, id: trash}
+          - {kind: text, value: base}
+          - {kind: text, value: declared_free}
+          - {kind: int, value: 3}
+          - {kind: int, value: 1}

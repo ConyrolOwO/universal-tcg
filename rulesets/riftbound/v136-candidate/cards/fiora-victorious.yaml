@@ -1,0 +1,15 @@
+card: riftbound:fiora-victorious
+static_abilities:
+  - id: rules-mighty
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left: {kind: derived_stat, entity: {kind: self}, stat: might}
+      right: {kind: constant, value: 5}
+    layer: self_keywords
+    modifiers:
+      - {kind: add_keyword, keyword: Deflect, argument: {kind: constant, value: 1}}
+      - {kind: add_keyword, keyword: Ganking}
+      - {kind: add_keyword, keyword: Shield, argument: {kind: constant, value: 1}}

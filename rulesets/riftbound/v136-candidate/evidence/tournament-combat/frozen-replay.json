@@ -1,0 +1,59 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "replay": "replay_frozen_v136.py",
+  "tests_run": 7,
+  "tests_passed": 7,
+  "cases": [
+    {
+      "card": "riftbound:chakram-dancer",
+      "testcase": "test_chakram_live_group",
+      "original_fixture": "test_riftbound_keyword_grants.py",
+      "original_test_sha256": "03853a5bf282be289030ea7649bd48aa20bbcb140b697a924ca420d61dc145a7",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:fiora-victorious",
+      "testcase": "test_victorious_drops_its_own_shield_when_might_falls_and_regains_it",
+      "original_fixture": "test_riftbound_might_thresholds.py",
+      "original_test_sha256": "c6f708e159c13640e16e4437818547768241ebf72a2f0f0d0d6e1578845cd888",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:nidalee-cat-form",
+      "testcase": "test_nidalee_ambush_win_waits_for_deathknell_and_allows_a_reaction",
+      "original_fixture": "test_riftbound_combat_win.py",
+      "original_test_sha256": "b54e6db2b245fac98a65248f917b19fbdd974a2d252106685d651697fe39bf11",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:rengar-trophy-hunter",
+      "testcase": "test_rengar_ambushes_to_enemy_without_friendly_unit_but_never_to_empty_or_base",
+      "original_fixture": "test_riftbound_contextual_placement.py",
+      "original_test_sha256": "50718e8b87b7a89cb687f3be9ed1f7976b8cbb92f1f4508d06f4a189959713b3",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:sett-kingpin",
+      "testcase": "test_sett_continuous_buff_count",
+      "original_fixture": "test_riftbound_buff.py",
+      "original_test_sha256": "9d63f944aa61b703f22d73b07776f0577f284ab6fed2b03fed9c7661b5ffcedf",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:tomb-raider-barbara",
+      "testcase": "test_barbara_checks_seven_controlled_runes_and_branches_on_live_enemy_gear",
+      "original_fixture": "test_riftbound_linked_cost_unit.py",
+      "original_test_sha256": "81f60e9b5faf15ae030cf5bcd492e960b7d946320a29dc8d0409a86867b2ed3d",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:vi-peacekeeper",
+      "testcase": "test_vi_attack_and_ambush",
+      "original_fixture": "test_riftbound_stun.py",
+      "original_test_sha256": "a98407ae9a4b55e268d4bb3753583fcc2a28e56d8a693b97dd3e243ef847d436",
+      "result": "ok"
+    }
+  ]
+}

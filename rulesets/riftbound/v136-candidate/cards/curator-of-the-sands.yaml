@@ -1,0 +1,56 @@
+card: riftbound:curator-of-the-sands
+effects:
+  - kind: triggered
+    id: rules-permanent
+    active_zones: [legend]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject:
+        kind: all
+        filters:
+          - kind: any_of
+            filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]
+          - kind: compare
+            comparison: {kind: greater_or_equal}
+            left: {kind: printed_stat, entity: {kind: current_target}, stat: energy}
+            right: {kind: constant, value: 7}
+    optional: true
+    finalization_cost: &fee
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    targets: &targets
+      - bind: runes
+        count: [0, 2]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: rune}
+            - {kind: in_zone, zone: {kind: owned, zone: runes, owner: {kind: actor}}}
+    body: &ready
+      - op: for_each
+        entities: {kind: target, bind: runes}
+        bind: rune
+        body:
+          - op: emit_intent
+            intent: {kind: set_orientation, target: {kind: register, name: rune}, orientation: ready}
+  - kind: triggered
+    id: rules-activation
+    active_zones: [legend]
+    event:
+      event: completed_activation
+      player: {kind: actor}
+      condition:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left: {kind: input, name: event_amount}
+        right: {kind: constant, value: 7}
+    capture: event_amount
+    optional: true
+    finalization_cost: *fee
+    targets: *targets
+    body: *ready

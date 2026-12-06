@@ -1,0 +1,8 @@
+card: riftbound:the-exile
+static_abilities:
+  - id: rules-ready-controlled-site
+    active_zones: [legend]
+    filter: {kind: controlled_by, player: {kind: actor}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

@@ -1,0 +1,80 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "replay": "replay_frozen_v136.py",
+  "tests_run": 10,
+  "tests_passed": 10,
+  "cases": [
+    {
+      "card": "riftbound:back-off",
+      "testcase": "test_back_off_cast_origin_and_target_recheck",
+      "original_fixture": "test_riftbound_conditional_card_declarations.py",
+      "original_test_sha256": "ac55de98d01ade26c90e83df856d3500507a23ceb078889c44c3d55964217c2b",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:bandle-scouts-academy",
+      "testcase": "test_normal_evelynn_duel_loads_agony_and_academy_from_both_rosters",
+      "original_fixture": "test_riftbound_hidden_observers.py",
+      "original_test_sha256": "fd8687c860120c377b1171d8602834d96c82a70f9f58e02863fcb7fd8f3f3c4a",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:bandle-scouts-academy",
+      "testcase": "test_hide_orders_katarina_and_academy_without_revealing_the_card",
+      "original_fixture": "test_riftbound_hidden_observers.py",
+      "original_test_sha256": "fd8687c860120c377b1171d8602834d96c82a70f9f58e02863fcb7fd8f3f3c4a",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:tornado-warrior",
+      "testcase": "test_tornado_warrior_only_schedules_from_genuine_hidden_play",
+      "original_fixture": "test_riftbound_ending_empower.py",
+      "original_test_sha256": "6d6a155f9601c841ba515cf387c580487be7985ac0dcd09d9fdb664c875df064",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:smoke-and-mirrors",
+      "testcase": "test_smoke_and_mirrors_hidden_selects_offsite_temporary_and_exchanges_before_triggers",
+      "original_fixture": "test_riftbound_extended_ordered_moves.py",
+      "original_test_sha256": "8cdf541069563883c81f606216e6eade884700e7856fdf191ae085211b5fcd8e",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:smoke-and-mirrors",
+      "testcase": "test_smoke_draws_without_a_temporary_recipient",
+      "original_fixture": "test_riftbound_extended_ordered_moves.py",
+      "original_test_sha256": "8cdf541069563883c81f606216e6eade884700e7856fdf191ae085211b5fcd8e",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:smoke-and-mirrors",
+      "testcase": "test_smoke_draws_when_the_first_token_is_removed_in_response",
+      "original_fixture": "test_riftbound_extended_ordered_moves.py",
+      "original_test_sha256": "8cdf541069563883c81f606216e6eade884700e7856fdf191ae085211b5fcd8e",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:the-empyrean",
+      "testcase": "test_empyrean_predicts_printed_power_and_draws_even_if_it_is_zero",
+      "original_fixture": "test_riftbound_show_off_followups.py",
+      "original_test_sha256": "e21f528d93030bd1f74be73229cc543d131368e177488bad55aadb306f3c13ea",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:gutter-guardian",
+      "testcase": "test_gutter_guardian_adds_before_priority_and_cannot_show_a_facedown_card",
+      "original_fixture": "test_riftbound_show_off_followups.py",
+      "original_test_sha256": "e21f528d93030bd1f74be73229cc543d131368e177488bad55aadb306f3c13ea",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:battle-preparations",
+      "testcase": "test_battle_preparations_binds_runes_from_either_side_separately_from_the_unit",
+      "original_fixture": "test_riftbound_show_off_followups.py",
+      "original_test_sha256": "e21f528d93030bd1f74be73229cc543d131368e177488bad55aadb306f3c13ea",
+      "result": "ok"
+    }
+  ]
+}

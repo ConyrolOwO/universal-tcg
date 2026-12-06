@@ -1,0 +1,43 @@
+card: riftbound:sigil-of-the-storm
+effects:
+- kind: triggered
+  id: rules-recycle-rune
+  active_zones: [battlefields]
+  event:
+    event: battlefield_conquer
+    player: {kind: actor}
+    subject: {kind: entity, entity: {kind: self}}
+    require_last_timing: false
+  optional: false
+  body:
+  - op: bind
+    bind: available_runes
+    value:
+      kind: entity_set
+      value:
+        kind: zone_members
+        zone: {kind: owned, zone: runes, owner: {kind: actor}}
+        filter:
+          kind: all
+          filters:
+          - {kind: card_type, card_type: rune}
+          - {kind: controlled_by, player: {kind: actor}}
+  - op: branch
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left: {kind: count, entities: {kind: register, name: available_runes}}
+      right: {kind: constant, value: 0}
+    then:
+    - op: select_cards
+      player: {kind: actor}
+      filter: {kind: in_set, entities: {kind: register, name: available_runes}}
+      count: [1, 1]
+      visibility: public
+      bind: recycled_rune
+    - op: emit_intent
+      intent:
+        kind: move_to_owner
+        cards: {kind: register, name: recycled_rune}
+        zone: rune_deck
+      bind: null

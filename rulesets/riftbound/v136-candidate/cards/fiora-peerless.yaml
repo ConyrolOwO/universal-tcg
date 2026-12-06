@@ -1,0 +1,48 @@
+card: riftbound:fiora-peerless
+effects:
+  - kind: triggered
+    id: rules-attack-one-on-one
+    active_zones: &field [battlefield]
+    event:
+      event: attack
+      subject: &self {kind: entity, entity: {kind: self}}
+      condition: &one_on_one
+        kind: all
+        conditions:
+          - kind: compare
+            comparison: {kind: equal}
+            left:
+              kind: count
+              entities:
+                kind: zone_members
+                zone: &here {kind: entity_zone, entity: {kind: self}}
+                filter:
+                  kind: all
+                  filters:
+                    - &unit {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: actor}}
+            right: &one {kind: constant, value: 1}
+          - kind: compare
+            comparison: {kind: equal}
+            left:
+              kind: count
+              entities:
+                kind: zone_members
+                zone: *here
+                filter:
+                  kind: all
+                  filters:
+                    - *unit
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            right: *one
+    capture: event_destination
+    body: &double
+      - op: dialect_op
+        op_id: add_combat_might_snapshot
+        imm_args: [{kind: int, value: 1}]
+  - kind: triggered
+    id: rules-defend-one-on-one
+    active_zones: *field
+    event: {event: defend, subject: *self, condition: *one_on_one}
+    capture: event_destination
+    body: *double

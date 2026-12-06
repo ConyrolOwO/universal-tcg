@@ -1,0 +1,33 @@
+card: riftbound:irelia-fervent
+effects:
+  - kind: triggered
+    id: rules-chosen
+    active_zones: [base, battlefield]
+    event:
+      event: target_declared
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    body: &gain_might
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount: {kind: constant, value: 1}
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-readied
+    active_zones: [base, battlefield]
+    event:
+      event: orientation_changed
+      player: {kind: actor}
+      subject:
+        kind: all
+        filters:
+          - {kind: entity, entity: {kind: self}}
+          - {kind: orientation, orientation: ready}
+    body: *gain_might

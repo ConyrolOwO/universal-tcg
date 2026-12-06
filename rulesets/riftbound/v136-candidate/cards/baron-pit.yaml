@@ -1,0 +1,8 @@
+card: riftbound:baron-pit
+static_abilities:
+  - id: rules-open-routes
+    active_zones: [battlefields]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: keywords
+    modifiers:
+      - {kind: add_keyword, keyword: OpenRoutes}

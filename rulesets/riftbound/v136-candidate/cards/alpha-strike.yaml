@@ -1,0 +1,54 @@
+card: riftbound:alpha-strike
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+  - bind: dealer
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - {kind: controlled_by, player: {kind: actor}}
+      - kind: any_of
+        filters:
+        - {kind: zone_kind, zone: base}
+        - {kind: zone_kind, zone: battlefield}
+  - bind: recipients
+    count: [1, 65535]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+      - {kind: zone_kind, zone: battlefield}
+    group_constraint:
+      kind: count_at_most_stat
+      stat: might
+      source: {kind: target, bind: dealer}
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: dialect_op
+    op_id: resolve_split_damage
+    imm_args:
+    - {kind: text, value: dealer}
+    - {kind: text, value: recipients}
+    - {kind: stat, id: might}
+    - {kind: text, value: rules-kill-xp}
+subroutines:
+- id: rules-kill-xp
+  parameters: []
+  return_type: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_resource
+      player: {kind: actor}
+      resource: experience
+      count: {kind: constant, value: 1}
+    bind: null

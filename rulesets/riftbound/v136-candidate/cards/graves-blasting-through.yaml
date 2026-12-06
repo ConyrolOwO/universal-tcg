@@ -1,0 +1,52 @@
+card: riftbound:graves-blasting-through
+static_abilities:
+  - id: rules-no-combat-damage
+    active_zones: &field [battlefield]
+    filter: &self {kind: entity, entity: {kind: self}}
+    layer: combat_restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}
+effects:
+  - kind: triggered
+    id: rules-attack-area-damage
+    active_zones: *field
+    event: {event: attack, subject: *self}
+    body: &damage
+      - op: branch
+        condition:
+          kind: matches
+          entity: {kind: self}
+          filter:
+            kind: any_of
+            filters:
+              - {kind: zone_kind, zone: base}
+              - {kind: zone_kind, zone: battlefield}
+        then:
+          - op: emit_intent
+            intent:
+              kind: deal_group_damage
+              targets:
+                kind: zone_members
+                zone: {kind: entity_zone, entity: {kind: self}}
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+              amount:
+                kind: max
+                left: &zero {kind: constant, value: 0}
+                right:
+                  kind: if
+                  condition:
+                    kind: compare
+                    comparison: {kind: greater}
+                    left: {kind: counter, entity: {kind: self}, counter: in_combat}
+                    right: *zero
+                  then: {kind: derived_stat, entity: {kind: self}, stat: combat_might}
+                  else: {kind: derived_stat, entity: {kind: self}, stat: might}
+  - kind: triggered
+    id: rules-defend-area-damage
+    active_zones: *field
+    event: {event: defend, subject: *self}
+    body: *damage

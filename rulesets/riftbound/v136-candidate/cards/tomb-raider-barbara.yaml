@@ -1,0 +1,55 @@
+card: riftbound:tomb-raider-barbara
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone: {kind: owned, zone: runes, owner: {kind: actor}}
+            filter:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: rune}
+                - {kind: controlled_by, player: {kind: actor}}
+        right: {kind: constant, value: 7}
+    targets:
+      - bind: gear
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: gear}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: gear}
+        bind: item
+        body:
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: counter, entity: {kind: register, name: item}, counter: empowered}
+              right: {kind: constant, value: 0}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: set_counter
+                  target: {kind: register, name: item}
+                  counter: empowered
+                  amount: {kind: constant, value: 0}
+            else:
+              - op: emit_intent
+                intent: {kind: destroy, cards: {kind: entities, entities: [{kind: register, name: item}]}}

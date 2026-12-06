@@ -1,0 +1,93 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:reckless-innovator",
+      "module": "tests.test_riftbound_token_producer_quote.PublishedTokenProducerQuoteTests",
+      "case": "test_reckless_only_triggers_on_a_board_transition_and_plays_exhausted_gold",
+      "case_sha256": "94286120a4476c13b4946606b0a2bc75fa86803b27a205efc5897c056e210f22",
+      "program_sha256": "1df0400da9c76ee098ec3f243bd7f7c7c765d7d020b0b698159a5eb3d3a61168"
+    },
+    {
+      "card": "riftbound:reckless-innovator",
+      "module": "tests.test_riftbound_token_producer_quote.PublishedTokenProducerQuoteTests",
+      "case": "test_reckless_draw_mode_pays_chaos_only_when_resolving",
+      "case_sha256": "e5606870c406cfc973a4af46fb456f14c8714ab5be166fcf0fdbe1c3ea27d1c3",
+      "program_sha256": "1df0400da9c76ee098ec3f243bd7f7c7c765d7d020b0b698159a5eb3d3a61168"
+    },
+    {
+      "card": "riftbound:reckless-innovator",
+      "module": "tests.test_riftbound_token_producer_quote.PublishedTokenProducerQuoteTests",
+      "case": "test_reckless_can_choose_draw_even_if_no_power_is_available_at_resolution",
+      "case_sha256": "de1ac664d77e1d0d6f501d809244cd0d26bb92783141d6cd5b40e8303516e7b6",
+      "program_sha256": "1df0400da9c76ee098ec3f243bd7f7c7c765d7d020b0b698159a5eb3d3a61168"
+    },
+    {
+      "card": "riftbound:kayle-justified",
+      "module": "tests.test_riftbound_stacked_empower.PublishedRiftboundStackedEmpowerTests",
+      "case": "test_stacks_grant_might_and_threshold_keywords_cap_still_pays_and_departure_resets",
+      "case_sha256": "a6e83b9184cfc06dd860026ceb4ddb3ce24668a10a5d29d8396d70f7daec904e",
+      "program_sha256": "1b4c8fdbac97b96e3663a1c0734e31c99da58e30d20d923629e4c64bb1a8fe44"
+    },
+    {
+      "card": "riftbound:fiora-worthy",
+      "module": "tests.test_riftbound_might_thresholds.RiftboundMightThresholdTests",
+      "case": "test_attachment_crossing_binds_fiora_subject_and_legend_fee_without_duplicate",
+      "case_sha256": "93a4f78b59e3f5885c4c0e317813cdff10ad21c690ed6bb73b25bcfe9cef3ef8",
+      "program_sha256": "bb67bf582f93fef84267a8d7dcd97167326a8591286fa13edf2170ad734d0680"
+    },
+    {
+      "card": "riftbound:grand-duelist",
+      "module": "tests.test_riftbound_might_thresholds.RiftboundMightThresholdTests",
+      "case": "test_attachment_crossing_binds_fiora_subject_and_legend_fee_without_duplicate",
+      "case_sha256": "93a4f78b59e3f5885c4c0e317813cdff10ad21c690ed6bb73b25bcfe9cef3ef8",
+      "program_sha256": "be0135f990a8a1c501b443a951035439964b241860b7b451fef4219d893982be"
+    },
+    {
+      "card": "riftbound:grand-duelist",
+      "module": "tests.test_riftbound_might_thresholds.RiftboundMightThresholdTests",
+      "case": "test_assault_crosses_at_combat_open_and_the_legend_may_decline",
+      "case_sha256": "6308b5da781afad4ea6b3ba524a7b2c0c4907fb542f0e9161677fd8cbe3f703d",
+      "program_sha256": "be0135f990a8a1c501b443a951035439964b241860b7b451fef4219d893982be"
+    },
+    {
+      "card": "riftbound:grand-duelist",
+      "module": "tests.test_riftbound_might_thresholds.RiftboundMightThresholdTests",
+      "case": "test_shield_crosses_on_defense_during_the_opponents_turn",
+      "case_sha256": "54ac714b76858a245da9fb901f2fa0313e975548660dbfbca5838d77ca995fe1",
+      "program_sha256": "be0135f990a8a1c501b443a951035439964b241860b7b451fef4219d893982be"
+    },
+    {
+      "card": "riftbound:rogue-assassin",
+      "case": "verify_ready_when_empowered",
+      "module": "frozen_activations.TestRogue",
+      "case_sha256": "94cdb23dbda4ce19c92116d8e24b7f5ef0e254ca483e0fc3bb894e50e1e48a02",
+      "program_sha256": "8cf2386c2b66a6a564a5a475bbbac36cf137d1ddfd1221c16f323252e7aa9c83"
+    },
+    {
+      "card": "riftbound:heart-of-the-tempest",
+      "case": "verify_countered_off_hand_play_does_not_empower",
+      "module": "frozen_activations.TestHeart",
+      "case_sha256": "323c2fd29a67d3423e103ad22d832d5e66a851be2a799b157a481c76e6d6d016",
+      "program_sha256": "e69e303b793e001b8bbe1c2c69b911d2695a09f170e0c68527e78dde55674d5a"
+    }
+  ],
+  "result": {
+    "passed": 9,
+    "failed": 0,
+    "skipped": 0
+  },
+  "legacy_discrepancies": [
+    {
+      "card": "riftbound:heart-of-the-tempest",
+      "frozen_reproductions": [
+        "test_riftbound_hidden_observers.test_only_completed_off_hand_cards_empower_the_legend",
+        "test_riftbound_paid_stun.test_heart_and_its_kennen_boot_in_a_normal_duel"
+      ],
+      "observed": "V136 leaves the Legend Empowered after its announced grant-keywords activation.",
+      "expected": "The signed activation cost removes one Empowered status before priority."
+    }
+  ]
+}

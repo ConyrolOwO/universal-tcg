@@ -1,0 +1,23 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "reviewed_manifest_sha256": "8cc92baab0ffaa3ecb849c4ab721f28fd730cf78b453d6c9e109a396df5825d6",
+  "historical_ledger_sha256": "45316365b22fd28e7489067cf55057788287d010d9bd140ddc503e72af3ec555",
+  "native_capability_ledger_sha256": "e6c578c1900a8afd3e83f04d1ac451e219195a1de67a0bd2032e6610f5a33cdc",
+  "pack_sha256": "6535a06ccf6d52d6730b2740c5884bcc09efd5dd527936e8c465a733169387de",
+  "schema_sha256": "5e189270109df1aba5bd153d40e26e6ae23ee62cb5b5732eca0cfe47a9f72101",
+  "reviewed_generic_source_slots": 46,
+  "reviewed_dialect_source_slots": 23,
+  "inherited_source_slots": 564,
+  "cards": 1106,
+  "slots": 1140,
+  "legacy_executable_slots": 1122,
+  "exported_cards": 610,
+  "exported_slots": 633,
+  "exported_executable_slots": 578,
+  "exported_intrinsic_slots": 16,
+  "exported_dialect_slots": 23,
+  "archived_candidate_slots": 985,
+  "exported_dialect_ops": 20,
+  "meets_coverage_gate": false
+}

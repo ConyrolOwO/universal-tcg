@@ -1,0 +1,23 @@
+card: riftbound:the-empyrean
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  object_disclosure:
+    non_token: true
+    allow_face_down: true
+effects:
+  - kind: triggered
+    id: rules-predict-draw
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {required_facts: [object_disclosed]}
+    body:
+      - op: dialect_op
+        op_id: predict_disclosed_power
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 2}}

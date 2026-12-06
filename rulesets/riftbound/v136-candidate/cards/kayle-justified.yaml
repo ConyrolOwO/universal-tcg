@@ -1,0 +1,63 @@
+card: riftbound:kayle-justified
+static_abilities:
+  - id: rules-empower-stacks
+    active_zones: &board [base, battlefield]
+    filter: &self {kind: entity, entity: {kind: self}}
+    layer: self_stats
+    modifiers:
+      - kind: stat
+        stat: empower_limit
+        operation: {kind: set}
+        amount: {kind: constant, value: 3}
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount:
+          kind: multiply
+          left: &empowered {kind: counter, entity: {kind: self}, counter: empowered}
+          right: {kind: constant, value: 2}
+  - id: rules-three-stacks
+    active_zones: *board
+    filter: *self
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: *empowered
+      right: {kind: constant, value: 3}
+    layer: self_keywords
+    modifiers:
+      - kind: add_keyword
+        keyword: Deflect
+        argument: {kind: constant, value: 3}
+      - kind: add_keyword
+        keyword: Ganking
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: *board
+    timing: {kind: named, timing: own_main_priority}
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left: *empowered
+      right: {kind: constant, value: 0}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 3}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - *self
+                - kind: any_of
+                  filters:
+                    - {kind: zone_kind, zone: base}
+                    - {kind: zone_kind, zone: battlefield}
+          counter: empowered
+          amount: {kind: constant, value: 1}

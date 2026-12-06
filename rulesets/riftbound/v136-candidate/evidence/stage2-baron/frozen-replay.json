@@ -1,0 +1,14 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "runner": ["python", "-B", "-m", "unittest", "-v", "tests.test_riftbound_v136_completion.PublishedRiftboundV136CompletionTests.test_baron_nashor_orianna_the_ball_patched_porobot_and_neeko_extra_legends"],
+  "archive_mode": "read-only",
+  "case": "test_baron_nashor_orianna_the_ball_patched_porobot_and_neeko_extra_legends",
+  "case_sha256": "43d2f01b859d7ac1eec4bc53ab66c9a281b43b701a9e0ec036e8e9f921613fbf",
+  "result": {"passed": 1, "failed": 0, "skipped": 0},
+  "sources": [
+    {"card": "riftbound:baron-nashor", "slot": "rules", "program_sha256": "541f23bc433cf1d714a4615b28e5498277cfb0f60a2df16cbf7acd63d48487b8"},
+    {"card": "riftbound:baron-pit", "slot": "rules", "program_sha256": "c54ad38776363a8cfcb9ac6680de32ed77ea12a72b02edeef4dcd0c85cd59aa8"}
+  ],
+  "verified": ["Baron Nashor added battlefield.3 and entered it after A.base was declared", "Baron Nashor gave two Might to another friendly Unit"]
+}

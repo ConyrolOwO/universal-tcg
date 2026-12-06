@@ -1,0 +1,79 @@
+card: riftbound:nami-headstrong
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+  repeat_costs:
+    - id: optional_calm
+      max_repetitions: 1
+      cost:
+        stages:
+          - payments:
+              - {kind: resource, resource: power_calm, amount: {kind: constant, value: 1}}
+effects:
+  - kind: triggered
+    id: rules-stun
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {paid_components: [optional_calm]}
+    targets:
+      - bind: victim
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: not, filter: {kind: controlled_by, player: {kind: actor}}}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: victim}
+          layer: restrictions
+          modifier: {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event:
+      event: hold
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: register_delayed_trigger
+        event:
+          event: completed_play
+          player: {kind: actor}
+          completed_play: {card_type: unit}
+        duration:
+          kind: next_occurrences
+          count: 1
+          event: {event: turn_ended}
+        body_ref: ready_and_buff_unit
+        capture_event_subject: true
+subroutines:
+  - id: ready_and_buff_unit
+    parameters:
+      - {name: played, register_type: entity}
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets: &played_unit
+            kind: filtered
+            entities: {kind: entities, entities: [{kind: input, name: played}]}
+            filter:
+              kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          orientation: ready
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets: *played_unit
+          counter: buff
+          amount: {kind: constant, value: 1}

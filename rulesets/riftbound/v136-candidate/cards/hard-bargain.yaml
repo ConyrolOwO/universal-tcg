@@ -1,0 +1,38 @@
+card: riftbound:hard-bargain
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+  - id: repeat
+    max_repetitions: 1
+    extra_resolutions: 1
+    extra_mode_selections: 0
+    cost:
+      stages:
+      - payments:
+        - kind: resource
+          resource: energy
+          amount: {kind: constant, value: 2}
+  chain_target:
+    bind: counter_item
+    valid: counter_item_valid
+    kinds: [card]
+    card_type: spell
+    opponent_only: false
+    printed_limits: []
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: branch
+    condition: {kind: input, name: counter_item_valid}
+    then:
+    - op: dialect_op
+      op_id: counter_unless_energy
+      imm_args:
+      - {kind: int, value: 2}
+      - {kind: zone, id: trash}
+    else: []

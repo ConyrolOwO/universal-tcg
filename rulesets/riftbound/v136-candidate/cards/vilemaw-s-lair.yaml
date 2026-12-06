@@ -1,0 +1,8 @@
+card: riftbound:vilemaw-s-lair
+static_abilities:
+  - id: rules-no-move-to-base
+    active_zones: [battlefields]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: move_to_base}}

@@ -1,0 +1,11 @@
+card: riftbound:bandle-tree
+static_abilities:
+  - id: rules-hidden-capacity
+    active_zones: [battlefields]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: self_stats
+    modifiers:
+      - kind: stat
+        stat: hidden_capacity_bonus
+        operation: {kind: add}
+        amount: {kind: constant, value: 1}

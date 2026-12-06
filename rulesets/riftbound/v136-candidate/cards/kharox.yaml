@@ -1,0 +1,36 @@
+card: riftbound:kharox
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 6}}
+            - {kind: resource, resource: power_chaos, amount: {kind: constant, value: 2}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: {kind: counter, entity: {kind: self}, counter: empowered}
+      right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter: {kind: all, filters: [{kind: entity, entity: {kind: self}}]}
+          counter: empowered
+          amount: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-burn
+    active_zones: [base, battlefield]
+    event:
+      event: became_empowered
+      subject: {kind: entity, entity: {kind: self}}
+    player_target: {kind: opponent, bind: opponent}
+    body:
+      - op: emit_intent
+        intent: {kind: discard_deck_top, player: {kind: input, name: opponent}, count: {kind: constant, value: 3}}
+      - {op: dialect_op, op_id: offer_opponent_trash_unit, imm_args: []}

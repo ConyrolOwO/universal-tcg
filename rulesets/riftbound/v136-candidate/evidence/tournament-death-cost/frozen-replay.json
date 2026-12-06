@@ -1,0 +1,91 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "fixture_overrides": {
+    "pinned_archive_generation": 136,
+    "python_bytecode": false
+  },
+  "cases": [
+    {
+      "card": "riftbound:guardian-angel",
+      "case": "test_all_signed_slots_and_guardian_angel_pair",
+      "module": "tests.test_riftbound_recall_replacements.PublishedRecallReplacementTests",
+      "case_sha256": "f15c9377d4e5c79346f319ac4c7c16180749357f49efc337ad03d1b0c0ad3d9a",
+      "program_sha256": [
+        "eaa5d261a828e5a9eaf104e2571106ab4c956a3e9c96f19c39549401f56ec168",
+        "dd294e64c95259c90255048e9866bbd1c1ff7544e1011a8eed547a348398b348"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:guardian-angel",
+      "case": "test_angel_protects_attached_host_and_the_controller_orders_replacements",
+      "module": "tests.test_riftbound_recall_replacements.PublishedRecallReplacementTests",
+      "case_sha256": "f15c9377d4e5c79346f319ac4c7c16180749357f49efc337ad03d1b0c0ad3d9a",
+      "program_sha256": [
+        "eaa5d261a828e5a9eaf104e2571106ab4c956a3e9c96f19c39549401f56ec168",
+        "dd294e64c95259c90255048e9866bbd1c1ff7544e1011a8eed547a348398b348"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:get-excited",
+      "case": "test_get_excited_mandatory_discard_uses_card_energy_and_outlives_target_legality",
+      "module": "tests.test_riftbound_discard_followups.PublishedRiftboundDiscardFollowupTests",
+      "case_sha256": "3316dee41e308da6c1542553f924c49a61a5e8fe03169770840e53602eb91fd2",
+      "program_sha256": "ea169f3b95c37dff6728e7db561c23369adec760a8ecbb4f98d2d660f8ac5095",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:get-excited",
+      "case": "test_get_excited_reads_signed_energy_of_gear_without_a_native_effect",
+      "module": "tests.test_riftbound_discard_followups.PublishedRiftboundDiscardFollowupTests",
+      "case_sha256": "3316dee41e308da6c1542553f924c49a61a5e8fe03169770840e53602eb91fd2",
+      "program_sha256": "ea169f3b95c37dff6728e7db561c23369adec760a8ecbb4f98d2d660f8ac5095",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:rampage",
+      "case": "test_read_only_archive_optional_play_cost_families",
+      "module": "tests.test_riftbound_optional_play_cost.PublishedRiftboundOptionalPlayCostTests",
+      "case_sha256": "6f3690bd51b3440f638fdbf555e0f380baf53334e550e5522d9762a8ef41dcc3",
+      "program_sha256": "d3d48c25b0562475924d0ca0f07da54671db2018550711ac5d36d64e9f38341b",
+      "result": "passed",
+      "selected_subcases": [
+        "paid",
+        "declined",
+        "unaffordable"
+      ]
+    },
+    {
+      "card": "riftbound:risen-altar",
+      "case": "test_risen_altar_offers_energy_and_colored_power_discounts_to_its_local_unit",
+      "module": "tests.test_riftbound_component_quote.PublishedComponentQuoteTests",
+      "case_sha256": "be3765745378e9eae6d27826af648ef133690981ec1bf1e8e50f500f1d57279c",
+      "program_sha256": "614bdfd9a44126c0f53e6ce0dc482f8d7ca095dfe62844c4130c642edd453bdf",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:risen-altar",
+      "case": "test_risen_altar_quotes_legacy_registered_empower",
+      "module": "tests.test_riftbound_component_quote.PublishedComponentQuoteTests",
+      "case_sha256": "be3765745378e9eae6d27826af648ef133690981ec1bf1e8e50f500f1d57279c",
+      "program_sha256": "614bdfd9a44126c0f53e6ce0dc482f8d7ca095dfe62844c4130c642edd453bdf",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:akali-deadly-weapon",
+      "case": "test_akali_uses_both_captured_battlefields_and_still_deals_damage_if_she_leaves",
+      "module": "tests.test_riftbound_movement_receipts.PublishedMovementReceiptTests",
+      "case_sha256": "4a6eb3a964b5cd478fcbb87fc53fc8e9c4ac835ae9436dfe9c8f00749cb0e7d5",
+      "program_sha256": "ddc41e691c6196f139343763d6359cfe7a283af700d23ce92fc71ca2da882bb2",
+      "result": "passed"
+    }
+  ],
+  "result": {
+    "passed": 8,
+    "failed": 0,
+    "skipped": 0
+  }
+}

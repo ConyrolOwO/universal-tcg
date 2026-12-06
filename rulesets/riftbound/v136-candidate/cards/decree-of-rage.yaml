@@ -1,0 +1,34 @@
+card: riftbound:decree-of-rage
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: enemy
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: printed_list_contains, field: domains, value: calm}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - kind: any_of
+            filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+static_abilities:
+  - id: rules-protected
+    active_zones: [chain]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: counter_spell}}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: deal_group_damage
+          targets: {kind: target, bind: enemy}
+          amount: {kind: constant, value: 4}

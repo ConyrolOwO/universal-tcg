@@ -1,0 +1,82 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:akshan-mischievous",
+      "case": "test_akshan_shady_spectacles_and_svellsongur_copy_and_return_control",
+      "module": "tests.test_riftbound_v136_completion.PublishedRiftboundV136CompletionTests",
+      "case_sha256": "8663c80fff9063b5ad4be6987ff70e9e9ac7218020cb910c691574c0e02e252a",
+      "program_sha256": [
+        "0b7889b46234956bb51220d9f7cad96bb5fc3a4f2d8a0a03dfd8b34ecfe87b79"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:akshan-mischievous",
+      "case": "test_weaponmaster_keeps_the_choice_between_free_power_and_exhausting_its_new_host",
+      "module": "tests.test_riftbound_equip_alternatives.PublishedEquipAlternativeTests",
+      "case_sha256": "32cc652c85ae0331e566f2367043436d37d04aa112a14fba550d3980d2fd865f",
+      "program_sha256": [
+        "0b7889b46234956bb51220d9f7cad96bb5fc3a4f2d8a0a03dfd8b34ecfe87b79"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:deadly-flourish",
+      "case": "test_deadly_flourish_tracks_movement_and_board_incarnation_until_this_turn_ends",
+      "module": "tests.test_riftbound_delayed_death_followups.PublishedRiftboundDelayedDeathTests",
+      "case_sha256": "70b656d710e9cb2f9975c9b42e4cb9dd66a827f177424db9f96e7c01d9666996",
+      "program_sha256": [
+        "048bbca906fdbb55aedd33550c6396dd7de5b2afa6caf817a9dfd63e2f71567c"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:deadly-flourish",
+      "case": "test_deadly_flourish_observes_death_after_hourglass_but_never_smite_banishment",
+      "module": "tests.test_riftbound_delayed_death_followups.PublishedRiftboundDelayedDeathTests",
+      "case_sha256": "44cb134b83f6c30b744f2e156eb18ac3fee51d18a53a0f29e0ea12fa6f6a9ab2",
+      "program_sha256": [
+        "048bbca906fdbb55aedd33550c6396dd7de5b2afa6caf817a9dfd63e2f71567c"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:unyielding-spirit",
+      "case": "test_spirit_blocks_both_players_spells_and_abilities_until_turn_ends",
+      "module": "tests.test_riftbound_scoped_damage.PublishedScopedDamageTests",
+      "case_sha256": "14272ff93cadb24c925c82c5f059b612b026303301f6d9952e42a83bf286f744",
+      "program_sha256": [
+        "d6f1250a8cdfbd94c0fd046a03093dfde32536223915b65b9235599e99531749"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:unyielding-spirit",
+      "case": "test_spirit_replacement_order_preserves_finite_shield_when_chosen_first",
+      "module": "tests.test_riftbound_scoped_damage.PublishedScopedDamageTests",
+      "case_sha256": "5ba1d8fb95187b25118a1ab08896b59e9f1f5edfb7bef0193293d70f5729ed30",
+      "program_sha256": [
+        "d6f1250a8cdfbd94c0fd046a03093dfde32536223915b65b9235599e99531749"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:kha-zix-mutating-horror",
+      "case": "_gain_after_role_capture",
+      "module": "tests.test_riftbound_combat_triggers.PublishedRiftboundCombatTriggerTests",
+      "case_sha256": "e28653163569920179d33508c8a07505ed61e8d3e8ce570ad90bab830b93c4df",
+      "program_sha256": [
+        "251ba9e9f6a78a0cce21a071c2e8c148ebea111330844a078eb07b678e345e78"
+      ],
+      "result": "passed"
+    }
+  ],
+  "result": {
+    "passed": 7,
+    "failed": 0,
+    "skipped": 0
+  }
+}

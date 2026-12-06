@@ -1,0 +1,33 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "fixture_overrides": {"pinned_archive_generation": 136, "python_bytecode": false},
+  "cases": [
+    {
+      "card": "riftbound:akali-silent",
+      "case": "test_akali_move_triggers_might_and_combat_protection_rechecks_when_she_leaves",
+      "module": "tests.test_riftbound_target_protection.PublishedTargetProtectionTests",
+      "case_sha256": "f29893bbf02fc43f1729794dff3cdcf6f77647e8072992da2becab49097e71f7",
+      "program_sha256": "ce1bcfea62c4d1531f382464fdc2a4b6584916931b606b8b7462cc599da62a54",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:jhin-murderous-artist",
+      "case": "test_jhin_adds_after_ganking_move_or_during_an_instructed_move",
+      "module": "tests.test_riftbound_immediate_resources.PublishedImmediateResourceTests",
+      "case_sha256": "6f0b89d2d8ba72e8672fa283216a88e453a357add3571f448e450d1bdece32ea",
+      "program_sha256": "0377994010a11d215c90ec89897dd16a8ae93689f1449817e889486c0c246726",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:irelia-fervent",
+      "case": "test_irelia_observes_choosing_and_real_ready_as_separate_events",
+      "module": "tests.test_riftbound_target_watch.PublishedRiftboundTargetWatchTests",
+      "case_sha256": "c11a72473920112a6f0718e65de005f272a0020544dd9175f805308726fc2b88",
+      "program_sha256": "0da8ddb4dfa3cd580c862acd133e912e50d6e3a14f1dfeb502b034250bdc1279",
+      "result": "passed"
+    }
+  ],
+  "result": {"passed": 3, "failed": 0, "skipped": 0}
+}

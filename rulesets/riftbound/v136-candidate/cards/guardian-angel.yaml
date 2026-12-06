@@ -1,0 +1,120 @@
+card: riftbound:guardian-angel
+static_abilities:
+- id: effect-might
+  active_zones: &board [base, battlefield]
+  filter:
+    kind: all
+    filters:
+    - {kind: card_type, card_type: unit}
+    - {kind: related_from, relation: attached, entity: {kind: self}}
+    - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation: {kind: add}
+    amount: {kind: constant, value: 1}
+effects:
+- kind: activated
+  id: rules-equip
+  active_zones: *board
+  timing: {kind: named, timing: own_main_priority}
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: {kind: actor}
+        resource: power_calm
+        amount: {kind: constant, value: 1}
+  targets:
+  - bind: host
+    count: [1, 1]
+    item_filter: &friendly_unit
+      kind: all
+      filters:
+      - &on_board
+        kind: any_of
+        filters:
+        - {kind: zone_kind, zone: base}
+        - {kind: zone_kind, zone: battlefield}
+      - {kind: card_type, card_type: unit}
+      - {kind: controlled_by, player: {kind: actor}}
+  condition:
+    kind: all
+    conditions:
+    - kind: matches
+      entity: {kind: self}
+      filter:
+        kind: all
+        filters:
+        - *on_board
+        - {kind: card_type, card_type: gear}
+        - {kind: controlled_by, player: {kind: actor}}
+    - kind: compare
+      comparison: {kind: equal}
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter: {kind: related_from, relation: attached, entity: {kind: self}}
+      right: {kind: constant, value: 0}
+  body:
+  - op: emit_intent
+    intent:
+      kind: attach
+      relation: attached
+      attachment: {kind: self}
+      host: {kind: target, bind: host}
+      attachment_filter:
+        kind: all
+        filters:
+        - *on_board
+        - {kind: card_type, card_type: gear}
+        - {kind: not, filter: {kind: card_type, card_type: unit}}
+      host_filter: *friendly_unit
+replacements:
+- id: rules-attached-recall
+  active_zones: *board
+  filter:
+    intent: destroy
+    subject:
+      kind: all
+      filters:
+      - *on_board
+      - {kind: card_type, card_type: unit}
+      - {kind: related_from, relation: attached, entity: {kind: self}}
+  bind_subject: protected_unit
+  chooser: {kind: controller, entity: {kind: current_target}}
+  body:
+  - op: replace_original
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards: {kind: entities, entities: [{kind: self}]}
+  - op: emit_intent
+    intent:
+      kind: set_counter
+      target: &protected {kind: target, bind: protected_unit}
+      counter: damage
+      amount: {kind: constant, value: 0}
+  - op: emit_intent
+    intent:
+      kind: set_orientation
+      target: *protected
+      orientation: exhausted
+  - op: branch
+    condition:
+      kind: not
+      value:
+        kind: zone_equals
+        left: {kind: entity_zone, entity: *protected}
+        right: &base {kind: owned, zone: base, owner: {kind: controller, entity: *protected}}
+    then:
+    - op: emit_intent
+      intent:
+        kind: move
+        cards: {kind: target, bind: protected_unit}
+        to: *base
+        reason: recall
+        preserve_orientation: true
+    else: []

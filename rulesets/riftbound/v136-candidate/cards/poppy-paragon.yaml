@@ -1,0 +1,18 @@
+card: riftbound:poppy-paragon
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: less_or_equal}
+        left: {kind: player_metric, player: {kind: actor}, metric: nearest_opponent_victory_gap}
+        right: {kind: constant, value: 3}
+    body:
+      - op: emit_intent
+        intent: {kind: set_orientation, target: {kind: self}, orientation: ready}
+      - op: emit_intent
+        intent: {kind: add_resource, player: {kind: actor}, resource: experience, count: {kind: constant, value: 3}}

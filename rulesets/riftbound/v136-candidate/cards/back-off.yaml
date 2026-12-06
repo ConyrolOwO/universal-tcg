@@ -1,0 +1,50 @@
+card: riftbound:back-off
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: declared
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - kind: any_of
+            filters:
+              - {kind: zone_kind, zone: base}
+              - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: target}
+          layer: restrictions
+          modifier:
+            kind: restrict
+            restriction: {kind: action, action: assign_combat_damage}
+          duration: {kind: until_end_of_turn}
+      - op: dialect_op
+        op_id: draw_if_cast_from
+        imm_args:
+          - {kind: zone, id: hand}
+          - {kind: int, value: 1}

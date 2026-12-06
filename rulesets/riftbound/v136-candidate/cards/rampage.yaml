@@ -1,0 +1,81 @@
+card: riftbound:rampage
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+  - id: bonus_might
+    cost:
+      stages:
+      - payments:
+        - kind: resource
+          resource: power_body
+          amount: {kind: constant, value: 1}
+    max_repetitions: 1
+    extra_mode_selections: 0
+    extra_resolutions: 0
+  targets:
+  - bind: first
+    count: [1, 1]
+    item_filter: &friendly
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - &board
+        kind: any_of
+        filters:
+        - {kind: zone_kind, zone: base}
+        - {kind: zone_kind, zone: battlefield}
+      - {kind: controlled_by, player: {kind: actor}}
+  - bind: second
+    count: [1, 1]
+    item_filter: &enemy
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - *board
+      - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+  ordered_pair: {first: first, second: second}
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: dialect_op
+    op_id: apply_paid_stat
+    imm_args:
+    - {kind: text, value: bonus_might}
+    - {kind: text, value: first}
+    - {kind: stat, id: might}
+    - {kind: int, value: 2}
+  - op: branch
+    condition:
+      kind: all
+      conditions:
+      - kind: compare
+        comparison: {kind: equal}
+        left: {kind: count, entities: {kind: target, bind: first}}
+        right: {kind: constant, value: 1}
+      - kind: compare
+        comparison: {kind: equal}
+        left: {kind: count, entities: {kind: target, bind: second}}
+        right: {kind: constant, value: 1}
+    then:
+    - op: emit_intent
+      intent:
+        kind: deal_damage_batch
+        hits:
+        - source: &first {kind: target, bind: first}
+          target: &second {kind: target, bind: second}
+          amount:
+            kind: max
+            left: {kind: constant, value: 0}
+            right: {kind: derived_stat, entity: *first, stat: might}
+        - source: *second
+          target: *first
+          amount:
+            kind: max
+            left: {kind: constant, value: 0}
+            right: {kind: derived_stat, entity: *second, stat: might}
+    else: []

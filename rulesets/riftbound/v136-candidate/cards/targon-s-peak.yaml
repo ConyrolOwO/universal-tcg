@@ -1,0 +1,41 @@
+card: riftbound:targon-s-peak
+effects:
+- kind: triggered
+  id: rules-schedule
+  active_zones: [battlefields]
+  event:
+    event: battlefield_conquer
+    player: {kind: actor}
+    subject: {kind: entity, entity: {kind: self}}
+    require_last_timing: false
+  optional: false
+  body:
+  - op: dialect_op
+    op_id: schedule_ending_ability
+- kind: triggered
+  id: rules-ready
+  active_zones: [battlefields]
+  event:
+    event: scheduled_ending_ability
+    player: {kind: actor}
+    subject: {kind: entity, entity: {kind: self}}
+    require_last_timing: false
+  optional: false
+  targets:
+  - bind: target
+    count: [0, 2]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: rune}
+      - {kind: zone_kind, zone: runes}
+  body:
+  - op: emit_intent
+    intent:
+      kind: set_group_orientation
+      targets:
+        kind: filtered
+        entities: {kind: target, bind: target}
+        filter: {kind: orientation, orientation: exhausted}
+      orientation: ready
+    bind: null

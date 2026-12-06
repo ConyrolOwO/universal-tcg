@@ -1,0 +1,54 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:ripper-s-bay",
+      "case": "test_bay_gives_fee_to_the_actual_receiver_and_channels_exhausted",
+      "module": "tests.test_riftbound_location_action_receipts.PublishedLocationActionReceiptTests",
+      "case_sha256": "c47ebf46664e3deabd5bceaa886b90ca081496ca64780e0c6d83bcd03860d355",
+      "program_sha256": "11bf22fa06f35971e066495f776659a80d7014a56412d87d7c110e94e7cb68ad"
+    },
+    {
+      "card": "riftbound:ripper-s-bay",
+      "case": "test_bay_does_not_observe_a_return_from_base_or_a_kill_at_bay",
+      "module": "tests.test_riftbound_location_action_receipts.PublishedLocationActionReceiptTests",
+      "case_sha256": "e37b88471b4453fb99a798efbc77e1d02988b573c07a7a4d87564628b4d9bb56",
+      "program_sha256": "11bf22fa06f35971e066495f776659a80d7014a56412d87d7c110e94e7cb68ad"
+    },
+    {
+      "card": "riftbound:diana-lunari",
+      "case": "test_diana_pays_at_showdown_even_without_combat_and_reveals_after_predict",
+      "module": "tests.test_riftbound_deck_observations.PublishedDeckObservationTests",
+      "case_sha256": "ab1c3fdd1f477850420fe51dacb79d42b57a653abf1c9e63cf081345e4a882e0",
+      "program_sha256": "bd25f3f61c0b30c48da579f79ccec546a9b737394b877e06f2fe7e70ba89bbc9"
+    },
+    {
+      "card": "riftbound:blade-dancer",
+      "case": "test_spirit_wheel_and_blade_dancer_share_target_and_native_fees",
+      "module": "tests.test_riftbound_target_watch.PublishedRiftboundTargetWatchTests",
+      "case_sha256": "ae29ab7ddeda1ca0b64e8e0759e15365bf9f3bc61b50230e070f12144044fd57",
+      "program_sha256": "1782c6af4919da39e2a86730e5c4c5b6c27180f91df51074bf4dde0245cf3c5b"
+    },
+    {
+      "card": "riftbound:veiled-temple",
+      "case": "test_veiled_temple_can_detach_armor_between_capture_and_its_resolution",
+      "module": "tests.test_riftbound_granted_combat_effects.PublishedRiftboundGrantedCombatTests",
+      "case_sha256": "fe0d072b40a27127253be461fb714c1f8924fab3281d9d6a3583831b188500c4",
+      "program_sha256": "946228dcac7c50f7e2c7ddc5f43704e135b6774213b3401be487778772c829d7"
+    },
+    {
+      "card": "riftbound:veiled-temple",
+      "case": "test_veiled_temple_can_ready_plain_gear_or_decline",
+      "module": "tests.test_riftbound_hidden_equipment.PublishedRiftboundHiddenEquipmentTests",
+      "case_sha256": "c0d62ec6400541211cb35890dcec99b00ab972077e81ee421d7b85c1caa8f4ba",
+      "program_sha256": "946228dcac7c50f7e2c7ddc5f43704e135b6774213b3401be487778772c829d7"
+    }
+  ],
+  "result": {
+    "passed": 6,
+    "failed": 0,
+    "skipped": 0
+  }
+}

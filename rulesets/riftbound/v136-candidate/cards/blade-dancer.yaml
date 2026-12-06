@@ -1,0 +1,63 @@
+card: riftbound:blade-dancer
+effects:
+  - kind: triggered
+    id: rules-ready-chosen
+    active_zones: [legend]
+    event:
+      event: target_declared
+      player: {kind: actor}
+      subject:
+        kind: all
+        filters:
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: card_type, card_type: unit}
+    capture: event_subject
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - {kind: zone_kind, zone: legend}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets:
+            kind: filtered
+            entities: {kind: entities, entities: [{kind: input, name: event_subject}]}
+            filter:
+              kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+          orientation: ready
+  - kind: triggered
+    id: rules-conquer
+    active_zones: [legend]
+    event:
+      event: local_battlefield_conquer
+      player: {kind: actor}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: resource
+              resource: energy
+              amount: {kind: constant, value: 1}
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets: {kind: entities, entities: [{kind: self}]}
+          orientation: ready

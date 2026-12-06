@@ -1,0 +1,61 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:decree-of-focus",
+      "case": "test_focus_targets_only_the_friendly_unit_chosen_by_an_enemy_fury_spell",
+      "module": "tests.test_riftbound_target_protection.PublishedTargetProtectionTests",
+      "case_sha256": "8d33e55a373bc5a8c5767d6f704354d7aa4ff0299b1799ed4f70ab2d80c42638",
+      "program_sha256": "834b9d2cdb8d9165144ae52592fa3be3a6e527bbefefd631271b8366c77ff834"
+    },
+    {
+      "card": "riftbound:decree-of-focus",
+      "case": "test_focus_offers_a_combat_target_only_when_a_fury_enemy_is_in_the_same_combat",
+      "module": "tests.test_riftbound_target_protection.PublishedTargetProtectionTests",
+      "case_sha256": "723c7824e9facb171cac8579687c72ea607781e1953b602cef54f48e81759e0a",
+      "program_sha256": "834b9d2cdb8d9165144ae52592fa3be3a6e527bbefefd631271b8366c77ff834"
+    },
+    {
+      "card": "riftbound:fiora-peerless",
+      "case": "test_fiora_checks_both_rosters_before_doubling_current_might",
+      "module": "tests.test_riftbound_live_combat_context.RiftboundLiveCombatContextTests",
+      "case_sha256": "5bd0f47056f3579c6d0d5899d19fbef7e15df5e7a739b81d3973efd01e309f6a",
+      "program_sha256": "dab8e223d9b49a2a39263af54230a11c2453ce30c46af601171ee2e997ecf25d"
+    },
+    {
+      "card": "riftbound:graves-blasting-through",
+      "case": "test_graves_uses_current_might_for_every_local_enemy_in_both_roles",
+      "module": "tests.test_riftbound_combat_contributors.PublishedRiftboundCombatContributorTests",
+      "case_sha256": "f226c21797d9105906ad765fc6658abb7ad60710399e814990fe8f0d0a021698",
+      "program_sha256": "8d0b429a5595c3bab1b6df24e5d0545873101ddec09f311b953feabb6eb6ac6a"
+    },
+    {
+      "card": "riftbound:graves-blasting-through",
+      "case": "test_combat_death_credits_only_the_unit_that_contributed_damage",
+      "module": "tests.test_riftbound_combat_contributors.PublishedRiftboundCombatContributorTests",
+      "case_sha256": "69965864df725ed308b6ddfe1f463a043390e0869500ab5b9a1c6b1f840cef39",
+      "program_sha256": "8d0b429a5595c3bab1b6df24e5d0545873101ddec09f311b953feabb6eb6ac6a"
+    },
+    {
+      "card": "riftbound:lilting-lullaby",
+      "case": "test_lullaby_intercepts_hand_and_flow_until_ending_and_preserves_other_actions",
+      "module": "tests.test_riftbound_restriction_effects.PublishedRestrictionTests",
+      "case_sha256": "f80f4cf3ff1fb4a45bedac7cd52a5dedd1b9bd6370caa5619369c9e05d839f33",
+      "program_sha256": "477dc037a766f7256d8b8e55d49efe6f15347cc727026f8b80c8f6a8732f1b6f"
+    },
+    {
+      "card": "riftbound:lilting-lullaby",
+      "case": "test_lullaby_applies_its_linked_lock_when_a_legal_spell_cannot_be_countered",
+      "module": "tests.test_riftbound_restriction_effects.PublishedRestrictionTests",
+      "case_sha256": "5efe2faa90c9e81bad4102ea022e7d804b2d55abe35adeb1def4ae6b9bf6edaf",
+      "program_sha256": "477dc037a766f7256d8b8e55d49efe6f15347cc727026f8b80c8f6a8732f1b6f"
+    }
+  ],
+  "result": {
+    "passed": 7,
+    "failed": 0,
+    "skipped": 0
+  }
+}

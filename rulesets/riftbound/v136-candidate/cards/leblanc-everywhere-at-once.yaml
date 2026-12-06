@@ -1,0 +1,12 @@
+card: riftbound:leblanc-everywhere-at-once
+static_abilities:
+  - id: rules-local-temporary
+    active_zones: [battlefield]
+    filter: {kind: card_type, card_type: battlefield}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: actor}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: capture_temporary}}

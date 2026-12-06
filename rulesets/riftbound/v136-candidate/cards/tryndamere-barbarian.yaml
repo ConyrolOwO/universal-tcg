@@ -1,0 +1,19 @@
+card: riftbound:tryndamere-barbarian
+effects:
+  - kind: triggered
+    id: rules-excess-conquer
+    active_zones: [battlefield]
+    event:
+      event: attacking_combat_conquer
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left: {kind: counter, entity: {kind: self}, counter: attacking_excess}
+        right: {kind: constant, value: 5}
+    body:
+      - op: emit_intent
+        intent:
+          kind: award_points
+          player: {kind: actor}
+          count: {kind: constant, value: 1}

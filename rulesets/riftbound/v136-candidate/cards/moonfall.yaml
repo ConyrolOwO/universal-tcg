@@ -1,0 +1,44 @@
+card: riftbound:moonfall
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  zone_first: {bind: field, target: mover, zone_kind: battlefield, actor_object_type: unit}
+  targets:
+    - bind: mover
+      count: [0, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - kind: any_of
+            filters:
+              - {kind: zone_kind, zone: base}
+              - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: dialect_op
+        op_id: optional_enemy_move_to_zone
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets:
+            kind: zone_members
+            zone: {kind: input, name: field}
+            filter:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: unit}
+                - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount: {kind: constant, value: -2}
+          duration: {kind: until_end_of_turn}

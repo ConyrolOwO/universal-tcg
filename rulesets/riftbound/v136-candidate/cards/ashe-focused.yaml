@@ -1,0 +1,71 @@
+card: riftbound:ashe-focused
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    player_target: {kind: opponent, bind: opponent}
+    body:
+      - op: emit_intent
+        intent:
+          kind: reveal_zone_for_resolution
+          zone: &hand {kind: owned, zone: hand, owner: {kind: input, name: opponent}}
+          audience: {kind: all}
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities: {kind: zone_members, zone: *hand, filter: {kind: any}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            filter: {kind: in_zone, zone: *hand}
+            count: [1, 1]
+            visibility: public
+            bind: selected
+          - op: for_each
+            entities: {kind: register, name: selected}
+            bind: original
+            body:
+              - op: emit_intent
+                intent:
+                  kind: move_to_owner
+                  zone: banish
+                  cards: {kind: entities, entities: [{kind: register, name: original}]}
+              - op: for_each
+                entities:
+                  kind: matching
+                  filter:
+                    kind: all
+                    filters:
+                      - {kind: same_allocation, entity: {kind: register, name: original}}
+                      - {kind: zone_kind, zone: banish}
+                bind: banished
+                body:
+                  - op: register_delayed_trigger
+                    event:
+                      event: battlefield_hold
+                      player: {kind: opponent, player: {kind: actor}}
+                    duration: {kind: next_occurrence}
+                    body_ref: return_banished_to_hand
+                    capture_regs:
+                      - {kind: entity, value: {kind: register, name: banished}}
+subroutines:
+  - id: return_banished_to_hand
+    parameters:
+      - {name: banished, register_type: entity}
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          zone: hand
+          cards:
+            kind: filtered
+            entities: {kind: entities, entities: [{kind: input, name: banished}]}
+            filter: {kind: zone_kind, zone: banish}

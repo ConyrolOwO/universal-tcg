@@ -1,0 +1,24 @@
+card: riftbound:leblanc-fragmented
+effects:
+- kind: triggered
+  id: rules-deathknell
+  active_zones: [base, battlefield]
+  event:
+    event: unit_dies
+    subject: {kind: entity, entity: {kind: self}}
+  capture: source_last_known
+  keyword: Deathknell
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player: {kind: actor}
+      count:
+        kind: if
+        condition:
+          kind: compare
+          comparison: {kind: equal}
+          left: {kind: player_metric, player: {kind: actor}, metric: in_own_beginning}
+          right: {kind: constant, value: 1}
+        then: {kind: constant, value: 2}
+        else: {kind: constant, value: 1}

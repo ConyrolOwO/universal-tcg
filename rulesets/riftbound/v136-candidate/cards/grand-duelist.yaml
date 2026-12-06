@@ -1,0 +1,25 @@
+card: riftbound:grand-duelist
+effects:
+  - kind: triggered
+    id: rules-mighty-channel
+    active_zones: [legend]
+    event:
+      event: might_threshold_up
+      player: {kind: actor}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player: {kind: actor}
+          from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+          to: {kind: owned, zone: runes, owner: {kind: actor}}
+          count: {kind: constant, value: 1}
+          orientation: exhausted

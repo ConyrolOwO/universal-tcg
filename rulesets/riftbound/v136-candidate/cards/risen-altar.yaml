@@ -1,0 +1,13 @@
+card: riftbound:risen-altar
+static_abilities:
+- id: rules-empower-cost
+  active_zones: [battlefields]
+  filter:
+    kind: all
+    filters:
+    - {kind: card_type, card_type: unit}
+    - {kind: controlled_by, player: {kind: actor}}
+    - {kind: in_zone, zone: {kind: associated, relation: site, entity: {kind: self}}}
+  layer: activation_cost_policy
+  modifiers:
+  - {kind: add_trait, trait_id: empower_cost_rebate}

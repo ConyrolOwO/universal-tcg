@@ -1,0 +1,18 @@
+card: riftbound:wuju-bladesman-starter
+static_abilities:
+  - id: rules-friendly-lone-defender
+    active_zones: [legend]
+    filter:
+      kind: all
+      filters:
+        - {kind: controlled_by, player: {kind: actor}}
+        - kind: compare
+          comparison: {kind: equal}
+          left: {kind: counter, entity: {kind: current_target}, counter: defending_alone}
+          right: {kind: constant, value: 1}
+    layer: combat_stats
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount: {kind: constant, value: 2}

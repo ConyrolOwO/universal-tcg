@@ -1,0 +1,52 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "replay": "replay_frozen_v136.py",
+  "tests_run": 6,
+  "tests_passed": 6,
+  "cases": [
+    {
+      "card": "riftbound:crescent-strike",
+      "testcase": "test_crescent_strike_keeps_field_collateral_when_its_selected_enemy_leaves",
+      "original_fixture": "test_riftbound_ordered_spells.py",
+      "original_test_sha256": "b5daf63a291b99ee90f4e81845db5a5346348bd0259a137bf457862eec166ecf",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:existential-dread",
+      "testcase": "test_paid_repeat_stuns_then_returns_same_attacker",
+      "original_fixture": "test_riftbound_conditional_card_declarations.py",
+      "original_test_sha256": "ac55de98d01ade26c90e83df856d3500507a23ceb078889c44c3d55964217c2b",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:decree-of-insight",
+      "testcase": "test_insight_chooses_enemy_body_without_deflect_and_reduces_might",
+      "original_fixture": "test_riftbound_typed_board_spells.py",
+      "original_test_sha256": "2221a9ea49062dd34e66e51732236cf7e28806c7d1eb393448be6891852082ef",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:decree-of-rage",
+      "testcase": "test_decree_of_rage_remains_on_chain_when_defy_chooses_it",
+      "original_fixture": "test_riftbound_typed_board_spells.py",
+      "original_test_sha256": "2221a9ea49062dd34e66e51732236cf7e28806c7d1eb393448be6891852082ef",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:noxus-saboteur",
+      "testcase": "test_saboteur_suspends_opposing_hidden_reveal_at_its_battlefield",
+      "original_fixture": "test_riftbound_board_restrictions.py",
+      "original_test_sha256": "3e642949eee183cc5e0df2d70b04665d83e8affa260400263028ffb83902eaef",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:leblanc-everywhere-at-once",
+      "testcase": "test_leblanc_suppresses_capture_while_physically_in_the_same_battlefield",
+      "original_fixture": "test_riftbound_combat_board.py",
+      "original_test_sha256": "c35a2750def072cf09debf79c1dc87e63a7c62e404e98a78d2f887c3ba228b7b",
+      "result": "ok"
+    }
+  ]
+}

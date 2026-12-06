@@ -1,0 +1,30 @@
+card: riftbound:veiled-temple
+effects:
+  - kind: triggered
+    id: rules-conquer-ready
+    active_zones: [battlefields]
+    event:
+      event: battlefield_conquer
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    optional: true
+    targets:
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: gear}
+            - {kind: controlled_by, player: {kind: actor}}
+            - kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets: {kind: target, bind: target}
+          orientation: ready
+      - op: dialect_op
+        op_id: offer_detach_declared_equipment

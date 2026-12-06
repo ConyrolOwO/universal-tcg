@@ -1,0 +1,30 @@
+card: riftbound:fizz-trickster
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    optional: true
+    body:
+      - op: offer_play
+        player: {kind: actor}
+        optional: false
+        grant:
+          origin_zones: [trash]
+          target_filter:
+            kind: all
+            filters:
+              - {kind: card_type, card_type: spell}
+              - kind: compare
+                comparison: {kind: less_or_equal}
+                left: {kind: printed_stat, entity: {kind: current_target}, stat: energy}
+                right: {kind: constant, value: 3}
+          timing: {kind: immediate}
+          cost_override:
+            kind: discount
+            adjustments:
+              - {resource: energy, amount: {kind: constant, value: 3}, floor: 0}
+          exit_replacement: {kind: owned, zone: deck, owner: {kind: actor}}

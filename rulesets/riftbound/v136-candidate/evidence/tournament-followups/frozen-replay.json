@@ -1,0 +1,113 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:kennen-keeper-of-balance",
+      "case": "test_normal_play_and_attack_each_have_their_own_paid_stun",
+      "module": "tests.test_riftbound_paid_stun.PublishedRiftboundPaidStunTests",
+      "case_sha256": "86fe04f03deb7e82d92124fd5c0c032f7f4cc286a60751955ad9f44b0e426677",
+      "program_sha256": [
+        "887cef326a447540df5fd9472241555cbe0b9a13f0a5ee1fb0584debe37bda9a"
+      ]
+    },
+    {
+      "card": "riftbound:kennen-keeper-of-balance",
+      "case": "test_hidden_stun_remembers_play_location_and_source_incarnation",
+      "module": "tests.test_riftbound_paid_stun.PublishedRiftboundPaidStunTests",
+      "case_sha256": "f25452cae2166d133c5551c2c9dad22d7eb4064a6bc3887ec03bb8964ccf3a56",
+      "program_sha256": [
+        "887cef326a447540df5fd9472241555cbe0b9a13f0a5ee1fb0584debe37bda9a"
+      ]
+    },
+    {
+      "card": "riftbound:curator-of-the-sands",
+      "case": "test_curator_uses_activated_base_energy_then_pays_exhaust_with_up_to_two_targets",
+      "module": "tests.test_riftbound_completed_activations.PublishedCompletedActivationTests",
+      "case_sha256": "e38cc78fe6c548591dfe47d0754b25cf750715b5c7ae29b5cba46d5e624730d1",
+      "program_sha256": [
+        "29f54f000ebfad8687db4a123124406edf29b47cf1e4ec42d458ee20228d52ab"
+      ]
+    },
+    {
+      "card": "riftbound:curator-of-the-sands",
+      "case": "test_curator_checks_printed_permanent_cost_after_discounted_play",
+      "module": "tests.test_riftbound_completed_activations.PublishedCompletedActivationTests",
+      "case_sha256": "3a70af29af6ebeddc37ce61da3ec0da17617e97065491ef97f09cdc1c26de515",
+      "program_sha256": [
+        "29f54f000ebfad8687db4a123124406edf29b47cf1e4ec42d458ee20228d52ab"
+      ]
+    },
+    {
+      "card": "riftbound:tail-cloaked-matriarch",
+      "case": "test_empowered_matriarch_targets_own_trash_and_waives_both_printed_costs",
+      "module": "tests.test_riftbound_linked_cost_unit.PublishedLinkedCostUnitTests",
+      "case_sha256": "f32809f10e4a0ea2625495e3ce67ffd20ac710d0d3b0d0ea7589050db1f8aeb3",
+      "program_sha256": [
+        "1556efdaf97694fbd5365ec594aea82376c5377d3c889af705a21841567dc7df"
+      ]
+    },
+    {
+      "card": "riftbound:meticulous-restorationist",
+      "case": "test_restorationist_plays_exact_trash_source_for_order_power_after_completed_big_play",
+      "module": "tests.test_riftbound_trash_recovery.PublishedTrashRecoveryTests",
+      "case_sha256": "e98437a7e51f8a660ad1be2dfed2878e6583174682ef9fa455a6913f84e5ebdd",
+      "program_sha256": [
+        "d7e6b49cd90cea9be46f95673b5f85837854f2ac9efe19b932cac348322127cf"
+      ]
+    },
+    {
+      "card": "riftbound:kharox",
+      "case": "test_kharox_burns_opponent_then_can_play_a_unit_from_their_trash",
+      "module": "tests.test_riftbound_burn_sequences.PublishedBurnSequenceTests",
+      "case_sha256": "aecec71b8a4d80c0af8a79ea9e55dd4ea76b73fb530a389f5e2265e0eeb27921",
+      "program_sha256": [
+        "ce3d2ec065d3fabeedbd1c334baec1002855c7af31cd893cbd1b740c4f59d072"
+      ]
+    },
+    {
+      "card": "riftbound:shuriken-flip",
+      "case": "test_shuriken_flip_flow_accepts_rainbow_and_skips_or_deals_independent_damage",
+      "module": "tests.test_riftbound_extended_ordered_moves.PublishedExtendedOrderedMoveTests",
+      "case_sha256": "02b9fc2088b1384402cef5e4081d448e8d598a2ccb92011261f60e3d61357fe4",
+      "program_sha256": [
+        "9b783439a542a6b09837ee461aba6fe1638164a5a4d66f4dbb7c7af5d05e5197"
+      ]
+    },
+    {
+      "card": "riftbound:last-rites",
+      "case": "test_last_rites_recycles_exactly_two_and_plays_the_original_unit_for_full_price",
+      "module": "tests.test_riftbound_equipment_physical_costs.PublishedPhysicalEquipmentTests",
+      "case_sha256": "d52d0413b73db9702cb03f91ebe91abb9a4734aa619c729cf40de106f6849b3f",
+      "program_sha256": [
+        "64a0745090122d35292a939e78f5e61ad070cca1d8ca6d2d2d65d67264459d73",
+        "4cbefcdee0a54f4b179712e500819d532b86266d789b1a4925accdf2b34a47b2"
+      ]
+    },
+    {
+      "card": "riftbound:last-rites",
+      "case": "test_last_rites_weaponmaster_needs_two_recycles_and_retains_chaos_power",
+      "module": "tests.test_riftbound_equipment_physical_costs.PublishedPhysicalEquipmentTests",
+      "case_sha256": "704135e53787a713baa2eaaf364db2fe8549f7cccc285f36a430dd90cc995961",
+      "program_sha256": [
+        "64a0745090122d35292a939e78f5e61ad070cca1d8ca6d2d2d65d67264459d73",
+        "4cbefcdee0a54f4b179712e500819d532b86266d789b1a4925accdf2b34a47b2"
+      ]
+    },
+    {
+      "card": "riftbound:kennen-storm-of-shuriken",
+      "case": "test_kennen_burns_and_grants_flow_to_one_physical_spell",
+      "module": "__main__.V136KennenWitness",
+      "case_sha256": "0a5ff2edc379fecc6048aca8f0ac3b56eb11c4470dadddfa0db8632e954290cc",
+      "program_sha256": [
+        "5dbb05531b609e8d23832489a83d5371634d90ed0a58d0405b0be4dc1310017b"
+      ]
+    }
+  ],
+  "result": {
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0
+  }
+}

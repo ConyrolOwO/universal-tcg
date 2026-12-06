@@ -1,0 +1,21 @@
+card: riftbound:jhin-murderous-artist
+effects:
+  - kind: triggered
+    id: rules-add-on-move
+    active_zones: [base, battlefield]
+    event:
+      event: immediate_move
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_resource
+          player: {kind: actor}
+          resource: energy
+          count: {kind: constant, value: 1}
+      - op: emit_intent
+        intent:
+          kind: add_resource
+          player: {kind: actor}
+          resource: power_wild
+          count: {kind: constant, value: 1}

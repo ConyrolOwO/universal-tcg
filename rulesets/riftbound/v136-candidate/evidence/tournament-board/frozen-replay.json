@@ -1,0 +1,73 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "replay": "replay_frozen_v136.py",
+  "tests_run": 9,
+  "tests_passed": 9,
+  "cases": [
+    {
+      "card": "riftbound:bandle-tree",
+      "testcase": "test_bandle_keeps_each_hidden_card_age_and_reveals_only_the_announced_instance",
+      "original_fixture": "test_riftbound_hidden_scopes.py",
+      "original_test_sha256": "68a14a23bc85b0a2b7d6c92d2d5ce403eaf0358a7a3e7c43056641b21fec6b3b",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:the-candlelit-sanctum",
+      "testcase": "test_candlelit_sanctum_lets_the_conquering_player_order_their_deck",
+      "original_fixture": "test_riftbound_library_choices.py",
+      "original_test_sha256": "b127812a94b5b97b1133d03bf931c77608d61a3361c59f622f5092c9324996da",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:pack-of-wonders",
+      "testcase": "test_pack_returns_a_friendly_unit_gear_or_unrevealed_facedown_object",
+      "original_fixture": "test_riftbound_mixed_board_actions.py",
+      "original_test_sha256": "c0605d427a2021da526e301e41291d228bf29b764194a0c66a4fcc63f76323d9",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:elnuk-herd",
+      "testcase": "test_elnuk_errata_allows_self_on_a_normal_play_without_recycling",
+      "original_fixture": "test_riftbound_recycle_actions.py",
+      "original_test_sha256": "8976bd3e8d6b9efff2f2f9e408799902b754309379e5c1153e649578fe9d59f2",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:elnuk-herd",
+      "testcase": "test_elnuk_hidden_target_scope_and_independent_recycle_use_the_same_source",
+      "original_fixture": "test_riftbound_recycle_actions.py",
+      "original_test_sha256": "8976bd3e8d6b9efff2f2f9e408799902b754309379e5c1153e649578fe9d59f2",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:moonfall",
+      "testcase": "test_moonfall_applies_field_effect_after_optional_move_or_no_move",
+      "original_fixture": "test_riftbound_ordered_moves.py",
+      "original_test_sha256": "f71da6e1c0b4d514d67b2d07801f6f663852e7cbcf0c571e60f37fe15c195631",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:resonating-strike",
+      "testcase": "test_resonating_strike_uses_hidden_field_and_offsite_friendly_unit",
+      "original_fixture": "test_riftbound_ordered_moves.py",
+      "original_test_sha256": "f71da6e1c0b4d514d67b2d07801f6f663852e7cbcf0c571e60f37fe15c195631",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:resonating-strike",
+      "testcase": "test_resonating_still_grants_might_when_the_move_is_prohibited",
+      "original_fixture": "test_riftbound_ordered_moves.py",
+      "original_test_sha256": "f71da6e1c0b4d514d67b2d07801f6f663852e7cbcf0c571e60f37fe15c195631",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:janna-savior",
+      "testcase": "test_janna_heals_before_an_optional_move_and_still_heals_if_skipped",
+      "original_fixture": "test_riftbound_source_moves.py",
+      "original_test_sha256": "ee984a5244edc7941a8f3b3086b5745094f3d90d23696b1bb9b33c37d60f9acb",
+      "result": "ok"
+    }
+  ]
+}

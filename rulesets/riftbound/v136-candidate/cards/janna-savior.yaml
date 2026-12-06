@@ -1,0 +1,63 @@
+card: riftbound:janna-savior
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: triggered
+    id: rules-heal-then-move
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+    targets:
+      - bind: target
+        count: [0, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body:
+      - op: branch
+        condition:
+          kind: matches
+          entity: {kind: self}
+          filter:
+            kind: any_of
+            filters:
+              - {kind: zone_kind, zone: base}
+              - {kind: zone_kind, zone: battlefield}
+        then:
+          - op: for_each
+            entities:
+              kind: zone_members
+              zone: {kind: entity_zone, entity: {kind: self}}
+              filter:
+                kind: all
+                filters:
+                  - {kind: card_type, card_type: unit}
+                  - {kind: controlled_by, player: {kind: actor}}
+            bind: allied
+            body:
+              - op: emit_intent
+                intent:
+                  kind: set_counter
+                  target: {kind: register, name: allied}
+                  counter: damage
+                  amount: {kind: constant, value: 0}
+          - op: for_each
+            entities: {kind: target, bind: target}
+            bind: enemy
+            body:
+              - op: emit_intent
+                intent:
+                  kind: move_along_routes
+                  routes:
+                    - entity: {kind: register, name: enemy}
+                      destination: {kind: owned, zone: base, owner: {kind: controller, entity: {kind: register, name: enemy}}}
+                  reason: relocate
+                  preserve_orientation: true

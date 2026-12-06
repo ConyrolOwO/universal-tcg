@@ -1,0 +1,13 @@
+card: riftbound:void-gate
+static_abilities:
+- id: rules-bonus-damage
+  active_zones: [battlefields]
+  filter:
+    kind: all
+    filters:
+    - {kind: card_type, card_type: unit}
+    - kind: in_zone
+      zone: {kind: associated, entity: {kind: self}, relation: site}
+  layer: damage_policy
+  modifiers:
+  - {kind: add_trait, trait_id: spell_damage_bonus}

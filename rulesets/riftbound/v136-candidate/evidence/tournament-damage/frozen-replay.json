@@ -1,0 +1,61 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:void-gate",
+      "case": "test_void_gate_boosts_each_local_spell_damage_instance_and_ignores_deflect_for_area",
+      "module": "tests.test_riftbound_targeted_effects.PublishedRiftboundTargetedEffectTests",
+      "case_sha256": "ca765a6e596535016aba9d0692412945b43e858f54b4029d5d1c644be0e3bbf7",
+      "program_sha256": "b98bac820b6e8207c5bb9b2287cac621eda58a19095052e821e08f76711ec180"
+    },
+    {
+      "card": "riftbound:void-gate",
+      "case": "test_void_gate_does_not_increase_combat_damage",
+      "module": "tests.test_riftbound_targeted_effects.PublishedRiftboundTargetedEffectTests",
+      "case_sha256": "5463587e8e3299173722cdc8e0f89eeee07b86de291c0f812309929138f133ab",
+      "program_sha256": "b98bac820b6e8207c5bb9b2287cac621eda58a19095052e821e08f76711ec180"
+    },
+    {
+      "card": "riftbound:ki-barrier",
+      "case": "test_ki_barrier_reduces_multiple_hits_until_its_finite_value_is_exhausted",
+      "module": "tests.test_riftbound_damage_replacement_order.PublishedDamageReplacementOrderTests",
+      "case_sha256": "e5f8148a13c80b803c1a04ce7085715f2b7796cc91c400b37c18b7494714013a",
+      "program_sha256": "4f9a938fb8f72d91d7817309ca708e85fc7572571fd87591b3ce8b1a06abf017"
+    },
+    {
+      "card": "riftbound:elder-dragon",
+      "case": "test_ahri_elder_dragon_kato_lee_sin_brynhir_stealthy_pursuer_and_maduli",
+      "module": "tests.test_riftbound_v136_completion.PublishedRiftboundV136CompletionTests",
+      "case_sha256": "2d050364e8711beb145b2790fea25b77d87c490744949460fa4c3f46b908230c",
+      "program_sha256": "7e53875c9243eace0ba89e7a2710ae1f43e3fcc0856e697ddeff050d41118aa1"
+    },
+    {
+      "card": "riftbound:alpha-strike",
+      "case": "test_dealer_might_can_shrink_the_original_group_and_each_actual_kill_goes_on_chain",
+      "module": "tests.test_riftbound_alpha_strike.PublishedRiftboundAlphaStrikeTests",
+      "case_sha256": "c78fd6177a4bdc34ddea86f34762adf021f00fc06a4fb7025ffba6814d724d98",
+      "program_sha256": "12372ea4f36637db2c7aadfc0a7aae46732d62bd5ee134dbb441c86774a36591"
+    },
+    {
+      "card": "riftbound:alpha-strike",
+      "case": "test_only_committed_kills_earn_experience",
+      "module": "tests.test_riftbound_alpha_strike.PublishedRiftboundAlphaStrikeTests",
+      "case_sha256": "830190bc76f2938152c9d0f341baa5425fedae8be6d19e4fdcec93669ffe0b9f",
+      "program_sha256": "12372ea4f36637db2c7aadfc0a7aae46732d62bd5ee134dbb441c86774a36591"
+    },
+    {
+      "card": "riftbound:alpha-strike",
+      "case": "test_alpha_strike_dealer_at_heisho_waives_other_battlefield_deflect",
+      "module": "tests.test_riftbound_split_heisho.PublishedRiftboundSplitHeishoTests",
+      "case_sha256": "53b5473a29e315bc272695add7c7f73c60ad256f38009c63c15979fec74d8d14",
+      "program_sha256": "12372ea4f36637db2c7aadfc0a7aae46732d62bd5ee134dbb441c86774a36591"
+    }
+  ],
+  "result": {
+    "passed": 7,
+    "failed": 0,
+    "skipped": 0
+  }
+}

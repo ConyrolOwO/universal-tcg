@@ -1,0 +1,668 @@
+{
+  "version": 1,
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "schema_sha256": "c224fae8f0c2787b426edcf6e64aa207df401f56deed80decf54e1adc859cecb",
+  "claims": [
+    {
+      "card": "riftbound:brush",
+      "slot": "rules",
+      "revision": "fb47bd620b78a97d24bc048ec9284e52f75b72bb3bd41e0e281d68ea4c886e12",
+      "program_sha256": "c1b4f07cc07a91d0a296474295f139369edb74de579920d7e2c75c50b427b218",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-conquer",
+          "ast_sha256": "f96db292fd5b91822776562f0f5b0644fd58c3b91d239421e1408990d50d6698"
+        },
+        {
+          "slot": "effect:rules-hold",
+          "ast_sha256": "c0b1c4205df62508e178b3e3e06c9b293b78a93fccb51158ad647f9fcd2ee594"
+        },
+        {
+          "slot": "static:rules-site-might",
+          "ast_sha256": "fb5679cc3bc336ac58135627e519a298d447ee8a08d4ce134a73d17694143e22"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/566/frozen-replay.json",
+          "sha256": "8d587899fe462be13c733416b256f2f5708aca51b26d445fb351d501bd6db729",
+          "case": "run_witness"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/battlefield_exchange_tests.rs",
+          "sha256": "6fc8b1faa5acba8d4710bd0b17d7ac19eb7746440e6e609af5219beb08ab6bca",
+          "case": "v136_battlefield_exchange_authenticates_ordered_restore_and_resumes_vm_snapshot"
+        }
+      }
+    },
+    {
+      "card": "riftbound:green-father",
+      "slot": "rules",
+      "revision": "185b7371ca0affca233b4f927548bdbd71300e8867a53d3e6565969281f48a53",
+      "program_sha256": "46a92c507e032e6f7874d3d5ec074aba085ef37bf42418333d62f2602e47d8b6",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-conquer",
+          "ast_sha256": "e4cac6c8f99f6e230e0be4391ee6f31b2468d46f88e590fe24254fc6ee7e8904"
+        },
+        {
+          "slot": "effect:rules-hold",
+          "ast_sha256": "fc733b67d23320f5a2208452c18a91b3c416452f82dc92445f4591bb25bb2ca2"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/566/frozen-replay.json",
+          "sha256": "8d587899fe462be13c733416b256f2f5708aca51b26d445fb351d501bd6db729",
+          "case": "test_aspirants_climb_green_father_brush_star_spring_and_emperors_dais"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/battlefield_exchange_tests.rs",
+          "sha256": "6fc8b1faa5acba8d4710bd0b17d7ac19eb7746440e6e609af5219beb08ab6bca",
+          "case": "v136_battlefield_exchange_pays_before_chain_then_restores_the_same_physical_source"
+        }
+      }
+    },
+    {
+      "card": "riftbound:hostile-takeover",
+      "slot": "rules",
+      "revision": "356110cd37b68699c3850932df98bb7e554c8c522f34fb4fff02ea601c324547",
+      "program_sha256": "5e98278623f2897a1e892357123db36927531e148544563ef18e8d9dd4350300",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules",
+          "ast_sha256": "384fbf15810a274a9289bef27a780143886f6c535b02a83c83ecc4ea02cd8970"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "78da814107b6c9ba68d27821fae1584e4424a3c344a9e24d4602b146e43bc905"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/567/frozen-replay.json",
+          "sha256": "2b5a01aed73d6296338300035f5f3f6a354110082f9a41e5cc4250158f2201f0",
+          "case": "test_possession_hostile_takeover_glowstone_gangplank_and_heimerdinger_ruling"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/temporary_control_tests.rs",
+          "sha256": "5dca87cd35ee64b67d7c81a0a1611578b669d96e59cd9d8fd9e64e6f757f95a3",
+          "case": "v136_temporary_control_readies_the_original_unit_then_recalls_to_its_previous_controller"
+        }
+      }
+    },
+    {
+      "card": "riftbound:atakhan",
+      "slot": "rules",
+      "revision": "71bedd36e5b1e40d2cc8d14bbd01658f462543aff1d125dcda3982ee92c10ca4",
+      "program_sha256": "708586e206a9f3c9e0b75124d9e4bde5590287323ce9d958f67ed46449de5a33",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-attack",
+          "ast_sha256": "6648682c30c1a237da4d21822040053ae47d4d48e5041a918affc9437a083b40"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "3f63222b1a0206d5ffd3bf7a1b8d0bb796bacabb0fd241011e3b2be46a46f8d4"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/stage2-atakhan/frozen-replay.json",
+          "sha256": "a903ab5a6978d0dc60203ecd44fcbd51fcdfda4fbe04cb01fc11cf6c87bc299b",
+          "case": "test_atakhan_defender_chooses_on_resolution_and_never_targets_the_victim"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/stage_two_witnesses.rs",
+          "sha256": "ca6b1b0d9a7c2d4d9cd84cea6a9de982f2f7d2b603985c98c441eb0ba916f858",
+          "case": "v136_atakhan_defender_selects_after_response_and_can_lose_no_unit"
+        }
+      }
+    },
+    {
+      "card": "riftbound:baron-nashor",
+      "slot": "rules",
+      "revision": "1764e819a36f779dbfb355ffcd39e9ab8b2a1d85795ac8b190e7f9f57dda3577",
+      "program_sha256": "541f23bc433cf1d714a4615b28e5498277cfb0f60a2df16cbf7acd63d48487b8",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-entry",
+          "ast_sha256": "ee66ead2c2bc8d67ca90b09f58b4dd3f6c29601291611bfd2c771fd0616e942e"
+        },
+        {
+          "slot": "static:rules-enemy-targets",
+          "ast_sha256": "1f9068e971c686510236e69818d87f5012d14aff5d4bee0532f308fb619551f6"
+        },
+        {
+          "slot": "static:rules-unit-aura",
+          "ast_sha256": "d1b3281b66ead4409e28bc28b609e720d0345de1f5e00b0da0f8037368992e3e"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/stage2-baron/frozen-replay.json",
+          "sha256": "53e67db85e7274fc38d979473629e7846c85a64fad4aac1ee0faea13c1e28753",
+          "case": "test_baron_nashor_orianna_the_ball_patched_porobot_and_neeko_extra_legends"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/dynamic_battlefield_tests.rs",
+          "sha256": "9c34bed29e932679539784acd2353c96e47419e558d675d4e09378ecc201074d",
+          "case": "v136_baron_nashor_creates_a_real_site_and_opens_routes_to_it"
+        }
+      }
+    },
+    {
+      "card": "riftbound:baron-pit",
+      "slot": "rules",
+      "revision": "33ed7e97fba33563fbdac7632759b10131296436bd35d542f63dc3fa5a2d5df1",
+      "program_sha256": "c54ad38776363a8cfcb9ac6680de32ed77ea12a72b02edeef4dcd0c85cd59aa8",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "static:rules-open-routes",
+          "ast_sha256": "ec01e4273e669417d3d4a3a747d29576ba9a1116faa0b3e4c0b9c27bc2e1dec2"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/stage2-baron/frozen-replay.json",
+          "sha256": "53e67db85e7274fc38d979473629e7846c85a64fad4aac1ee0faea13c1e28753",
+          "case": "test_baron_nashor_orianna_the_ball_patched_porobot_and_neeko_extra_legends"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/dynamic_battlefield_tests.rs",
+          "sha256": "9c34bed29e932679539784acd2353c96e47419e558d675d4e09378ecc201074d",
+          "case": "v136_baron_nashor_creates_a_real_site_and_opens_routes_to_it"
+        }
+      }
+    },
+    {
+      "card": "riftbound:cursed-sarcophagus",
+      "slot": "rules",
+      "revision": "79f30ee12869bd263c24cc100c7ba3938d51d50bc45c9d582112266bb1aa672d",
+      "program_sha256": "650d31d1d82b8859afa749e42ab2ef6c60e657bfddcffe63c6ac105995ac0838",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-link-trash",
+          "ast_sha256": "0b3452d56ad62a48c6bc49da85ee5c432e947c37baeaa63180dcdef52d0feb05"
+        },
+        {
+          "slot": "effect:rules-replay-link",
+          "ast_sha256": "646bd1f89f7f64cb937c6f4b15186489fc5ec161379e176a0c96312847eaabb0"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "73e4aaeea685a6ffd5508c40aac187869cbea55bc02ba6fedcfed179079fa15a"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/stage2-linked-banish/frozen-replay.json",
+          "sha256": "4cca20be64969d464798ba08f98fe46e8a0bc653104005ede779c761b36df54b",
+          "case": "test_sarcophagus_paid_replay_can_decline_floating_energy_and_keep_the_link"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/linked_banish_tests.rs",
+          "sha256": "f91efa24982f453ad81e20f3ec5d47b0ad89588b13b4a934315848719f2289ac",
+          "case": "v136_sarcophagus_banishes_only_trash_units_and_replays_a_linked_object_at_its_cost"
+        }
+      }
+    },
+    {
+      "card": "riftbound:abandoned-hall",
+      "slot": "rules",
+      "revision": "390b8f11a8d34e5f1558017d121fd35143539dd062a2eaa8491baa18f42b6190",
+      "program_sha256": "b57d7ad5467cac12826d0de63c457d9f766eb0eda6a40486b316347e1fe8e566",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-site-spell",
+          "ast_sha256": "fdb6fe14d6ce03d741bce3b87b5433cc343b0b5cbe60ff58c728df418b10f8fc"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-sites/frozen-replay.json",
+          "sha256": "77bd05b9a233b1e83b3d728c09e4774a520a80d85af90bd328a620281d7cc4db",
+          "case": "test_abandoned_hall_lets_the_caster_choose_even_on_an_opponents_battlefield"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_site_tests.rs",
+          "sha256": "74fe40f233cd3d0b809b97b832ed93a55dd3ab21e80d0f4ec6f0087d2220cb22",
+          "case": "v136_tournament_site_hall_uses_the_spell_actor_and_revalidates_its_site_target"
+        }
+      }
+    },
+    {
+      "card": "riftbound:back-alley-bar",
+      "slot": "rules",
+      "revision": "80b1c10719c92f5184d5604bf6c11c164c458e81d7429167e89d5fc6a97972f6",
+      "program_sha256": "272e5cf45b40a51869ad4e9bf851f23cb201994fd0f86d868bc388bf7445b60a",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-unit-left-site",
+          "ast_sha256": "572c491d1c95995d2694a007d9342ec76d06e38d8878c9ebc2f2f146cbf7b114"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-sites/frozen-replay.json",
+          "sha256": "77bd05b9a233b1e83b3d728c09e4774a520a80d85af90bd328a620281d7cc4db",
+          "case": "test_declaration_pilot_new_cards_and_archive_parity"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_site_tests.rs",
+          "sha256": "74fe40f233cd3d0b809b97b832ed93a55dd3ab21e80d0f4ec6f0087d2220cb22",
+          "case": "v136_tournament_site_back_alley_uses_departure_and_pre_move_battlefield_control"
+        }
+      }
+    },
+    {
+      "card": "riftbound:rakelstake",
+      "slot": "rules",
+      "revision": "6175603f2f91619043d43de2436b17e7e672c73981600e7ee483fd7ed4fa4873",
+      "program_sha256": "5b8970a580708bc1fc1555a7cf3ce3fb288084409541cfb077ba7c8a0f483f1d",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-first-permanent-here",
+          "ast_sha256": "5267fb88bc4041877373c4d120d08051a08894efd0338565344530aae43f2a7c"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-sites/frozen-replay.json",
+          "sha256": "77bd05b9a233b1e83b3d728c09e4774a520a80d85af90bd328a620281d7cc4db",
+          "case": "test_rakelstake_first_play_here_is_private_and_does_not_count_base"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_site_tests.rs",
+          "sha256": "74fe40f233cd3d0b809b97b832ed93a55dd3ab21e80d0f4ec6f0087d2220cb22",
+          "case": "v136_tournament_site_rakelstake_tracks_each_players_first_here_in_one_turn"
+        }
+      }
+    },
+    {
+      "card": "riftbound:valley-of-idols",
+      "slot": "rules",
+      "revision": "542162d895fd233b69bbc3ef999ff6e9195d084a507a5ce87e260b9e5161d5cf",
+      "program_sha256": "58758be28e5bed9ed536ba114fae1405086b0606f4957cc10cc82a7411d44e05",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-paid-site-buff",
+          "ast_sha256": "be30b21ac6e2e31ada873c344908c511b227a71b766899cf75b8acf2ea6070a9"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-sites/frozen-replay.json",
+          "sha256": "77bd05b9a233b1e83b3d728c09e4774a520a80d85af90bd328a620281d7cc4db",
+          "case": "test_valley_follows_the_same_unit_across_board_moves_but_not_a_new_play"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_site_tests.rs",
+          "sha256": "74fe40f233cd3d0b809b97b832ed93a55dd3ab21e80d0f4ec6f0087d2220cb22",
+          "case": "v136_tournament_site_valley_commits_the_fee_and_follows_the_same_board_unit"
+        }
+      }
+    },
+    {
+      "card": "riftbound:akali-silent",
+      "slot": "rules",
+      "revision": "41f14b54cca236ea19ae15418d4e4acc3ba844699854f23b791bdeacc3ec919d",
+      "program_sha256": "ce1bcfea62c4d1531f382464fdc2a4b6584916931b606b8b7462cc599da62a54",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-move",
+          "ast_sha256": "706c5055d096c967e9fb7f012c323b3db116074124aae15dce46b5a495a664ec"
+        },
+        {
+          "slot": "static:rules-enemy-targets",
+          "ast_sha256": "f3681e4164a4d56b18eed63eb96658fbfae8ad24e3bc425ec9003f5dd05e307b"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-movement/frozen-replay.json",
+          "sha256": "da16a72a68eea13abdfffcdf74db488f53561991d859744fd787c9bad4cabe83",
+          "case": "test_akali_move_triggers_might_and_combat_protection_rechecks_when_she_leaves"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_movement_tests.rs",
+          "sha256": "f70548157ba21279c15d710eb369fc90ed7ebee98d544e4988733a803ab1181a",
+          "case": "v136_akali_observes_a_move_and_loses_protection_only_in_combat"
+        }
+      }
+    },
+    {
+      "card": "riftbound:irelia-fervent",
+      "slot": "rules",
+      "revision": "e0b4ebd27fa66b2b9172e41a12a1f4ed8ee63ee32c708b226807595865a15325",
+      "program_sha256": "0da8ddb4dfa3cd580c862acd133e912e50d6e3a14f1dfeb502b034250bdc1279",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-chosen",
+          "ast_sha256": "0137d5900c602f138ea314cd00c5be1b9b0ca19de5723fe6bbad2c1f20901d9e"
+        },
+        {
+          "slot": "effect:rules-readied",
+          "ast_sha256": "910c4cb8caf2bed3c4bca937504d84f4e677a9f11ef6466ec1ac4759b2fefa1b"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-movement/frozen-replay.json",
+          "sha256": "da16a72a68eea13abdfffcdf74db488f53561991d859744fd787c9bad4cabe83",
+          "case": "test_irelia_observes_choosing_and_real_ready_as_separate_events"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_movement_tests.rs",
+          "sha256": "f70548157ba21279c15d710eb369fc90ed7ebee98d544e4988733a803ab1181a",
+          "case": "v136_irelia_observes_finalized_targets_and_actual_ready_separately"
+        }
+      }
+    },
+    {
+      "card": "riftbound:jhin-murderous-artist",
+      "slot": "rules",
+      "revision": "ebbbba9f32615ba24122c9b04c9504a7abd34e4f7ea9e1cfdc13c5bc677d1c12",
+      "program_sha256": "0377994010a11d215c90ec89897dd16a8ae93689f1449817e889486c0c246726",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-add-on-move",
+          "ast_sha256": "6a685a0e8f4f3ae26694e01abf3b7660662d9355c753d3c296c5e49634f10972"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-movement/frozen-replay.json",
+          "sha256": "da16a72a68eea13abdfffcdf74db488f53561991d859744fd787c9bad4cabe83",
+          "case": "test_jhin_adds_after_ganking_move_or_during_an_instructed_move"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_movement_tests.rs",
+          "sha256": "f70548157ba21279c15d710eb369fc90ed7ebee98d544e4988733a803ab1181a",
+          "case": "v136_jhin_adds_energy_and_flexible_power_without_using_the_chain"
+        }
+      }
+    },
+    {
+      "card": "riftbound:sigil-of-the-storm",
+      "slot": "rules",
+      "revision": "60d6402dc815fbaf6cbecdc59fc7dfb6d85cd8fe61ecb2003ff7304c61cd5be8",
+      "program_sha256": "72e2ac21351f8bb889760078b5e003ba71ccb423556edb8068315d06615b67b5",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-recycle-rune",
+          "ast_sha256": "0d79670eb5d99cc47b69cf9a7b3f54a77af98d0ed53fefc4da4d31fb4c247da1"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-rune/frozen-replay.json",
+          "sha256": "8e604a55740936fd7de2583a670660d386df824ab8122a87fae672b1b33d28a0",
+          "case": "test_conquer_offers_only_remaining_controlled_runes_and_grants_no_power"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_rune_tests.rs",
+          "sha256": "3a3240bd6efa400b7ff09e3adc385c1238db1cc7da9620bf6d2f5fbd08132dfc",
+          "case": "v136_sigil_recycles_a_live_controlled_rune_without_granting_power"
+        }
+      }
+    },
+    {
+      "card": "riftbound:targon-s-peak",
+      "slot": "rules",
+      "revision": "081d0ee423c218d77103a888fdf3a35590352682162c591882efd593ecbcebac",
+      "program_sha256": "92471a0c9b5417109b59d4a9ee66bfef2d35873418823568ac774128f7b70417",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-ready",
+          "ast_sha256": "8c8186a84ed6005ed3bc166fe2a394defe0d294defaa9aff590e45ef1a5b2f3d"
+        },
+        {
+          "slot": "effect:rules-schedule",
+          "ast_sha256": "12dda405706dc564c4f12a098e395519910cad402af5f65dc9caa46ab68f6b7c"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-rune/frozen-replay.json",
+          "sha256": "8e604a55740936fd7de2583a670660d386df824ab8122a87fae672b1b33d28a0",
+          "case": "test_targon_schedules_on_conquer_and_declares_both_controllers_at_end_of_turn"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_rune_tests.rs",
+          "sha256": "3a3240bd6efa400b7ff09e3adc385c1238db1cc7da9620bf6d2f5fbd08132dfc",
+          "case": "v136_targon_delays_its_target_ballot_until_the_ending_step"
+        }
+      }
+    },
+    {
+      "card": "riftbound:vex-apathetic",
+      "slot": "rules",
+      "revision": "690efe6dd65b79d61336a1c342b24e01e8e9d31e494085b190d0f6b73aa99f30",
+      "program_sha256": "ce876368cbcc51cd3632a03997ba0887eefda7dd410bf3c89a453a12d1c1e452",
+      "kind": "dialect_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-observe-unit",
+          "ast_sha256": "ecc8a7172a93e91b7b6d41bca0759ac773484790e356aabe3fbad53c5aa816bc"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-rune/frozen-replay.json",
+          "sha256": "8e604a55740936fd7de2583a670660d386df824ab8122a87fae672b1b33d28a0",
+          "case": "test_vex_binds_the_opponents_unit_on_play_and_blocks_its_controller_until_turn_end"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_rune_tests.rs",
+          "sha256": "3a3240bd6efa400b7ff09e3adc385c1238db1cc7da9620bf6d2f5fbd08132dfc",
+          "case": "v136_vex_restricts_only_the_player_who_played_the_stunned_unit"
+        }
+      }
+    },
+    {
+      "card": "riftbound:chakram-dancer",
+      "slot": "rules",
+      "revision": "2fb51f03229ba7e7d2b601a8a7501ddb823fd2816484d50360f291c03b9b7cc4",
+      "program_sha256": "ffc2d6ab0e4739a849c365d8abd8768668bddf85ee07fc3079a059ea6b8a2423",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-play",
+          "ast_sha256": "1900faf0c0a322aaecda505c5db9acc2df0c9c31dc348089e8c359b4886b05fb"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "dbc72913fe3a6f3a02f369b0b38fcf38366e1af9167d51940c543d882825a76c"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-combat/frozen-replay.json",
+          "sha256": "43a8e5449064e27eee5a6640d07ea071e9c3575ca5ee652361758f88766e8b2a",
+          "case": "test_chakram_live_group"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_combat_tests.rs",
+          "sha256": "f6dbe09ff827fa5f6bcf94292e718480a630c72e0945bf282e19ebd770d43a3f",
+          "case": "v136_tournament_chakram_grants_only_its_other_local_units_shield_until_turn_end"
+        }
+      }
+    },
+    {
+      "card": "riftbound:fiora-victorious",
+      "slot": "rules",
+      "revision": "021c547897309aa6e8022b357d895160e4d5e50a72c7d3b1715838f153d385f6",
+      "program_sha256": "aae494886dc2329afe3e0495cf9e0d16957ce59019b237fc9e7f4c9a8c1ca40a",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "static:rules-mighty",
+          "ast_sha256": "cebfb006afdd8a7bf7af7deaf54e45e6da8342ca1fe328db3a6f4f96e1ffb0e3"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-combat/frozen-replay.json",
+          "sha256": "43a8e5449064e27eee5a6640d07ea071e9c3575ca5ee652361758f88766e8b2a",
+          "case": "test_victorious_drops_its_own_shield_when_might_falls_and_regains_it"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_combat_tests.rs",
+          "sha256": "f6dbe09ff827fa5f6bcf94292e718480a630c72e0945bf282e19ebd770d43a3f",
+          "case": "v136_tournament_fiora_reads_live_might_for_ganking_deflect_and_shield"
+        }
+      }
+    },
+    {
+      "card": "riftbound:nidalee-cat-form",
+      "slot": "rules",
+      "revision": "0f4633d26e10c8c8fd2041000dd111ff4bbe68870aab74bc202625798eec3201",
+      "program_sha256": "f148e6156ac6a4e15e6483c1295d922cb351b2dfbfc21a985bbde5f107e42ae7",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-win",
+          "ast_sha256": "4c6d025c45b44b7fac17ffa7295502195466e6e790e36b643ea5ca3695c2472b"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "dbc72913fe3a6f3a02f369b0b38fcf38366e1af9167d51940c543d882825a76c"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-combat/frozen-replay.json",
+          "sha256": "43a8e5449064e27eee5a6640d07ea071e9c3575ca5ee652361758f88766e8b2a",
+          "case": "test_nidalee_ambush_win_waits_for_deathknell_and_allows_a_reaction"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_combat_tests.rs",
+          "sha256": "f6dbe09ff827fa5f6bcf94292e718480a630c72e0945bf282e19ebd770d43a3f",
+          "case": "v136_tournament_nidalee_winning_survivor_draws_after_combat_death_observers"
+        }
+      }
+    },
+    {
+      "card": "riftbound:rengar-trophy-hunter",
+      "slot": "rules",
+      "revision": "d37bd3dceb73b26ba7e33eb0d8245a157a4863e62bb056217ff6b45a91cd8a0d",
+      "program_sha256": "6cb8b0864078788cecb88c15444527c75362646b50ea655d0ae23126ced98a6b",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "play",
+          "ast_sha256": "023fc764c8a23f277cbb80e4fb77fbe34d79b1de3466e818a327020c9c81802b"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-combat/frozen-replay.json",
+          "sha256": "43a8e5449064e27eee5a6640d07ea071e9c3575ca5ee652361758f88766e8b2a",
+          "case": "test_rengar_ambushes_to_enemy_without_friendly_unit_but_never_to_empty_or_base"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_combat_tests.rs",
+          "sha256": "f6dbe09ff827fa5f6bcf94292e718480a630c72e0945bf282e19ebd770d43a3f",
+          "case": "v136_tournament_rengar_ambushes_to_an_enemy_occupied_site_over_a_lower_spell"
+        }
+      }
+    },
+    {
+      "card": "riftbound:sett-kingpin",
+      "slot": "rules",
+      "revision": "f5e4b636e7b9d8d19cb971eab10e47de34fd5d95a0ad9b3090e48d5c0b867b9a",
+      "program_sha256": "0f87c27dbacf1522d6849a4f5f7e78c2ac10416d6fea710bd3a86fbe608d64ae",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "static:rules-buffed-friendlies",
+          "ast_sha256": "521c345503ccd44ae9883f6e649a2d7f22ad6458bde85106da63cf674d2b309d"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-combat/frozen-replay.json",
+          "sha256": "43a8e5449064e27eee5a6640d07ea071e9c3575ca5ee652361758f88766e8b2a",
+          "case": "test_sett_continuous_buff_count"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_combat_tests.rs",
+          "sha256": "f6dbe09ff827fa5f6bcf94292e718480a630c72e0945bf282e19ebd770d43a3f",
+          "case": "v136_tournament_sett_counts_current_buffed_friendly_units_at_his_field"
+        }
+      }
+    },
+    {
+      "card": "riftbound:tomb-raider-barbara",
+      "slot": "rules",
+      "revision": "60ff5407f40633be3d64ff16fc5ca79ad13a1e8466a0e2ca74d6234f59f71f30",
+      "program_sha256": "b5e7d37197dd55bad48a497457171b1fe367e5728a171d2f30b2a3de776c305e",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-play",
+          "ast_sha256": "a83d98509e63daa8833322a53144c281c4f357bf7d7f8c1c2c19c72a86b479e8"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-combat/frozen-replay.json",
+          "sha256": "43a8e5449064e27eee5a6640d07ea071e9c3575ca5ee652361758f88766e8b2a",
+          "case": "test_barbara_checks_seven_controlled_runes_and_branches_on_live_enemy_gear"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_combat_tests.rs",
+          "sha256": "f6dbe09ff827fa5f6bcf94292e718480a630c72e0945bf282e19ebd770d43a3f",
+          "case": "v136_tournament_barbara_checks_seven_runes_and_branches_on_the_chosen_gear"
+        }
+      }
+    },
+    {
+      "card": "riftbound:vi-peacekeeper",
+      "slot": "rules",
+      "revision": "ec71dbd9baf4d04b7a21c092ee411cb6b6894a40876e0a05c45d0fd0818844ea",
+      "program_sha256": "db0ecd82311dfd8bf2a3709f72effafc7eee09627791ba36a606bc5ac2bdff98",
+      "kind": "generic_ir",
+      "declarations": [
+        {
+          "slot": "effect:rules-attack",
+          "ast_sha256": "dbfaec3ee7c309658c038dc5a75251af17909d3bcc7f7beb0df0dacab4e64471"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "dbc72913fe3a6f3a02f369b0b38fcf38366e1af9167d51940c543d882825a76c"
+        }
+      ],
+      "witnesses": {
+        "legacy": {
+          "path": "rulesets/riftbound/v136-candidate/evidence/tournament-combat/frozen-replay.json",
+          "sha256": "43a8e5449064e27eee5a6640d07ea071e9c3575ca5ee652361758f88766e8b2a",
+          "case": "test_vi_attack_and_ambush"
+        },
+        "native": {
+          "path": "crates/tcg-riftbound/src/duel/tournament_combat_tests.rs",
+          "sha256": "f6dbe09ff827fa5f6bcf94292e718480a630c72e0945bf282e19ebd770d43a3f",
+          "case": "v136_tournament_vi_targets_one_enemy_from_the_physical_attack_and_stuns_it"
+        }
+      }
+    }
+  ]
+}

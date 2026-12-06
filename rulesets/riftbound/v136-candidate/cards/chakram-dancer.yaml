@@ -1,0 +1,51 @@
+card: riftbound:chakram-dancer
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  timed_destination: {timing: reaction, zone_kind: battlefield, card_type: unit}
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - kind: any_of
+                    filters:
+                      - {kind: zone_kind, zone: base}
+                      - {kind: zone_kind, zone: battlefield}
+          right: {kind: constant, value: 0}
+        then:
+          - op: emit_intent
+            intent:
+              kind: grant_keywords
+              targets:
+                kind: zone_members
+                zone: {kind: entity_zone, entity: {kind: self}}
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: actor}}
+                    - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+              grants: [{keyword: Shield, argument: {kind: constant, value: 1}}]
+              active_zones: [base, battlefield]
+              card_type: unit
+              duration: {kind: until_end_of_turn}
+        else: []

@@ -1,0 +1,13 @@
+card: riftbound:forgotten-monument
+static_abilities:
+  - id: rules-score-from-third-turn
+    active_zones: [battlefields]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: less}
+      left: {kind: player_metric, player: {kind: actor}, metric: turns_started}
+      right: {kind: constant, value: 3}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: score}}

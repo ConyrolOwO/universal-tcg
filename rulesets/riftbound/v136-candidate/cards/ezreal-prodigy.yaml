@@ -1,0 +1,56 @@
+card: riftbound:ezreal-prodigy
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+- id: rules-optional-cost
+  active_zones: [base, battlefield]
+  filter: {kind: entity, entity: {kind: self}}
+  layer: optional_cost_policy
+  modifiers:
+  - {kind: add_trait, trait_id: optional_cost_rebate}
+effects:
+- kind: triggered
+  id: rules-enter
+  active_zones: [base, battlefield]
+  event:
+    event: completed_play
+    player: {kind: actor}
+    subject: {kind: entity, entity: {kind: self}}
+    completed_play: {card_type: unit}
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left:
+        kind: count
+        entities:
+          kind: zone_members
+          zone: &hand {kind: owned, zone: hand, owner: {kind: actor}}
+          filter: {kind: any}
+      right: {kind: constant, value: 0}
+    then:
+    - op: select_cards
+      player: {kind: actor}
+      filter: {kind: in_zone, zone: *hand}
+      count: [1, 1]
+      visibility: private_search
+      bind: discarded
+    - op: emit_intent
+      intent:
+        kind: move
+        cards: {kind: register, name: discarded}
+        to: {kind: owned, zone: trash, owner: {kind: actor}}
+        position: bottom
+        reason: discard
+        preserve_orientation: true
+    else: []
+  - op: emit_intent
+    intent:
+      kind: draw
+      player: {kind: actor}
+      count: {kind: constant, value: 2}

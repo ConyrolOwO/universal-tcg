@@ -1,0 +1,22 @@
+card: riftbound:threshold-of-the-gray
+effects:
+  - kind: triggered
+    id: rules-combat-energy
+    active_zones: [battlefields]
+    event:
+      event: combat_started_here
+      subject: {kind: entity, entity: {kind: self}}
+    capture: event_actor
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_resource
+          player: {kind: actor}
+          resource: energy
+          count: {kind: constant, value: 1}
+      - op: emit_intent
+        intent:
+          kind: add_resource
+          player: {kind: opponent, player: {kind: actor}}
+          resource: energy
+          count: {kind: constant, value: 1}

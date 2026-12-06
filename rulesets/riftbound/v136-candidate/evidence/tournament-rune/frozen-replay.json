@@ -1,0 +1,40 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:sigil-of-the-storm",
+      "case": "test_conquer_offers_only_remaining_controlled_runes_and_grants_no_power",
+      "module": "tests.test_riftbound_mandatory_recycle.PublishedMandatoryRecycleTests",
+      "case_sha256": "2cf881ea429ef8b91452b76a8f04cd2b8ad04435900b591e33ef7d9f458c5e65",
+      "program_sha256": "72e2ac21351f8bb889760078b5e003ba71ccb423556edb8068315d06615b67b5"
+    },
+    {
+      "card": "riftbound:targon-s-peak",
+      "case": "test_targon_schedules_on_conquer_and_declares_both_controllers_at_end_of_turn",
+      "module": "tests.test_riftbound_ending_runes.PublishedEndingRuneTests",
+      "case_sha256": "6927151b64470ec6e2f8043f2931ce6d27e7a74b90e3d83d1a317598e3cf0fc4",
+      "program_sha256": "92471a0c9b5417109b59d4a9ee66bfef2d35873418823568ac774128f7b70417"
+    },
+    {
+      "card": "riftbound:targon-s-peak",
+      "case": "test_targon_conquer_during_ending_step_does_not_schedule_a_future_turn",
+      "module": "tests.test_riftbound_ending_runes.PublishedEndingRuneTests",
+      "case_sha256": "4ac25e6b723df0a0e9766a2bbf4d3d8e2916dd13511dcf8b6372c4e23a092e5e",
+      "program_sha256": "92471a0c9b5417109b59d4a9ee66bfef2d35873418823568ac774128f7b70417"
+    },
+    {
+      "card": "riftbound:vex-apathetic",
+      "case": "test_vex_binds_the_opponents_unit_on_play_and_blocks_its_controller_until_turn_end",
+      "module": "tests.test_riftbound_play_observation.RiftboundPlayObservationTests",
+      "case_sha256": "a5795596579970ee8846b9d653778f900574523d7fd2a33dbc507df0e3f33cb2",
+      "program_sha256": "ce876368cbcc51cd3632a03997ba0887eefda7dd410bf3c89a453a12d1c1e452"
+    }
+  ],
+  "result": {
+    "passed": 4,
+    "failed": 0,
+    "skipped": 0
+  }
+}

@@ -1,0 +1,69 @@
+card: riftbound:tornado-warrior
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: declared
+effects:
+  - kind: triggered
+    id: rules-empower
+    active_zones: [battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {origin_zone: concealed}
+    capture: event_destination
+    optional: true
+    targets:
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - kind: any_of
+              filters:
+                - {kind: card_type, card_type: unit}
+                - {kind: card_type, card_type: gear}
+            - {kind: in_zone, zone: {kind: input, name: event_destination}}
+            - kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: zone_members
+                  zone: {kind: input, name: event_destination}
+                  filter: {kind: entity, entity: {kind: self}}
+              right: {kind: constant, value: 0}
+    body:
+      - op: dialect_op
+        op_id: empower_target_until_ending
+        imm_args:
+          - {kind: text, value: target}
+  - kind: triggered
+    id: rules-disempower
+    active_zones: [battlefield]
+    event:
+      event: scheduled_ending_empower
+    capture: event_actor_subject
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_counter
+          target: {kind: input, name: event_actor_subject}
+          counter: empowered
+          amount: {kind: constant, value: 0}

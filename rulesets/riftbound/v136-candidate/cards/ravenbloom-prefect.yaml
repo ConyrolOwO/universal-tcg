@@ -1,0 +1,32 @@
+card: riftbound:ravenbloom-prefect
+effects:
+  - kind: triggered
+    id: rules-gear
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: opponent, player: {kind: actor}}
+      completed_play: {card_type: gear}
+    capture: event_subject
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: move, destination: {kind: owned, zone: banish, owner: {kind: actor}}}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          zone: banish
+          cards:
+            kind: filtered
+            entities: {kind: entities, entities: [{kind: input, name: event_subject}]}
+            filter:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: gear}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]

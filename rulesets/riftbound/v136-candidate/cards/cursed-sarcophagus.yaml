@@ -1,0 +1,47 @@
+card: riftbound:cursed-sarcophagus
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: triggered
+    id: rules-link-trash
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject:
+        kind: entity
+        entity: {kind: self}
+    optional: false
+    body:
+      - op: dialect_op
+        op_id: link_trash_units_in_banish
+        imm_args: []
+  - kind: activated
+    id: rules-replay-link
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - kind: entity
+                    entity: {kind: self}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter:
+        kind: controlled_by
+        player: {kind: actor}
+    body:
+      - op: dialect_op
+        op_id: replay_linked_banished_unit
+        imm_args: []

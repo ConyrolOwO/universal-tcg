@@ -1,0 +1,58 @@
+card: riftbound:bomb
+effects:
+- kind: triggered
+  id: rules-opponent-hold
+  active_zones: [battlefield]
+  event:
+    event: local_battlefield_hold
+    player: {kind: opponent, player: {kind: actor}}
+    to: {kind: entity_zone, entity: {kind: self}}
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards: {kind: entities, entities: [{kind: self}]}
+- kind: triggered
+  id: rules-deathknell
+  active_zones: [battlefield]
+  event:
+    event: gear_dies
+    subject: {kind: entity, entity: {kind: self}}
+  capture: source_last_known_origin
+  keyword: Deathknell
+  targets:
+  - bind: enemy
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+      - {kind: in_zone, zone: &origin {kind: input, name: source_last_known_origin}}
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left: {kind: count, entities: {kind: target, bind: enemy}}
+      right: {kind: constant, value: 0}
+    then:
+    - op: emit_intent
+      intent:
+        kind: deal_damage
+        source: {kind: self}
+        target: {kind: entity, entity: {kind: target, bind: enemy}}
+        amount: {kind: constant, value: 2}
+    else: []
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: zone_members
+        zone: *origin
+        filter:
+          kind: all
+          filters:
+          - {kind: card_type, card_type: gear}
+          - {kind: trait, trait_name: Bomb}
+          - {kind: controlled_by, player: {kind: actor}}

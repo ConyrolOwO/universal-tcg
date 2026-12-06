@@ -1,0 +1,46 @@
+card: riftbound:deadly-flourish
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+  - bind: enemy
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+      - kind: any_of
+        filters:
+        - {kind: zone_kind, zone: base}
+        - {kind: zone_kind, zone: battlefield}
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: dialect_op
+    op_id: watch_declared_death
+    imm_args:
+    - {kind: text, value: enemy}
+    - {kind: text, value: rules-gold}
+  - op: emit_intent
+    intent:
+      kind: deal_damage
+      target: {kind: entity, entity: {kind: target, bind: enemy}}
+      amount: {kind: constant, value: 3}
+subroutines:
+- id: rules-gold
+  parameters: []
+  return_type: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: queue_token_plays
+      player: {kind: actor}
+      token_card: riftbound:gold
+      count: {kind: constant, value: 1}
+      destination: {kind: owned, zone: base, owner: {kind: actor}}
+      ready: false

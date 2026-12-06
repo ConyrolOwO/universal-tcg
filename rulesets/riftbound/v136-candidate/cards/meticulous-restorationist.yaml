@@ -1,0 +1,19 @@
+card: riftbound:meticulous-restorationist
+effects:
+  - kind: triggered
+    id: rules-recover
+    active_zones: [trash]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left: {kind: printed_stat, entity: {kind: current_target}, stat: energy}
+        right: {kind: constant, value: 7}
+    optional: true
+    body:
+      - op: dialect_op
+        op_id: play_trash_source
+        imm_args:
+          - {kind: resource, id: power_order}

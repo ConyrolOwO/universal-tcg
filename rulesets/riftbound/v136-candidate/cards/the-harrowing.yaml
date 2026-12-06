@@ -1,0 +1,17 @@
+card: riftbound:the-harrowing
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: own_main_priority}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: dialect_op
+        op_id: offer_instructed_unit
+        imm_args:
+          - {kind: zone, id: trash}
+          - {kind: text, value: normal}
+          - {kind: text, value: waive_energy}
+          - {kind: int, value: -1}
+          - {kind: int, value: -1}

@@ -1,0 +1,30 @@
+card: riftbound:rakelstake
+effects:
+  - kind: triggered
+    id: rules-first-permanent-here
+    active_zones: [battlefields]
+    event:
+      event: completed_play
+      to:
+        kind: associated
+        entity: {kind: self}
+        relation: site
+      subject:
+        kind: any_of
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: card_type, card_type: gear}
+    capture: event_actor
+    usage_limit:
+      kind: per_entity_per_player_on_capture
+      count: 1
+      reset: {kind: per_turn}
+    body:
+      - op: emit_intent
+        intent:
+          kind: inspect_top
+          player: {kind: actor}
+          zone:
+            kind: owned
+            zone: deck
+            owner: {kind: actor}

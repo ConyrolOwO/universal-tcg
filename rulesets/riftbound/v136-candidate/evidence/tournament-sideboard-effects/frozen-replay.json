@@ -1,0 +1,66 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:ashe-focused",
+      "case": "test_ashe_returns_only_the_linked_instance_on_opponents_hold_after_she_died",
+      "module": "tests.test_riftbound_hand_information.PublishedHandInformationTests",
+      "case_sha256": "ec507b3cf95de67045d40c93ebfe49725a9413ac616255c3279e50554e8effd7",
+      "program_sha256": [
+        "91de4702e759f65dd3dd937bb5292cd18edc8590667d4f8b41bc2ce0467e8f85"
+      ]
+    },
+    {
+      "card": "riftbound:ravenbloom-prefect",
+      "case": "test_prefect_declines_or_pays_source_banish_before_the_linked_gear_resolves",
+      "module": "tests.test_riftbound_rune_and_gear_triggers.PublishedRuneAndGearTriggerTests",
+      "case_sha256": "3a803b5abbc2eb339dda72c4fe3196f8e99aaa011805e646b73dcb5f548b1313",
+      "program_sha256": [
+        "3fffe5cce968f1b9909b62481bcfed08817af63c322fe93f7f7b47f48a4c7778"
+      ]
+    },
+    {
+      "card": "riftbound:ravenbloom-prefect",
+      "case": "test_prefects_source_stays_banished_when_the_exact_gear_has_already_left",
+      "module": "tests.test_riftbound_rune_and_gear_triggers.PublishedRuneAndGearTriggerTests",
+      "case_sha256": "8e51d80768801b6df1245ad5a6344fe494c369d7bdb7aef1479d19d45bd76d5e",
+      "program_sha256": [
+        "3fffe5cce968f1b9909b62481bcfed08817af63c322fe93f7f7b47f48a4c7778"
+      ]
+    },
+    {
+      "card": "riftbound:soulgorger",
+      "case": "test_on_play_parents_can_accept_without_an_energy_cap_or_decline_before_resolving",
+      "module": "tests.test_riftbound_instructed_play.PublishedRiftboundInstructedPlayTests",
+      "case_sha256": "fe48437f033133b05664cc728c9f3318c3e40431ad2b77bfe8ba125152acabfc",
+      "program_sha256": [
+        "4a02c5fac3a2ed6b9fb9cd32401c36f9d225c5cec95749a83114fc90daf636a4"
+      ]
+    },
+    {
+      "card": "riftbound:nami-headstrong",
+      "case": "test_nami_optional_stun_and_hold_trigger_ready_and_buff_only_one_unit",
+      "module": "tests.test_riftbound_next_play.PublishedNextPlayTests",
+      "case_sha256": "8a7c6605045f1eaff9bbabca93c89d5ec6441cba757171a1301d98ea89391e4e",
+      "program_sha256": [
+        "03b2a4c80a7344fd10b8c3dfc57b730fc2c1ac5db0a4cfb907baa6f84ae8c952"
+      ]
+    },
+    {
+      "card": "riftbound:nami-headstrong",
+      "case": "test_nami_declined_cost_does_not_stun",
+      "module": "tests.test_riftbound_next_play.PublishedNextPlayTests",
+      "case_sha256": "60a19c3dbec9348f2900aba4c9da8bd008960da4361d376a893b610b46edd0d9",
+      "program_sha256": [
+        "03b2a4c80a7344fd10b8c3dfc57b730fc2c1ac5db0a4cfb907baa6f84ae8c952"
+      ]
+    }
+  ],
+  "result": {
+    "passed": 6,
+    "failed": 0,
+    "skipped": 0
+  }
+}

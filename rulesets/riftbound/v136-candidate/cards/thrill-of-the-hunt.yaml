@@ -1,0 +1,26 @@
+card: riftbound:thrill-of-the-hunt
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - kind: any_of
+            filters:
+              - {kind: zone_kind, zone: base}
+              - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: dialect_op
+        op_id: banish_and_replay_declared_unit
+        imm_args:
+          - {kind: text, value: target}
+          - {kind: text, value: any_battlefield}

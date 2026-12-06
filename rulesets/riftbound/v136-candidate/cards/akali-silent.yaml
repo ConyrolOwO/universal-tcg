@@ -1,0 +1,35 @@
+card: riftbound:akali-silent
+static_abilities:
+  - id: rules-enemy-targets
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: {kind: counter, counter: in_combat, entity: {kind: self}}
+      right: {kind: constant, value: 0}
+    layer: restrictions
+    modifiers:
+      - kind: restrict
+        restriction:
+          kind: target
+          by: {kind: opponent, player: {kind: controller, entity: {kind: self}}}
+effects:
+  - kind: triggered
+    id: rules-move
+    active_zones: [battlefield]
+    event:
+      event: move
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount: {kind: constant, value: 2}
+          duration: {kind: until_end_of_turn}

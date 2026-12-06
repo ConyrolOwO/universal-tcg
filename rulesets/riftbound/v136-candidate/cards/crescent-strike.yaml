@@ -1,0 +1,41 @@
+card: riftbound:crescent-strike
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  zone_first: {bind: field, target: primary, zone_kind: battlefield, target_in_selected_zone: true}
+  targets:
+    - bind: primary
+      count: [1, 1]
+      item_filter: &enemy
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: deal_group_damage
+          targets: {kind: target, bind: primary}
+          amount: {kind: constant, value: 4}
+      - op: emit_intent
+        intent:
+          kind: deal_group_damage
+          targets:
+            kind: zone_members
+            zone: {kind: input, name: field}
+            filter:
+              kind: all
+              filters:
+                - *enemy
+                - kind: not
+                  filter:
+                    kind: in_set
+                    entities: {kind: target, bind: primary}
+          amount: {kind: constant, value: 1}

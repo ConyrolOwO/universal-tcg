@@ -1,0 +1,22 @@
+card: riftbound:nidalee-cat-form
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  timed_destination: {timing: reaction, zone_kind: battlefield, card_type: unit}
+effects:
+  - kind: triggered
+    id: rules-win
+    active_zones: [battlefield]
+    event:
+      event: combat_member_win
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count: {kind: constant, value: 1}

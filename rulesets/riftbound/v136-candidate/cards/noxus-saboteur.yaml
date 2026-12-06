@@ -1,0 +1,12 @@
+card: riftbound:noxus-saboteur
+static_abilities:
+  - id: rules-opponent-hidden
+    active_zones: [battlefield]
+    filter: {kind: card_type, card_type: battlefield}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: not, filter: {kind: controlled_by, player: {kind: actor}}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: reveal_hidden}}

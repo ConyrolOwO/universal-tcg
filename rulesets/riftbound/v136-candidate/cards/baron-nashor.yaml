@@ -1,0 +1,38 @@
+card: riftbound:baron-nashor
+static_abilities:
+  - id: rules-enemy-targets
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - kind: restrict
+        restriction:
+          kind: target
+          by: {kind: opponent, player: {kind: controller, entity: {kind: self}}}
+  - id: rules-unit-aura
+    active_zones: [base, battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: controlled_by, player: {kind: actor}}
+        - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+        - kind: any_of
+          filters:
+            - {kind: zone_kind, zone: base}
+            - {kind: zone_kind, zone: battlefield}
+    layer: add_might
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount: {kind: constant, value: 2}
+effects:
+  - kind: resolve
+    id: rules-entry
+    active_zones: [chain]
+    body:
+      - op: dialect_op
+        op_id: create_battlefield_and_enter
+        imm_args:
+          - {kind: card, id: 'riftbound:baron-pit'}

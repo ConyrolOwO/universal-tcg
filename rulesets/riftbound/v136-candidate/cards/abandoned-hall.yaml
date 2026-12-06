@@ -1,0 +1,36 @@
+card: riftbound:abandoned-hall
+effects:
+  - kind: triggered
+    id: rules-site-spell
+    active_zones: [battlefields]
+    event:
+      event: completed_play
+      completed_play: {card_type: spell}
+    capture: event_actor
+    optional: true
+    targets:
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - kind: controlled_by
+              player: {kind: actor}
+            - kind: in_zone
+              zone:
+                kind: associated
+                entity: {kind: self}
+                relation: site
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: target}
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount: {kind: constant, value: 1}
+          duration: {kind: until_end_of_turn}

@@ -1,0 +1,57 @@
+card: riftbound:vi-peacekeeper
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  timed_destination: {timing: reaction, zone_kind: battlefield, card_type: unit}
+effects:
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event:
+      event: attack
+      subject: {kind: entity, entity: {kind: self}}
+    targets:
+      - bind: defender
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: matching
+                  filter:
+                    kind: all
+                    filters:
+                      - {kind: entity, entity: {kind: self}}
+                      - kind: any_of
+                        filters:
+                          - {kind: zone_kind, zone: base}
+                          - {kind: zone_kind, zone: battlefield}
+              right: {kind: constant, value: 0}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: {kind: target, bind: defender}
+          grants: [{keyword: Stun}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: defender}
+          layer: restrictions
+          modifier:
+            kind: restrict
+            restriction: {kind: action, action: assign_combat_damage}
+          duration: {kind: until_end_of_turn}

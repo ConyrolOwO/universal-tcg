@@ -1,0 +1,87 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "replay": "replay_frozen_v136.py",
+  "tests_run": 11,
+  "tests_passed": 11,
+  "cases": [
+    {
+      "card": "riftbound:rockfall-path",
+      "testcase": "test_rockfall_blocks_unit_plays_but_allows_native_moves",
+      "original_fixture": "test_riftbound_board_restrictions.py",
+      "original_test_sha256": "3e642949eee183cc5e0df2d70b04665d83e8affa260400263028ffb83902eaef",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:rockfall-path",
+      "testcase": "test_rockfall_checks_free_token_placement_and_hidden_bound_destination",
+      "original_fixture": "test_riftbound_board_restrictions.py",
+      "original_test_sha256": "3e642949eee183cc5e0df2d70b04665d83e8affa260400263028ffb83902eaef",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:vilemaw-s-lair",
+      "testcase": "test_vilemaw_lair_restricts_instructed_move_to_base",
+      "original_fixture": "test_riftbound_instructed_move.py",
+      "original_test_sha256": "bddee3d27f7a0988c803d73a7b8bfc4ed700d767345ac02cb743e2a5845fda83",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:the-exile",
+      "testcase": "test_exile_readies_registered_and_base_units_and_tokens_only_at_controlled_field",
+      "original_fixture": "test_riftbound_board_keywords.py",
+      "original_test_sha256": "81e7d190d09767b9c801e17a90564c1349ca9a393d4793dbf17583c0ed54307f",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:forgotten-monument",
+      "testcase": "test_monument_allows_control_but_scores_and_captures_hold_only_from_third_turn",
+      "original_fixture": "test_riftbound_turn_policies.py",
+      "original_test_sha256": "60a117568e918d6a67789d0eb208ef989f362f72ca32aef80b01d7b6683916ea",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:ornn-s-forge",
+      "testcase": "test_forge_discounts_first_gear_and_vaults_changes_unit_quotes_for_the_turn",
+      "original_fixture": "test_riftbound_turn_policies.py",
+      "original_test_sha256": "60a117568e918d6a67789d0eb208ef989f362f72ca32aef80b01d7b6683916ea",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:sandswept-tomb",
+      "testcase": "test_sandswept_tomb_prices_the_actual_friendly_target",
+      "original_fixture": "test_riftbound_local_quote.py",
+      "original_test_sha256": "a9cfe40180182e6762eff41a7bf9d4a02d5d683fadc284b54f1d0a72e2b6f861",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:sandswept-tomb",
+      "testcase": "test_local_quote_preserves_paired_and_split_target_roles",
+      "original_fixture": "test_riftbound_local_quote.py",
+      "original_test_sha256": "a9cfe40180182e6762eff41a7bf9d4a02d5d683fadc284b54f1d0a72e2b6f861",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:sandswept-tomb",
+      "testcase": "test_local_quote_keeps_an_ordered_choice_payable_via_its_later_target",
+      "original_fixture": "test_riftbound_local_quote.py",
+      "original_test_sha256": "a9cfe40180182e6762eff41a7bf9d4a02d5d683fadc284b54f1d0a72e2b6f861",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:find-your-center",
+      "testcase": "test_find_your_center_requotes_from_actual_score_changes",
+      "original_fixture": "test_riftbound_contextual_energy_declarations.py",
+      "original_test_sha256": "8bb3e8e7e0b68c595228910b6773ccfde09a87563959770f4e30795a0e7a5453",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:poppy-paragon",
+      "testcase": "test_poppy_paragon_readies_and_awards_three_experience_at_five",
+      "original_fixture": "test_riftbound_combat_triggers.py",
+      "original_test_sha256": "1b26c4dfd6e319ff679d065ac5333fdc7f28088bd57f890796c5424fe826d9b7",
+      "result": "ok"
+    }
+  ]
+}

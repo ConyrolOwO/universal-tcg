@@ -1,0 +1,48 @@
+card: riftbound:mordekaiser-dominating
+effects:
+- kind: triggered
+  id: rules-play
+  active_zones: &board [base, battlefield]
+  event:
+    event: completed_play
+    player: {kind: actor}
+    subject: &self {kind: entity, entity: {kind: self}}
+    completed_play: {card_type: unit}
+  optional: true
+  finalization_cost: &fee
+    stages:
+    - payments:
+      - kind: object
+        action: {kind: discard}
+        candidates: {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+        count: [1, 1]
+  targets: &targets
+  - bind: victim
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - {kind: zone_kind, zone: base}
+        - {kind: zone_kind, zone: battlefield}
+      - kind: any_of
+        filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: card_type, card_type: gear}
+  body: &kill
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards: {kind: target, bind: victim}
+- kind: triggered
+  id: rules-attack
+  active_zones: [battlefield]
+  event:
+    event: attack
+    player: {kind: actor}
+    subject: *self
+  optional: true
+  finalization_cost: *fee
+  targets: *targets
+  body: *kill

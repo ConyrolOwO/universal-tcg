@@ -1,0 +1,42 @@
+card: riftbound:deceiver
+effects:
+  - kind: triggered
+    id: rules-play-reflection
+    active_zones: [legend]
+    event: {event: battlefield_score, player: {kind: actor}}
+    capture: event_destination
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: discard}
+              count: [1, 1]
+              candidates: {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+            - kind: object
+              action: {kind: exhaust}
+              count: [1, 1]
+              candidates: {kind: entity, entity: {kind: self}}
+    body:
+      - op: dialect_op
+        op_id: play_unit_copy_token
+        imm_args:
+          - {kind: card, id: 'riftbound:reflection'}
+          - {kind: int, value: 1}
+  - kind: triggered
+    id: rules-copy
+    active_zones: [legend]
+    event: {event: unit_copy_token_entered, player: {kind: actor}}
+    capture: event_destination_subject
+    targets:
+      - bind: donor
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - kind: in_zone
+              zone: {kind: input, name: event_destination}
+            - {kind: not, filter: {kind: entity, entity: {kind: input, name: event_subject}}}
+    body:
+      - {op: dialect_op, op_id: apply_unit_copy_token}

@@ -1,0 +1,47 @@
+card: riftbound:pack-of-wonders
+effects:
+  - kind: activated
+    id: rules-return-object
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              count: [1, 1]
+              candidates: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: orientation, orientation: ready}
+    targets:
+      - bind: object
+        count: [1, 1]
+        item_filter: &friendly_permanent
+          kind: all
+          filters:
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+            - kind: any_of
+              filters:
+                - {kind: zone_kind, zone: concealed}
+                - kind: all
+                  filters:
+                    - kind: any_of
+                      filters:
+                        - {kind: card_type, card_type: unit}
+                        - {kind: card_type, card_type: gear}
+                    - kind: any_of
+                      filters:
+                        - {kind: zone_kind, zone: base}
+                        - {kind: zone_kind, zone: battlefield}
+    body:
+      - op: emit_intent
+        intent:
+          kind: return_to_owner
+          cards:
+            kind: filtered
+            entities: {kind: target, bind: object}
+            filter: *friendly_permanent
+          zone: hand

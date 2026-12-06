@@ -1,0 +1,17 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "replay": "replay_frozen_v136.py",
+  "tests_run": 1,
+  "tests_passed": 1,
+  "cases": [
+    {
+      "card": "riftbound:vex-cheerless",
+      "testcase": "test_vex_changes_both_sides_only_while_at_the_live_combat",
+      "original_fixture": "test_riftbound_play_cost_quotes.py",
+      "original_test_sha256": "1e2f44ceafa1cedb7735107b71d9d1012d8e9888957905b178d6af8df6038563",
+      "result": "ok"
+    }
+  ]
+}

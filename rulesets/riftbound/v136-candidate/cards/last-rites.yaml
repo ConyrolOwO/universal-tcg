@@ -1,0 +1,90 @@
+card: riftbound:last-rites
+static_abilities:
+  - id: effect-might
+    active_zones: [base, battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: related_from, relation: attached, entity: {kind: self}}
+        - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    layer: add_might
+    modifiers:
+      - {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 2}}
+effects:
+  - kind: activated
+    id: rules-equip
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_chaos, amount: {kind: constant, value: 1}}
+            - kind: object
+              action: {kind: recycle, destination: {kind: owned, zone: deck, owner: {kind: actor}}}
+              candidates: {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+              count: [2, 2]
+    targets:
+      - bind: host
+        count: [1, 1]
+        item_filter: &host
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter: {kind: related_from, relation: attached, entity: {kind: self}}
+      right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: attach
+          attachment: {kind: self}
+          host: {kind: target, bind: host}
+          relation: attached
+          attachment_filter:
+            kind: all
+            filters:
+              - {kind: card_type, card_type: gear}
+              - kind: any_of
+                filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          host_filter: *host
+  - kind: triggered
+    id: effect-conquer
+    active_zones: [base, battlefield]
+    event:
+      event: conquer
+      subject: &wearer
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: related_from, relation: attached, entity: {kind: self}}
+          - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    capture: subject_as_source
+    optional: true
+    body: &play
+      - op: dialect_op
+        op_id: offer_instructed_unit
+        imm_args:
+          - {kind: zone, id: trash}
+          - {kind: text, value: normal}
+          - {kind: text, value: printed}
+          - {kind: int, value: -1}
+          - {kind: int, value: -1}
+  - kind: triggered
+    id: effect-hold
+    active_zones: [base, battlefield]
+    event:
+      event: hold
+      subject: *wearer
+    capture: subject_as_source
+    optional: true
+    body: *play

@@ -60,7 +60,7 @@ capabilities:
       native: {path: <relative-fixture-path>, sha256: <file-sha256>, case: <replay-id>}
 ```
 
-继承旧账本时，可在原生能力清单中附加 `historical_compatibility: {previous_schema_sha256: <old-dictionary-sha256>, added_traits: [<new-trait>]}`。审计移除新增的算子注册及列出的特征后，复算旧字典摘要以核对历史证据的适用范围。
+继承旧账本时，在原生能力清单的 `historical_compatibility` 中记录旧字典摘要 `previous_schema_sha256` 及新增的字典项。当前支持 `added_traits`、`added_keywords`、`added_events`、`added_counters`、`added_layers`、`added_actions`、`added_metrics`、`added_stats` 和按单卡登记的 `added_keyword_exclusion_cards`。审计逐项核对并移除新增项及算子注册，再复算旧字典摘要。
 
 ## 566 槽验证包
 
@@ -86,3 +86,37 @@ capabilities:
 | 实包 | `5e34100868aa8871f65930c4685c0faf5084434d033cdc77c56fde5846b44338` |
 
 [覆盖凭证](evidence/567/coverage.json) 核定 567/1,140 个来源槽。三个槽使用两个原生算子，纯通用 IR 为 532/1,122 个可执行槽。
+
+## 571 槽阶段二验证包
+
+新增 Atakhan、Cursed Sarcophagus、Baron Nashor 及衍生战场 Baron Pit 的覆盖凭证。Death From Below 沿用历史覆盖，新补冻结 V136 与原生重打回放。[覆盖报告](evidence/571/coverage.json) 核定 549 张牌、571/1,140 个来源槽、534/1,122 个纯通用 IR 槽和 5 个无栈算子。
+
+继续使用上述 564 槽历史账本，按同一参数顺序运行 `audit-v136-yaml --reviewed`。冻结回放凭证见 [Atakhan](evidence/stage2-atakhan/frozen-replay.json)、[Baron Nashor](evidence/stage2-baron/frozen-replay.json) 和 [放逐关联与死亡重打](evidence/stage2-linked-banish/frozen-replay.json)。
+
+| 输入 | SHA-256 |
+| --- | --- |
+| [571 槽审阅清单](evidence/571/reviewed.yaml) | `ad9ce9fa2f0c741ebd9c5cada2d2f0a9ec89896cb9806f5e7ca59566ebbe8820` |
+| [571 槽原生能力清单](evidence/571/native-capabilities.yaml) | `4598b8179f3dbd58948b412e1263d4c30bcf4ea3731c478c34ae20ee20fdf498` |
+| 实包 | `718e08cc37eff3a8831653e42daa41f9769ef61d80f519ad3325529e09778f0d` |
+
+## 588 槽首批赛事验证包
+
+新增 17 张赛事上场卡，覆盖战场观察者、移动与交锋、条件关键字、符文抉择和结束步骤。[覆盖报告](evidence/588/coverage.json) 核定 566 张牌、588/1,140 个来源槽、549/1,122 个纯通用 IR 槽和 7 个无栈算子。
+
+继续使用 564 槽历史账本运行 `audit-v136-yaml --reviewed`。可一次向 `describe-v136-yaml` 传入多个卡牌 ID，顺次输出其归档声明，无需逐张重编译。冻结回放凭证见 [战场观察者](evidence/tournament-sites/frozen-replay.json)、[移动](evidence/tournament-movement/frozen-replay.json)、[符文和结束步骤](evidence/tournament-rune/frozen-replay.json) 和 [交锋与条件牌效](evidence/tournament-combat/frozen-replay.json)。
+
+| 输入 | SHA-256 |
+| --- | --- |
+| [588 槽审阅清单](evidence/588/reviewed.yaml) | `da87c95d107f54b1a5281a0c25e41b26f220e6981b8b064c61609e43953bc86c` |
+| [588 槽原生能力清单](evidence/588/native-capabilities.yaml) | `77fb5babcc10e0d06ed08aaf512f9bfed5f608a6f0bb1133a6b38a572f7cf9b9` |
+| 实包 | `7d91b1aa193c0db4a55134b4c07c2876cd3394e1d5b731647705888611da136a` |
+
+## 610 槽第二批赛事验证包
+
+[覆盖报告](evidence/610/coverage.json) 核定 588 张牌、610/1,140 个来源槽、567/1,122 个纯通用 IR 槽和 11 个无栈算子。新增 22 张赛事上场卡。冻结回放凭证覆盖[交锋](evidence/tournament-combat-context/frozen-replay.json)、[落位与费用](evidence/tournament-placement/frozen-replay.json)、[动作观察者](evidence/tournament-action-observers/frozen-replay.json)和[伤害](evidence/tournament-damage/frozen-replay.json)。两次独立打包逐字节一致。
+
+| 输入 | SHA-256 |
+| --- | --- |
+| [610 槽审阅清单](evidence/610/reviewed.yaml) | `0c52b8ff8700260fd4c28a08541ba3e184f41c809addc3d06677e3f5c1dffcfc` |
+| [610 槽原生能力清单](evidence/610/native-capabilities.yaml) | `1cff537ce91cd6113691c79d06302c8fe69621374efb1acf19cde55b9c547c2f` |
+| 实包 | `87e8268f7c536b3e14eee519461ebfde321c1842280849a28a5f5b05812cdb51` |

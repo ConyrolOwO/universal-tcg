@@ -1,0 +1,92 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "fixture_overrides": {
+    "pinned_archive_generation": 136,
+    "python_bytecode": false
+  },
+  "cases": [
+    {
+      "card": "riftbound:forbidding-waste",
+      "case": "test_read_only_archive_continuous_families",
+      "module": "tests.test_riftbound_continuous.PublishedRiftboundContinuousTests",
+      "case_sha256": "6a131418063bf617bd628f2ccf26e9229904c4981a9e92fa87dd6dc7ce5bf175",
+      "program_sha256": "5fcbcdd28adb422fc3344f38a57973bc0ed284b93d4a33b368c7b75864660090",
+      "result": "passed",
+      "selected_subcases": [
+        "WASTE lone Wielder",
+        "WASTE Wielder and Laurent Bladekeeper"
+      ]
+    },
+    {
+      "card": "riftbound:wuju-bladesman-starter",
+      "case": "test_wuju_legend_boosts_only_friendly_lone_defender_in_combat",
+      "module": "tests.test_riftbound_live_board.PublishedRiftboundLiveBoardTests",
+      "case_sha256": "bd2d9f9cded7acca1f43d8698771f578575d9aba7ed5bdbaa33d7f82599efdcb",
+      "program_sha256": "12dab9b772b41be4a8c81760c7353bcf90550cd88d10823f492d59e37c8f1348",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:orianna-exquisite",
+      "case": "test_orianna_requires_friendly_gear_here_and_keeps_shield",
+      "module": "tests.test_riftbound_combat_contributors.PublishedRiftboundCombatContributorTests",
+      "case_sha256": "2847c6f013deaed369a9e31f7cf745531d073ccc22def21d32f246bd4bc42340",
+      "program_sha256": "83a258939884da80c322b925f6684dbb3d7695c23be5cc60e281de3ecb8ee339",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:vilemaw",
+      "case": "test_vilemaw_ambush_queries_current_might_and_preserves_equality",
+      "module": "tests.test_riftbound_combat_contributors.PublishedRiftboundCombatContributorTests",
+      "case_sha256": "2847c6f013deaed369a9e31f7cf745531d073ccc22def21d32f246bd4bc42340",
+      "program_sha256": "81f90828b8061fe09218b4fd5819d7ad087fa4f492c0d7ac5183cff62ba6d9ec",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:vilemaw",
+      "case": "test_vilemaw_draws_from_the_native_hold_chain",
+      "module": "tests.test_riftbound_combat_contributors.PublishedRiftboundCombatContributorTests",
+      "case_sha256": "2847c6f013deaed369a9e31f7cf745531d073ccc22def21d32f246bd4bc42340",
+      "program_sha256": "81f90828b8061fe09218b4fd5819d7ad087fa4f492c0d7ac5183cff62ba6d9ec",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:threshold-of-the-gray",
+      "case": "test_threshold_adds_one_energy_to_both_players_at_combat_start",
+      "module": "tests.test_riftbound_live_combat_context.RiftboundLiveCombatContextTests",
+      "case_sha256": "f5968ddaee38742794de5044c04c01325d65577c2a6dae58c4c9eed49b2e45ba",
+      "program_sha256": "9150ab668e4ba5fe50057428cf371990c3ef95492a998a64e632b88f3678d277",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:tryndamere-barbarian",
+      "case": "test_tryndamere_wins_with_card_point_even_when_conquer_replaces_its_point",
+      "module": "tests.test_riftbound_combat_excess.PublishedCombatExcessTests",
+      "case_sha256": "8099ea1b4f213fa6cbc6702fa5e7bf9e23e7ed1b746bca13c91e76ea338937df",
+      "program_sha256": "222c5d9dfe02041bf263d8db99874bd1ff94c6013e08287503d7affbb5a73d8d",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:tryndamere-barbarian",
+      "case": "test_tryndamere_does_not_trigger_when_he_conquers_as_defender_with_five_excess",
+      "module": "tests.test_riftbound_combat_excess.PublishedCombatExcessTests",
+      "case_sha256": "8099ea1b4f213fa6cbc6702fa5e7bf9e23e7ed1b746bca13c91e76ea338937df",
+      "program_sha256": "222c5d9dfe02041bf263d8db99874bd1ff94c6013e08287503d7affbb5a73d8d",
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:tryndamere-barbarian",
+      "case": "test_combat_excess_does_not_leak_into_a_later_uncontested_conquer",
+      "module": "tests.test_riftbound_combat_excess.PublishedCombatExcessTests",
+      "case_sha256": "8099ea1b4f213fa6cbc6702fa5e7bf9e23e7ed1b746bca13c91e76ea338937df",
+      "program_sha256": "222c5d9dfe02041bf263d8db99874bd1ff94c6013e08287503d7affbb5a73d8d",
+      "result": "passed"
+    }
+  ],
+  "result": {
+    "passed": 9,
+    "failed": 0,
+    "skipped": 0
+  }
+}

@@ -1,0 +1,196 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:brutalizer",
+      "case": "test_brutalizer_uses_the_latest_attachment_and_turn_expiry",
+      "module": "tests.test_riftbound_attachment_profiles.PublishedAttachmentProfileTests",
+      "case_sha256": "bbcd266aac19f23aa5b3f5127fdfead252ef49082485b70386777f6f4939c5a1",
+      "program_sha256": [
+        "829bb747d7efc53afabbfa12660d4a4214749d367d9ca3e716f8e230392bb0f1",
+        "9fa727bae985b84f1ed6accffe933f85af29da71465905f22d8aa69bdafd0830"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:blade-of-the-exile",
+      "case": "test_ordinary_equip_uses_any_power_or_exhausts_its_own_host",
+      "module": "tests.test_riftbound_equip_alternatives.PublishedEquipAlternativeTests",
+      "case_sha256": "c191c6cf9f999040b3a9f3b170cf22ce62f066f691a708a44baa8aad7b48f3d2",
+      "program_sha256": [
+        "0d849ef971265e62c207e76fa37218c43cec0af0f371236b9790fbf169dbcb2b",
+        "6ef936d04dad40dc80304f51b0435f98c17f85b6dc05786af92a9e082a87145f"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:blade-of-the-exile",
+      "case": "test_ordinary_equip_can_fund_the_selected_power_branch_with_native_gold",
+      "module": "tests.test_riftbound_equip_alternatives.PublishedEquipAlternativeTests",
+      "case_sha256": "2d99a96ee4f0b90abf3de330f88b130c9173d37886300b35c566a39d1785ce4b",
+      "program_sha256": [
+        "0d849ef971265e62c207e76fa37218c43cec0af0f371236b9790fbf169dbcb2b",
+        "6ef936d04dad40dc80304f51b0435f98c17f85b6dc05786af92a9e082a87145f"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:blade-of-the-exile",
+      "case": "test_weaponmaster_keeps_the_choice_between_free_power_and_exhausting_its_new_host",
+      "module": "tests.test_riftbound_equip_alternatives.PublishedEquipAlternativeTests",
+      "case_sha256": "32cc652c85ae0331e566f2367043436d37d04aa112a14fba550d3980d2fd865f",
+      "program_sha256": [
+        "0d849ef971265e62c207e76fa37218c43cec0af0f371236b9790fbf169dbcb2b",
+        "6ef936d04dad40dc80304f51b0435f98c17f85b6dc05786af92a9e082a87145f"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:karthus-eternal",
+      "case": "test_karthus_amplifies_a_unit_even_when_both_die_in_one_combat_cleanup",
+      "module": "tests.test_riftbound_deathknell_amplification.PublishedDeathknellAmplificationTests",
+      "case_sha256": "d9eba53093ff8e258280d6d2b0af51a951c6b2f8c0448235d4b836a0d80d25c7",
+      "program_sha256": [
+        "260dd03a4b5204b277c2d42cc5d0fe6716c3a4d346c56a2969fc17c9fca563b8"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:karthus-eternal",
+      "case": "test_each_optional_deathknell_can_decline_or_make_and_pay_its_own_choice",
+      "module": "tests.test_riftbound_deathknell_amplification.PublishedDeathknellAmplificationTests",
+      "case_sha256": "4c1df807c23f7f5f2b64ee0a5805df49dbfca8b71f6f8cee8442cb499b88f08a",
+      "program_sha256": [
+        "260dd03a4b5204b277c2d42cc5d0fe6716c3a4d346c56a2969fc17c9fca563b8"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:leblanc-fragmented",
+      "case": "test_leblanc_draw_amount_depends_on_whose_beginning_is_resolving",
+      "module": "tests.test_riftbound_beginning_death.PublishedRiftboundBeginningDeathTests",
+      "case_sha256": "02cb79334abbfa80c9c681fb8474c75195203c7ff7d3bdbea32e7b4b62194148",
+      "program_sha256": [
+        "23eda2dd7aa128fe187939532648ea02915d17972888b4f029642404e0df2b61"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:mordekaiser-dominating",
+      "case": "test_mordekaiser_pays_discard_during_play_trigger_and_kills_gear",
+      "module": "tests.test_riftbound_mixed_board_actions.PublishedMixedBoardActionsTests",
+      "case_sha256": "da9989aa18cd5ecaa77acb21a54b869de92f997babdafbc91ba386c9ef4061b5",
+      "program_sha256": [
+        "1a252e2171a89e3b073ef47aeb599da267eac329a019d4fed6b8a5aca6ce4cc1"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:mordekaiser-dominating",
+      "case": "test_mordekaiser_attack_can_decline_or_kill_its_declared_unit",
+      "module": "tests.test_riftbound_mixed_board_actions.PublishedMixedBoardActionsTests",
+      "case_sha256": "eafe90c61b775bfcf95072fe9bbc4134ffa4a16f96623d2e9b92bcc915556ba8",
+      "program_sha256": [
+        "1a252e2171a89e3b073ef47aeb599da267eac329a019d4fed6b8a5aca6ce4cc1"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:ziggs-explosive",
+      "case": "test_legend_and_champion_both_pay_their_printed_bomb_activation_in_constructed",
+      "module": "tests.test_riftbound_ziggs_constructed.PublishedZiggsConstructedTests",
+      "case_sha256": "69fb52a01b4d98dc5d8397b10d7e63462e6ac588af12aa3b195366b5231ce974",
+      "program_sha256": [
+        "f622f0bd2a4bf04e92644016c89fbdb9de8cf1c49e704899c8112291ce246d09"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:ziggs-explosive",
+      "case": "test_defend_can_pay_controlled_gear_without_targeting_before_might_bonus",
+      "module": "tests.test_riftbound_ziggs_constructed.PublishedZiggsConstructedTests",
+      "case_sha256": "0db23838fa3d603e448304b33d4e18cd58cf806e6e3a40165536f455c2b35527",
+      "program_sha256": [
+        "f622f0bd2a4bf04e92644016c89fbdb9de8cf1c49e704899c8112291ce246d09"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:bomb",
+      "case": "test_three_bombs_share_one_placement_and_cascade_from_the_dead_sources_field",
+      "module": "tests.test_riftbound_bomb_tokens.PublishedRiftboundBombTests",
+      "case_sha256": "deda13de7512a404993fc859f141ae447e58ea6a29f7ed906eeb589aefd73cdf",
+      "program_sha256": [
+        "02d6d76a8026ddc8879e4925df233f44010cf2dc62abb75ce72c72f2392a85a7"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:bomb",
+      "case": "test_deathknell_without_a_local_enemy_cannot_enter_the_chain",
+      "module": "tests.test_riftbound_bomb_tokens.PublishedRiftboundBombTests",
+      "case_sha256": "6ac2051a00d562048b4c40dd8510ceabc7a071f5e1b2356637f55ce423c87a95",
+      "program_sha256": [
+        "02d6d76a8026ddc8879e4925df233f44010cf2dc62abb75ce72c72f2392a85a7"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:bomb",
+      "case": "test_declared_enemy_leaving_still_allows_existing_deathknell_to_kill_other_bombs",
+      "module": "tests.test_riftbound_bomb_tokens.PublishedRiftboundBombTests",
+      "case_sha256": "6ab470e3273727bd4ae4b4caeae9e975cb44c58ed28cc988b08822032cfdcf47",
+      "program_sha256": [
+        "02d6d76a8026ddc8879e4925df233f44010cf2dc62abb75ce72c72f2392a85a7"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:bomb",
+      "case": "test_opponent_hold_triggers_native_deploy_then_bomb_deathknell",
+      "module": "tests.test_riftbound_bomb_tokens.PublishedRiftboundBombTests",
+      "case_sha256": "1eecba31f4334ae258c232b5acb2b8efbb2d21534320bcf617f187c3e17e8041",
+      "program_sha256": [
+        "02d6d76a8026ddc8879e4925df233f44010cf2dc62abb75ce72c72f2392a85a7"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:the-boss",
+      "case": "test_soraka_mordekaiser_the_boss_ekko_equipment_legends_and_trash_spells",
+      "module": "tests.test_riftbound_v136_completion.PublishedRiftboundV136CompletionTests",
+      "case_sha256": "1e1e558844ab4c4569ba16bd5d45785c452e7567542b02dcc68679254713731b",
+      "program_sha256": [
+        "845913b36ba7e9b581a961ba9c55bef33eefb3d65e470637eb4e0694e6796678"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:call-to-glory",
+      "case": "test_call_to_glory_and_wallop_elect_or_skip_cast_cost_but_keep_deflect",
+      "module": "tests.test_riftbound_buff_spending.PublishedRiftboundBuffSpendingTests",
+      "case_sha256": "2ac7330ff3d2f0706eb1dc3ab383b40403e8674858d3b990487d3e8ddf109bbe",
+      "program_sha256": [
+        "b8386e9823190a2cb9f9124df33d1eb7660085241ecaf79388a0222fcafbf138"
+      ],
+      "result": "passed"
+    },
+    {
+      "card": "riftbound:call-to-glory",
+      "case": "test_spending_lethal_donors_cleans_up_after_finalizing_the_cast",
+      "module": "tests.test_riftbound_buff_spending.PublishedRiftboundBuffSpendingTests",
+      "case_sha256": "86fef91f473aa1a4b57ba984a1a736ba969ae5e029deea7530a95cf5a4249aab",
+      "program_sha256": [
+        "b8386e9823190a2cb9f9124df33d1eb7660085241ecaf79388a0222fcafbf138"
+      ],
+      "result": "passed"
+    }
+  ],
+  "result": {
+    "passed": 18,
+    "failed": 0,
+    "skipped": 0
+  }
+}

@@ -1,0 +1,33 @@
+card: riftbound:find-your-center
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override:
+      kind: discount
+      adjustments:
+        - resource: energy
+          amount:
+            kind: if
+            condition:
+              kind: compare
+              comparison: {kind: less_or_equal}
+              left: {kind: player_metric, player: {kind: actor}, metric: nearest_opponent_victory_gap}
+              right: {kind: constant, value: 3}
+            then: {kind: constant, value: 2}
+            else: {kind: constant, value: 0}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player: {kind: actor}
+          from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+          to: {kind: owned, zone: runes, owner: {kind: actor}}
+          count: {kind: constant, value: 1}
+          orientation: exhausted

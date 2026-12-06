@@ -1,0 +1,47 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:abandoned-hall",
+      "case": "test_abandoned_hall_lets_the_caster_choose_even_on_an_opponents_battlefield",
+      "module": "tests.test_riftbound_completed_play_battlefields.PublishedCompletedPlayBattlefieldTests",
+      "case_sha256": "3f1357059ec58dfc591dd6d6a9b06326c69af537668dc0cf57dc6452efd394c2",
+      "program_sha256": "b57d7ad5467cac12826d0de63c457d9f766eb0eda6a40486b316347e1fe8e566"
+    },
+    {
+      "card": "riftbound:back-alley-bar",
+      "case": "test_declaration_pilot_new_cards_and_archive_parity",
+      "module": "tests.test_riftbound_declaration_goldens.PublishedRiftboundDeclarationGoldenTests",
+      "case_sha256": "9ee6b390b2956d76aebdcca73c82e6fa19f95d5cac4e1d9470d606e24997faf4",
+      "program_sha256": "272e5cf45b40a51869ad4e9bf851f23cb201994fd0f86d868bc388bf7445b60a"
+    },
+    {
+      "card": "riftbound:rakelstake",
+      "case": "test_rakelstake_first_play_here_is_private_and_does_not_count_base",
+      "module": "tests.test_riftbound_play_receipt_predicates.PublishedPlayReceiptPredicateTests",
+      "case_sha256": "6864b910c5571bd5ddedacff14b6bf3115d772bcacd7112c293991abad249546",
+      "program_sha256": "5b8970a580708bc1fc1555a7cf3ce3fb288084409541cfb077ba7c8a0f483f1d"
+    },
+    {
+      "card": "riftbound:rakelstake",
+      "case": "test_rakelstake_tracks_both_players_within_one_turn",
+      "module": "tests.test_riftbound_play_receipt_predicates.PublishedPlayReceiptPredicateTests",
+      "case_sha256": "6a1b197e0300866a28008ad46d67a17a1cbd3862255f4c33d370ab7736f6c9b6",
+      "program_sha256": "5b8970a580708bc1fc1555a7cf3ce3fb288084409541cfb077ba7c8a0f483f1d"
+    },
+    {
+      "card": "riftbound:valley-of-idols",
+      "case": "test_valley_follows_the_same_unit_across_board_moves_but_not_a_new_play",
+      "module": "tests.test_riftbound_completed_play_battlefields.PublishedCompletedPlayBattlefieldTests",
+      "case_sha256": "61b52adc4bb8e39674e48e2b4219e4ea0a202d76dafea532512f950f6874ac73",
+      "program_sha256": "58758be28e5bed9ed536ba114fae1405086b0606f4957cc10cc82a7411d44e05"
+    }
+  ],
+  "result": {
+    "passed": 5,
+    "failed": 0,
+    "skipped": 0
+  }
+}

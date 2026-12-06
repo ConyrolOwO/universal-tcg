@@ -1,0 +1,34 @@
+card: riftbound:the-boss
+effects:
+- kind: triggered
+  id: rules-conquer
+  active_zones: [legend]
+  event:
+    event: local_battlefield_conquer
+    player: {kind: actor}
+  body:
+  - op: emit_intent
+    intent:
+      kind: set_orientation
+      target: {kind: self}
+      orientation: ready
+replacements:
+- id: rules-legend-paid-recall
+  active_zones: [legend]
+  filter:
+    intent: destroy
+    subject:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - {kind: controlled_by, player: {kind: actor}}
+      - kind: compare
+        comparison: {kind: greater}
+        left: {kind: counter, counter: buff, entity: {kind: current_target}}
+        right: {kind: constant, value: 0}
+  bind_subject: protected_unit
+  optional: true
+  chooser: {kind: controller, entity: {kind: current_target}}
+  body:
+  - {op: replace_original}
+  - {op: dialect_op, op_id: replace_death_with_paid_legend_recall}

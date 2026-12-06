@@ -1,0 +1,36 @@
+card: riftbound:rift-herald
+effects:
+  - kind: triggered
+    id: rules-move
+    active_zones: [battlefield]
+    event:
+      event: move
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: inspect_prefix
+          player: {kind: actor}
+          zone: {kind: owned, zone: deck, owner: {kind: actor}}
+          max_count: 3
+          selection: {kind: look_then_optional_reveal_one}
+          filter: {card_types: [unit]}
+          selected_to: {kind: owned, zone: hand, owner: {kind: actor}}
+          remainder: {kind: randomized_bottom}
+  - kind: triggered
+    id: rules-deathknell
+    active_zones: [base, battlefield]
+    event:
+      event: unit_dies
+      subject: {kind: entity, entity: {kind: self}}
+    capture: source_last_known
+    keyword: Deathknell
+    body:
+      - op: dialect_op
+        op_id: offer_instructed_unit
+        imm_args:
+          - {kind: zone, id: hand}
+          - {kind: text, value: base}
+          - {kind: text, value: waive_energy}
+          - {kind: int, value: -1}
+          - {kind: int, value: -1}

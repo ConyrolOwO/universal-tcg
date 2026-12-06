@@ -1,0 +1,60 @@
+card: riftbound:ziggs-explosive
+effects:
+- kind: activated
+  id: rules-bomb
+  active_zones: &board [base, battlefield]
+  timing: {kind: named, timing: own_main_priority}
+  cost:
+    stages:
+    - payments:
+      - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+      - kind: object
+        action: {kind: exhaust}
+        candidates: &ready_self
+          kind: all
+          filters:
+          - &self {kind: entity, entity: {kind: self}}
+          - {kind: orientation, orientation: ready}
+        count: [1, 1]
+  condition: {kind: matches, entity: {kind: self}, filter: *ready_self}
+  body:
+  - op: dialect_op
+    op_id: choose_battlefield_gear_token
+    imm_args:
+    - {kind: card, id: riftbound:bomb}
+    - {kind: int, value: 1}
+- kind: triggered
+  id: rules-defend
+  active_zones: *board
+  event:
+    event: defend
+    player: {kind: actor}
+    subject: *self
+  optional: true
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: object
+        action: {kind: destroy}
+        candidates:
+          kind: all
+          filters:
+          - {kind: card_type, card_type: gear}
+          - {kind: controlled_by, player: {kind: actor}}
+          - kind: any_of
+            filters:
+            - {kind: zone_kind, zone: base}
+            - {kind: zone_kind, zone: battlefield}
+        count: [1, 1]
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_modifier
+      target: {kind: self}
+      layer: add_might
+      modifier:
+        kind: stat
+        stat: might
+        operation: {kind: add}
+        amount: {kind: constant, value: 2}
+      duration: {kind: until_end_of_turn}

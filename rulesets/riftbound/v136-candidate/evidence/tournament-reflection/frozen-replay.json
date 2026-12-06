@@ -1,0 +1,31 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "replay": "replay_frozen_v136.py",
+  "tests_run": 1,
+  "tests_passed": 1,
+  "cases": [
+    {
+      "card": "riftbound:mirror-image",
+      "testcase": "test_mirror_image_keeper_of_masks_and_deceiver_copy_layer",
+      "original_fixture": "test_riftbound_v136_completion.py",
+      "original_test_sha256": "43d2f01b859d7ac1eec4bc53ab66c9a281b43b701a9e0ec036e8e9f921613fbf",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:deceiver",
+      "testcase": "test_mirror_image_keeper_of_masks_and_deceiver_copy_layer",
+      "original_fixture": "test_riftbound_v136_completion.py",
+      "original_test_sha256": "43d2f01b859d7ac1eec4bc53ab66c9a281b43b701a9e0ec036e8e9f921613fbf",
+      "result": "ok"
+    },
+    {
+      "card": "riftbound:reflection",
+      "testcase": "test_mirror_image_keeper_of_masks_and_deceiver_copy_layer",
+      "original_fixture": "test_riftbound_v136_completion.py",
+      "original_test_sha256": "43d2f01b859d7ac1eec4bc53ab66c9a281b43b701a9e0ec036e8e9f921613fbf",
+      "result": "ok"
+    }
+  ]
+}

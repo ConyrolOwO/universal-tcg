@@ -1,0 +1,22 @@
+card: riftbound:astral-heron
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+- kind: triggered
+  id: rules
+  active_zones: [battlefield]
+  event:
+    event: completed_play
+    player: {kind: actor}
+    completed_play:
+      ordinal: 1
+  body:
+  - op: dialect_op
+    op_id: grant_next_card_discount
+    imm_args:
+    - {kind: int, value: 2}
+    - {kind: int, value: 2}

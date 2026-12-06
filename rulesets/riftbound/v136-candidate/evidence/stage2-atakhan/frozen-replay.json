@@ -1,0 +1,16 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "database_mode": "SQLite mode=ro",
+  "test_module": "tests.test_riftbound_paid_unit_group.PublishedPaidUnitGroupTests",
+  "cases": [
+    "test_atakhan_lists_each_printed_donor_price_and_can_skip",
+    "test_atakhan_defender_chooses_on_resolution_and_never_targets_the_victim"
+  ],
+  "original_test_sha256": "33eacaaf460299400a1baf117fbce14ce87bb6a5e79eb23c822ef8eff157c929",
+  "result": "ok",
+  "reviewed_scope": [
+    "Optional on-board Destroy discounts printed Energy and Order Power. Skip appears first when affordable, and unaffordable electors are omitted.",
+    "Atakhan triggers on a physical attack. The defender makes an untargeted choice on resolution and a response can remove Atakhan from the board.",
+    "Both frozen public choice replays and checkpoint restorations preserve the observed outcomes."
+  ]
+}

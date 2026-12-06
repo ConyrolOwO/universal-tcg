@@ -1,0 +1,32 @@
+card: riftbound:kennen-storm-of-shuriken
+effects:
+  - kind: triggered
+    id: rules-burn
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent: {kind: discard_deck_top, player: {kind: actor}, count: {kind: constant, value: 2}}
+  - kind: triggered
+    id: rules-flow
+    active_zones: [battlefield]
+    event:
+      event: conquer
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    targets:
+      - bind: spell
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: spell}
+            - {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+    body:
+      - op: dialect_op
+        op_id: grant_temporary_flow
+        imm_args:
+          - {kind: text, value: spell}

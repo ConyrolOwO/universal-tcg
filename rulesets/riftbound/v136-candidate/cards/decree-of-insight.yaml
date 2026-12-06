@@ -1,0 +1,40 @@
+card: riftbound:decree-of-insight
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: enemy
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: printed_list_contains, field: domains, value: body}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - kind: any_of
+            filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+static_abilities:
+  - id: rules-ignore-deflect
+    active_zones: [hand, trash, chain]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: charge_deflect}}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: enemy}
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount: {kind: constant, value: -5}
+          duration: {kind: until_end_of_turn}

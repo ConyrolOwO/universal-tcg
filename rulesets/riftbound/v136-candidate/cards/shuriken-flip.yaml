@@ -1,0 +1,61 @@
+card: riftbound:shuriken-flip
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: own_main_priority}
+  alt_routes:
+    - id: from_trash
+      origin_zones: [trash]
+      timing: {kind: named, timing: own_main_priority}
+      cost_override:
+        kind: alternative
+        cost:
+          stages:
+            - payments:
+                - {kind: resource, resource: energy, amount: {kind: constant, value: 3}}
+                - {kind: resource, resource: power_wild, amount: {kind: constant, value: 1}}
+      condition:
+        kind: matches
+        entity: {kind: self}
+        filter: {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+      exit_replacement: {kind: owned, zone: banish, owner: {kind: actor}}
+  targets:
+    - bind: damage
+      count: [0, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: zone_kind, zone: battlefield}
+          - {kind: not, filter: {kind: controlled_by, player: {kind: actor}}}
+    - bind: mover
+      count: [1, 1]
+      item_filter: &mover
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - kind: any_of
+            filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+  declared_zone:
+    target: mover
+    bind: destination
+    public_zones: [battlefield]
+    target_controller_zones: [base]
+    exclude_current: true
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: deal_group_damage
+          targets: {kind: target, bind: damage}
+          amount: {kind: constant, value: 2}
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: filtered, entities: {kind: target, bind: mover}, filter: *mover}
+          to: {kind: input, name: destination}
+          reason: relocate
+          preserve_orientation: true

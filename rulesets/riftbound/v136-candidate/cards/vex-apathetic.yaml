@@ -1,0 +1,34 @@
+card: riftbound:vex-apathetic
+effects:
+- kind: triggered
+  id: rules-observe-unit
+  active_zones: [battlefield]
+  event:
+    event: completed_play
+    player: {kind: opponent, player: {kind: actor}}
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      exclude_source: true
+  capture: event_subject
+  optional: false
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_group_modifier
+      targets:
+        kind: filtered
+        entities: {kind: entities, entities: [{kind: input, name: event_subject}]}
+        filter:
+          kind: any_of
+          filters:
+          - {kind: zone_kind, zone: base}
+          - {kind: zone_kind, zone: battlefield}
+      layer: restrictions
+      modifier:
+        kind: restrict
+        restriction: {kind: action, action: assign_combat_damage}
+      duration: {kind: until_end_of_turn}
+    bind: null
+  - op: dialect_op
+    op_id: restrict_observed_unit_movement

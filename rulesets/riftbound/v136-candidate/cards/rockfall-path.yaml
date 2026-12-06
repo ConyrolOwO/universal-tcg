@@ -1,0 +1,8 @@
+card: riftbound:rockfall-path
+static_abilities:
+  - id: rules-no-unit-play
+    active_zones: [battlefields]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: play_unit}}

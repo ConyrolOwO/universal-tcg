@@ -1,0 +1,40 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "source_slots": [
+    {
+      "card": "riftbound:cursed-sarcophagus",
+      "slot": "rules",
+      "revision": "79f30ee12869bd263c24cc100c7ba3938d51d50bc45c9d582112266bb1aa672d",
+      "program_sha256": "650d31d1d82b8859afa749e42ab2ef6c60e657bfddcffe63c6ac105995ac0838"
+    },
+    {
+      "card": "riftbound:death-from-below",
+      "slot": "rules",
+      "revision": "a7474060a28c08a29ae22f7f3be63cd4aabdfa57bf2a5647e6a46f5af76b9628",
+      "program_sha256": "f1f592cbaf8fd17162f33590c593666a2cc96de1ea6961f28058f851e0af8a36"
+    }
+  ],
+  "replays": [
+    {
+      "test_module": "tests.test_riftbound_banished_replay",
+      "original_test_sha256": "4a611355fa2ddff2f6ac30a98ce261fb1adcb898d943106b0471d9fb1441e775",
+      "cases": [
+        "test_sarcophagus_loses_old_links_if_that_same_gear_leaves_and_reenters",
+        "test_sarcophagus_paid_replay_can_decline_floating_energy_and_keep_the_link"
+      ]
+    },
+    {
+      "test_module": "tests.test_riftbound_linked_kill_followups",
+      "original_test_sha256": "bd3bab8e759d2cebaadbf85e814a23ab4f8930ec34f816c706d4e02805ba9484",
+      "cases": [
+        "test_death_from_below_cannot_replay_the_same_card_after_it_leaves_and_reenters_trash",
+        "test_death_from_below_checks_effective_might_and_recasts_the_same_card_twice_with_deflect",
+        "test_death_from_below_low_might_still_qualifies_when_hourglass_replaces_the_kill",
+        "test_death_from_below_recycled_by_kaisa_cannot_be_replayed_by_its_reflexive_ability"
+      ]
+    }
+  ],
+  "result": "6 passed"
+}

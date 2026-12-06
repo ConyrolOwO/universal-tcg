@@ -1,0 +1,22 @@
+card: riftbound:orianna-exquisite
+static_abilities:
+  - id: rules-gear-for-combat-damage
+    active_zones: [battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left:
+        kind: count
+        entities:
+          kind: zone_members
+          zone: {kind: entity_zone, entity: {kind: self}}
+          filter:
+            kind: all
+            filters:
+              - {kind: card_type, card_type: gear}
+              - {kind: controlled_by, player: {kind: actor}}
+      right: {kind: constant, value: 0}
+    layer: combat_restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}

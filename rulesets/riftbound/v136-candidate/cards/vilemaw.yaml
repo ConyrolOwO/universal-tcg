@@ -1,0 +1,36 @@
+card: riftbound:vilemaw
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  timed_destination: {timing: reaction, zone_kind: battlefield, card_type: unit}
+static_abilities:
+  - id: rules-weaker-enemies
+    active_zones: [battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+        - kind: compare
+          comparison: {kind: less}
+          left: {kind: derived_stat, entity: {kind: current_target}, stat: combat_might}
+          right: {kind: derived_stat, entity: {kind: self}, stat: combat_might}
+    layer: combat_restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}
+effects:
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event:
+      event: hold
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count: {kind: constant, value: 1}

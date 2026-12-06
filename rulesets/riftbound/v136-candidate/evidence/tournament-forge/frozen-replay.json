@@ -1,0 +1,17 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "database_mode": "SQLite mode=ro",
+  "replay": "replay_frozen_v136.py",
+  "tests_run": 1,
+  "tests_passed": 1,
+  "cases": [
+    {
+      "card": "riftbound:forge-of-the-fluft",
+      "testcase": "test_forge_reuses_one_pair_when_attached_or_detached_and_keeps_it_after_losing_control",
+      "original_fixture": "test_riftbound_granted_board_activations.py",
+      "original_test_sha256": "0187dc5a68d0f03a802ffcfb87d0ee1978f3715da5a9d0761f8472644d3c63cc",
+      "result": "ok"
+    }
+  ]
+}

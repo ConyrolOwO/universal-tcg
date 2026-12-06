@@ -1,0 +1,27 @@
+card: riftbound:fiora-worthy
+effects:
+  - kind: triggered
+    id: rules-mighty-ready
+    active_zones: [base, battlefield]
+    event:
+      event: might_threshold_up
+      player: {kind: actor}
+    capture: event_subject
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_order, amount: {kind: constant, value: 1}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          orientation: ready
+          targets:
+            kind: filtered
+            entities: {kind: entities, entities: [{kind: input, name: event_subject}]}
+            filter:
+              kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}

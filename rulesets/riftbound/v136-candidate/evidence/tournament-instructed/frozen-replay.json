@@ -1,0 +1,103 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "read-only",
+  "cases": [
+    {
+      "card": "riftbound:fizz-trickster",
+      "case": "test_fizz_casts_a_targeted_spell_with_real_power_and_deflect_then_recycles",
+      "module": "tests.test_riftbound_instructed_spell.PublishedRiftboundInstructedSpellTests",
+      "case_sha256": "98be8c3c7c7f2f0f88a0de4df464622c284c5cfc3b1fc0291b84954dba8f4f8b",
+      "program_sha256": "8c4106f107bd61de96c964d24d39d45cb8aff0bf0d046b203cf68a667d330263"
+    },
+    {
+      "card": "riftbound:fizz-trickster",
+      "case": "test_fizz_casts_abandon_from_trash_to_counter_only_an_older_finalized_spell",
+      "module": "tests.test_riftbound_instructed_spell.PublishedRiftboundInstructedSpellTests",
+      "case_sha256": "88c71a548a2996e5edfe2540cc04249fa34e68daad1ca41431166bc4d730015d",
+      "program_sha256": "8c4106f107bd61de96c964d24d39d45cb8aff0bf0d046b203cf68a667d330263"
+    },
+    {
+      "card": "riftbound:fizz-trickster",
+      "case": "test_fizz_preserves_the_childs_mandatory_nonresource_cost",
+      "module": "tests.test_riftbound_instructed_spell.PublishedRiftboundInstructedSpellTests",
+      "case_sha256": "197c8aa956c1c84d97c341ce8936b38035f154674f54717a94972bd2cdc643d5",
+      "program_sha256": "8c4106f107bd61de96c964d24d39d45cb8aff0bf0d046b203cf68a667d330263"
+    },
+    {
+      "card": "riftbound:temporal-breach",
+      "case": "test_temporal_breach_captures_the_targets_location_at_resolution_after_a_reaction",
+      "module": "tests.test_riftbound_banish_play.PublishedRiftboundBanishPlayTests",
+      "case_sha256": "64fd2aa5dd980ca58b24ce8a6cde62b1108d5e05c19ca47e9ad725fccd2fc31a",
+      "program_sha256": "c081fa795b406962f7e19767cb6de4e9dcd26cc04cba232a053e757ccb68db4c"
+    },
+    {
+      "card": "riftbound:temporal-breach",
+      "case": "test_hidden_temporal_breach_only_chooses_here_and_the_old_target_reference_expires",
+      "module": "tests.test_riftbound_banish_play.PublishedRiftboundBanishPlayTests",
+      "case_sha256": "f5effac48d6b9ac249a33222fadb8dffd45f86eb04c2bca64d4aa9bf544e8fd5",
+      "program_sha256": "c081fa795b406962f7e19767cb6de4e9dcd26cc04cba232a053e757ccb68db4c"
+    },
+    {
+      "card": "riftbound:temporal-breach",
+      "case": "test_temporal_breach_cannot_replay_a_stolen_unit_into_a_different_players_base",
+      "module": "tests.test_riftbound_banish_play.PublishedRiftboundBanishPlayTests",
+      "case_sha256": "7d26a09efb76ef1176f58547251fe9066dbf44e9a6d3c9a0c024075a4fb62a63",
+      "program_sha256": "c081fa795b406962f7e19767cb6de4e9dcd26cc04cba232a053e757ccb68db4c"
+    },
+    {
+      "card": "riftbound:the-harrowing",
+      "case": "test_harrowing_pays_printed_power_and_runs_the_childs_real_on_play",
+      "module": "tests.test_riftbound_instructed_play.PublishedRiftboundInstructedPlayTests",
+      "case_sha256": "a5a2b46048aa79ff3d9ef45f98e626f628e40139c17cceb8d0f7cbd61ac10566",
+      "program_sha256": "f8263f3522bd83cc03ebd602229626d2b3117af2c439e3c5740d1714a414d40a"
+    },
+    {
+      "card": "riftbound:the-harrowing",
+      "case": "test_harrowing_with_no_affordable_unit_finishes_without_an_illegal_choice",
+      "module": "tests.test_riftbound_instructed_play.PublishedRiftboundInstructedPlayTests",
+      "case_sha256": "494c668b7d3041298a8a206182c5dfefcf2d99dd0f80bbf579af0659f86b210d",
+      "program_sha256": "f8263f3522bd83cc03ebd602229626d2b3117af2c439e3c5740d1714a414d40a"
+    },
+    {
+      "card": "riftbound:the-harrowing",
+      "case": "test_instructed_play_preserves_the_childs_optional_fee_and_payment_receipt",
+      "module": "tests.test_riftbound_instructed_play.PublishedRiftboundInstructedPlayTests",
+      "case_sha256": "9cb31f8c00fa180a7f090ec2751161c6cdd4160f2edfeccbef854e413945af19",
+      "program_sha256": "f8263f3522bd83cc03ebd602229626d2b3117af2c439e3c5740d1714a414d40a"
+    },
+    {
+      "card": "riftbound:rift-herald",
+      "case": "test_rift_herald_deathknell_waives_energy_and_only_plays_to_base",
+      "module": "tests.test_riftbound_source_lifecycle.PublishedSourceLifecycleTests",
+      "case_sha256": "9a90d593c1022e6e8d186040273b18acdcfc44d0ed9df9f6149b8ea9e2f81ab2",
+      "program_sha256": "9a8c1dc2d942c06a8f9320ddb8df13005766b63354931b3dc7f42fafd898aecf"
+    },
+    {
+      "card": "riftbound:rift-herald",
+      "case": "test_rift_herald_move_uses_private_deck_prefix_and_public_selected_reveal",
+      "module": "tests.test_riftbound_source_lifecycle.PublishedSourceLifecycleTests",
+      "case_sha256": "4fd4a147da94e80c7ade711195d646dd9937212e08094cc409e107ab2af4495d",
+      "program_sha256": "9a8c1dc2d942c06a8f9320ddb8df13005766b63354931b3dc7f42fafd898aecf"
+    },
+    {
+      "card": "riftbound:glasc-mixologist",
+      "case": "test_glasc_replaces_its_lone_battlefield_unit_through_a_free_real_play",
+      "module": "tests.test_riftbound_instructed_play.PublishedRiftboundInstructedPlayTests",
+      "case_sha256": "986cbc0941150ad63111dd392994836d7b2e2b2c85e5cfe2cdb1a693feb0b51d",
+      "program_sha256": "db7dfcf85fd74dac02d0c2b780bd713baaf6a9276d26cbdbcc724aefea4b6396"
+    },
+    {
+      "card": "riftbound:thrill-of-the-hunt",
+      "case": "test_thrill_reacts_and_offers_every_battlefield_even_when_not_controlled",
+      "module": "tests.test_riftbound_banish_play.PublishedRiftboundBanishPlayTests",
+      "case_sha256": "33d9e2f040f91db7b11e82b804004537a3ac4db89184d41226efea816710189d",
+      "program_sha256": "b4dc3d76eefae5774bea43dd2db52f377dd2cb275d315e3913cb6cb2a087a81e"
+    }
+  ],
+  "result": {
+    "passed": 13,
+    "failed": 0,
+    "skipped": 0
+  }
+}

@@ -1,0 +1,29 @@
+card: riftbound:valley-of-idols
+effects:
+  - kind: triggered
+    id: rules-paid-site-buff
+    active_zones: [battlefields]
+    event:
+      event: completed_play
+      to:
+        kind: associated
+        entity: {kind: self}
+        relation: site
+      completed_play: {card_type: unit}
+    capture: event_actor_subject
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: resource
+              resource: energy
+              amount: {kind: constant, value: 1}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: entities
+            entities: [{kind: input, name: event_actor_subject}]
+          counter: buff
+          amount: {kind: constant, value: 1}

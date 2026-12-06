@@ -1,0 +1,62 @@
+card: riftbound:heart-of-the-tempest
+effects:
+  - kind: triggered
+    id: rules-empower
+    active_zones: [legend]
+    event:
+      event: play_card
+      player: {kind: actor}
+      completed_play:
+        card_only: true
+        required_facts: [played_outside_hand]
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_counter
+          target: {kind: self}
+          counter: empowered
+          amount: {kind: constant, value: 1}
+  - kind: activated
+    id: rules-grant-assault
+    active_zones: [legend]
+    timing: {kind: named, timing: action}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: orientation, orientation: ready}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action:
+                kind: remove_counter
+                counter: empowered
+                amount: {kind: constant, value: 1}
+              candidates: &self {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+            - kind: object
+              action: {kind: exhaust}
+              candidates: *self
+              count: [1, 1]
+    targets:
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: {kind: target, bind: target}
+          grants:
+            - keyword: Assault
+              argument: {kind: constant, value: 2}
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}
