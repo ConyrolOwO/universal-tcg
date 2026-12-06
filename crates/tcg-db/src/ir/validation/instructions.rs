@@ -343,6 +343,22 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_set(ctx, scope, cards)?;
             check_zone(ctx, scope, to)
         }
+        Intent::MoveAlongRoutes { routes, .. } => {
+            if routes.is_empty() {
+                return Err(invalid("a movement group requires at least one route"));
+            }
+            for (index, route) in routes.iter().enumerate() {
+                if routes[..index]
+                    .iter()
+                    .any(|prior| prior.entity == route.entity)
+                {
+                    return Err(invalid("a movement group can route each entity only once"));
+                }
+                check_entity(ctx, scope, &route.entity)?;
+                check_zone(ctx, scope, &route.destination)?;
+            }
+            Ok(())
+        }
         Intent::MovePrefix {
             player,
             from,

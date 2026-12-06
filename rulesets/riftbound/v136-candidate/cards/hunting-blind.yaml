@@ -1,0 +1,175 @@
+card: riftbound:hunting-blind
+static_abilities:
+- id: rules-aura
+  active_zones:
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: controlled_by
+      player:
+        kind: actor
+    - kind: in_zone
+      zone:
+        kind: entity_zone
+        entity:
+          kind: self
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Shield
+    argument:
+      kind: constant
+      value: 2
+effects:
+- kind: triggered
+  id: rules-opponent-hold
+  active_zones:
+  - battlefield
+  event:
+    event: local_battlefield_hold
+    player:
+      kind: opponent
+      player:
+        kind: actor
+    subject: null
+    from: null
+    to:
+      kind: entity_zone
+      entity:
+        kind: self
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: filtered
+        entities:
+          kind: entities
+          entities:
+          - kind: self
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: gear
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+    bind: null
+- kind: triggered
+  id: rules-entry-move
+  active_zones:
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: gear
+      card_only: true
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: true
+  chooser:
+    kind: actor
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: opponent
+          player:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: filtered
+            entities:
+              kind: entities
+              entities:
+              - kind: self
+            filter:
+              kind: all
+              filters:
+              - kind: card_type
+                card_type: gear
+              - kind: any_of
+                filters:
+                - kind: zone_kind
+                  zone: battlefield
+        right:
+          kind: constant
+          value: 0
+      - kind: not
+        filter:
+          kind: in_zone
+          zone:
+            kind: entity_zone
+            entity:
+              kind: self
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: for_each
+    entities:
+      kind: target
+      bind: target
+    bind: member
+    body:
+    - op: emit_intent
+      intent:
+        kind: move_along_routes
+        routes:
+        - entity:
+            kind: register
+            name: member
+          destination:
+            kind: entity_zone
+            entity:
+              kind: self
+        reason: relocate
+        preserve_orientation: true
+      bind: null

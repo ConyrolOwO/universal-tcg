@@ -305,6 +305,13 @@ pack_projection:
           equals: [{slot: effect, argument: "2", parameters: {kind: amount, value: 2}}]
       - payload_pointer: /card_types
         equals: [gear]
+        card_ids: ['riftbound:hunting-blind']
+        names: [Shield]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "2", parameters: {kind: amount, value: 2}}]
+      - payload_pointer: /card_types
+        equals: [gear]
         names: [Deflect, Ganking, Tank]
         item_matches:
           pointer: /occurrences

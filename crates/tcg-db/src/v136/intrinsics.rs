@@ -101,6 +101,7 @@ pub(super) fn check(
                 || super::reviewed_play_phase::mentions(slot, payload).contains(&name)
                 || super::reviewed_prefix_observations::mentions(slot, payload).contains(&name)
                 || super::reviewed_score_and_entry::mentions(slot, payload).contains(&name)
+                || super::reviewed_source_routes::mentions(slot, payload).contains(&name)
         });
         let excluded = projection
             .is_some_and(|projection| projection.excludes(card_id, payload, keyword, name));

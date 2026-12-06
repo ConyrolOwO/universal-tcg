@@ -1107,6 +1107,23 @@
         "amount"
       ]
     },
+    "DirectedMove": {
+      "description": "Resolve each entity and destination before the host processes the move group.",
+      "type": "object",
+      "properties": {
+        "destination": {
+          "$ref": "#/$defs/ZoneExpr"
+        },
+        "entity": {
+          "$ref": "#/$defs/EntityExpr"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entity",
+        "destination"
+      ]
+    },
     "Effect": {
       "oneOf": [
         {
@@ -3779,6 +3796,35 @@
             "kind",
             "cards",
             "to"
+          ]
+        },
+        {
+          "description": "Apply separate routes in declaration order within one movement observation window.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "move_along_routes"
+            },
+            "preserve_orientation": {
+              "type": "boolean",
+              "default": false
+            },
+            "reason": {
+              "$ref": "#/$defs/MoveReason"
+            },
+            "routes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/DirectedMove"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "routes",
+            "reason"
           ]
         },
         {

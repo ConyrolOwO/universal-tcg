@@ -139,25 +139,7 @@ pub(super) fn lower(
         return Ok(false);
     };
 
-    let mut opponent_hold = local("local_battlefield_hold");
-    opponent_hold.player = Some(PlayerExpr::Opponent {
-        player: Box::new(PlayerExpr::Actor {}),
-    });
-    let gear = EntitySetExpr::Filtered {
-        entities: Box::new(EntitySetExpr::Entities {
-            entities: vec![source()],
-        }),
-        filter: Box::new(all(vec![card_type("gear"), board()])),
-    };
-    card.effects.push(trigger(
-        "rules-opponent-hold",
-        opponent_hold,
-        Vec::new(),
-        None,
-        vec![emit(Intent::Destroy {
-            cards: gear.clone(),
-        })],
-    ));
+    card.effects.push(deploy_opponent_hold());
 
     let additions = match pin.card {
         "riftbound:banner-of-conquest" => {
@@ -191,7 +173,7 @@ pub(super) fn lower(
                     Vec::new(),
                     None,
                     vec![emit(Intent::ReturnToOwner {
-                        cards: gear,
+                        cards: board_source_gear(),
                         zone: "hand".into(),
                     })],
                 ),
@@ -336,7 +318,32 @@ fn trigger(
     }
 }
 
-fn local_keyword(keyword: &str, amount: Option<i32>) -> StaticAbility {
+pub(super) fn deploy_opponent_hold() -> Effect {
+    let mut event = local("local_battlefield_hold");
+    event.player = Some(PlayerExpr::Opponent {
+        player: Box::new(PlayerExpr::Actor {}),
+    });
+    trigger(
+        "rules-opponent-hold",
+        event,
+        Vec::new(),
+        None,
+        vec![emit(Intent::Destroy {
+            cards: board_source_gear(),
+        })],
+    )
+}
+
+fn board_source_gear() -> EntitySetExpr {
+    EntitySetExpr::Filtered {
+        entities: Box::new(EntitySetExpr::Entities {
+            entities: vec![source()],
+        }),
+        filter: Box::new(all(vec![card_type("gear"), board()])),
+    }
+}
+
+pub(super) fn local_keyword(keyword: &str, amount: Option<i32>) -> StaticAbility {
     StaticAbility {
         id: "rules-aura".into(),
         active_zones: vec!["battlefield".into()],

@@ -30,6 +30,12 @@ pub struct VmDamageHit {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VmMoveRoute {
+    pub entity: EntityRef,
+    pub destination: ZoneId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Placement {
     Top,
     Bottom,
@@ -210,6 +216,14 @@ pub enum VmIntent {
         to: ZoneId,
         position: Option<Placement>,
         reason: Option<MoveReason>,
+        preserve_orientation: bool,
+    },
+    /// Evaluate all routes against the initial state before applying movement.
+    /// The host checks individual route legality and combined costs, then applies
+    /// successful routes in order before publishing observers for the group.
+    MoveAlongRoutes {
+        routes: Vec<VmMoveRoute>,
+        reason: MoveReason,
         preserve_orientation: bool,
     },
     /// Transfer the available ordered prefix in one host transaction. Resolve
@@ -489,6 +503,29 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 reason: optional_enum(args, "reason", reason)?,
                 preserve_orientation: args.bool("preserve_orientation")?,
             },
+            t if t == symbol_tag("move_along_routes") => {
+                let declared = args.list("routes")?;
+                if declared.is_empty() {
+                    return Err(VmError::Malformed("empty movement group"));
+                }
+                let mut routes = Vec::<VmMoveRoute>::with_capacity(declared.len());
+                for route in declared {
+                    let route = Fields::node(self.program, cell_node(&route.value)?)?;
+                    let entity = self.context.entity(route.node_id("entity")?)?;
+                    if routes.iter().any(|prior| prior.entity == entity) {
+                        return Err(VmError::Malformed("duplicate movement route entity"));
+                    }
+                    routes.push(VmMoveRoute {
+                        entity,
+                        destination: self.context.zone(route.node_id("destination")?)?,
+                    });
+                }
+                VmIntent::MoveAlongRoutes {
+                    routes,
+                    reason: reason(unsigned(args.value("reason")?)?)?,
+                    preserve_orientation: args.bool("preserve_orientation")?,
+                }
+            }
             t if t == symbol_tag("move_prefix") => VmIntent::MovePrefix {
                 player: self.context.player(args.node_id("player")?)?,
                 from: self.context.zone(args.node_id("from")?)?,

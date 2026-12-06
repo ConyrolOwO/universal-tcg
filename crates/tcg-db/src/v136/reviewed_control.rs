@@ -15,12 +15,15 @@ use crate::ir::{
         BoolExpr, Comparison, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr,
     },
     instructions::{
-        Instruction, Intent, MoveReason, Operand, Orientation, PrefixRemainder, PrefixSelection,
+        Instruction, Intent, Operand, Orientation, PrefixRemainder, PrefixSelection,
         PrintedCardFilter,
     },
 };
 
-use super::{LegacySlot, Unsupported, accelerate, hidden, spells::install_hand_resolution};
+use super::{
+    LegacySlot, Unsupported, accelerate, hidden, reviewed_source_routes::move_with_source,
+    spells::install_hand_resolution,
+};
 
 const TARGET: &str = "target";
 const PRIMARY: &str = "primary";
@@ -310,15 +313,7 @@ pub(super) fn lower(
                         entity: self_entity(),
                         filter: Box::new(zone_kind("battlefield")),
                     },
-                    vec![emit(Intent::Move {
-                        cards: targets(TARGET),
-                        to: ZoneExpr::EntityZone {
-                            entity: self_entity(),
-                        },
-                        position: None,
-                        reason: Some(MoveReason::Relocate),
-                        preserve_orientation: true,
-                    })],
+                    vec![move_with_source(TARGET, false)],
                 )],
             );
             let Effect::Triggered {

@@ -90,6 +90,14 @@ pub struct DirectedDamage {
     pub amount: IntExpr,
 }
 
+/// Resolve each entity and destination before the host processes the move group.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectedMove {
+    pub entity: EntityExpr,
+    pub destination: ZoneExpr,
+}
+
 /// 区分先公开展示再自动选择和先私看再可选公开展示。
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -282,6 +290,13 @@ pub enum Intent {
         position: Option<Placement>,
         #[serde(default)]
         reason: Option<MoveReason>,
+        #[serde(default)]
+        preserve_orientation: bool,
+    },
+    /// Apply separate routes in declaration order within one movement observation window.
+    MoveAlongRoutes {
+        routes: Vec<DirectedMove>,
+        reason: MoveReason,
         #[serde(default)]
         preserve_orientation: bool,
     },

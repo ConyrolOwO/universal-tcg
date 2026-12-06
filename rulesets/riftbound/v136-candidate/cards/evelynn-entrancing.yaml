@@ -141,18 +141,24 @@ effects:
         kind: zone_kind
         zone: battlefield
     then:
-    - op: emit_intent
-      intent:
-        kind: move
-        cards:
-          kind: target
-          bind: target
-        to:
-          kind: entity_zone
-          entity:
-            kind: self
-        position: null
-        reason: relocate
-        preserve_orientation: true
-      bind: null
+    - op: for_each
+      entities:
+        kind: target
+        bind: target
+      bind: member
+      body:
+      - op: emit_intent
+        intent:
+          kind: move_along_routes
+          routes:
+          - entity:
+              kind: register
+              name: member
+            destination:
+              kind: entity_zone
+              entity:
+                kind: self
+          reason: relocate
+          preserve_orientation: true
+        bind: null
     else: []
