@@ -42,6 +42,10 @@ impl Resolution {
     pub(super) fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
+
+    pub(super) fn affects_lethality(&mut self, actor: SeatId) {
+        self.needs_sweep = Some(actor);
+    }
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {

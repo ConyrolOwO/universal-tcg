@@ -847,3 +847,65 @@ fn v136_reaction_gear_skips_unannouncable_quick_draw() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires the actual V136 candidate translating Stupefy at TCG_RIFTBOUND_V136_PACK"]
+fn v136_stupefy_keeps_a_real_unit_at_the_might_floor_until_the_turn_ends() {
+    use crate::resources::RuneDomain;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let zones = duel.zones();
+    let hand = zones.owned(a, SeatZone::Hand).unwrap();
+    let base = zones.owned(b, SeatZone::Base).unwrap();
+    let victim = place(&mut duel, "riftbound:veteran-poro", b, base);
+    let might = pack_symbol(pack.body, "stat", "might").unwrap();
+    assert_eq!(duel.derived_stat(victim, might), Some(2));
+    duel.resources.set(a, duel.runes.energy(), 10).unwrap();
+    for domain in RuneDomain::ALL {
+        duel.resources.set(a, duel.runes.power(domain), 2).unwrap();
+    }
+    let top: Vec<_> = duel
+        .world()
+        .members(zones.owned(a, SeatZone::Deck).unwrap())
+        .unwrap()[..2]
+        .to_vec();
+    for drawn in top {
+        let source = place(&mut duel, "riftbound:stupefy", a, hand);
+        let id = duel
+            .cast(SpellChoice {
+                actor: a,
+                source,
+                targets: &[vec![victim]],
+                chain_target: None,
+            })
+            .unwrap();
+        submit_pass(&mut duel, a);
+        submit_pass(&mut duel, b);
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(
+            duel.advance_effect(100).unwrap(),
+            ChainProgress::CleaningUp { id, entered: None }
+        );
+        assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+        assert_eq!(duel.derived_stat(victim, might), Some(1));
+        assert_eq!(
+            duel.world().members(hand).unwrap().last().copied(),
+            Some(drawn)
+        );
+        assert_eq!(
+            duel.world().locate(source.entity).unwrap().zone,
+            zones.owned(a, SeatZone::Trash).unwrap()
+        );
+    }
+    duel.begin_ending(a).unwrap();
+    assert_eq!(duel.finish_ending().unwrap(), b);
+    assert_eq!(duel.derived_stat(victim, might), Some(2));
+}

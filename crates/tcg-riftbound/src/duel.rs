@@ -2,6 +2,7 @@
 
 mod board_resolution;
 mod completed_play;
+mod layers;
 mod prediction;
 #[cfg(test)]
 mod priority_tests;
@@ -19,6 +20,7 @@ use std::{
 use tcg_core::{
     CardDefId, EntityRef, IncarnationChange, Location, SeatId, WorldError, WorldState, ZoneId,
     choice::ChoiceSchema,
+    derived::LayerRule,
     events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
     observation::{
         Ballot as ProjectionBallot, CandidateAction, ObservationCache, ObservationView,
@@ -292,6 +294,8 @@ pub struct Duel<'p, R> {
     turn: TurnFlow<Item>,
     resources: ResourcePools,
     board: BoardModel<'p>,
+    runtime_layers: Vec<LayerRule>,
+    layer_sequence: u64,
     facts: BoardFacts,
     fields: [BattlefieldControl; 2],
     movement: Movement<'p>,
@@ -343,6 +347,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             turn,
             resources: ResourcePools::default(),
             board: BoardModel::from_archive(pack.body)?,
+            runtime_layers: Vec::new(),
+            layer_sequence: 0,
             facts,
             fields,
             movement: Movement::from_archive(pack.body, zones)?,
@@ -777,6 +783,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             }
         }
         self.board.set_time(u64::from(self.turn.turn()));
+        self.expire_board_layers()?;
         Ok(next.seat)
     }
 
@@ -1848,6 +1855,18 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 counter,
                 amount,
             } => self.set_board_counter(origin.actor, target, counter, amount),
+            VmIntent::AddModifier {
+                target,
+                layer,
+                modifier,
+                duration,
+            } => self.add_board_modifiers(&[target], layer, modifier, duration),
+            VmIntent::AddGroupModifier {
+                targets,
+                layer,
+                modifier,
+                duration,
+            } => self.add_board_modifiers(&targets, layer, modifier, duration),
             VmIntent::SetOrientation {
                 target,
                 orientation,

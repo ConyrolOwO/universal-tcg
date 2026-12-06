@@ -92,11 +92,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
-    fn refresh_witness_layers(&self) -> Result<()> {
-        let rules = self.showdown_members.witness_might_layers(&self.view())?;
-        Ok(self.board.replace_rules(rules)?)
-    }
-
     /// Relocation to the controller's Base retains the same board object.
     pub(super) fn relocate_to_controller_base(
         &mut self,
