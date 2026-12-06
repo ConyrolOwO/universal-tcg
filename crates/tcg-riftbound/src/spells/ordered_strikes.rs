@@ -399,7 +399,7 @@ impl<'p> Spells<'p> {
                 targets: &targets,
                 chain_target: None,
             },
-            Some(costs),
+            super::object_cost::AdditionalChoice::Ordered(costs),
         )
     }
 

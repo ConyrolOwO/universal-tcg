@@ -52,6 +52,7 @@ pub struct SpellResourceBallot {
     window: Window,
     options: Vec<SpellResourceOption>,
     actions: Vec<ActionSpec>,
+    object: Option<PaidSpellObject>,
 }
 
 impl SpellResourceBallot {
@@ -78,7 +79,20 @@ impl SpellResourceBallot {
             window,
             options,
             actions,
+            object: None,
         }
+    }
+
+    pub(super) fn with_object(
+        request: NonZeroU32,
+        option: SpellOption,
+        window: Window,
+        preview: SpellPaymentPreview,
+        object: PaidSpellObject,
+    ) -> Self {
+        let mut ballot = Self::new(request, option, window, preview);
+        ballot.object = Some(object);
+        ballot
     }
 
     pub const fn request(&self) -> NonZeroU32 {
@@ -187,9 +201,13 @@ impl Spells<'_> {
                 Ok(SpellResourceSelection::Activate(source))
             }
             SpellResourceOption::Activate(_) => Err(SpellError::StaleDeclaration),
-            SpellResourceOption::Continue => Ok(SpellResourceSelection::Continue(
-                refreshed.into_declaration(next_request, priority.window())?,
-            )),
+            SpellResourceOption::Continue => {
+                let declaration = match ballot.object {
+                    Some(object) => refreshed.finish_object(priority.window(), object)?,
+                    None => refreshed.into_declaration(next_request, priority.window())?,
+                };
+                Ok(SpellResourceSelection::Continue(declaration))
+            }
         }
     }
 
@@ -202,12 +220,10 @@ impl Spells<'_> {
         request: NonZeroU32,
     ) -> Result<SpellResourceBallot, SpellError> {
         let preview = self.resource_preview(context, priority, prior)?;
-        Ok(SpellResourceBallot::new(
-            request,
-            preview.option,
-            priority.window(),
-            preview.payment,
-        ))
+        let mut ballot =
+            SpellResourceBallot::new(request, preview.option, priority.window(), preview.payment);
+        ballot.object = prior.object;
+        Ok(ballot)
     }
 
     /// Commit a previously authenticated scoped Add for this payment.
@@ -246,6 +262,9 @@ impl Spells<'_> {
         let preview = self.preview_spell(context, priority, option.actor, option.source)?;
         if preview.option != option {
             return Err(SpellError::StaleDeclaration);
+        }
+        if let Some(object) = prior.object {
+            preview.check_chosen_object(option, object)?;
         }
         Ok(preview)
     }

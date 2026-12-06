@@ -223,6 +223,8 @@ pub enum PriorityPrompt {
     DeploymentPayment { request: NonZeroU32, actor: SeatId },
     SpellResources { request: NonZeroU32, actor: SeatId },
     SpellTarget { request: NonZeroU32, actor: SeatId },
+    SpellObject { request: NonZeroU32, actor: SeatId },
+    SpellCostReplacement { request: NonZeroU32, actor: SeatId },
     OrderedStrike { request: NonZeroU32, actor: SeatId },
     SpellRepeat { request: NonZeroU32, actor: SeatId },
     SpellRepeatTarget { request: NonZeroU32, actor: SeatId },
@@ -239,6 +241,8 @@ pub enum PrioritySubmission {
     Spell(ChainId),
     SpellResources(NonZeroU32),
     SpellTarget(NonZeroU32),
+    SpellObject(NonZeroU32),
+    SpellCostReplacement(NonZeroU32),
     OrderedStrike(NonZeroU32),
     SpellRepeat(NonZeroU32),
     Move(PreparedMove),
@@ -278,6 +282,10 @@ enum ProjectedChoice {
         window: Window,
         ballot: SpellTargetBallot,
     },
+    SpellObject {
+        window: Window,
+        ballot: crate::spells::SpellObjectBallot,
+    },
     OrderedStrike {
         window: Window,
         ballot: OrderedStrikeBallot,
@@ -301,6 +309,7 @@ pub struct DuelObservation<'a> {
     deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
     spell_resources: Option<NonZeroU32>,
     spell_target: Option<NonZeroU32>,
+    spell_object: Option<NonZeroU32>,
     ordered_strike: Option<&'a OrderedStrikeBallot>,
     spell_repeat: Option<(NonZeroU32, &'a [RepeatDecision])>,
     spell_repeat_target: Option<NonZeroU32>,
@@ -352,6 +361,9 @@ impl<'a> DuelObservation<'a> {
     }
     pub fn spell_target_request(&self) -> Option<NonZeroU32> {
         self.spell_target
+    }
+    pub fn spell_object_request(&self) -> Option<NonZeroU32> {
+        self.spell_object
     }
     pub fn ordered_strike(&self) -> Option<(NonZeroU32, &'a str, &'a [OrderedStrikeOption])> {
         let ballot = self.ordered_strike?;
@@ -650,6 +662,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || self.deployment_resources().is_some()
             || self.spell_resources().is_some()
             || self.spell_target().is_some()
+            || self.spell_object().is_some()
             || self.ordered_strike().is_some()
             || self.spell_repeat().is_some()
             || self.spell_repeat_target().is_some()
@@ -689,6 +702,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             });
         }
         if let Some((request, pending)) = self.death_prompt() {
+            if self.board_resolution.waiting_spell_cost() {
+                return Ok(PriorityPrompt::SpellCostReplacement {
+                    request,
+                    actor: pending.chooser(),
+                });
+            }
             return Ok(PriorityPrompt::DeathReplacement {
                 request,
                 actor: pending.chooser(),
@@ -714,6 +733,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         if let Some(ballot) = self.spell_target() {
             return Ok(PriorityPrompt::SpellTarget {
+                request: ballot.request(),
+                actor: ballot.option().actor,
+            });
+        }
+        if let Some(ballot) = self.spell_object() {
+            return Ok(PriorityPrompt::SpellObject {
                 request: ballot.request(),
                 actor: ballot.option().actor,
             });
@@ -858,6 +883,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .spell_resources()
             .filter(|ballot| ballot.option().actor == seat)
             .map(SpellResourceBallot::request);
+        let spell_object = self
+            .spell_object()
+            .filter(|ballot| ballot.option().actor == seat)
+            .map(crate::spells::SpellObjectBallot::request);
         let ordered_strike = self
             .ordered_strike()
             .filter(|ballot| ballot.option().actor == seat);
@@ -887,6 +916,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || deployment_resources.is_some()
             || spell_resources.is_some()
             || spell_target.is_some()
+            || spell_object.is_some()
             || ordered_strike.is_some()
             || spell_repeat.is_some()
             || spell_repeat_target.is_some()
@@ -902,6 +932,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             deployment_resources,
             spell_resources,
             spell_target,
+            spell_object,
             ordered_strike,
             spell_repeat,
             spell_repeat_target,
@@ -1843,6 +1874,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 | ProjectedChoice::DeploymentResources(_)
                 | ProjectedChoice::SpellResources { .. }
                 | ProjectedChoice::SpellTarget { .. }
+                | ProjectedChoice::SpellObject { .. }
                 | ProjectedChoice::OrderedStrike { .. }
                 | ProjectedChoice::SpellRepeat { .. }
                 | ProjectedChoice::SpellRepeatTargets { .. }
@@ -1852,6 +1884,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     fn require_no_pending_triggers(&self) -> Result<()> {
+        if self.board_resolution.waiting_spell_cost() {
+            return Err(MatchError::PendingDeathReplacement.into());
+        }
         if self.pending_triggers.is_empty() {
             Ok(())
         } else {

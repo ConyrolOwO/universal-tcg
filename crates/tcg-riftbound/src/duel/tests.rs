@@ -1189,6 +1189,313 @@ fn choose_visible_spell(
 }
 
 #[test]
+#[ignore = "requires the signed V136 535+ candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_life_from_stone_exhausts_the_chosen_unit_before_resuming_the_lower_spell() {
+    use crate::{
+        resources::{PowerRequirement, printed_box},
+        spells::{SPELL_OBJECT_COST_ACTION, SpellObjectResponse},
+    };
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let b_hand = zones.owned(b, SeatZone::Hand).unwrap();
+    let b_base = zones.owned(b, SeatZone::Base).unwrap();
+    let b_deck = zones.owned(b, SeatZone::Deck).unwrap();
+    let b_runes = zones.owned(b, SeatZone::Runes).unwrap();
+    let b_rune_deck = zones.owned(b, SeatZone::RuneDeck).unwrap();
+    let life = place(&mut duel, "riftbound:life-from-stone", b, b_hand);
+    let chosen = place(&mut duel, "riftbound:watchful-sentry", b, b_base);
+    let tired = place(&mut duel, "riftbound:laurent-bladekeeper", b, b_base);
+    duel.entry
+        .world
+        .set_orientation(tired.entity, crate::turn::EXHAUSTED)
+        .unwrap();
+    place(
+        &mut duel,
+        "riftbound:veteran-poro",
+        a,
+        zones.owned(a, SeatZone::Base).unwrap(),
+    );
+    let premonition = place(
+        &mut duel,
+        "riftbound:premonition",
+        a,
+        zones.owned(a, SeatZone::Hand).unwrap(),
+    );
+    let energy = duel.runes.energy();
+    let printed = printed_box(
+        pack.body,
+        duel.world().resolve_entity(premonition).unwrap().definition,
+    )
+    .unwrap();
+    duel.resources.set(a, energy, printed.energy).unwrap();
+    if let PowerRequirement::OneOf { amount, domains } = printed.power {
+        duel.resources
+            .set(a, duel.runes.power(domains[0]), amount)
+            .unwrap();
+    }
+    duel.resources.set(b, energy, 1).unwrap();
+    let draw = duel.world().members(b_deck).unwrap()[0];
+    let rune = duel.world().members(b_rune_deck).unwrap()[0];
+    let lower = duel
+        .cast(SpellChoice {
+            actor: a,
+            source: premonition,
+            targets: &[],
+            chain_target: None,
+        })
+        .unwrap();
+    assert_eq!(submit_pass(&mut duel, a), Window::SpellPriority(b));
+    let PrioritySubmission::SpellObject(request) = choose_visible_spell(&mut duel, b, life) else {
+        panic!("the spell has a mandatory object cost");
+    };
+    let view = duel.observe(b).unwrap();
+    assert_eq!(view.spell_object_request(), Some(request));
+    assert_eq!(view.choice_schema(), Some(ChoiceSchema::Option));
+    let [option] = view.candidates().unwrap() else {
+        panic!("only the ready friendly unit qualifies");
+    };
+    assert_eq!(option.kind, SPELL_OBJECT_COST_ACTION);
+    assert_eq!(
+        duel.entry.observers[1].resolve_handle(duel.world(), option.subject.unwrap()),
+        Some(chosen)
+    );
+    assert!(duel.observe(a).unwrap().candidates().is_none());
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    assert_eq!(
+        duel.open_priority(routes, &[]).unwrap(),
+        PriorityPrompt::SpellObject { request, actor: b }
+    );
+    assert!(
+        duel.submit_spell_object(a, SpellObjectResponse { request, option: 0 })
+            .is_err()
+    );
+    assert_eq!(duel.resources.amount(b, energy), Some(1));
+    let PrioritySubmission::Spell(upper) = duel
+        .submit_spell_object(b, SpellObjectResponse { request, option: 0 })
+        .unwrap()
+    else {
+        panic!("exhaust pays the cost and finalizes the spell");
+    };
+    assert!(
+        duel.submit_spell_object(b, SpellObjectResponse { request, option: 0 })
+            .is_err()
+    );
+    assert_eq!(
+        duel.world().resolve_entity(chosen).unwrap().orientation,
+        crate::turn::EXHAUSTED
+    );
+    assert_eq!(duel.resources.amount(b, energy), Some(0));
+    assert_eq!(duel.world().locate(rune).unwrap().zone, b_rune_deck);
+    assert_eq!(duel.world().locate(draw).unwrap().zone, b_deck);
+    submit_pass(&mut duel, b);
+    assert_eq!(submit_pass(&mut duel, a), Window::ReadyToResolve(upper));
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    assert_eq!(
+        duel.advance_effect(32).unwrap(),
+        ChainProgress::CleaningUp {
+            id: upper,
+            entered: None
+        }
+    );
+    assert_eq!(
+        duel.finish_chain_cleanup(upper).unwrap(),
+        Window::SpellPriority(a)
+    );
+    assert_eq!(duel.turn.priority().chain()[0].id, lower);
+    assert_eq!(duel.world().locate(rune).unwrap().zone, b_runes);
+    assert_eq!(
+        duel.world().entity(rune).unwrap().orientation,
+        crate::turn::EXHAUSTED
+    );
+    assert_eq!(duel.world().locate(draw).unwrap().zone, b_hand);
+}
+
+#[test]
+#[ignore = "requires the signed V136 535+ candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_sacrifice_finishes_the_death_cost_before_the_spell_and_apnap_triggers() {
+    use crate::{
+        resources::{PowerRequirement, printed_box},
+        spells::SpellObjectResponse,
+    };
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    for protected in [false, true] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let hand = zones.owned(a, SeatZone::Hand).unwrap();
+        let base = zones.owned(a, SeatZone::Base).unwrap();
+        let trash = zones.owned(a, SeatZone::Trash).unwrap();
+        let chain = zones.owned(a, SeatZone::Chain).unwrap();
+        let card = place(&mut duel, "riftbound:sacrifice", a, hand);
+        let victim = place(
+            &mut duel,
+            "riftbound:ferrous-forerunner",
+            a,
+            zones.fields[0],
+        );
+        let pyke = place(&mut duel, "riftbound:pyke-returned", b, zones.fields[1]);
+        place(&mut duel, "riftbound:watchful-sentry", a, base);
+        duel.fields[0].controller = Some(a);
+        duel.fields[1].controller = Some(b);
+        duel.sync_site_controllers();
+        let energy = duel.runes.energy();
+        let gear = protected.then(|| {
+            [0, 1].map(|_| {
+                let source = place(&mut duel, "riftbound:zhonya-s-hourglass", a, hand);
+                let card = duel.world().resolve_entity(source).unwrap().definition;
+                let cost = printed_box(pack.body, card).unwrap();
+                duel.resources.set(a, energy, cost.energy).unwrap();
+                if let PowerRequirement::OneOf { amount, domains } = cost.power {
+                    duel.resources
+                        .set(a, duel.runes.power(domains[0]), amount)
+                        .unwrap();
+                }
+                let id = duel
+                    .deploy(DeploymentChoice {
+                        actor: a,
+                        source,
+                        destination: base,
+                        accelerate: false,
+                    })
+                    .unwrap();
+                let ChainProgress::CleaningUp {
+                    entered: Some(entered),
+                    ..
+                } = duel
+                    .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                    .unwrap()
+                else {
+                    panic!("the Hourglass enters immediately");
+                };
+                assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+                entered.object
+            })
+        });
+        duel.resources.set(a, energy, 1).unwrap();
+        let PrioritySubmission::SpellObject(request) = choose_visible_spell(&mut duel, a, card)
+        else {
+            panic!("Sacrifice has a quoted mandatory kill");
+        };
+        assert_eq!(duel.observe(a).unwrap().candidates().unwrap().len(), 1);
+        let mut submission = duel
+            .submit_spell_object(a, SpellObjectResponse { request, option: 0 })
+            .unwrap();
+        assert_eq!(duel.resources.amount(a, energy), Some(0));
+        if let Some(gear) = gear {
+            let PrioritySubmission::SpellCostReplacement(request) = submission else {
+                panic!("two replacements need a decision before the spell is announced");
+            };
+            assert_eq!(
+                duel.open_priority(routes, &[]).unwrap(),
+                PriorityPrompt::SpellCostReplacement { request, actor: a }
+            );
+            assert!(duel.observe(b).unwrap().death_replacement().is_none());
+            assert!(duel.turn.priority().chain().is_empty());
+            assert!(duel.pending_triggers().is_empty());
+            assert_eq!(duel.world().locate(card.entity).unwrap().zone, hand);
+            assert_eq!(
+                duel.world().locate(victim.entity).unwrap().zone,
+                zones.fields[0]
+            );
+            assert!(duel.begin_ending(a).is_err());
+            let (_, choices) = duel.observe(a).unwrap().death_replacement().unwrap();
+            let which = choices
+                .iter()
+                .position(|choice| choice.source == gear[1])
+                .unwrap();
+            let response = PriorityResponse {
+                request,
+                option: u16::try_from(which).unwrap(),
+            };
+            assert!(duel.submit_spell_cost_replacement(b, response).is_err());
+            assert!(duel.submit_death_replacement(a, response).is_err());
+            submission = duel.submit_spell_cost_replacement(a, response).unwrap();
+            assert!(duel.submit_spell_cost_replacement(a, response).is_err());
+            assert!(duel.pending_triggers().is_empty());
+            assert_eq!(duel.world().locate(victim.entity).unwrap().zone, base);
+            assert_eq!(duel.world().locate(gear[0].entity).unwrap().zone, base);
+            assert_eq!(duel.world().locate(gear[1].entity).unwrap().zone, trash);
+        } else {
+            assert_eq!(duel.world().locate(victim.entity).unwrap().zone, trash);
+        }
+        let PrioritySubmission::Spell(id) = submission else {
+            panic!("one paid spell is announced");
+        };
+        assert_eq!(duel.world().members(chain).unwrap(), &[card.entity]);
+        assert_eq!(duel.turn.priority().chain()[0].id, id);
+        assert_eq!(duel.resources.amount(a, energy), Some(0));
+        if protected {
+            submit_pass(&mut duel, a);
+            assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(id));
+            let deck = zones.owned(a, SeatZone::Deck).unwrap();
+            let hand_before = duel.world().members(hand).unwrap().len();
+            let before = duel.world().members(deck).unwrap().len();
+            duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                .unwrap();
+            assert_eq!(
+                duel.advance_effect(32).unwrap(),
+                ChainProgress::CleaningUp { id, entered: None }
+            );
+            assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+            assert_eq!(duel.world().members(deck).unwrap().len(), before - 2);
+            assert_eq!(duel.world().members(hand).unwrap().len(), hand_before + 2);
+            continue;
+        }
+        assert_eq!(duel.pending_triggers().len(), 2);
+        duel.begin_trigger_placement().unwrap();
+        let mut expected_chain = vec![id];
+        for (actor, donor) in [(a, victim), (b, pyke)] {
+            let [index] = duel.trigger_placement_options().collect::<Vec<_>>()[..] else {
+                panic!("APNAP exposes one capture from the current seat");
+            };
+            assert_eq!(duel.pending_triggers()[index].donor, donor);
+            expected_chain.push(
+                duel.place_trigger(
+                    actor,
+                    index,
+                    Announcement {
+                        accepted: true,
+                        targets: TargetBindings::new(),
+                        payment: None,
+                    },
+                )
+                .unwrap()
+                .unwrap(),
+            );
+        }
+        assert_eq!(
+            duel.finish_trigger_placement().unwrap(),
+            Window::SpellPriority(b)
+        );
+        assert_eq!(
+            duel.turn
+                .priority()
+                .chain()
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            expected_chain
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires the signed V136 candidate at TCG_RIFTBOUND_V136_PACK"]
 fn v136_emperors_divide_binds_optional_group_to_one_battlefield() {
     use crate::spells::SpellTargetResponse;

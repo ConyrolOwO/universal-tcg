@@ -7,7 +7,7 @@ const CONTINUE: NonZeroU32 = NonZeroU32::new(21).unwrap();
 const NEXT_STAGE: NonZeroU32 = NonZeroU32::new(22).unwrap();
 const TARGETS: NonZeroU32 = NonZeroU32::new(23).unwrap();
 
-fn put_legend(
+pub(super) fn put_legend(
     entry: &mut DuelEntry<Xoshiro256PlusPlus>,
     pack: &ArchivedGamePack,
     actor: SeatId,

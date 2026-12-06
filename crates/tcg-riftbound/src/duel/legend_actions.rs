@@ -105,11 +105,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             action,
             &board,
         )?;
-        self.capture_legend_orientation(actor, action.source)?;
+        self.capture_orientation_change(actor, action.source)?;
         Ok(added)
     }
 
-    pub(super) fn capture_legend_orientation(
+    pub(super) fn capture_orientation_change(
         &mut self,
         actor: SeatId,
         source: EntityRef,

@@ -1,7 +1,8 @@
 use crate::spells::{
-    PreparedRepeatedSpell, SpellDeclaration, SpellDiscovery, SpellOption, SpellRepeatProgress,
-    SpellRepeatResponse, SpellRepeatStep, SpellResourceResponse, SpellResourceSelection,
-    SpellTargetResponse,
+    PendingSpellDestroy, PreparedObjectSpell, PreparedRepeatedSpell, SpellDeclaration,
+    SpellDiscovery, SpellObjectAction, SpellObjectBallot, SpellObjectPayment, SpellObjectResponse,
+    SpellOption, SpellRepeatProgress, SpellRepeatResponse, SpellRepeatStep, SpellResourceResponse,
+    SpellResourceSelection, SpellTargetResponse,
 };
 
 use super::*;
@@ -46,6 +47,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub(super) fn spell_target(&self) -> Option<&SpellTargetBallot> {
         match &self.projected_choice {
             ProjectedChoice::SpellTarget { window, ballot }
+                if *window == self.turn.priority().window() && self.pending_triggers.is_empty() =>
+            {
+                Some(ballot)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn spell_object(&self) -> Option<&SpellObjectBallot> {
+        match &self.projected_choice {
+            ProjectedChoice::SpellObject { window, ballot }
                 if *window == self.turn.priority().window() && self.pending_triggers.is_empty() =>
             {
                 Some(ballot)
@@ -127,6 +139,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.publish_spell_target(ballot)?;
                 Ok(PrioritySubmission::SpellTarget(request))
             }
+            SpellDeclaration::ObjectCost(ballot) => {
+                let request = ballot.request();
+                self.rebuild_observers(Some(ballot.projection()))?;
+                self.priority_sequence = request.get();
+                self.projected_choice = ProjectedChoice::SpellObject {
+                    window: self.turn.priority().window(),
+                    ballot,
+                };
+                Ok(PrioritySubmission::SpellObject(request))
+            }
+            SpellDeclaration::ObjectReady(prepared) => self.commit_object_spell(prepared),
             SpellDeclaration::Ordered(ballot) => self.publish_ordered_strike(ballot),
             SpellDeclaration::Repeat(ballot) => {
                 let request = ballot.request();
@@ -197,11 +220,117 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     .spells
                     .refresh_spell_resources(&context, priority, ballot, request)?;
                 drop(board);
-                self.capture_legend_orientation(actor, action.source)?;
+                self.capture_orientation_change(actor, action.source)?;
                 self.publish_spell_resources(next)?;
                 Ok(PrioritySubmission::LegendResource(added))
             }
         }
+    }
+
+    pub fn submit_spell_object(
+        &mut self,
+        actor: SeatId,
+        response: SpellObjectResponse,
+    ) -> Result<PrioritySubmission> {
+        self.require_no_pending_triggers()?;
+        let ProjectedChoice::SpellObject { window, ballot } = &self.projected_choice else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        if *window != self.turn.priority().window() {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let cache = self
+            .entry
+            .observers
+            .get(usize::from(actor.index()))
+            .ok_or(BallotError::WrongSeat)?;
+        let request = self.next_priority_request()?;
+        let board = self.board.spells(BoardServices {
+            history: self.turn.history(),
+            resources: None,
+            facts: &self.facts,
+        });
+        let declaration = self.spells.declare_spell_object(
+            &SpellContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                rune_rules: &self.runes,
+                board: &board,
+            },
+            self.turn.priority(),
+            ballot,
+            cache,
+            response,
+            request,
+        )?;
+        drop(board);
+        self.publish_spell_declaration(declaration)
+    }
+
+    fn commit_object_spell(&mut self, prepared: PreparedObjectSpell) -> Result<PrioritySubmission> {
+        let actor = prepared.option().actor;
+        let object = prepared.chosen_object();
+        let ordinal = self.next_ordinal(actor)?;
+        let pools_before =
+            (object.action == SpellObjectAction::Destroy).then(|| self.resources.clone());
+        let (history, priority) = self.turn.history_and_priority();
+        let board = self.board.spells(BoardServices {
+            history,
+            resources: None,
+            facts: &self.facts,
+        });
+        let payment = self.spells.commit_object_spell(
+            &mut SpellContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                rune_rules: &self.runes,
+                board: &board,
+            },
+            priority,
+            prepared,
+        )?;
+        drop(board);
+        match payment {
+            SpellObjectPayment::Spell(id) => {
+                self.invalidate_priority_ballot();
+                self.capture_orientation_change(actor, object.object)?;
+                self.record_announced(actor, id, ordinal)?;
+                Ok(PrioritySubmission::Spell(id))
+            }
+            SpellObjectPayment::Destroy(paid) => self.begin_spell_cost_death(
+                paid,
+                pools_before.expect("Destroy can restore the prior pools"),
+            ),
+        }
+    }
+
+    pub(super) fn announce_paid_spell_destroy(
+        &mut self,
+        pending: &PendingSpellDestroy,
+        receipt: &crate::battlefield_effects::DeathReceipt,
+    ) -> Result<ChainId> {
+        let actor = pending.option().actor;
+        let ordinal = self.next_ordinal(actor)?;
+        let (history, priority) = self.turn.history_and_priority();
+        let board = self.board.spells(BoardServices {
+            history,
+            resources: None,
+            facts: &self.facts,
+        });
+        let id = self.spells.complete_spell_destroy(
+            &mut SpellContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                rune_rules: &self.runes,
+                board: &board,
+            },
+            priority,
+            pending,
+            receipt,
+        )?;
+        drop(board);
+        self.record_announced(actor, id, ordinal)?;
+        Ok(id)
     }
 
     fn publish_spell_target(&mut self, ballot: SpellTargetBallot) -> Result<()> {

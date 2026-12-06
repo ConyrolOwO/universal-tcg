@@ -10,6 +10,7 @@ use tcg_pack::{DeckSpec, read_pack};
 
 use super::*;
 mod alternate;
+mod object_cost;
 mod ordered;
 mod scoped;
 mod special;

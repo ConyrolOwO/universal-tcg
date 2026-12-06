@@ -9,6 +9,7 @@ use crate::{
         OrdinaryBattlefieldEffects, PendingDeaths,
     },
     history::MovedUnitCandidate,
+    spells::PendingSpellDestroy,
 };
 
 use super::*;
@@ -23,6 +24,7 @@ const DEATH_PAYLOAD: ResumePayload = {
 enum RequestSource {
     Effect(u64),
     Cleanup(ChainId),
+    SpellCost,
 }
 
 #[derive(Default)]
@@ -31,6 +33,7 @@ pub(super) struct Resolution {
     hourglass_order: Vec<EntityRef>,
     pending: Option<PendingDeaths>,
     request: Option<(NonZeroU32, RequestSource)>,
+    spell_cost: Option<PendingSpellDestroy>,
     needs_sweep: Option<SeatId>,
 }
 
@@ -41,6 +44,10 @@ impl Resolution {
 
     pub(super) fn has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(super) fn waiting_spell_cost(&self) -> bool {
+        self.spell_cost.is_some()
     }
 
     pub(super) fn affects_lethality(&mut self, actor: SeatId) {
@@ -87,15 +94,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         answer: PriorityResponse,
     ) -> Result<ChainProgress> {
-        let (request, pending) = self.death_prompt().ok_or(BallotError::StaleRequest)?;
-        if request != answer.request {
-            return Err(BallotError::StaleRequest.into());
-        }
-        if actor != pending.chooser() {
-            return Err(BallotError::WrongSeat.into());
-        }
+        let source = self.check_death_response(actor, answer)?;
         let index = usize::from(answer.option);
-        let source = self.board_resolution.request.expect("active request").1;
         match source {
             RequestSource::Effect(ticket) => {
                 self.resume_effect(ticket, actor, &ChoiceAnswer::Mode(u32::from(answer.option)))
@@ -112,6 +112,85 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }
                 }
                 Ok(ChainProgress::CleaningUp { id, entered: None })
+            }
+            RequestSource::SpellCost => Err(BallotError::StaleRequest.into()),
+        }
+    }
+
+    pub fn submit_spell_cost_replacement(
+        &mut self,
+        actor: SeatId,
+        answer: PriorityResponse,
+    ) -> Result<PrioritySubmission> {
+        if !matches!(
+            self.check_death_response(actor, answer)?,
+            RequestSource::SpellCost
+        ) {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let next = self.continue_deaths(usize::from(answer.option))?;
+        let paid = self
+            .board_resolution
+            .spell_cost
+            .take()
+            .expect("active spell cost");
+        self.continue_spell_cost_death(paid, next)
+    }
+
+    fn check_death_response(
+        &self,
+        actor: SeatId,
+        answer: PriorityResponse,
+    ) -> Result<RequestSource> {
+        let (request, pending) = self.death_prompt().ok_or(BallotError::StaleRequest)?;
+        if request != answer.request {
+            return Err(BallotError::StaleRequest.into());
+        }
+        if actor != pending.chooser() {
+            return Err(BallotError::WrongSeat.into());
+        }
+        Ok(self.board_resolution.request.expect("active request").1)
+    }
+
+    pub(super) fn begin_spell_cost_death(
+        &mut self,
+        paid: PendingSpellDestroy,
+        pools_before: ResourcePools,
+    ) -> Result<PrioritySubmission> {
+        let option = paid.option();
+        let next = self
+            .begin_deaths(DeathBatch::Destroy {
+                actor: option.actor,
+                source: Some(option.source),
+                cards: &[paid.target()],
+            })
+            .inspect_err(|_| self.resources = pools_before)?;
+        self.invalidate_priority_ballot();
+        self.continue_spell_cost_death(paid, next)
+    }
+
+    fn continue_spell_cost_death(
+        &mut self,
+        paid: PendingSpellDestroy,
+        next: DeathProgress,
+    ) -> Result<PrioritySubmission> {
+        match next {
+            DeathProgress::Applied(receipt) => {
+                self.commit_death_receipt(&receipt)?;
+                let id = self.announce_paid_spell_destroy(&paid, &receipt)?;
+                self.rebuild_observers(None)?;
+                Ok(PrioritySubmission::Spell(id))
+            }
+            DeathProgress::Awaiting(pending) => {
+                self.issue_death_request(RequestSource::SpellCost)?;
+                self.board_resolution.pending = Some(pending);
+                self.board_resolution.spell_cost = Some(paid);
+                let (request, _) = self
+                    .board_resolution
+                    .request
+                    .expect("issued spell cost request");
+                self.rebuild_observers(None)?;
+                Ok(PrioritySubmission::SpellCostReplacement(request))
             }
         }
     }

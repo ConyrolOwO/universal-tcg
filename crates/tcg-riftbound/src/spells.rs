@@ -1,12 +1,17 @@
 //! Archived default-route spells and their Chain entry receipts.
 
 mod alternate_origin;
+mod object_cost;
 mod ordered_strikes;
 mod repeat_choice;
 mod resource_choice;
 #[cfg(test)]
 mod tests;
 
+pub use object_cost::{
+    PaidSpellObject, PendingSpellDestroy, PreparedObjectSpell, SPELL_OBJECT_COST_ACTION,
+    SpellObjectAction, SpellObjectBallot, SpellObjectPayment, SpellObjectResponse,
+};
 pub use ordered_strikes::{
     ORDERED_DEFLECT_COMPONENT, OrderedStrikeBallot, OrderedStrikeOption, OrderedStrikeProgress,
     OrderedStrikeResponse, PreparedOrderedStrike,
@@ -162,6 +167,8 @@ pub enum SpellDeclaration {
     Repeat(SpellRepeatBallot),
     Resources(SpellResourceBallot),
     Ordered(OrderedStrikeBallot),
+    ObjectCost(SpellObjectBallot),
+    ObjectReady(PreparedObjectSpell),
 }
 
 /// A finalized ordinary declaration ready for the native commit and Chain.
@@ -301,6 +308,7 @@ pub struct CastSpell {
     pub paid: PaidPlay,
     origin: SpellOrigin,
     exit_replacement: Option<ZoneId>,
+    object_cost: Option<PaidSpellObject>,
     resolve_slot: u32,
     chain_target: Option<ChainTargetChoice>,
     execution_count: u16,
@@ -310,6 +318,10 @@ pub struct CastSpell {
 impl CastSpell {
     pub const fn origin(&self) -> SpellOrigin {
         self.origin
+    }
+
+    pub const fn object_cost(&self) -> Option<PaidSpellObject> {
+        self.object_cost
     }
 
     pub const fn execution_count(&self) -> u16 {
@@ -563,6 +575,14 @@ impl<'p> Spells<'p> {
         if preview.option != option {
             return Err(SpellError::StaleDeclaration);
         }
+        if let PreviewStep::Object(group) = preview.step {
+            return Ok(SpellDeclaration::ObjectCost(SpellObjectBallot::new(
+                request,
+                option,
+                priority.window(),
+                group,
+            )));
+        }
         if preview.payment.relevant {
             return Ok(SpellDeclaration::Resources(SpellResourceBallot::new(
                 request,
@@ -596,7 +616,7 @@ impl<'p> Spells<'p> {
         let group = match preview.step {
             PreviewStep::Target(group) => group,
             PreviewStep::Repeat(_) => self.repeat_target_group(context, priority, option)?,
-            PreviewStep::Ready | PreviewStep::Ordered(_) => {
+            PreviewStep::Ready | PreviewStep::Ordered(_) | PreviewStep::Object(_) => {
                 return Err(SpellError::StaleDeclaration);
             }
         };
@@ -668,7 +688,10 @@ impl<'p> Spells<'p> {
                     .is_some()
             })?;
         let step = match (&spec.repeat_costs[..], target) {
-            ([], None) => PreviewStep::Ready,
+            ([], None) => match self.object_clause(spec, selected.origin)? {
+                Some(clause) => PreviewStep::Object(self.object_group(world, &eval, clause)?),
+                None => PreviewStep::Ready,
+            },
             ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
             ([repeat], Some(rule)) if rule.count == [0, 3] => {
                 PreviewStep::Repeat(self.repeat_fee(context, &eval, &cost, repeat, spending)?)
@@ -962,11 +985,19 @@ impl<'p> Spells<'p> {
         execution_count: u16,
     ) -> Result<ChainId, SpellError> {
         let policy = self.policy(context, plan);
-        let paid = play::play(context.world, context.pools, &policy, &plan.request)?;
+        let mut paid = play::play(context.world, context.pools, &policy, &plan.request)?;
+        if let Some(printed) = &plan.prepaid_resources {
+            let object = plan
+                .object_cost
+                .expect("only Destroy prepays the printed price");
+            paid.receipt = printed.clone();
+            paid.receipt.stages.push(vec![object.payment_fact()]);
+        }
         let item = CastSpell {
             definition: plan.spec.card,
             origin: plan.origin,
             exit_replacement: plan.exit_replacement,
+            object_cost: plan.object_cost,
             declared_objects: paid
                 .targets
                 .iter()
@@ -1209,7 +1240,12 @@ impl<'p> Spells<'p> {
         priority: &Priority<impl SpellChainItem>,
         choice: SpellChoice<'_>,
     ) -> Result<SpellPlan<'p>, SpellError> {
-        self.prepare_with_costs(context, priority, choice, None)
+        self.prepare_with_costs(
+            context,
+            priority,
+            choice,
+            object_cost::AdditionalChoice::Ordinary,
+        )
     }
 
     fn prepare_with_costs(
@@ -1217,11 +1253,18 @@ impl<'p> Spells<'p> {
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
         choice: SpellChoice<'_>,
-        ordered_costs: Option<CostBundle>,
+        additional: object_cost::AdditionalChoice,
     ) -> Result<SpellPlan<'p>, SpellError> {
         let selected = self.select_spell(context, priority, choice.actor, choice.source)?;
         let spec = &selected.spec;
-        if ordered_strikes::is_ordered_strike(spec) != ordered_costs.is_some() {
+        if ordered_strikes::is_ordered_strike(spec)
+            != matches!(additional, object_cost::AdditionalChoice::Ordered(_))
+        {
+            return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+        }
+        let clause = self.object_clause(spec, selected.origin)?;
+        let object_cost = additional.object();
+        if clause.map(|cost| cost.action) != object_cost.map(|cost| cost.action) {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
         }
         let world = &context.world;
@@ -1263,11 +1306,22 @@ impl<'p> Spells<'p> {
             ),
             _ => return Err(SpellError::WrongTargetShape),
         };
-        let costs = match ordered_costs {
-            Some(costs) => costs,
-            None => {
+        let (mut costs, prepaid_resources) = match additional {
+            object_cost::AdditionalChoice::Ordered(costs) => (costs, None),
+            object_cost::AdditionalChoice::PaidDestroy { receipt, .. } => {
+                (CostBundle::default(), Some(receipt))
+            }
+            _ => {
+                if let (Some(clause), Some(object)) = (clause, object_cost)
+                    && !eval
+                        .filter(clause.filter, object.object)
+                        .map_err(VmError::from)?
+                {
+                    return Err(SpellError::StaleDeclaration);
+                }
                 let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
-                self.legends
+                let costs = self
+                    .legends
                     .quote_box(
                         context.rune_rules,
                         world,
@@ -1276,9 +1330,17 @@ impl<'p> Spells<'p> {
                         &cost,
                         SpendContext::from_priority(SpendPurpose::Spell, priority),
                     )
-                    .ok_or(SpellError::Unaffordable)?
+                    .ok_or(SpellError::Unaffordable)?;
+                (costs, None)
             }
         };
+        if let (Some(clause), Some(object)) = (clause, object_cost)
+            && object.action == SpellObjectAction::Exhaust
+        {
+            costs
+                .stages
+                .push(vec![clause.exhaust_payment(object.object)]);
+        }
         let request = PlayRequest {
             actor,
             source,
@@ -1300,6 +1362,8 @@ impl<'p> Spells<'p> {
             resolve_slot: selected.resolve_slot,
             origin: selected.origin,
             exit_replacement: selected.exit_replacement,
+            object_cost,
+            prepaid_resources,
             request,
             announced,
             chain_target,
@@ -1364,8 +1428,7 @@ impl<'p> Spells<'p> {
                 (Some(index), route, Some(exit))
             }
         };
-        if spec.additional_cost.is_some()
-            || spec.declared_zone.is_some()
+        if spec.declared_zone.is_some()
             || spec.modes.is_some()
             || spec.ordered_pair.is_some()
             || route.target_filter.is_some()
@@ -1381,6 +1444,7 @@ impl<'p> Spells<'p> {
         {
             return Err(SpellError::Unsupported(card));
         }
+        self.object_clause(&spec, origin)?;
         let printed = if entity.keywords.contains(self.reaction_keyword) {
             Timing::Reaction
         } else if entity.keywords.contains(self.action_keyword) {
@@ -1562,6 +1626,9 @@ impl SpellPreview {
                 Vec::new(),
                 step,
             )),
+            PreviewStep::Object(group) => {
+                SpellDeclaration::ObjectCost(SpellObjectBallot::new(request, option, window, group))
+            }
         })
     }
 }
@@ -1576,6 +1643,7 @@ enum PreviewStep {
     Target(SpellTargetGroup),
     Repeat(repeat_choice::RepeatQuote),
     Ordered(ordered_strikes::OrderedStep),
+    Object(object_cost::SpellObjectGroup),
 }
 
 fn power_amount(power: &PowerRequirement) -> u32 {
@@ -1621,6 +1689,8 @@ struct SpellPlan<'p> {
     resolve_slot: u32,
     origin: SpellOrigin,
     exit_replacement: Option<ZoneId>,
+    object_cost: Option<PaidSpellObject>,
+    prepaid_resources: Option<PaymentReceipt>,
     request: PlayRequest,
     announced: TargetBindings,
     chain_target: Option<ChainTargetChoice>,
@@ -1707,6 +1777,22 @@ impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
         self.evaluate(world, actor, source, |context| {
             context.group(constraint, targets)
         })
+    }
+
+    fn pay_objects(
+        &self,
+        context: &mut PaymentContext<'_>,
+        _: SeatId,
+        action: u16,
+        choices: &[EntityRef],
+    ) -> Result<(), PlayError> {
+        let [selected] = choices else {
+            return Err(PlayError::UnsupportedPayment(action));
+        };
+        if action != SpellObjectAction::Exhaust as u16 {
+            return Err(PlayError::UnsupportedPayment(action));
+        }
+        context.set_orientation(*selected, crate::turn::EXHAUSTED)
     }
 
     fn produce(
