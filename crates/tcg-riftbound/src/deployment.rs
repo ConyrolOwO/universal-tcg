@@ -358,9 +358,7 @@ impl<'p> Deployments<'p> {
             return Vec::new();
         };
         let destinations = std::iter::once(base)
-            .chain(self.zones.fields.into_iter().filter(|&field| {
-                main && context.board.battlefield_controller(context.world, field) == Some(actor)
-            }))
+            .chain(self.zones.fields.into_iter().filter(|_| main))
             .collect::<Vec<_>>();
         let mut units = Vec::new();
         let mut gear = Vec::new();
@@ -753,14 +751,19 @@ impl<'p> Deployments<'p> {
             .keyword_mask
             .get(usize::from(self.deploy_keyword / 64))
             .is_some_and(|mask| mask.to_native() & (1 << (self.deploy_keyword % 64)) != 0);
-        if kind == DeploymentKind::Gear && deploy {
-            return Err(DeploymentError::Unsupported(id));
-        }
-        if Some(destination) != self.zones.owned(actor, SeatZone::Base)
-            && !(kind == DeploymentKind::Unit
-                && self.zones.fields.contains(&destination)
-                && context.board.battlefield_controller(world, destination) == Some(actor))
-        {
+        let at_base = Some(destination) == self.zones.owned(actor, SeatZone::Base);
+        let at_field = self.zones.fields.contains(&destination);
+        let deploy_gear = kind == DeploymentKind::Gear && deploy;
+        let legal_destination = match kind {
+            DeploymentKind::Unit => {
+                at_base
+                    || (at_field
+                        && context.board.battlefield_controller(world, destination) == Some(actor))
+            }
+            DeploymentKind::Gear if deploy_gear => at_field,
+            DeploymentKind::Gear => at_base,
+        };
+        if !legal_destination {
             return Err(DeploymentError::InvalidDestination);
         }
 
@@ -821,6 +824,9 @@ impl<'p> Deployments<'p> {
             return Err(DeploymentError::Unsupported(id));
         } else if accelerate {
             return Err(DeploymentError::UnavailableAccelerate);
+        }
+        if deploy_gear && timing != Timing::Main {
+            return Err(DeploymentError::Unsupported(id));
         }
         priority.check_announcement(actor, timing)?;
         let timing_id = if timing == Timing::Reaction {

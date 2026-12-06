@@ -2,6 +2,8 @@
 
 mod board_resolution;
 mod completed_play;
+#[cfg(test)]
+mod deploy_gear_tests;
 mod layers;
 mod legend_actions;
 mod prediction;
@@ -347,6 +349,7 @@ pub struct Duel<'p, R> {
     prediction_request: Option<prediction::PredictionRequest>,
     showdown_members: ShowdownMemberRules<'p>,
     showdown_ledger: Option<ShowdownMembers>,
+    combat_victory_dispatched: bool,
     triggers: Triggers<'p>,
     pending_triggers: Vec<CapturedTrigger>,
     usage: UsageTracker,
@@ -401,6 +404,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             prediction_request: None,
             showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
             showdown_ledger: None,
+            combat_victory_dispatched: false,
             triggers: Triggers::from_archive(pack.body)?,
             pending_triggers: Vec::new(),
             usage: UsageTracker::default(),
@@ -833,6 +837,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.require_no_pending_triggers()?;
         self.turn.begin_ending(actor)?;
         self.invalidate_priority_ballot();
+        for field in self.fields {
+            if field.controller == Some(actor) {
+                self.capture_local_field("local_battlefield_ending_step", actor, field.site)?;
+            }
+        }
         Ok(())
     }
 
@@ -969,6 +978,25 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 }
             }
         }
+        let local = match score.kind {
+            UnitScoringKind::Hold => "local_battlefield_hold",
+            UnitScoringKind::Conquer => "local_battlefield_conquer",
+        };
+        self.capture_local_field(local, score.actor, score.site)
+    }
+
+    fn capture_local_field(&mut self, name: &str, actor: SeatId, site: ZoneId) -> Result<()> {
+        let Some(kind) = self.event_kind(name) else {
+            return Ok(());
+        };
+        let event = Event {
+            payload: Committed {
+                to: Some(site),
+                ..Committed::default()
+            },
+            ..board_event(kind, actor, None)
+        };
+        self.capture_event(&event, |_, _| 0)?;
         Ok(())
     }
 
@@ -1054,6 +1082,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             has_pending_attack,
         )?;
         self.showdown_ledger = Some(ledger);
+        self.combat_victory_dispatched = false;
         Ok(true)
     }
 
@@ -1119,7 +1148,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             history: self.turn.history(),
             pools: Some(&self.resources),
         };
-        Ok(self.combat.victory(&state, receipt)?)
+        let victory = self.combat.victory(&state, receipt)?;
+        if !self.combat_victory_dispatched
+            && let Some(result) = victory
+            && let Some(winner) = result.winner
+        {
+            self.capture_local_field("local_battlefield_combat_win", winner, result.site)?;
+            self.combat_victory_dispatched = true;
+        }
+        Ok(victory)
     }
 
     /// Run after combat-win observers. The returned Conquer can now be scored.
