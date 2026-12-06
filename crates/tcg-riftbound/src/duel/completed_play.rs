@@ -45,6 +45,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mut captured = Vec::new();
         for name in [
             "completed_play_before_observers",
+            "play_card",
             "completed_play",
             "completed_play_after_observers",
         ] {

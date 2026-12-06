@@ -2,6 +2,7 @@
 
 mod board_resolution;
 mod completed_play;
+mod counters;
 mod deck_inspection;
 #[cfg(test)]
 mod deploy_gear_tests;
@@ -2239,6 +2240,11 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             VmIntent::DiscardDeckTop { player, count } => {
                 self.take_cards(player, DeckAction::Burn, count.get())
             }
+            VmIntent::AddCounters {
+                targets,
+                counter,
+                amount,
+            } => self.add_counters(origin, &targets, counter, amount),
             VmIntent::MoveToOwner { cards, zone_kind } => self.return_to_owners(&cards, zone_kind),
             VmIntent::Move {
                 cards,

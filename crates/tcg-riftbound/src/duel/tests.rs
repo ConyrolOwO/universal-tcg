@@ -1189,6 +1189,171 @@ fn choose_visible_spell(
 }
 
 #[test]
+#[ignore = "requires a signed V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_peak_guardian_buffs_live_incarnations_and_uses_its_resolution_site() {
+    use crate::resources::RuneDomain;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let counter = pack_symbol(pack.body, "counter", "buff").unwrap();
+    let might = pack_symbol(pack.body, "stat", "might").unwrap();
+    for relocated in [false, true] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let site = zones.fields[0];
+        let base = zones.owned(a, SeatZone::Base).unwrap();
+        let hand = zones.owned(a, SeatZone::Hand).unwrap();
+        let guardian = place(&mut duel, "riftbound:peak-guardian", a, hand);
+        let ally = place(&mut duel, "riftbound:watchful-sentry", a, site);
+        let offsite = place(&mut duel, "riftbound:laurent-bladekeeper", a, base);
+        let hand_unit = place(&mut duel, "riftbound:veteran-poro", a, hand);
+        duel.fields[0].controller = Some(a);
+        duel.sync_site_controllers();
+        let power = duel.runes.power(RuneDomain::Order);
+        duel.resources.set(a, duel.runes.energy(), 16).unwrap();
+        duel.resources.set(a, power, 3).unwrap();
+        let id = duel
+            .deploy(DeploymentChoice {
+                actor: a,
+                source: guardian,
+                destination: site,
+                accelerate: false,
+            })
+            .unwrap();
+        let ChainProgress::CleaningUp {
+            entered: Some(entered),
+            ..
+        } = duel
+            .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap()
+        else {
+            panic!("the Guardian enters as a Unit");
+        };
+        let guardian = entered.object;
+        assert_eq!(duel.derived_stat(guardian, might), Some(5));
+        let ally_might = duel.derived_stat(ally, might).unwrap();
+        duel.begin_trigger_placement().unwrap();
+        let trigger = duel
+            .place_trigger(
+                a,
+                0,
+                Announcement {
+                    accepted: true,
+                    targets: TargetBindings::new(),
+                    payment: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            duel.finish_trigger_placement().unwrap(),
+            Window::SpellPriority(a)
+        );
+        if relocated {
+            let flash = place(&mut duel, "riftbound:flash", a, hand);
+            let upper = duel
+                .cast(SpellChoice {
+                    actor: a,
+                    source: flash,
+                    targets: &[vec![guardian]],
+                    chain_target: None,
+                })
+                .unwrap();
+            submit_pass(&mut duel, a);
+            assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(upper));
+            duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                .unwrap();
+            assert_eq!(
+                duel.advance_effect(32).unwrap(),
+                ChainProgress::CleaningUp {
+                    id: upper,
+                    entered: None
+                }
+            );
+            assert_eq!(
+                duel.finish_chain_cleanup(upper).unwrap(),
+                Window::SpellPriority(a)
+            );
+            assert_eq!(duel.world().locate(guardian.entity).unwrap().zone, base);
+        }
+        assert!(
+            duel.turn
+                .priority()
+                .chain()
+                .iter()
+                .all(|item| item.id != id)
+        );
+        submit_pass(&mut duel, a);
+        assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(trigger));
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp {
+                id: trigger,
+                entered: None
+            }
+        );
+        assert_eq!(duel.finish_chain_cleanup(trigger).unwrap(), Window::Main(a));
+        assert_eq!(duel.counter(guardian, counter), Some(1));
+        assert_eq!(duel.counter(ally, counter), Some(i32::from(!relocated)));
+        assert_eq!(duel.counter(offsite, counter), Some(0));
+        assert_eq!(duel.counter(hand_unit, counter), Some(0));
+        assert_eq!(duel.derived_stat(guardian, might), Some(6));
+        assert_eq!(
+            duel.derived_stat(ally, might),
+            Some(ally_might + i32::from(!relocated))
+        );
+        assert_eq!(
+            duel.add_counters(
+                Origin {
+                    source: guardian,
+                    actor: a,
+                    chain_item: None
+                },
+                &[guardian, guardian, hand_unit],
+                counter,
+                1,
+            )
+            .unwrap()
+            .actual_count,
+            0
+        );
+        let retreat = place(&mut duel, "riftbound:retreat", a, hand);
+        let upper = duel
+            .cast(SpellChoice {
+                actor: a,
+                source: retreat,
+                targets: &[vec![guardian]],
+                chain_target: None,
+            })
+            .unwrap();
+        submit_pass(&mut duel, a);
+        assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(upper));
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp {
+                id: upper,
+                entered: None
+            }
+        );
+        assert_eq!(duel.finish_chain_cleanup(upper).unwrap(), Window::Main(a));
+        assert!(duel.world().resolve_entity(guardian).is_none());
+        let returned = duel.world().bind_entity(guardian.entity).unwrap();
+        assert_eq!(duel.world().locate(returned.entity).unwrap().zone, hand);
+        assert_eq!(duel.counter(returned, counter), Some(0));
+        assert_eq!(duel.derived_stat(returned, might), Some(5));
+    }
+}
+
+#[test]
 #[ignore = "requires the signed V136 535+ candidate at TCG_RIFTBOUND_V136_PACK"]
 fn v136_life_from_stone_exhausts_the_chosen_unit_before_resuming_the_lower_spell() {
     use crate::{

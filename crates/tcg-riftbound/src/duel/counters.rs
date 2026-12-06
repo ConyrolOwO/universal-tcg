@@ -1,0 +1,79 @@
+//! Counter placement and associated Might for live board objects.
+
+use tcg_ir::vm::{Duration, VmModifier};
+
+use super::*;
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn add_counters(
+        &mut self,
+        origin: Origin,
+        targets: &[EntityRef],
+        counter: u32,
+        amount: u16,
+    ) -> Result<VmOutcome> {
+        if Some(counter) != pack_symbol(self.pack, "counter", "buff") {
+            return Err(
+                VmError::HostFailure(format!("unsupported board counter {counter}")).into(),
+            );
+        }
+        if amount == 0 {
+            return Ok(applied(0, None));
+        }
+        let symbol =
+            |kind, name| pack_symbol(self.pack, kind, name).ok_or(MatchError::MissingSymbol(name));
+        let unit = symbol("card_type", "unit")?;
+        let base = symbol("zone", "base")?;
+        let battlefield = symbol("zone", "battlefield")?;
+        let might = symbol("stat", "might")?;
+        let layer = symbol("layer", "add_might")?;
+        let view = self.view();
+        let fresh: Vec<_> = targets
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(index, target)| {
+                (view.has_card_type(target, unit) == Some(true)
+                    && view.counter(target, counter) == Some(0)
+                    && !targets[..index].contains(&target)
+                    && view
+                        .entity_zone(target)
+                        .and_then(|zone| view.zone_kind(zone))
+                        .is_some_and(|kind| kind == base || kind == battlefield))
+                .then_some(target)
+            })
+            .collect();
+        let result = self.add_board_modifiers(
+            &fresh,
+            layer,
+            VmModifier::AddStat {
+                stat: might,
+                amount: 1,
+            },
+            Duration::Static,
+        )?;
+        for &target in &fresh {
+            self.facts.set_counter(target, counter, 1);
+        }
+        if let Some(kind) = self.event_kind("unit_buffed") {
+            for target in fresh {
+                let controller = self
+                    .view()
+                    .controller(target)
+                    .expect("a committed board Unit has a controller");
+                let event = Event {
+                    payload: Committed {
+                        subject: Some(TriggerSubject {
+                            object: target,
+                            controller,
+                        }),
+                        ..Committed::default()
+                    },
+                    ..board_event(kind, origin.actor, None)
+                };
+                self.capture_event(&event, |_, _| 0)?;
+            }
+        }
+        Ok(result)
+    }
+}
