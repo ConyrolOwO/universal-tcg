@@ -1,5 +1,8 @@
 use std::fs;
 
+#[path = "player_information_tests.rs"]
+mod player_information_tests;
+
 use tcg_core::{EntityState, random::Xoshiro256PlusPlus};
 use tcg_ir::vm::TargetBindings;
 use tcg_pack::{DeckSpec, read_pack};

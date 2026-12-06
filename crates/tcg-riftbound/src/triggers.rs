@@ -5,6 +5,8 @@ pub mod target_ballot;
 #[cfg(test)]
 mod tests;
 
+pub mod opponent_ballot;
+
 use std::{collections::VecDeque, fmt};
 
 use tcg_core::{
@@ -19,7 +21,10 @@ use tcg_ir::{
     play_spec::{
         PlaySpecError,
         completed_play::{CompletedPlay, PlayFacts, ReceiptPlacement},
-        trigger_spec::{TriggerCapture, TriggerSpecError, TriggerSpecRef, read_trigger_spec},
+        trigger_spec::{
+            PlayerTargetSpecRef, TriggerCapture, TriggerSpecError, TriggerSpecRef,
+            read_trigger_spec,
+        },
     },
     schedule::{ReadyTrigger, TriggerQueue},
     vm::{
@@ -98,10 +103,18 @@ pub struct PreparedTrigger {
     pub capture: CapturedTrigger,
     pub targets: TargetBindings,
     pub payment: Option<PaymentReceipt>,
+    player_target: Option<SeatId>,
 }
 
 impl PreparedTrigger {
-    pub fn start(self, pack: &ArchivedGamePack, chain_item: u32) -> Result<Vm<'_>, VmError> {
+    pub fn player_target(&self) -> Option<SeatId> {
+        self.player_target
+    }
+
+    pub fn start(mut self, pack: &ArchivedGamePack, chain_item: u32) -> Result<Vm<'_>, VmError> {
+        self.capture
+            .captures
+            .extend(self.player_target.map(VmValue::Player));
         Vm::new(
             pack,
             self.capture.donor_definition,
@@ -116,10 +129,12 @@ impl PreparedTrigger {
     }
 
     fn request(&self) -> TriggerRequest {
+        let mut captures = self.capture.captures.clone();
+        captures.extend(self.player_target.map(VmValue::Player));
         TriggerRequest {
             origin: self.capture.origin,
             body_slot: self.capture.slot,
-            captures: self.capture.captures.clone(),
+            captures,
             schedule: TriggerSchedule::Reflexive,
         }
     }
@@ -173,6 +188,7 @@ pub enum TriggerError {
     Expression(EvalError),
     InvalidCapture,
     InvalidTargets,
+    InvalidPlayerTarget,
     Mandatory,
     PaymentReceipt,
 }
@@ -185,6 +201,7 @@ impl fmt::Display for TriggerError {
             Self::Expression(error) => error.fmt(f),
             Self::InvalidCapture => f.write_str("invalid captured trigger"),
             Self::InvalidTargets => f.write_str("invalid trigger target announcement"),
+            Self::InvalidPlayerTarget => f.write_str("invalid trigger opponent declaration"),
             Self::Mandatory => f.write_str("this trigger cannot be declined"),
             Self::PaymentReceipt => {
                 f.write_str("trigger payment receipt does not match the declaration")
@@ -513,6 +530,31 @@ impl<'p> Triggers<'p> {
         host: &impl ExprHost,
         announcement: Announcement,
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
+        self.prepare_with_player(captured, host, announcement, None)
+    }
+
+    pub fn opponent_target(
+        &self,
+        capture: &CapturedTrigger,
+        host: &impl ExprHost,
+    ) -> Result<Option<SeatId>, TriggerError> {
+        let spec = self.declaration(capture)?;
+        match spec.player_target {
+            Some(PlayerTargetSpecRef::Opponent { .. }) => Ok(host
+                .opponent(capture.origin.actor)
+                .filter(|&opponent| opponent != capture.origin.actor)),
+            None => Ok(None),
+        }
+    }
+
+    /// Trusted hosts can supply the opponent from the authenticated ballot.
+    pub fn prepare_with_player(
+        &self,
+        captured: CapturedTrigger,
+        host: &impl ExprHost,
+        announcement: Announcement,
+        player_target: Option<SeatId>,
+    ) -> Result<Option<PreparedTrigger>, TriggerError> {
         let spec = self.declaration(&captured)?;
         if !announcement.accepted {
             if !spec.optional {
@@ -521,7 +563,15 @@ impl<'p> Triggers<'p> {
             if !announcement.targets.is_empty() || announcement.payment.is_some() {
                 return Err(TriggerError::InvalidTargets);
             }
+            if player_target.is_some() {
+                return Err(TriggerError::InvalidPlayerTarget);
+            }
             return Ok(None);
+        }
+        if spec.player_target.is_some() != player_target.is_some()
+            || player_target != self.opponent_target(&captured, host)?
+        {
+            return Err(TriggerError::InvalidPlayerTarget);
         }
         if spec.finalization_cost.is_some() != announcement.payment.is_some() {
             return Err(TriggerError::PaymentReceipt);
@@ -570,6 +620,7 @@ impl<'p> Triggers<'p> {
             capture: captured,
             targets: announcement.targets,
             payment: announcement.payment,
+            player_target,
         }))
     }
 

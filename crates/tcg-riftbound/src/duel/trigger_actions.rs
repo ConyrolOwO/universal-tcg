@@ -155,7 +155,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.deck_inspection
             .as_ref()
             .and_then(|inspection| inspection.visibility(seat, entity, location.zone))
-            .or_else(|| self.hidden.visibility(seat, entity, location, zone))
+            .or_else(|| {
+                self.information_view()
+                    .visibility(seat, entity, location, zone)
+            })
             .or_else(|| self.predict.visibility(seat, entity, location, zone))
     }
 

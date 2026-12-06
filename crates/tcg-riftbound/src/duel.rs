@@ -11,6 +11,7 @@ mod hidden_actions;
 mod layers;
 mod legend_actions;
 mod ordered_spells;
+mod player_information;
 mod prediction;
 #[cfg(test)]
 mod priority_tests;
@@ -59,6 +60,7 @@ use deck_inspection::DeckInspection;
 pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
 pub use legend_actions::CONTINUE_DEPLOYMENT_PAYMENT;
 use legend_actions::DeploymentResourceBallot;
+pub use player_information::InformationEvent;
 use token_play::{QueuedTokenPlay, TokenPlays, TokenRequest};
 pub use trigger_actions::{TriggerTargetPrompt, TriggerTargetSubmission};
 
@@ -233,6 +235,7 @@ pub enum PriorityPrompt {
     SpellObject { request: NonZeroU32, actor: SeatId },
     SpellCostReplacement { request: NonZeroU32, actor: SeatId },
     TriggerTarget(TriggerTargetPrompt),
+    TriggerOpponent { request: NonZeroU32, actor: SeatId },
     OrderedStrike { request: NonZeroU32, actor: SeatId },
     SpellRepeat { request: NonZeroU32, actor: SeatId },
     SpellRepeatTarget { request: NonZeroU32, actor: SeatId },
@@ -275,6 +278,7 @@ enum ProjectedChoice {
     None,
     External,
     TriggerTarget(TriggerTargetBallot),
+    TriggerOpponent(crate::triggers::opponent_ballot::OpponentBallot),
     Priority {
         turn: u32,
         ballot: PriorityBallot,
@@ -314,6 +318,10 @@ enum ProjectedChoice {
 
 pub struct DuelObservation<'a> {
     board: ObservationView<'a>,
+    information: crate::information::InformationView<'a, 'a>,
+    information_events: &'a [InformationEvent],
+    declared_chain_players: Vec<(ChainId, SeatId)>,
+    opponent_request: Option<NonZeroU32>,
     hidden_reserve: ZoneId,
     candidates: Option<&'a [CandidateAction]>,
     ballot: Option<&'a PriorityBallot>,
@@ -460,6 +468,8 @@ pub struct Duel<'p, R> {
     // Effective policies are sampled by the enclosing rules before in-line resolution.
     point_prevention: [bool; 2],
     protected_chain: Vec<ChainId>,
+    information: crate::information::InformationScopes,
+    information_events: Vec<InformationEvent>,
     terminal_after_effect: Option<SeatId>,
     beginning_dispatched: bool,
     projected_choice: ProjectedChoice,
@@ -521,6 +531,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             deck_actions: Vec::new(),
             point_prevention: [false; 2],
             protected_chain: Vec::new(),
+            information: crate::information::InformationScopes::default(),
+            information_events: Vec::new(),
             terminal_after_effect: None,
             beginning_dispatched: false,
             projected_choice: ProjectedChoice::None,
@@ -621,6 +633,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         index: usize,
         announcement: Announcement,
     ) -> Result<Option<ChainId>> {
+        self.place_trigger_with_player(chooser, index, announcement, None)
+    }
+
+    fn place_trigger_with_player(
+        &mut self,
+        chooser: SeatId,
+        index: usize,
+        announcement: Announcement,
+        player: Option<SeatId>,
+    ) -> Result<Option<ChainId>> {
         let window = self.turn.priority().window();
         if window != Window::PlacingTriggers {
             return Err(MatchError::Window(window).into());
@@ -633,9 +655,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Err(MatchError::InvalidTriggerChoice.into());
         }
         let captured = self.pending_triggers[index].clone();
-        let prepared = self
-            .triggers
-            .prepare(captured, &self.view(), announcement)?;
+        let prepared =
+            self.triggers
+                .prepare_with_player(captured, &self.view(), announcement, player)?;
         let placed = if let Some(prepared) = prepared {
             let mut usage = self.usage.clone();
             let capture = &prepared.capture;
@@ -667,7 +689,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             None
         };
         self.pending_triggers.remove(index);
-        if matches!(self.projected_choice, ProjectedChoice::TriggerTarget(_)) {
+        if matches!(
+            self.projected_choice,
+            ProjectedChoice::TriggerTarget(_) | ProjectedChoice::TriggerOpponent(_)
+        ) {
             self.invalidate_priority_ballot();
         }
         Ok(placed)
@@ -688,6 +713,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || self.spell_target().is_some()
             || self.spell_object().is_some()
             || self.targeted_trigger().is_some()
+            || self.opponent_trigger().is_some()
             || self.ordered_strike().is_some()
             || self.spell_repeat().is_some()
             || self.spell_repeat_target().is_some()
@@ -747,6 +773,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if let Some(ballot) = self.targeted_trigger() {
             return Ok(trigger_actions::trigger_prompt(ballot));
         }
+        if let Some(ballot) = self.opponent_trigger() {
+            let request = ballot.request();
+            return Ok(PriorityPrompt::TriggerOpponent {
+                request: request.request,
+                actor: request.chooser,
+            });
+        }
         if let Some(ballot) = self.deployment_resources() {
             return Ok(PriorityPrompt::DeploymentResources {
                 request: ballot.request(),
@@ -802,10 +835,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             });
         }
         self.open_queued_move_contest()?;
-        if self.turn.priority().window() == Window::PlacingTriggers
-            && let Some(prompt) = self.open_sole_trigger_target()?
-        {
-            return Ok(prompt);
+        if self.turn.priority().window() == Window::PlacingTriggers {
+            if let Some(prompt) = self.open_sole_opponent_trigger()? {
+                return Ok(prompt);
+            }
+            if let Some(prompt) = self.open_sole_trigger_target()? {
+                return Ok(prompt);
+            }
         }
         let window = self.turn.priority().window();
         let Some(actor) = window.seat() else {
@@ -938,6 +974,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 ballot.request().chooser == seat && cache.is_current(&self.entry.world)
             })
             .map(|ballot| (ballot.request().request, ballot.stage()));
+        let opponent_request = self
+            .opponent_trigger()
+            .filter(|ballot| {
+                ballot.request().chooser == seat && cache.is_current(&self.entry.world)
+            })
+            .map(|ballot| ballot.request().request);
         let ordered_strike = self
             .ordered_strike()
             .filter(|ballot| ballot.option().actor == seat);
@@ -974,6 +1016,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || spell_target.is_some()
             || spell_object.is_some()
             || trigger_target.is_some()
+            || opponent_request.is_some()
             || ordered_strike.is_some()
             || spell_repeat.is_some()
             || spell_repeat_target.is_some()
@@ -984,6 +1027,21 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         .flatten();
         Some(DuelObservation {
             board,
+            information: self.information_view(),
+            information_events: &self.information_events,
+            opponent_request,
+            declared_chain_players: self
+                .turn
+                .priority()
+                .chain()
+                .iter()
+                .filter_map(|entry| match &entry.payload {
+                    Item::Trigger { prepared, .. } => {
+                        prepared.player_target().map(|player| (entry.id, player))
+                    }
+                    _ => None,
+                })
+                .collect(),
             ballot,
             candidates,
             deployment_resources,
@@ -1069,6 +1127,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn finish_ending(&mut self) -> Result<SeatId> {
         self.require_no_pending_triggers()?;
         let next = self.turn.finish_ending(&mut self.resources)?;
+        self.expire_information()?;
         self.clear_legend_resources()?;
         self.ordinals = [0; 2];
         self.completed_ordinals = [0; 2];
@@ -1116,6 +1175,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.take_cards(score.actor, DeckAction::Draw, 1)?;
                 if let Some(winner) = self.terminal_after_effect.take() {
                     self.turn.finish(winner);
+                    self.clear_finished_information()?;
                     return Ok(result);
                 }
             }
@@ -1423,6 +1483,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             && let Some(winner) = self.turn.scores().winner(self.threshold)
         {
             self.turn.finish(winner);
+            self.clear_finished_information()?;
             self.showdown_ledger = None;
             return Ok(());
         }
@@ -1706,6 +1767,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.require_no_pending_triggers()?;
         if let Some(winner) = self.turn.scores().winner(self.threshold) {
             self.turn.finish(winner);
+            self.clear_finished_information()?;
             return Ok(Window::Ended);
         }
         self.turn.priority_mut().finish_cleanup(id)?;
@@ -1745,6 +1807,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let progress = execute(&mut vm, self);
         if let Some(winner) = self.terminal_after_effect.take() {
             self.turn.finish(winner);
+            self.clear_finished_information()?;
             self.repeat_execution = None;
             return Ok(ChainProgress::Finished(winner));
         }
@@ -1785,6 +1848,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.spells.discard_resolved(&mut self.entry.world, spell)?;
         }
         self.turn.priority_mut().finish_resolution(id)?;
+        self.close_resolving_information()?;
         Ok(ChainProgress::CleaningUp { id, entered: None })
     }
 
@@ -1879,6 +1943,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     fn rebuild_observers(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
+        self.information.prune_departures(&self.entry.world);
         let mut observers = self.entry.observers.clone();
         for cache in &mut observers {
             cache.rebuild(&self.entry.world, ballot, |seat, entity, location, zone| {
@@ -1932,6 +1997,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 | ProjectedChoice::SpellTarget { .. }
                 | ProjectedChoice::SpellObject { .. }
                 | ProjectedChoice::TriggerTarget(_)
+                | ProjectedChoice::TriggerOpponent(_)
                 | ProjectedChoice::OrderedStrike { .. }
                 | ProjectedChoice::SpellRepeat { .. }
                 | ProjectedChoice::SpellRepeatTargets { .. }
@@ -2249,6 +2315,10 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 counter,
                 amount,
             } => self.add_counters(origin, &targets, counter, amount),
+            VmIntent::RevealZoneForResolution { .. }
+            | VmIntent::GrantControlledZoneVisibilityUntilTurnEnd { .. } => {
+                self.apply_information(origin, &intent)
+            }
             VmIntent::MoveToOwner { cards, zone_kind } => self.return_to_owners(&cards, zone_kind),
             VmIntent::Move {
                 cards,

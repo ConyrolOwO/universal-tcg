@@ -99,6 +99,14 @@ pub struct HiddenBack {
     pub handle: HiddenBackHandle,
 }
 
+/// Stable back identity and an optional face for this viewer. The display
+/// identity is independent of the observation cache's action handles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObservedHiddenCard {
+    pub back: HiddenBack,
+    pub face: Option<tcg_core::CardDefId>,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct HideReceipt {
     pub record: ConcealedRecord,
@@ -305,6 +313,45 @@ impl<'p> HiddenCards<'p> {
                 site: record.placement.locked_zone,
                 private_zone: record.private_zone,
                 handle: entry.back,
+            })
+        })
+    }
+
+    pub(crate) fn observed_with_faces<'a>(
+        &'a self,
+        world: &'a WorldState,
+        observer: &'a ObservationCache,
+        eligible: impl Fn(SeatId, EntityRef, Location, ZoneSpec) -> bool + 'a,
+    ) -> impl Iterator<Item = ObservedHiddenCard> + 'a {
+        let view = observer.observe_view();
+        self.entries.iter().filter_map(move |entry| {
+            let record = entry.record;
+            if record.actor == view.viewer
+                || view.viewer.index() >= world.seat_count()
+                || !current(world, record)
+            {
+                return None;
+            }
+            let location = world.locate(record.source.entity)?;
+            let spec = world.zone(location.zone)?;
+            let face = if eligible(view.viewer, record.source, location, spec) {
+                view.cards_in(location.zone).and_then(|cards| {
+                    cards.iter().find_map(|card| {
+                        (observer.resolve_handle(world, card.handle) == Some(record.source))
+                            .then_some(card.definition)
+                    })
+                })
+            } else {
+                None
+            };
+            Some(ObservedHiddenCard {
+                back: HiddenBack {
+                    actor: record.actor,
+                    site: record.placement.locked_zone,
+                    private_zone: record.private_zone,
+                    handle: entry.back,
+                },
+                face,
             })
         })
     }
