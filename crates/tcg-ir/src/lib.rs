@@ -18,6 +18,11 @@ pub use tcg_pack::game_pack::{
     ArchivedOperandCell, ArchivedSlotDef, ArchivedSpan, Opcode,
 };
 
+pub fn is_resolve_tag(tag: u32) -> bool {
+    use tcg_pack::game_pack::symbol_tag;
+    tag == symbol_tag("resolve") || tag == symbol_tag("resolve_with_player_target")
+}
+
 /// Identifies the pool named in an invalid reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgramPool {

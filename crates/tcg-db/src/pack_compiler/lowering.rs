@@ -65,6 +65,7 @@ pub(super) fn lower_card(
     for effect in &card.effects {
         let id = match effect {
             Effect::Resolve { id, .. }
+            | Effect::ResolveWithPlayerTarget { id, .. }
             | Effect::Triggered { id, .. }
             | Effect::Activated { id, .. } => id,
         };

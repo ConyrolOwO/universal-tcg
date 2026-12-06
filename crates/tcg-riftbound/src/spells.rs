@@ -2,6 +2,7 @@
 
 mod alternate_origin;
 mod object_cost;
+mod opponent;
 mod ordered_strikes;
 mod repeat_choice;
 mod resource_choice;
@@ -12,6 +13,7 @@ pub use object_cost::{
     PaidSpellObject, PendingSpellDestroy, PreparedObjectSpell, SPELL_OBJECT_COST_ACTION,
     SpellObjectAction, SpellObjectBallot, SpellObjectPayment, SpellObjectResponse,
 };
+pub use opponent::{SpellOpponentBallot, SpellOpponentResponse};
 pub(crate) use ordered_strikes::printed_deflect;
 pub use ordered_strikes::{
     ORDERED_DEFLECT_COMPONENT, OrderedStrikeBallot, OrderedStrikeOption, OrderedStrikeProgress,
@@ -164,6 +166,7 @@ pub struct SpellDiscovery {
 
 pub enum SpellDeclaration {
     Ready(PreparedSpell),
+    Opponent(SpellOpponentBallot),
     Target(SpellTargetBallot),
     Repeat(SpellRepeatBallot),
     Resources(SpellResourceBallot),
@@ -311,12 +314,16 @@ pub struct CastSpell {
     exit_replacement: Option<ZoneId>,
     object_cost: Option<PaidSpellObject>,
     resolve_slot: u32,
+    declared_player: Option<SeatId>,
     chain_target: Option<ChainTargetChoice>,
     execution_count: u16,
     declared_objects: Vec<EntityRef>,
 }
 
 impl CastSpell {
+    pub const fn declared_player(&self) -> Option<SeatId> {
+        self.declared_player
+    }
     pub const fn origin(&self) -> SpellOrigin {
         self.origin
     }
@@ -617,7 +624,10 @@ impl<'p> Spells<'p> {
         let group = match preview.step {
             PreviewStep::Target(group) => group,
             PreviewStep::Repeat(_) => self.repeat_target_group(context, priority, option)?,
-            PreviewStep::Ready | PreviewStep::Ordered(_) | PreviewStep::Object(_) => {
+            PreviewStep::Ready
+            | PreviewStep::Opponent(_)
+            | PreviewStep::Ordered(_)
+            | PreviewStep::Object(_) => {
                 return Err(SpellError::StaleDeclaration);
             }
         };
@@ -667,7 +677,7 @@ impl<'p> Spells<'p> {
             source,
         };
         let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
-        let has_target = target.is_some() || ordered;
+        let has_target = target.is_some() || ordered || selected.opponent;
         self.check_payment_source(context, &eval, &cost, has_target)?;
         let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
         let option = SpellOption {
@@ -689,6 +699,9 @@ impl<'p> Spells<'p> {
                     .is_some()
             })?;
         let step = match (&spec.repeat_costs[..], target) {
+            ([], None) if selected.opponent => PreviewStep::Opponent(
+                opponent::opposing_seat(world, actor).ok_or(SpellError::WrongTargetShape)?,
+            ),
             ([], None) => match self.object_clause(spec, selected.origin)? {
                 Some(clause) => PreviewStep::Object(self.object_group(world, &eval, clause)?),
                 None => PreviewStep::Ready,
@@ -1006,6 +1019,7 @@ impl<'p> Spells<'p> {
                 .collect(),
             paid,
             resolve_slot: plan.resolve_slot,
+            declared_player: plan.declared_player,
             chain_target: plan.chain_target,
             execution_count,
         };
@@ -1112,7 +1126,10 @@ impl<'p> Spells<'p> {
                 item.resolve_slot,
                 origin,
                 targets,
-                Vec::new(),
+                item.declared_player
+                    .into_iter()
+                    .map(tcg_ir::vm::VmValue::Player)
+                    .collect(),
             )?
         };
         Ok(Some(vm))
@@ -1260,6 +1277,19 @@ impl<'p> Spells<'p> {
     ) -> Result<SpellPlan<'p>, SpellError> {
         let selected = self.select_spell(context, priority, choice.actor, choice.source)?;
         let spec = &selected.spec;
+        let declared_player = match additional {
+            object_cost::AdditionalChoice::Opponent(seat)
+                if selected.opponent
+                    && opponent::opposing_seat(context.world, choice.actor) == Some(seat) =>
+            {
+                Some(seat)
+            }
+            object_cost::AdditionalChoice::Opponent(_) => return Err(SpellError::StaleDeclaration),
+            _ if selected.opponent => {
+                return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+            }
+            _ => None,
+        };
         if ordered_strikes::has_ordered_targets(spec)
             != matches!(additional, object_cost::AdditionalChoice::Ordered(_))
         {
@@ -1363,6 +1393,7 @@ impl<'p> Spells<'p> {
             timing: selected.timing,
             timing_id: selected.timing_id,
             resolve_slot: selected.resolve_slot,
+            declared_player,
             origin: selected.origin,
             exit_replacement: selected.exit_replacement,
             object_cost,
@@ -1491,11 +1522,27 @@ impl<'p> Spells<'p> {
                     .checked_add(definition.slots.len.to_native())
                     .ok_or(SpellError::Unsupported(card))?,
         )?;
+        let opponent = tcg_ir::trigger_spec::read_player_target(
+            self.pack,
+            RuleProgram::new(self.pack, resolve_slot).map_err(VmError::from)?,
+        )?
+        .is_some();
+        if opponent
+            && (origin != SpellOrigin::Hand
+                || !spec.targets.is_empty()
+                || !spec.repeat_costs.is_empty()
+                || spec.chain_target.is_some()
+                || spec.additional_cost.is_some()
+                || !matches!(route.cost_override, CostOverrideRef::Base))
+        {
+            return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+        }
         Ok(SelectedSpell {
             spec,
             timing,
             timing_id,
             resolve_slot,
+            opponent,
             chain,
             origin,
             origin_kind,
@@ -1544,7 +1591,7 @@ impl<'p> Spells<'p> {
             }
             if program
                 .root()
-                .is_some_and(|root| root.tag.to_native() == symbol_tag("resolve"))
+                .is_some_and(|root| tcg_ir::is_resolve_tag(root.tag.to_native()))
                 && matching.replace(slot).is_some()
             {
                 return Err(SpellError::Unsupported(card));
@@ -1581,6 +1628,7 @@ struct SelectedSpell<'p> {
     timing: Timing,
     timing_id: u16,
     resolve_slot: u32,
+    opponent: bool,
     chain: ZoneId,
     origin: SpellOrigin,
     origin_kind: u8,
@@ -1618,6 +1666,9 @@ impl SpellPreview {
                 option,
                 targets: Vec::new(),
             }),
+            PreviewStep::Opponent(seat) => {
+                SpellDeclaration::Opponent(SpellOpponentBallot::new(request, option, window, seat))
+            }
             PreviewStep::Target(group) => {
                 SpellDeclaration::Target(SpellTargetBallot::new(request, option, window, group))
             }
@@ -1645,6 +1696,7 @@ struct SpellTargetGroup {
 
 enum PreviewStep {
     Ready,
+    Opponent(SeatId),
     Target(SpellTargetGroup),
     Repeat(repeat_choice::RepeatQuote),
     Ordered(ordered_strikes::OrderedStep),
@@ -1692,6 +1744,7 @@ struct SpellPlan<'p> {
     timing: Timing,
     timing_id: u16,
     resolve_slot: u32,
+    declared_player: Option<SeatId>,
     origin: SpellOrigin,
     exit_replacement: Option<ZoneId>,
     object_cost: Option<PaidSpellObject>,

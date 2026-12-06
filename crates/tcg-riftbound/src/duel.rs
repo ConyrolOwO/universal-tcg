@@ -8,6 +8,7 @@ mod deck_inspection;
 mod deploy_gear_tests;
 mod deployment_cost;
 mod gear_activations;
+mod hand_spell;
 mod hidden_actions;
 mod layers;
 mod legend_actions;
@@ -65,6 +66,8 @@ use deck_inspection::DeckInspection;
 pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
 pub use gear_activations::ActivatedGear;
 use gear_activations::GearActivations;
+use hand_spell::RevealedHandChoice;
+pub use hand_spell::RevealedHandResponse;
 pub use legend_actions::CONTINUE_DEPLOYMENT_PAYMENT;
 use legend_actions::DeploymentResourceBallot;
 pub use player_information::InformationEvent;
@@ -250,6 +253,8 @@ pub enum PriorityPrompt {
     DeploymentCostReplacement { request: NonZeroU32, actor: SeatId },
     SpellResources { request: NonZeroU32, actor: SeatId },
     SpellTarget { request: NonZeroU32, actor: SeatId },
+    SpellOpponent { request: NonZeroU32, actor: SeatId },
+    RevealedHand { request: NonZeroU32, actor: SeatId },
     SpellObject { request: NonZeroU32, actor: SeatId },
     SpellCostReplacement { request: NonZeroU32, actor: SeatId },
     TriggerTarget(TriggerTargetPrompt),
@@ -275,6 +280,7 @@ pub enum PrioritySubmission {
     Spell(ChainId),
     SpellResources(NonZeroU32),
     SpellTarget(NonZeroU32),
+    SpellOpponent(NonZeroU32),
     SpellObject(NonZeroU32),
     SpellCostReplacement(NonZeroU32),
     OrderedStrike(NonZeroU32),
@@ -301,6 +307,7 @@ enum ProjectedChoice {
     TriggerTarget(TriggerTargetBallot),
     TriggerOpponent(crate::triggers::opponent_ballot::OpponentBallot),
     TriggerZone(Box<zone_trigger_actions::ZoneTriggerChoice>),
+    SpellOpponent(crate::spells::SpellOpponentBallot),
     TokenDestination(TokenDestinationBallot),
     Priority {
         turn: u32,
@@ -347,6 +354,8 @@ pub struct DuelObservation<'a> {
     chain: &'a [crate::priority::ChainEntry<Item>],
     opponent_request: Option<NonZeroU32>,
     zone_trigger: Option<ZoneTriggerPrompt>,
+    spell_opponent_request: Option<NonZeroU32>,
+    revealed_hand_request: Option<NonZeroU32>,
     token_destination: Option<(NonZeroU32, &'a [ZoneId])>,
     hidden_reserve: ZoneId,
     candidates: Option<&'a [CandidateAction]>,
@@ -480,6 +489,7 @@ pub struct Duel<'p, R> {
     predict: Predict,
     prediction_request: Option<prediction::PredictionRequest>,
     deck_inspection: Option<DeckInspection>,
+    revealed_hand_choice: Option<RevealedHandChoice>,
     showdown_members: ShowdownMemberRules<'p>,
     showdown_ledger: Option<ShowdownMembers>,
     combat_victory_dispatched: bool,
@@ -550,6 +560,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             predict: Predict::new(zones),
             prediction_request: None,
             deck_inspection: None,
+            revealed_hand_choice: None,
             showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
             showdown_ledger: None,
             combat_victory_dispatched: false,
@@ -811,6 +822,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || self.targeted_trigger().is_some()
             || self.opponent_trigger().is_some()
             || self.zone_trigger_choice().is_some()
+            || self.spell_opponent().is_some()
+            || self.revealed_hand_choice.is_some()
             || self.token_destination().is_some()
             || self.ordered_strike().is_some()
             || self.spell_repeat().is_some()
@@ -837,6 +850,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         deferred: &[DeferredAction],
     ) -> Result<PriorityPrompt> {
+        if let Some((request, actor)) = self.revealed_hand_prompt() {
+            return Ok(PriorityPrompt::RevealedHand { request, actor });
+        }
+        if let Some(ballot) = self.spell_opponent() {
+            return Ok(PriorityPrompt::SpellOpponent {
+                request: ballot.request(),
+                actor: ballot.option().actor,
+            });
+        }
         if let Some((request, actor)) = self
             .deck_inspection
             .as_ref()
@@ -1099,6 +1121,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .zone_trigger_choice()
             .map(|choice| choice.prompt())
             .filter(|prompt| prompt.actor == seat && cache.is_current(&self.entry.world));
+        let spell_opponent_request = self
+            .spell_opponent()
+            .filter(|ballot| ballot.option().actor == seat && cache.is_current(&self.entry.world))
+            .map(crate::spells::SpellOpponentBallot::request);
+        let revealed_hand_request = self
+            .revealed_hand_prompt()
+            .filter(|(_, actor)| *actor == seat && cache.is_current(&self.entry.world))
+            .map(|(request, _)| request);
         let token_destination = self
             .token_destination()
             .filter(|ballot| ballot.actor() == seat && cache.is_current(&self.entry.world))
@@ -1141,6 +1171,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || trigger_target.is_some()
             || opponent_request.is_some()
             || zone_trigger.is_some()
+            || spell_opponent_request.is_some()
+            || revealed_hand_request.is_some()
             || token_destination.is_some()
             || ordered_strike.is_some()
             || spell_repeat.is_some()
@@ -1156,6 +1188,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             information_events: &self.information_events,
             opponent_request,
             zone_trigger,
+            spell_opponent_request,
+            revealed_hand_request,
             token_destination,
             declared_chain_players: self
                 .turn
@@ -1166,6 +1200,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     Item::Trigger { prepared, .. } => {
                         prepared.player_target().map(|player| (entry.id, player))
                     }
+                    Item::Spell(spell) => spell.declared_player().map(|player| (entry.id, player)),
                     _ => None,
                 })
                 .collect(),
@@ -1888,6 +1923,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         actor: SeatId,
         answer: &ChoiceAnswer,
     ) -> Result<ChainProgress> {
+        if self.revealed_hand_choice.is_some() {
+            return Err(BallotError::StaleRequest.into());
+        }
         self.run_effect(|vm, host| vm.resume(host, ticket, actor, answer))
     }
 
@@ -1985,6 +2023,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.sync_predict_request(&progress)?;
                 self.sync_deck_inspection(&progress)?;
                 self.sync_zone_return(&progress)?;
+                self.sync_revealed_hand_choice(id, &progress)?;
                 Ok(ChainProgress::Effect(progress))
             }
         }
@@ -2151,6 +2190,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 | ProjectedChoice::SpellObject { .. }
                 | ProjectedChoice::TriggerTarget(_)
                 | ProjectedChoice::TriggerOpponent(_)
+                | ProjectedChoice::SpellOpponent(_)
                 | ProjectedChoice::TokenDestination(_)
                 | ProjectedChoice::OrderedStrike { .. }
                 | ProjectedChoice::SpellRepeat { .. }

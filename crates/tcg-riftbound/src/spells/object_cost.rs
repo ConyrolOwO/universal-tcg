@@ -208,6 +208,7 @@ impl ObjectClause {
 
 pub(super) enum AdditionalChoice {
     Ordinary,
+    Opponent(SeatId),
     Ordered(CostBundle),
     Object(PaidSpellObject),
     PaidDestroy {

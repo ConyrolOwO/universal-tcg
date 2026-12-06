@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 557,
-  "exported_slots": 557,
-  "exported_executable_slots": 525,
+  "lowered_slots": 559,
+  "exported_slots": 559,
+  "exported_executable_slots": 527,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 860,
-  "exported_cards": 535,
+  "archived_candidate_slots": 864,
+  "exported_cards": 537,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 519,
+  "exported_executable_cards": 521,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -354,7 +354,7 @@
     "metadata.burn_sequence_profile": 4,
     "metadata.champion_recovery_profile": 2,
     "metadata.choice_spell": 1,
-    "metadata.chosen_player_target": 5,
+    "metadata.chosen_player_target": 3,
     "metadata.combat_assignment_observer": 1,
     "metadata.combat_board_deploy": 1,
     "metadata.combat_board_empower": 2,
@@ -3213,12 +3213,12 @@
       "slot": "rules",
       "revision": "3d06e4fbf8fddb4054093f1c0924f7524b4d93b6b805a03cec430d96e0a184ac",
       "source_program_sha256": "2d5e5002ee98dc13c65f3a4bc3e18c840c07f86cf742fbd5c8ae607c51b27d88",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.chosen_player_target",
-        "detail": "chosen_player_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:decree-of-unity",
@@ -10163,12 +10163,12 @@
       "slot": "rules",
       "revision": "bf02681767fa9c3df0a6043fd6a4b9b54c6691d1851db86551096dd932822633",
       "source_program_sha256": "5a950ff49f0550f6b1ca88f44b74a51bd0f22c339fdbecaf607ed0482d4cb87a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.chosen_player_target",
-        "detail": "chosen_player_target"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sacred-protector",

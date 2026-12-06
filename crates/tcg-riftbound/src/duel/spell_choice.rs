@@ -129,6 +129,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             SpellDeclaration::Ready(prepared) => {
                 Ok(PrioritySubmission::Spell(self.cast(prepared.choice())?))
             }
+            SpellDeclaration::Opponent(ballot) => self.publish_spell_opponent(ballot),
             SpellDeclaration::Resources(ballot) => {
                 let request = ballot.request();
                 self.publish_spell_resources(ballot)?;

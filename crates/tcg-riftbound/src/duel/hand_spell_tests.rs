@@ -1,0 +1,280 @@
+use crate::{
+    resources::RuneDomain, spells::SpellOpponentResponse,
+    triggers::opponent_ballot::CHOOSE_OPPONENT,
+};
+
+use super::*;
+
+const A: SeatId = SeatId::new(0).unwrap();
+const B: SeatId = SeatId::new(1).unwrap();
+
+#[test]
+#[ignore = "requires the signed V136 Sabotage and Decree of Strength candidate"]
+fn v136_sabotage_and_decree_declare_then_choose_only_their_printed_filter() {
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    for (card, power, first) in [
+        ("riftbound:sabotage", 1, "riftbound:long-sword"),
+        ("riftbound:decree-of-strength", 0, "riftbound:card-sharp"),
+    ] {
+        for card_owner in [None, Some(B), Some(A)] {
+            verify_hand_spell(&pack, card, power, first, card_owner);
+        }
+    }
+}
+
+fn verify_hand_spell(
+    pack: &PackView<'_>,
+    card: &str,
+    power: u32,
+    first: &str,
+    card_owner: Option<SeatId>,
+) {
+    let mut duel = setup_duel(
+        pack,
+        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+    );
+    let zones = duel.zones();
+    let a_hand = zones.owned(A, SeatZone::Hand).unwrap();
+    let a_chain = zones.owned(A, SeatZone::Chain).unwrap();
+    let b_hand = zones.owned(B, SeatZone::Hand).unwrap();
+    let b_deck = zones.owned(B, SeatZone::Deck).unwrap();
+    let b_banish = zones.owned(B, SeatZone::Banish).unwrap();
+    let a_deck = zones.owned(A, SeatZone::Deck).unwrap();
+    let original_decks = [a_deck, b_deck].map(|deck| duel.world().members(deck).unwrap().to_vec());
+    let original_hand = duel.world().members(b_hand).unwrap().to_vec();
+    for card in original_hand {
+        let slot = duel.world().members(b_banish).unwrap().len() as u16;
+        duel.entry
+            .world
+            .move_entity(
+                card,
+                Location {
+                    zone: b_banish,
+                    slot,
+                },
+                IncarnationChange::Advance,
+            )
+            .unwrap();
+    }
+    place(&mut duel, "riftbound:bewitching-spirit", B, b_hand);
+    let targets = card_owner.map(|owner| {
+        let sabotage = first == "riftbound:long-sword";
+        let mind_unit = place(
+            &mut duel,
+            "riftbound:card-sharp",
+            if sabotage { B } else { owner },
+            b_hand,
+        );
+        let mind_spell = place(&mut duel, "riftbound:premonition", B, b_hand);
+        let gear = place(
+            &mut duel,
+            "riftbound:long-sword",
+            if sabotage { owner } else { B },
+            b_hand,
+        );
+        [
+            if first == "riftbound:long-sword" {
+                gear
+            } else {
+                mind_unit
+            },
+            mind_spell,
+        ]
+    });
+    let source = place(&mut duel, card, A, a_hand);
+    let body = duel.runes.power(RuneDomain::Body);
+    let energy = duel.runes.energy();
+    duel.resources.set(A, energy, 1).unwrap();
+    duel.resources.set(A, body, power).unwrap();
+    assert!(
+        duel.cast(SpellChoice {
+            actor: A,
+            source,
+            targets: &[],
+            chain_target: None
+        })
+        .is_err()
+    );
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let PriorityPrompt::Choice { request, actor: A } = duel.open_priority(routes, &[]).unwrap()
+    else {
+        panic!("the signed spell appears in Main");
+    };
+    let view = duel.observe(A).unwrap();
+    let (index, action) =
+        view.candidates()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .find(|(_, action)| {
+                action.kind == PriorityActionKind::PlaySpell as u16
+                    && action.subject.and_then(|handle| {
+                        duel.entry.observers[0].resolve_handle(duel.world(), handle)
+                    }) == Some(source)
+            })
+            .unwrap();
+    assert_eq!(
+        view.priority_cost(action.cost_ref),
+        Some(ActionCost { energy: 1, power })
+    );
+    let PrioritySubmission::SpellOpponent(request) = duel
+        .submit_priority(
+            A,
+            PriorityResponse {
+                request,
+                option: index as u16,
+            },
+            routes,
+        )
+        .unwrap()
+    else {
+        panic!("the authorized play explicitly declares the opposing player");
+    };
+    assert_eq!(
+        duel.open_priority(routes, &[]).unwrap(),
+        PriorityPrompt::SpellOpponent { request, actor: A }
+    );
+    assert!(duel.world().members(a_chain).unwrap().is_empty());
+    assert!(duel.turn.priority().chain().is_empty());
+    assert_eq!(duel.resources.amount(A, energy), Some(1));
+    assert_eq!(duel.resources.amount(A, body), Some(power));
+    assert_eq!(
+        duel.observe(A).unwrap().spell_opponent_request(),
+        Some(request)
+    );
+    assert_eq!(duel.observe(A).unwrap().cards_in(b_hand).unwrap(), []);
+    assert!(
+        duel.observe(A)
+            .unwrap()
+            .information_events()
+            .next()
+            .is_none()
+    );
+    assert!(duel.observe(B).unwrap().candidates().is_none());
+    let view = duel.observe(A).unwrap();
+    let [other] = view.candidates().unwrap() else {
+        panic!("only B may be named");
+    };
+    assert_eq!(
+        (other.kind, other.aux),
+        (CHOOSE_OPPONENT, u16::from(B.index()))
+    );
+    let response = SpellOpponentResponse { request, option: 0 };
+    assert!(duel.submit_spell_opponent(B, response).is_err());
+    assert!(
+        duel.submit_spell_opponent(
+            A,
+            SpellOpponentResponse {
+                option: 1,
+                ..response
+            }
+        )
+        .is_err()
+    );
+    let id = duel.submit_spell_opponent(A, response).unwrap();
+    assert!(duel.submit_spell_opponent(A, response).is_err());
+    let Item::Spell(paid) = &duel.turn.priority().chain()[0].payload else {
+        panic!("the spell enters once with its protected declaration");
+    };
+    assert_eq!(paid.paid.receipt.spent_amount(A, energy), 1);
+    assert_eq!(paid.paid.receipt.spent_amount(A, body), power);
+    for viewer in [A, B] {
+        assert_eq!(
+            duel.observe(viewer).unwrap().declared_chain_players(),
+            [(id, B)]
+        );
+        assert!(
+            duel.observe(viewer)
+                .unwrap()
+                .information_events()
+                .next()
+                .is_none()
+        );
+    }
+    submit_pass(&mut duel, A);
+    assert_eq!(submit_pass(&mut duel, B), Window::ReadyToResolve(id));
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    let mut progress = duel.advance_effect(64).unwrap();
+    if let Some(targets) = targets {
+        let ChainProgress::Effect(Progress::NeedChoice(ballot)) = &progress else {
+            panic!("the revealed Hand contains qualifying cards");
+        };
+        let ticket = ballot.ticket;
+        let PriorityPrompt::RevealedHand { request, actor: A } =
+            duel.open_priority(routes, &[]).unwrap()
+        else {
+            panic!("the caster alone chooses from the publicly revealed Hand");
+        };
+        let view = duel.observe(A).unwrap();
+        assert_eq!(view.revealed_hand_request(), Some(request));
+        assert_eq!(view.choice_schema(), Some(ChoiceSchema::Option));
+        assert_eq!(view.cards_in(b_hand).unwrap().len(), 4);
+        let ids: Vec<_> = view
+            .candidates()
+            .unwrap()
+            .iter()
+            .map(|candidate| {
+                duel.entry.observers[0]
+                    .resolve_handle(duel.world(), candidate.subject.unwrap())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(ids, targets);
+        assert!(duel.observe(B).unwrap().candidates().is_none());
+        assert_eq!(
+            duel.observe(A)
+                .unwrap()
+                .information_events()
+                .collect::<Vec<_>>(),
+            duel.observe(B)
+                .unwrap()
+                .information_events()
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            duel.resume_effect(ticket, A, &ChoiceAnswer::Entities(vec![targets[0]]))
+                .is_err()
+        );
+        let response = RevealedHandResponse { request, option: 0 };
+        assert!(duel.submit_revealed_hand(B, response).is_err());
+        assert!(
+            duel.submit_revealed_hand(
+                A,
+                RevealedHandResponse {
+                    option: 2,
+                    ..response
+                }
+            )
+            .is_err()
+        );
+        progress = duel.submit_revealed_hand(A, response).unwrap();
+        assert!(duel.submit_revealed_hand(A, response).is_err());
+        assert!(duel.observe(A).unwrap().candidates().is_none());
+        if matches!(progress, ChainProgress::Effect(Progress::Running)) {
+            progress = duel.advance_effect(64).unwrap();
+        }
+    }
+    for (owner, (deck, original)) in [a_deck, b_deck].into_iter().zip(original_decks).enumerate() {
+        let mut expected = original;
+        if let Some([chosen, _]) = targets
+            && card_owner == SeatId::new(owner as u8)
+        {
+            expected.push(chosen.entity);
+        }
+        assert_eq!(duel.world().members(deck).unwrap(), expected);
+    }
+    assert_eq!(progress, ChainProgress::CleaningUp { id, entered: None });
+    assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(A));
+    assert_eq!(duel.observe(A).unwrap().cards_in(b_hand).unwrap(), []);
+    for viewer in [A, B] {
+        let observation = duel.observe(viewer).unwrap();
+        assert!(
+            matches!(observation.information_events().collect::<Vec<_>>().as_slice(), [
+            InformationEvent::HandRevealed(shown), InformationEvent::HandRevealEnded(closed)
+            ] if shown.item == id && shown.player == B && shown.cards.len() == if card_owner.is_some() { 4 } else { 1 }
+            && closed.item == id && closed.player == B)
+        );
+    }
+}

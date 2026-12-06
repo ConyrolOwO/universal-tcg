@@ -633,6 +633,7 @@ pub(super) fn check_event(ctx: &Context<'_>, parent: &Scope, event: &EventFilter
 fn effect_id(effect: &Effect) -> &str {
     match effect {
         Effect::Resolve { id, .. }
+        | Effect::ResolveWithPlayerTarget { id, .. }
         | Effect::Triggered { id, .. }
         | Effect::Activated { id, .. } => id,
     }
@@ -642,6 +643,22 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
     let mut scope = Scope::default();
     let mut declared_player = None;
     let (zones, targets, condition, usage_limit, cost, body) = match effect {
+        Effect::ResolveWithPlayerTarget {
+            player_target: PlayerTargetSpec::Opponent { bind },
+            body,
+            ..
+        } => {
+            scope = play_scope.clone();
+            require_name(bind, "declared player")?;
+            if scope
+                .inputs
+                .insert(bind.clone(), RegisterType::Player)
+                .is_some()
+            {
+                return Err(invalid("duplicate declared player"));
+            }
+            return check_body(ctx, &mut scope, body);
+        }
         Effect::Resolve {
             active_zones,
             targets,

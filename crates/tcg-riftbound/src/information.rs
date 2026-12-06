@@ -93,6 +93,21 @@ pub struct InformationScopes {
 }
 
 impl InformationScopes {
+    pub(crate) fn revealed_hand_contains(
+        &self,
+        item: ChainId,
+        player: SeatId,
+        viewer: SeatId,
+        object: EntityRef,
+    ) -> bool {
+        self.hands.iter().any(|reveal| {
+            reveal.window.item == item
+                && reveal.window.player == player
+                && reveal.window.audience.contains(viewer)
+                && reveal.members.contains(&object)
+        })
+    }
+
     /// Apply only information intents of the trusted, currently resolving item.
     /// The returned receipt is suitable for the event log under its audience.
     pub fn apply(

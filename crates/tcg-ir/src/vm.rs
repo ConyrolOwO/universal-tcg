@@ -1668,7 +1668,7 @@ fn declared_entry<'p>(
 ) -> Result<Option<crate::play_spec::PlaySpecRef<'p>>, VmError> {
     if program
         .root()
-        .is_none_or(|root| root.tag.to_native() != symbol_tag("resolve"))
+        .is_none_or(|root| !crate::is_resolve_tag(root.tag.to_native()))
     {
         return Ok(None);
     }

@@ -9,7 +9,7 @@ use tcg_core::{
 use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
 
 use crate::{
-    ArchivedGamePack, RuleProgram,
+    ArchivedGamePack, RuleProgram, is_resolve_tag,
     usage_spec::{UsageSpecError, read_usage_limit},
 };
 
@@ -159,7 +159,7 @@ pub fn read_activation_spec(
         .root()
         .ok_or(ActivationSpecError::InvalidSlot(slot_index))?;
     let tag = root.tag.to_native();
-    if tag == symbol_tag("resolve") || tag == symbol_tag("triggered") {
+    if is_resolve_tag(tag) || tag == symbol_tag("triggered") {
         return Ok(None);
     }
     let reader = Reader { pack, program };

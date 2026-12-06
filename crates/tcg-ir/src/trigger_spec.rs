@@ -16,6 +16,7 @@ use super::{
 use crate::{
     ArchivedGamePack, RuleProgram,
     eval::{EvalContext, EvalError, ExprHost},
+    is_resolve_tag,
     usage_spec::{UsageSpecError, read_usage_rule},
     vm::{Origin, VmValue},
 };
@@ -336,7 +337,7 @@ pub fn read_trigger_spec(
         .root()
         .ok_or(TriggerSpecError::InvalidSlot(slot_index))?;
     let tag = root.tag.to_native();
-    if tag == symbol_tag("resolve") || tag == symbol_tag("activated") {
+    if is_resolve_tag(tag) || tag == symbol_tag("activated") {
         return Ok(None);
     }
     let reader = Reader { pack, program };
@@ -434,14 +435,14 @@ pub fn read_trigger_spec(
     }))
 }
 
-pub(crate) fn read_player_target<'a>(
+pub fn read_player_target<'a>(
     pack: &'a ArchivedGamePack,
     program: RuleProgram<'a>,
 ) -> Result<Option<PlayerTargetSpecRef<'a>>, PlaySpecError> {
-    let Some(root) = program
-        .root()
-        .filter(|root| root.tag.to_native() == symbol_tag("triggered"))
-    else {
+    let Some(root) = program.root().filter(|root| {
+        let tag = root.tag.to_native();
+        tag == symbol_tag("triggered") || is_resolve_tag(tag)
+    }) else {
         return Ok(None);
     };
     let reader = Reader { pack, program };

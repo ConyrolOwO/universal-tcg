@@ -1170,6 +1170,34 @@
         {
           "type": "object",
           "properties": {
+            "body": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Instruction"
+              }
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "resolve_with_player_target"
+            },
+            "player_target": {
+              "$ref": "#/$defs/PlayerTargetSpec"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id",
+            "player_target",
+            "body"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "active_zones": {
               "type": "array",
               "default": [],
@@ -5675,7 +5703,7 @@
       ]
     },
     "PlayerTargetSpec": {
-      "description": "Player declared by the controller before a triggered effect enters the chain.",
+      "description": "Player declared by the controller before an effect enters the chain.",
       "oneOf": [
         {
           "type": "object",

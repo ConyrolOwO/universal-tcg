@@ -4,6 +4,8 @@ use std::fs;
 mod death_site_tests;
 #[path = "gear_activation_tests.rs"]
 mod gear_activation_tests;
+#[path = "hand_spell_tests.rs"]
+mod hand_spell_tests;
 #[path = "player_information_tests.rs"]
 mod player_information_tests;
 #[path = "rule_receipt_tests.rs"]

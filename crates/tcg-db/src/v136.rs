@@ -63,6 +63,7 @@ mod reviewed_control;
 mod reviewed_death_sites;
 mod reviewed_deploy_gear;
 mod reviewed_gear_receipts;
+mod reviewed_hand_recycle;
 mod reviewed_hand_visibility;
 mod reviewed_legend_resources;
 mod reviewed_local_quote;
@@ -710,6 +711,7 @@ fn lower_slot(
         || reviewed_gear_receipts::lower(slot, gameplay, card)?
         || reviewed_hand_visibility::lower(slot, gameplay, token_templates, card)?
         || reviewed_unit_destinations::lower(slot, gameplay, card)?
+        || reviewed_hand_recycle::lower(slot, gameplay, card)?
     {
         return Ok(SlotState::GenericIr);
     }

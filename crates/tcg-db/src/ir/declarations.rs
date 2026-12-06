@@ -593,7 +593,7 @@ impl TriggerCapture {
     }
 }
 
-/// Player declared by the controller before a triggered effect enters the chain.
+/// Player declared by the controller before an effect enters the chain.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlayerTargetSpec {
@@ -603,6 +603,11 @@ pub enum PlayerTargetSpec {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
+    ResolveWithPlayerTarget {
+        id: String,
+        player_target: PlayerTargetSpec,
+        body: Vec<Instruction>,
+    },
     Resolve {
         id: String,
         #[serde(default)]
