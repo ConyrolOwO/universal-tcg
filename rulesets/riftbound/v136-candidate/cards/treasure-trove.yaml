@@ -1,0 +1,132 @@
+card: riftbound:treasure-trove
+effects:
+- kind: triggered
+  id: rules-leaves-board
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: board_departure
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  capture: source_last_known
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null
+  - op: emit_intent
+    intent:
+      kind: move_prefix
+      player:
+        kind: actor
+      from:
+        kind: owned
+        zone: rune_deck
+        owner:
+          kind: actor
+      to:
+        kind: owned
+        zone: runes
+        owner:
+          kind: actor
+      count:
+        kind: constant
+        value: 1
+      orientation: exhausted
+    bind: null
+- kind: activated
+  id: rules-kill-source
+  active_zones:
+  - base
+  - battlefield
+  timing:
+    kind: named
+    timing: own_main_priority
+  cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: power_chaos
+        amount:
+          kind: constant
+          value: 1
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+        bind: null
+  targets: []
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: entity
+          entity:
+            kind: self
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+      - kind: controlled_by
+        player:
+          kind: actor
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+          - kind: card_type
+            card_type: gear
+    bind: null

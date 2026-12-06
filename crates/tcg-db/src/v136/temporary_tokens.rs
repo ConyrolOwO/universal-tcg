@@ -293,6 +293,15 @@ pub(super) fn expiration(id: &str) -> Effect {
     permanent_expiration(id, unit())
 }
 
+pub(super) fn gear_expiration(id: &str) -> Effect {
+    permanent_expiration(
+        id,
+        FilterExpr::CardType {
+            card_type: "gear".into(),
+        },
+    )
+}
+
 fn permanent_expiration(id: &str, kind: FilterExpr) -> Effect {
     let capture = FilterExpr::All {
         filters: vec![board(), kind, friendly(), temporary()],

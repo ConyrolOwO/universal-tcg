@@ -1,0 +1,59 @@
+card: riftbound:frigid-jewel
+effects:
+- kind: triggered
+  id: rules-second-draw
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: second_card_drawn
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: card_type
+        card_type: unit
+      - kind: controlled_by
+        player:
+          kind: actor
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_group_modifier
+      targets:
+        kind: target
+        bind: target
+      layer: add_might
+      modifier:
+        kind: stat
+        stat: might
+        operation:
+          kind: add
+        amount:
+          kind: constant
+          value: 2
+      duration:
+        kind: until_end_of_turn
+    bind: null

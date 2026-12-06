@@ -257,13 +257,26 @@ fn empower_activation(card: &str) -> Effect {
             verified_extra::payments(card).expect("verified source for an Empower activation"),
         ),
     };
+    empower_source(kind, ready, payments, card == GRAYBACK)
+}
+
+pub(super) fn gear_empower(payments: Vec<Cost>) -> Effect {
+    empower_source("gear", false, payments, false)
+}
+
+fn empower_source(
+    kind: &'static str,
+    ready: bool,
+    payments: Vec<Cost>,
+    allow_consumed: bool,
+) -> Effect {
     activate(
         "rules-0",
         BoardSource {
             kind,
             ready,
             status: Some(empowered(false)),
-            allow_consumed: card == GRAYBACK,
+            allow_consumed,
         },
         payments,
         None,

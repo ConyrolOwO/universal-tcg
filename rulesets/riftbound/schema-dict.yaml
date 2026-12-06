@@ -41,7 +41,7 @@ traits: [Mech, champion, Dragon, Poro, Bird, Cat, Dog]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # Completion passes share the same play receipt and ordering ballot.
-events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers, local_battlefield_conquer, local_battlefield_hold, local_battlefield_combat_win, local_battlefield_ending_step, gear_dies]
+events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers, local_battlefield_conquer, local_battlefield_hold, local_battlefield_combat_win, local_battlefield_ending_step, gear_dies, second_card_drawn, battlefield_score, board_departure]
 intents: [destroy]
 actions: [move, assign_combat_damage]
 # Power entries are requirements in the named domain. The Riftbound payment
@@ -101,6 +101,20 @@ pack_projection:
       - payload_pointer: /card_types
         equals: [spell]
         card_ids: ['riftbound:guttural-roar']
+        names: [Empowered]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:petricite-monument']
+        names: [Deflect]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:rage-amplifier']
         names: [Empowered]
         item_matches:
           pointer: /occurrences

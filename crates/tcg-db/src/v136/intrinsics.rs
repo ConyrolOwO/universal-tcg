@@ -75,6 +75,7 @@ pub(super) fn check(
                     || super::reviewed_board_effects::verifies_vision(slot, payload, name)
                     || super::reviewed_score_and_entry::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_control::verifies_intrinsic(slot, payload, name)
+                    || super::reviewed_gear_receipts::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_hand_visibility::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_legend_resources::verifies_intrinsic(slot, payload, name)
                     || super::temporary_tokens::verifies_intrinsic(slot, payload, name)
@@ -104,6 +105,7 @@ pub(super) fn check(
                 || super::reviewed_prefix_observations::mentions(slot, payload).contains(&name)
                 || super::reviewed_score_and_entry::mentions(slot, payload).contains(&name)
                 || super::reviewed_source_routes::mentions(slot, payload).contains(&name)
+                || super::reviewed_gear_receipts::mentions(slot, payload).contains(&name)
                 || super::reviewed_stun::mentions(slot, payload).contains(&name)
         });
         let excluded = projection

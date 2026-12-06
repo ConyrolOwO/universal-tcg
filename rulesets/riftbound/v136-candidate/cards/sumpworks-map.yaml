@@ -1,0 +1,95 @@
+card: riftbound:sumpworks-map
+effects:
+- kind: triggered
+  id: rules-temporary
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: beginning_phase_start
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: gear
+        - kind: controlled_by
+          player:
+            kind: actor
+        - kind: keyword
+          keyword: Temporary
+    require_last_timing: false
+  keyword: Temporary
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: destroy
+        cards:
+          kind: entities
+          entities:
+          - kind: self
+      bind: null
+    else: []
+- kind: triggered
+  id: rules-opponent-score
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: battlefield_score
+    player:
+      kind: opponent
+      player:
+        kind: actor
+    subject: null
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 543,
-  "exported_slots": 543,
-  "exported_executable_slots": 511,
+  "lowered_slots": 548,
+  "exported_slots": 548,
+  "exported_executable_slots": 516,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 840,
-  "exported_cards": 521,
+  "archived_candidate_slots": 849,
+  "exported_cards": 526,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 505,
+  "exported_executable_cards": 510,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -328,7 +328,7 @@
     "interceptor/riftbound.standard_move_destinations": 2,
     "interceptor/riftbound.unit_entering_board": 2,
     "metadata.accelerate": 11,
-    "metadata.activation_entry": 21,
+    "metadata.activation_entry": 20,
     "metadata.applied_move_cost_version": 2,
     "metadata.astral_quote_version": 1,
     "metadata.attachment_definition": 13,
@@ -398,7 +398,6 @@
     "metadata.equipment_pair_activation": 1,
     "metadata.equipment_target_pair": 1,
     "metadata.gated_hand_play_profile": 2,
-    "metadata.gear_event_receipt_profile": 2,
     "metadata.gear_keyword_grant_version": 2,
     "metadata.gear_result_followup_profile": 1,
     "metadata.gear_token_templates": 5,
@@ -417,7 +416,7 @@
     "metadata.linked_banish_deploy_profile": 1,
     "metadata.linked_cost_unit_profile": 3,
     "metadata.linked_permanent_play_profile": 1,
-    "metadata.live_board_empower": 2,
+    "metadata.live_board_empower": 1,
     "metadata.live_board_features": 10,
     "metadata.live_board_runtime_version": 6,
     "metadata.live_card_count_damage": 1,
@@ -489,7 +488,6 @@
     "metadata.target_choice_observer": 3,
     "metadata.target_protection_version": 3,
     "metadata.temporary_might_action_profile": 1,
-    "metadata.temporary_printed": 1,
     "metadata.timed_damage_replacement": 1,
     "metadata.token_play_replacement_version": 2,
     "metadata.token_weaponmaster_version": 1,
@@ -4899,12 +4897,11 @@
       "slot": "rules",
       "revision": "20767cab6fd2203b10ee5a18c1ad20e9ccc40e7df785937b0efa51e96d58550a",
       "source_program_sha256": "2ffb68793e0065be64be20492784b510a1b924cd521dd610fb6266504be15e24",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_event_receipt_profile",
-        "detail": "gear_event_receipt_profile, gear_event_receipt_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-second-draw"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:frigid-touch",
@@ -8698,12 +8695,12 @@
       "slot": "rules",
       "revision": "1cd7ea9a28371f22ca6bfc62ac8ea93e0d352132e521eac714870594833c69df",
       "source_program_sha256": "9548f2fdabaeb796b392a529199f87594a3f59345b9e4de9588b55d514715d8e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.temporary_printed",
-        "detail": "temporary_printed"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-temporary",
+        "static:rules-aura"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:petty-officer",
@@ -9299,12 +9296,12 @@
       "slot": "rules",
       "revision": "cb6e48e31548693fd4b909932fba414049155c461e48259e996e2b38a4ec0fe7",
       "source_program_sha256": "e73e03479a7e5186fdaf5e57394708cb7736f6f81ca4bb4d0c71832873cf77e8",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.live_board_empower",
-        "detail": "live_board_empower, live_board_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-0",
+        "static:rules-aura"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:raging-firebrand",
@@ -11896,12 +11893,12 @@
       "slot": "rules",
       "revision": "4f6d0290a51b68581b3a21675ba8324ff2605405d1d92a1769479ca646841272",
       "source_program_sha256": "a1f0f881f537fde5da5b1cfccb9bf9f38c630998411e707e69837273aaee217c",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.gear_event_receipt_profile",
-        "detail": "gear_event_receipt_profile, gear_event_receipt_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-opponent-score",
+        "effect:rules-temporary"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sun-disc",
@@ -12631,12 +12628,12 @@
       "slot": "rules",
       "revision": "0747f4fe3cd42e8830d79ac8c5cf0b64d0d670a3a8c56ae8ff86121e7088716a",
       "source_program_sha256": "2ab80a9fc2a308b05999f547f82f8b7b9a9efb681668c4f8f85d77d047d0d976",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.activation_entry",
-        "detail": "activation_entry, gear_event_receipt_profile, gear_event_receipt_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-kill-source",
+        "effect:rules-leaves-board"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:trevor-snoozebottom",
