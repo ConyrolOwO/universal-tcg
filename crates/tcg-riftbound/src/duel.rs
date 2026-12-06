@@ -1,5 +1,6 @@
 //! Authoritative match state and native Chain resolution.
 
+mod board_resolution;
 mod completed_play;
 #[cfg(test)]
 mod priority_tests;
@@ -29,7 +30,8 @@ use tcg_ir::{
         completed_play::{CompletedPlay, CompletedPlayKind},
     },
     vm::{
-        ChoiceAnswer, HostStep, Origin, OutcomeStatus, Progress, Vm, VmError, VmIntent, VmOutcome,
+        ChoiceAnswer, HostStep, Origin, OutcomeStatus, Progress, ResumePayload, Vm, VmError,
+        VmIntent, VmOutcome,
     },
 };
 use tcg_pack::{ArchivedGamePack, PackView};
@@ -39,7 +41,7 @@ use crate::{
         ActionCost, BallotError, DeferredAction, PriorityAction, PriorityBallot,
         PriorityBallotState, PriorityChoices, PriorityResponse,
     },
-    battlefield_effects::{BattlefieldEffects, OrdinaryBattlefieldEffects},
+    battlefield_effects::{BattlefieldEffects, DeathChoice},
     board_view::{BoardFacts, BoardModel, BoardServices, BoardView},
     combat_apply::{
         CombatApplication, CombatControl, CombatInput, CombatPolicy, CombatReceipt, CombatState,
@@ -136,6 +138,7 @@ enum MatchError {
     PendingTriggers,
     InvalidTriggerChoice,
     PrioritySequenceExhausted,
+    PendingDeathReplacement,
 }
 
 impl fmt::Display for MatchError {
@@ -153,6 +156,7 @@ impl fmt::Display for MatchError {
                 f.write_str("the trigger is outside the current placement ballot")
             }
             Self::PrioritySequenceExhausted => f.write_str("priority request IDs exhausted"),
+            Self::PendingDeathReplacement => f.write_str("death replacement requires a choice"),
         }
     }
 }
@@ -176,6 +180,7 @@ pub enum PriorityPrompt {
     Choice { request: NonZeroU32, actor: SeatId },
     DeploymentPayment { request: NonZeroU32, actor: SeatId },
     SpellTarget { request: NonZeroU32, actor: SeatId },
+    DeathReplacement { request: NonZeroU32, actor: SeatId },
 }
 
 /// Completion or the next trusted continuation for a submitted priority option.
@@ -216,6 +221,7 @@ pub struct DuelObservation<'a> {
     ballot: Option<&'a PriorityBallot>,
     deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
     spell_target: Option<NonZeroU32>,
+    death_replacement: Option<(NonZeroU32, &'a [DeathChoice])>,
     pub turn: u32,
     pub phase: TurnPhase,
     pub active: SeatId,
@@ -252,6 +258,9 @@ impl<'a> DuelObservation<'a> {
     pub fn choice_schema(&self) -> Option<ChoiceSchema> {
         self.candidates.and(self.board.choice_schema)
     }
+    pub fn death_replacement(&self) -> Option<(NonZeroU32, &'a [DeathChoice])> {
+        self.death_replacement
+    }
 }
 
 /// Holds one frozen pack and the real physical and random state from opening.
@@ -270,6 +279,7 @@ pub struct Duel<'p, R> {
     deployment: Deployments<'p>,
     combat: CombatApplication<'p>,
     battlefield_effects: BattlefieldEffects<'p>,
+    board_resolution: board_resolution::Resolution,
     triggers: Triggers<'p>,
     pending_triggers: Vec<CapturedTrigger>,
     usage: UsageTracker,
@@ -315,6 +325,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             deployment: Deployments::from_pack(pack.body, zones)?,
             combat: CombatApplication::from_archive(pack.body, zones)?,
             battlefield_effects: BattlefieldEffects::from_archive(pack.body, zones)?,
+            board_resolution: board_resolution::Resolution::default(),
             triggers: Triggers::from_archive(pack.body)?,
             pending_triggers: Vec::new(),
             usage: UsageTracker::default(),
@@ -400,6 +411,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn begin_trigger_placement(&mut self) -> Result<()> {
+        if self.board_resolution.has_pending() {
+            return Err(MatchError::PendingDeathReplacement.into());
+        }
         if self.pending_triggers.is_empty() {
             return Err(MatchError::InvalidTriggerChoice.into());
         }
@@ -473,7 +487,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
-        if self.deployment_payment().is_some() || self.spell_target().is_some() {
+        if self.deployment_payment().is_some()
+            || self.spell_target().is_some()
+            || self.board_resolution.has_pending()
+        {
             return Err(BallotError::StaleRequest.into());
         }
         self.rebuild_observers(ballot)?;
@@ -492,6 +509,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         deferred: &[DeferredAction],
     ) -> Result<PriorityPrompt> {
+        if let Some((request, pending)) = self.death_prompt() {
+            return Ok(PriorityPrompt::DeathReplacement {
+                request,
+                actor: pending.chooser(),
+            });
+        }
         if let Some((request, pending)) = self.deployment_payment() {
             return Ok(PriorityPrompt::DeploymentPayment {
                 request,
@@ -627,6 +650,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ballot,
             candidates,
             spell_target,
+            death_replacement: self
+                .death_prompt()
+                .filter(|(_, pending)| pending.chooser() == seat)
+                .map(|(request, pending)| (request, pending.options_for(seat))),
             deployment_payment: self
                 .deployment_payment()
                 .filter(|(_, pending)| pending.actor() == seat)
@@ -688,6 +715,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let next = self.turn.finish_ending(&mut self.resources)?;
         self.ordinals = [0; 2];
         self.completed_ordinals = [0; 2];
+        self.board_resolution.clear_turn_registrations();
         self.beginning_dispatched = false;
         if let Some(damage) = pack_symbol(self.pack, "counter", "damage") {
             for (entity, state) in self.entry.world.entities() {
@@ -1191,6 +1219,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     &item,
                 )?;
                 priority.finish_resolution(id)?;
+                self.register_entry_for_board_effects(entered);
                 self.capture_completed_deployment(&item, entered)?;
                 Ok(ChainProgress::CleaningUp {
                     id,
@@ -1236,11 +1265,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn finish_chain_cleanup(&mut self, id: ChainId) -> Result<Window> {
+        if self.turn.priority().window() != Window::CleaningUp(id) {
+            return Err(MatchError::Window(self.turn.priority().window()).into());
+        }
+        if !self.sweep_board_lethal()? {
+            return Ok(Window::CleaningUp(id));
+        }
         self.require_no_pending_triggers()?;
         if let Some(winner) = self.turn.scores().winner(self.threshold) {
-            if self.turn.priority().window() != Window::CleaningUp(id) {
-                return Err(MatchError::Window(self.turn.priority().window()).into());
-            }
             self.turn.finish(winner);
             return Ok(Window::Ended);
         }
@@ -1261,7 +1293,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             Ok(Progress::Complete(_)) => self.finish_spell(id),
             outcome => {
                 self.resolving = Some((id, vm));
-                Ok(ChainProgress::Effect(outcome?))
+                let progress = outcome?;
+                self.sync_vm_death_prompt(&progress)?;
+                Ok(ChainProgress::Effect(progress))
             }
         }
     }
@@ -1635,6 +1669,11 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         origin: Origin,
         intent: VmIntent,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        if BattlefieldEffects::handles(&intent)
+            || matches!(intent, VmIntent::RegisterTurnReplacement(_))
+        {
+            return self.resolve_board_intent(origin, &intent);
+        }
         let outcome = (|| match intent {
             VmIntent::Draw { player, count } => {
                 self.take_cards(player, DeckAction::Draw, u32::try_from(count)?)
@@ -1643,23 +1682,6 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 self.take_cards(player, DeckAction::Burn, count.get())
             }
             VmIntent::MoveToOwner { cards, zone_kind } => self.return_to_owners(&cards, zone_kind),
-            VmIntent::ReturnToOwner { .. } => {
-                // Owner returns are independent from the destroy replacement window.
-                let mut state = CombatState {
-                    world: &mut self.entry.world,
-                    facts: &mut self.facts,
-                    model: &self.board,
-                    history: self.turn.history(),
-                    pools: Some(&self.resources),
-                };
-                let receipt = self.battlefield_effects.apply(
-                    &mut state,
-                    origin.actor,
-                    &intent,
-                    &OrdinaryBattlefieldEffects,
-                )?;
-                Ok(receipt.vm_outcome())
-            }
             VmIntent::MovePrefix {
                 player,
                 from,
@@ -1742,6 +1764,15 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         outcome
             .map(HostStep::Complete)
             .map_err(|error: Box<dyn Error + Send + Sync>| VmError::HostFailure(error.to_string()))
+    }
+
+    fn resume_intent(
+        &mut self,
+        _origin: Origin,
+        payload: ResumePayload,
+        answer: &ChoiceAnswer,
+    ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        self.resume_board_intent(payload, answer)
     }
 }
 

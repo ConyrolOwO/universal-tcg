@@ -393,3 +393,228 @@ fn v136_gust_uses_private_target_ballot_and_returns_the_declared_unit() {
         zones.owned(a, SeatZone::Trash).unwrap()
     );
 }
+
+#[test]
+#[ignore = "requires the real frozen V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_hidden_blade_resumes_on_the_protected_units_controller() {
+    use crate::{battlefield_effects::ReplacementKind, resources::RuneDomain};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    for (hourglass, smite, chose_banish) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let field = zones.fields[0];
+        let hand = zones.owned(a, SeatZone::Hand).unwrap();
+        let recipient = zones.owned(b, SeatZone::Hand).unwrap();
+        let base = zones.owned(b, SeatZone::Base).unwrap();
+        let target = place(&mut duel, "riftbound:harnessed-dragon", a, field);
+        duel.entry.world.set_controller(target.entity, b).unwrap();
+        let gear = hourglass.then(|| place(&mut duel, "riftbound:zhonya-s-hourglass", b, base));
+        duel.resources.set(a, duel.runes.energy(), 18).unwrap();
+        for domain in RuneDomain::ALL {
+            duel.resources.set(a, duel.runes.power(domain), 4).unwrap();
+        }
+        let protected = [vec![target]];
+        if smite {
+            // This signed reproduction specifically exercises Smite, which is
+            // banned for Constructed deck registration in the frozen format.
+            let spell = place(&mut duel, "riftbound:smite", a, hand);
+            let chain = duel
+                .cast(SpellChoice {
+                    actor: a,
+                    source: spell,
+                    targets: &protected,
+                    chain_target: None,
+                })
+                .unwrap();
+            submit_pass(&mut duel, a);
+            submit_pass(&mut duel, b);
+            duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                .unwrap();
+            assert_eq!(
+                duel.advance_effect(32).unwrap(),
+                ChainProgress::CleaningUp {
+                    id: chain,
+                    entered: None
+                }
+            );
+            assert_eq!(duel.finish_chain_cleanup(chain).unwrap(), Window::Main(a));
+            assert_eq!(duel.world().locate(target.entity).unwrap().zone, field);
+        }
+        let spell = place(&mut duel, "riftbound:hidden-blade", a, hand);
+        let chain = duel
+            .cast(SpellChoice {
+                actor: a,
+                source: spell,
+                targets: &protected,
+                chain_target: None,
+            })
+            .unwrap();
+        let hand_before = duel.world().members(recipient).unwrap().to_vec();
+        submit_pass(&mut duel, a);
+        submit_pass(&mut duel, b);
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        let mut progress = duel.advance_effect(64).unwrap();
+        if smite {
+            assert!(matches!(
+                progress,
+                ChainProgress::Effect(Progress::NeedChoice(_))
+            ));
+            let PriorityPrompt::DeathReplacement { request, actor } =
+                duel.open_priority(routes, &[]).unwrap()
+            else {
+                panic!("both applicable replacements must be offered");
+            };
+            assert_eq!(actor, b);
+            assert!(duel.observe(a).unwrap().death_replacement().is_none());
+            let view = duel.observe(b).unwrap();
+            let (ticket, options) = view.death_replacement().unwrap();
+            assert_eq!(ticket, request);
+            assert_eq!(
+                options
+                    .iter()
+                    .map(|choice| (choice.target, choice.kind))
+                    .collect::<Vec<_>>(),
+                [
+                    (target, ReplacementKind::Banish),
+                    (target, ReplacementKind::Hourglass)
+                ]
+            );
+            let response = PriorityResponse {
+                request,
+                option: u16::from(!chose_banish),
+            };
+            assert!(duel.submit_death_replacement(a, response).is_err());
+            assert_eq!(duel.world().locate(target.entity).unwrap().zone, field);
+            assert_eq!(duel.world().members(recipient).unwrap(), hand_before);
+            progress = duel.submit_death_replacement(b, response).unwrap();
+            assert!(duel.submit_death_replacement(b, response).is_err());
+            if progress == ChainProgress::Effect(Progress::Running) {
+                progress = duel.advance_effect(64).unwrap();
+            }
+        }
+        assert_eq!(
+            progress,
+            ChainProgress::CleaningUp {
+                id: chain,
+                entered: None
+            }
+        );
+        assert_eq!(duel.finish_chain_cleanup(chain).unwrap(), Window::Main(a));
+        let opponent_cards = duel.world().members(recipient).unwrap();
+        assert_eq!(
+            opponent_cards.len(),
+            hand_before.len() + if chose_banish { 0 } else { 2 }
+        );
+        assert_eq!(&opponent_cards[..hand_before.len()], hand_before);
+        let destination = if chose_banish {
+            zones.owned(a, SeatZone::Banish).unwrap()
+        } else if hourglass {
+            base
+        } else {
+            zones.owned(a, SeatZone::Trash).unwrap()
+        };
+        assert_eq!(
+            duel.world().locate(target.entity).unwrap().zone,
+            destination
+        );
+        assert_eq!(
+            duel.world().resolve_entity(target).is_some(),
+            hourglass && !chose_banish
+        );
+        if let Some(gear) = gear {
+            let gear_zone = if chose_banish {
+                base
+            } else {
+                zones.owned(b, SeatZone::Trash).unwrap()
+            };
+            assert_eq!(duel.world().locate(gear.entity).unwrap().zone, gear_zone);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the real frozen V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_avalanche_defers_simultaneous_deaths_until_hourglass_choice() {
+    use crate::resources::RuneDomain;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let base_a = duel.zones().owned(a, SeatZone::Base).unwrap();
+    let base_b = duel.zones().owned(b, SeatZone::Base).unwrap();
+    let hand = duel.zones().owned(a, SeatZone::Hand).unwrap();
+    let own = place(&mut duel, "riftbound:veteran-poro", a, base_a);
+    let first = place(&mut duel, "riftbound:veteran-poro", b, base_b);
+    let second = place(&mut duel, "riftbound:veteran-poro", b, base_b);
+    let gear = place(&mut duel, "riftbound:zhonya-s-hourglass", b, base_b);
+    let card = place(&mut duel, "riftbound:avalanche", a, hand);
+    duel.resources.set(a, duel.runes.energy(), 10).unwrap();
+    for domain in RuneDomain::ALL {
+        duel.resources.set(a, duel.runes.power(domain), 2).unwrap();
+    }
+    let id = duel
+        .cast(SpellChoice {
+            actor: a,
+            source: card,
+            targets: &[],
+            chain_target: None,
+        })
+        .unwrap();
+    submit_pass(&mut duel, a);
+    submit_pass(&mut duel, b);
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    let cleaning_up = ChainProgress::CleaningUp { id, entered: None };
+    assert_eq!(duel.advance_effect(32).unwrap(), cleaning_up);
+    assert_eq!(
+        duel.finish_chain_cleanup(id).unwrap(),
+        Window::CleaningUp(id)
+    );
+    let view = duel.observe(b).unwrap();
+    let (request, candidates) = view.death_replacement().unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|choice| (choice.target, choice.source))
+            .collect::<Vec<_>>(),
+        [(first, gear), (second, gear)]
+    );
+    assert!(duel.observe(a).unwrap().death_replacement().is_none());
+    assert!(duel.world().resolve_entity(own).is_some());
+    assert!(duel.world().resolve_entity(first).is_some());
+    assert!(duel.world().resolve_entity(second).is_some());
+    let chosen = PriorityResponse { request, option: 1 };
+    assert!(duel.submit_death_replacement(a, chosen).is_err());
+    assert!(duel.begin_trigger_placement().is_err());
+    assert_eq!(
+        duel.submit_death_replacement(b, chosen).unwrap(),
+        cleaning_up
+    );
+    assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+    assert_eq!(duel.world().locate(second.entity).unwrap().zone, base_b);
+    assert!(duel.world().resolve_entity(second).is_some());
+    for (owner, casualty) in [(a, own), (b, first), (b, gear)] {
+        let trash = duel.zones().owned(owner, SeatZone::Trash).unwrap();
+        assert_eq!(duel.world().locate(casualty.entity).unwrap().zone, trash);
+        assert!(duel.world().resolve_entity(casualty).is_none());
+    }
+}
