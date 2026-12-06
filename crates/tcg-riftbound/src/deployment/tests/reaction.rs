@@ -23,6 +23,21 @@ use super::*;
 
 const REQUEST: NonZeroU32 = NonZeroU32::new(17).unwrap();
 
+struct ReactionBoard<'a, 'p> {
+    model: &'a BoardModel<'p>,
+    services: BoardServices<'a>,
+}
+
+impl DeploymentState for ReactionBoard<'_, '_> {
+    fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's {
+        self.model.view(world, self.services)
+    }
+
+    fn battlefield_controller(&self, _: &WorldState, _: ZoneId) -> Option<SeatId> {
+        None
+    }
+}
+
 fn first_main<'a>(
     pack: &PackView<'_>,
     witness: &Value,
@@ -147,7 +162,17 @@ fn v136_reaction_gear_matches_tournament_seeds_83_and_340() {
         let runes = RuneRules::read(&pack, zones).unwrap();
         let deployment = Deployments::from_pack(pack.body, zones).unwrap();
         let mut pools = ResourcePools::default();
-        let board = Board([None, None], zones);
+        let model = BoardModel::from_archive(pack.body).unwrap();
+        let facts = BoardFacts::default();
+        let history = TurnHistory::from_pack(pack.body, 2).unwrap();
+        let board = ReactionBoard {
+            model: &model,
+            services: BoardServices {
+                history: &history,
+                resources: None,
+                facts: &facts,
+            },
+        };
         let mut context = DeploymentContext {
             world: &mut entry.world,
             pools: &mut pools,

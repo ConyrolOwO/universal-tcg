@@ -12,6 +12,7 @@ pub mod deployment;
 pub mod duel;
 pub mod empower;
 pub mod history;
+pub mod legend_resources;
 pub mod main_deck;
 pub mod movement;
 pub mod points;

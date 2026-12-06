@@ -22,7 +22,12 @@ use tcg_ir::{
 use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
 
 use crate::{
-    has_type, pack_symbol,
+    has_type,
+    legend_resources::{
+        LegendResourceAction, LegendResourceError, LegendResources, SpendContext, SpendPurpose,
+        SpendingScope,
+    },
+    pack_symbol,
     priority::{ChainId, Priority, PriorityError, Timing, Window},
     resources::{BoxCost, PowerRequirement, ResourceError, RuneDomain, RuneRules, printed_box},
     setup::{READY, SeatZone, Zones},
@@ -100,6 +105,31 @@ pub struct DeploymentOption {
     pub timing: Timing,
     pub energy: u32,
     pub power: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeploymentResourceOption {
+    Activate(LegendResourceAction),
+    Continue,
+}
+
+/// Locked deployment declaration before electing immediate resource sources.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PendingDeploymentResources {
+    choice: DeploymentChoice,
+    definition: CardDefId,
+    kind: DeploymentKind,
+    window: Window,
+}
+
+impl PendingDeploymentResources {
+    pub const fn actor(&self) -> SeatId {
+        self.choice.actor
+    }
+
+    pub const fn choice(&self) -> DeploymentChoice {
+        self.choice
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -190,10 +220,12 @@ pub enum DeploymentError {
     UnavailableAccelerate,
     OptionalPaymentRequired,
     InvalidOptionalPayment,
+    InvalidResourcePayment,
     Unaffordable,
     Spec(PlaySpecError),
     Priority(PriorityError),
     Resource(ResourceError),
+    LegendResource(LegendResourceError),
     Payment(PlayError),
     World(WorldError),
     Vm(VmError),
@@ -219,10 +251,14 @@ impl fmt::Display for DeploymentError {
             Self::InvalidOptionalPayment => {
                 f.write_str("the optional deployment payment is unavailable")
             }
+            Self::InvalidResourcePayment => {
+                f.write_str("the deployment resource payment is unavailable")
+            }
             Self::Unaffordable => f.write_str("insufficient resources for deployment"),
             Self::Spec(error) => error.fmt(f),
             Self::Priority(error) => error.fmt(f),
             Self::Resource(error) => error.fmt(f),
+            Self::LegendResource(error) => error.fmt(f),
             Self::Payment(error) => error.fmt(f),
             Self::World(error) => error.fmt(f),
             Self::Vm(error) => error.fmt(f),
@@ -247,6 +283,11 @@ impl From<ResourceError> for DeploymentError {
         Self::Resource(error)
     }
 }
+impl From<LegendResourceError> for DeploymentError {
+    fn from(error: LegendResourceError) -> Self {
+        Self::LegendResource(error)
+    }
+}
 impl From<PlayError> for DeploymentError {
     fn from(error: PlayError) -> Self {
         Self::Payment(error)
@@ -266,6 +307,7 @@ impl From<VmError> for DeploymentError {
 pub struct Deployments<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,
+    legends: LegendResources<'p>,
     unit_type: u32,
     printed_types: PrintedCardFilter,
     main_timing: u16,
@@ -281,6 +323,7 @@ impl<'p> Deployments<'p> {
         Ok(Self {
             pack,
             zones,
+            legends: LegendResources::from_archive(pack, zones)?,
             unit_type,
             printed_types: PrintedCardFilter {
                 card_types: vec![unit_type, symbol("card_type", "gear")?],
@@ -294,6 +337,10 @@ impl<'p> Deployments<'p> {
             deploy_keyword: u8::try_from(symbol("keyword", "Deploy")?)
                 .map_err(|_| DeploymentError::MissingSymbol("Deploy"))?,
         })
+    }
+
+    pub const fn legend_resources(&self) -> &LegendResources<'p> {
+        &self.legends
     }
 
     pub fn options<T>(
@@ -317,6 +364,7 @@ impl<'p> Deployments<'p> {
             .collect::<Vec<_>>();
         let mut units = Vec::new();
         let mut gear = Vec::new();
+        let mut equipment = Vec::new();
         // V136 presents the non-accelerated destinations before the accelerated ones.
         for origin in [SeatZone::Hand, SeatZone::Champion]
             .into_iter()
@@ -341,9 +389,16 @@ impl<'p> Deployments<'p> {
                             destination,
                             accelerate,
                         };
-                        if let Ok(plan) = self.prepare(context, priority, choice, false) {
+                        if let Ok(plan) = self.prepare_scoped(
+                            context,
+                            priority,
+                            choice,
+                            false,
+                            ScopedQuote::Preview,
+                        ) {
                             let list = match plan.kind {
                                 DeploymentKind::Unit => &mut units,
+                                DeploymentKind::Gear if plan.equipment => &mut equipment,
                                 DeploymentKind::Gear => &mut gear,
                             };
                             list.push(DeploymentOption {
@@ -359,6 +414,7 @@ impl<'p> Deployments<'p> {
             }
         }
         units.extend(gear);
+        units.extend(equipment);
         units
     }
 
@@ -392,6 +448,87 @@ impl<'p> Deployments<'p> {
             return Err(DeploymentError::OptionalPaymentRequired);
         }
         self.commit(context, priority, choice, plan)
+    }
+
+    /// Reuse the base price and priority rules while previewing ready scoped
+    /// sources. Opening this ballot spends no resources or orientation.
+    pub fn resource_payment<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        choice: DeploymentChoice,
+    ) -> Result<Option<PendingDeploymentResources>, DeploymentError> {
+        let plan = self.prepare_scoped(context, priority, choice, false, ScopedQuote::Preview)?;
+        Ok(plan.scoped_payment.then_some(PendingDeploymentResources {
+            choice,
+            definition: plan.definition,
+            kind: plan.kind,
+            window: priority.window(),
+        }))
+    }
+
+    /// Rebuild after each committed immediate resource action. Continue only
+    /// when the live pool can pay the locked price with its ordinary runes.
+    pub fn resource_payment_options<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        pending: &PendingDeploymentResources,
+        viewer: SeatId,
+    ) -> Result<Vec<DeploymentResourceOption>, DeploymentError> {
+        if viewer != pending.actor() {
+            return Ok(Vec::new());
+        }
+        self.check_resource_pending(context, priority, pending, viewer)?;
+        let mut options = self
+            .legends
+            .options(
+                context.world,
+                priority,
+                viewer,
+                context.board,
+                Some(deployment_scope(pending.kind, priority)),
+            )?
+            .into_iter()
+            .map(DeploymentResourceOption::Activate)
+            .collect::<Vec<_>>();
+        match self.prepare(context, priority, pending.choice, false) {
+            Ok(_) => options.push(DeploymentResourceOption::Continue),
+            Err(DeploymentError::Unaffordable) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(options)
+    }
+
+    pub fn continue_resource_payment<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        pending: &PendingDeploymentResources,
+        actor: SeatId,
+    ) -> Result<DeploymentChoice, DeploymentError> {
+        self.check_resource_pending(context, priority, pending, actor)?;
+        self.prepare(context, priority, pending.choice, false)?;
+        Ok(pending.choice)
+    }
+
+    fn check_resource_pending<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        pending: &PendingDeploymentResources,
+        actor: SeatId,
+    ) -> Result<(), DeploymentError> {
+        if pending.actor() != actor
+            || pending.window != priority.window()
+            || context
+                .world
+                .resolve_entity(pending.choice.source)
+                .is_none_or(|source| source.definition != pending.definition)
+        {
+            return Err(DeploymentError::InvalidResourcePayment);
+        }
+        Ok(())
     }
 
     /// Quote the separate payment ballot after the actor declares the object
@@ -558,6 +695,17 @@ impl<'p> Deployments<'p> {
         choice: DeploymentChoice,
         elect_optional: bool,
     ) -> Result<DeploymentPlan, DeploymentError> {
+        self.prepare_scoped(context, priority, choice, elect_optional, ScopedQuote::Held)
+    }
+
+    fn prepare_scoped<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        choice: DeploymentChoice,
+        elect_optional: bool,
+        quote: ScopedQuote,
+    ) -> Result<DeploymentPlan, DeploymentError> {
         let DeploymentChoice {
             actor,
             source,
@@ -617,7 +765,7 @@ impl<'p> Deployments<'p> {
         }
 
         let spec = read_play_spec(self.pack, id)?;
-        let can_inherit_default = self.check_slots(
+        let (can_inherit_default, equipment) = self.check_slots(
             id,
             archived.slots.start.to_native(),
             archived.slots.len.to_native(),
@@ -691,20 +839,30 @@ impl<'p> Deployments<'p> {
             None
         };
         context.board.adjust_printed_box(world, choice, &mut cost);
-        let mut costs = context
-            .runes
-            .quote_box(world, context.pools, actor, &cost)
+        let scope = deployment_scope(kind, priority);
+        let ordinary = |pools| {
+            self.legends
+                .quote_box(context.runes, world, pools, actor, &cost, scope)
+        };
+        let preview = if quote == ScopedQuote::Preview {
+            self.preview_scoped_credits(context, priority, actor, scope, &cost)?
+        } else {
+            None
+        };
+        let mut costs = ordinary(context.pools)
+            .or_else(|| preview.as_ref().and_then(ordinary))
             .ok_or(DeploymentError::Unaffordable)?;
+        let showdown_energy = self.legends.resource_id(SpendingScope::Showdown);
         if let Some(mut fee) = acceleration {
             fee.cap_at_payment(&cost)?;
-            fee.mark_payment(&mut costs, context.runes.energy())?;
+            fee.mark_payment(&mut costs, context.runes.energy(), showdown_energy)?;
         }
         if let Some(fee) = optional_payment.as_mut() {
             fee.cap_at_payment(&cost)
                 .map_err(|_| DeploymentError::InvalidOptionalPayment)?;
         }
         if let Some(fee) = optional_payment {
-            fee.mark_payment(&mut costs, context.runes.energy())
+            fee.mark_payment(&mut costs, context.runes.energy(), showdown_energy)
                 .map_err(|_| DeploymentError::InvalidOptionalPayment)?;
         }
         let chain = self
@@ -730,11 +888,13 @@ impl<'p> Deployments<'p> {
             },
             origin,
             kind,
+            equipment,
             timing,
             definition: id,
             orientation,
             energy: cost.energy,
             power,
+            scoped_payment: preview.is_some(),
             optional_calm,
             optional_calm_paid: optional_calm
                 .filter(|_| elect_optional)
@@ -742,15 +902,59 @@ impl<'p> Deployments<'p> {
         })
     }
 
+    fn preview_scoped_credits<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        actor: SeatId,
+        scope: SpendContext,
+        cost: &BoxCost,
+    ) -> Result<Option<ResourcePools>, DeploymentError> {
+        let needs_energy = cost.energy > 0;
+        let needs_power =
+            matches!(cost.power, PowerRequirement::OneOf { amount, .. } if amount > 0);
+        let mut preview: Option<ResourcePools> = None;
+        if !needs_energy && !needs_power {
+            return Ok(preview);
+        }
+        for action in
+            self.legends
+                .options(context.world, priority, actor, context.board, Some(scope))?
+        {
+            let useful = match action.scope {
+                SpendingScope::Showdown => needs_energy,
+                SpendingScope::Gear | SpendingScope::Spell => needs_power,
+            };
+            if useful && let Some(id) = self.legends.resource_id(action.scope) {
+                let pools = preview.as_ref().unwrap_or(context.pools);
+                if let Some(next) = pools
+                    .amount(actor, id)
+                    .and_then(|amount| amount.checked_add(1))
+                {
+                    preview
+                        .get_or_insert_with(|| context.pools.clone())
+                        .set(actor, id, next)?;
+                }
+            }
+        }
+        Ok(preview)
+    }
+
     /// Reject unimplemented or executable resolution bodies. Ambient abilities
     /// are installed or captured by the host's existing entry and trigger hooks.
-    fn check_slots(&self, card: CardDefId, start: u32, len: u32) -> Result<bool, DeploymentError> {
+    fn check_slots(
+        &self,
+        card: CardDefId,
+        start: u32,
+        len: u32,
+    ) -> Result<(bool, bool), DeploymentError> {
         let unsupported = || DeploymentError::Unsupported(card);
         let end = start
             .checked_add(len)
             .filter(|end| *end as usize <= self.pack.bytecode.slots.len())
             .ok_or_else(unsupported)?;
         let mut can_inherit_default = false;
+        let mut equipment = false;
         for index in start..end {
             let slot = &self.pack.bytecode.slots[index as usize];
             match slot.status {
@@ -762,6 +966,11 @@ impl<'p> Deployments<'p> {
                     if ![symbol_tag("activated"), symbol_tag("triggered")].contains(&tag) {
                         return Err(unsupported());
                     }
+                    equipment |= tag == symbol_tag("activated")
+                        && slot.binding.as_ref().is_some_and(|binding| {
+                            self.pack.strings[binding.to_native() as usize].as_str()
+                                == "rules-equip"
+                        });
                     can_inherit_default = true;
                 }
                 ArchivedSlotStatus::Executable
@@ -775,7 +984,7 @@ impl<'p> Deployments<'p> {
                 ArchivedSlotStatus::Executable => (),
             }
         }
-        Ok(can_inherit_default)
+        Ok((can_inherit_default, equipment))
     }
 }
 
@@ -783,13 +992,29 @@ struct DeploymentPlan {
     request: PlayRequest,
     origin: ZoneId,
     kind: DeploymentKind,
+    equipment: bool,
     timing: Timing,
     definition: CardDefId,
     orientation: u8,
     energy: u32,
     power: u32,
+    scoped_payment: bool,
     optional_calm: Option<OptionalCalm>,
     optional_calm_paid: Option<u32>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ScopedQuote {
+    Held,
+    Preview,
+}
+
+fn deployment_scope<T>(kind: DeploymentKind, priority: &Priority<T>) -> SpendContext {
+    let purpose = match kind {
+        DeploymentKind::Unit => SpendPurpose::Other,
+        DeploymentKind::Gear => SpendPurpose::GearPlay,
+    };
+    SpendContext::from_priority(purpose, priority)
 }
 
 fn validate_default(
@@ -1012,6 +1237,7 @@ impl DeploymentFee {
         self,
         bundle: &mut CostBundle,
         resource_energy: ResourceId,
+        showdown_energy: Option<ResourceId>,
     ) -> Result<(), DeploymentError> {
         let Some(stage) = bundle.stages.last_mut() else {
             return Err(DeploymentError::UnavailableAccelerate);
@@ -1028,7 +1254,7 @@ impl DeploymentFee {
             else {
                 continue;
             };
-            let remaining = if *resource == resource_energy {
+            let remaining = if *resource == resource_energy || Some(*resource) == showdown_energy {
                 &mut energy
             } else {
                 &mut power

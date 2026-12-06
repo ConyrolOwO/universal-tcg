@@ -1,0 +1,581 @@
+//! Immediate Legend Add abilities and restricted payment for V136.
+
+use std::{collections::BTreeMap, fmt};
+
+use tcg_core::{
+    CardDefId, EntityRef, SeatId, WorldState,
+    observation::ActionSpec,
+    play::{
+        CostBundle, Payment, PaymentContext, PaymentReceipt, PlayError, PlayPolicy, PlayRequest,
+        ResourceId, ResourcePools, TargetSelection, TargetSpec, play,
+    },
+};
+use tcg_ir::{
+    activation_spec::{ActivationSpecError, ActivationSpecRef, read_activation_spec},
+    eval::{EvalContext, EvalError},
+    play_spec::{ObjectCostActionRef, PaymentRef, PlaySpecError, TimingRef},
+    vm::{Bindings, TargetBindings},
+};
+use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus};
+
+use crate::{
+    deployment::DeploymentState,
+    pack_symbol,
+    priority::{Priority, ResourcePasses, Timing},
+    resources::{BoxCost, PowerRequirement, RuneRules},
+    setup::{READY, SeatZone, Zones},
+    turn::EXHAUSTED,
+};
+
+#[cfg(test)]
+#[path = "legend_resources/tests.rs"]
+mod tests;
+
+pub const LEGEND_RESOURCE_ACTION: u16 = 0x260;
+
+static EMPTY_BINDINGS: Bindings = Bindings::new();
+static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum SpendingScope {
+    Spell,
+    Gear,
+    Showdown,
+}
+
+impl SpendingScope {
+    const ALL: [Self; 3] = [Self::Spell, Self::Gear, Self::Showdown];
+
+    const fn card(self) -> &'static str {
+        match self {
+            Self::Spell => "riftbound:daughter-of-the-void",
+            Self::Gear => "riftbound:fire-below-the-mountain",
+            Self::Showdown => "riftbound:scorn-of-the-moon",
+        }
+    }
+
+    pub const fn resource(self) -> &'static str {
+        match self {
+            Self::Spell => "power_spell",
+            Self::Gear => "power_gear",
+            Self::Showdown => "energy_showdown",
+        }
+    }
+
+    pub const fn permits(self, context: SpendContext) -> bool {
+        match self {
+            Self::Spell => matches!(context.purpose, SpendPurpose::Spell),
+            Self::Gear => matches!(
+                context.purpose,
+                SpendPurpose::GearPlay | SpendPurpose::GearAbility
+            ),
+            Self::Showdown => context.during_showdown,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpendPurpose {
+    Spell,
+    GearPlay,
+    GearAbility,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpendContext {
+    pub purpose: SpendPurpose,
+    pub during_showdown: bool,
+}
+
+impl SpendContext {
+    pub const fn from_priority<T>(purpose: SpendPurpose, priority: &Priority<T>) -> Self {
+        Self {
+            purpose,
+            during_showdown: priority.showdown().is_some(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LegendResourceAction {
+    pub source: EntityRef,
+    pub scope: SpendingScope,
+}
+
+impl LegendResourceAction {
+    pub fn projection(self) -> ActionSpec {
+        ActionSpec {
+            kind: LEGEND_RESOURCE_ACTION,
+            subject: Some(self.source),
+            aux: self.scope as u16,
+            ..ActionSpec::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AddedLegendResource {
+    pub actor: SeatId,
+    pub source: EntityRef,
+    pub scope: SpendingScope,
+    pub resource: ResourceId,
+    pub receipt: PaymentReceipt,
+}
+
+#[derive(Debug)]
+pub enum LegendResourceError {
+    MissingSymbol(&'static str),
+    InvalidActivation(CardDefId),
+    Activation(ActivationSpecError),
+    Declaration(PlaySpecError),
+    Expression(EvalError),
+    Payment(PlayError),
+}
+
+impl fmt::Display for LegendResourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSymbol(name) => write!(f, "missing Riftbound symbol {name}"),
+            Self::InvalidActivation(card) => write!(
+                f,
+                "invalid scoped Legend activation on definition {}",
+                card.0
+            ),
+            Self::Activation(error) => error.fmt(f),
+            Self::Declaration(error) => error.fmt(f),
+            Self::Expression(error) => error.fmt(f),
+            Self::Payment(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LegendResourceError {}
+impl From<PlayError> for LegendResourceError {
+    fn from(error: PlayError) -> Self {
+        Self::Payment(error)
+    }
+}
+impl From<EvalError> for LegendResourceError {
+    fn from(error: EvalError) -> Self {
+        Self::Expression(error)
+    }
+}
+
+struct SignedActivation<'p> {
+    spec: ActivationSpecRef<'p>,
+    scope: SpendingScope,
+    resource: ResourceId,
+    candidates: u32,
+    credit_player: u32,
+    credit_amount: u32,
+}
+
+impl SignedActivation<'_> {
+    fn accepts(
+        &self,
+        pack: &ArchivedGamePack,
+        board: &impl DeploymentState,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<bool, LegendResourceError> {
+        let view = board.expressions(world);
+        let eval = EvalContext {
+            program: self.spec.program(),
+            pack,
+            host: &view,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: &EMPTY_TARGETS,
+            actor,
+            source,
+        };
+        let condition = self
+            .spec
+            .condition
+            .ok_or(LegendResourceError::InvalidActivation(self.spec.card))?;
+        if !eval.bool(condition.index)? || !eval.filter(self.candidates, source)? {
+            return Ok(false);
+        }
+        if eval.player(self.credit_player)? != actor || eval.int(self.credit_amount)? != 1 {
+            return Err(LegendResourceError::InvalidActivation(self.spec.card));
+        }
+        Ok(true)
+    }
+}
+
+pub struct LegendResources<'p> {
+    pack: &'p ArchivedGamePack,
+    zones: Zones,
+    timing: u16,
+    resources: [Option<ResourceId>; 3],
+    activations: BTreeMap<CardDefId, SignedActivation<'p>>,
+}
+
+impl<'p> LegendResources<'p> {
+    pub fn from_archive(
+        pack: &'p ArchivedGamePack,
+        zones: Zones,
+    ) -> Result<Self, LegendResourceError> {
+        let timing = pack_symbol(pack, "timing", "resource_ability")
+            .and_then(|value| u16::try_from(value).ok())
+            .ok_or(LegendResourceError::MissingSymbol("resource_ability"))?;
+        let resources = SpendingScope::ALL.map(|scope| {
+            pack_symbol(pack, "resource", scope.resource())
+                .and_then(|value| u8::try_from(value).ok())
+                .map(ResourceId)
+        });
+        let mut activations = BTreeMap::new();
+        for (index, definition) in pack.cards.iter().enumerate() {
+            let key = pack.strings[definition.card_id.to_native() as usize].as_str();
+            let Some(scope) = SpendingScope::ALL
+                .into_iter()
+                .find(|scope| scope.card() == key)
+            else {
+                continue;
+            };
+            let card = CardDefId(index as u32);
+            let start = definition.slots.start.to_native();
+            for slot in start..start + definition.slots.len.to_native() {
+                let archived = &pack.bytecode.slots[slot as usize];
+                if !matches!(archived.kind, ArchivedSlotKind::Effect)
+                    || !matches!(archived.status, ArchivedSlotStatus::Executable)
+                {
+                    continue;
+                }
+                let spec = read_activation_spec(pack, card, slot)
+                    .map_err(LegendResourceError::Activation)?;
+                let Some(spec) = spec.filter(|spec| spec.id.value == "rules-0") else {
+                    continue;
+                };
+                let resource = resources[scope as usize]
+                    .ok_or(LegendResourceError::MissingSymbol(scope.resource()))?;
+                let activation = checked_activation(spec, scope, resource, timing)?;
+                if activations.insert(card, activation).is_some() {
+                    return Err(LegendResourceError::InvalidActivation(card));
+                }
+            }
+        }
+        Ok(Self {
+            pack,
+            zones,
+            timing,
+            resources,
+            activations,
+        })
+    }
+
+    pub fn options<T>(
+        &self,
+        world: &WorldState,
+        priority: &Priority<T>,
+        actor: SeatId,
+        board: &impl DeploymentState,
+        payment: Option<SpendContext>,
+    ) -> Result<Vec<LegendResourceAction>, LegendResourceError> {
+        if !priority.allows(actor, Timing::Resource) {
+            return Ok(Vec::new());
+        }
+        let mut options = Vec::new();
+        for zone in self.legend_zones() {
+            let Some(occupants) = world.members(zone) else {
+                continue;
+            };
+            for &id in occupants {
+                let Some(source) = world.bind_entity(id) else {
+                    continue;
+                };
+                let Some(activation) = self.live_activation(world, source) else {
+                    continue;
+                };
+                if payment.is_none_or(|context| activation.scope.permits(context))
+                    && activation.accepts(self.pack, board, world, actor, source)?
+                {
+                    options.push(LegendResourceAction {
+                        source,
+                        scope: activation.scope,
+                    });
+                }
+            }
+        }
+        Ok(options)
+    }
+
+    pub fn commit<T>(
+        &self,
+        world: &mut WorldState,
+        pools: &mut ResourcePools,
+        priority: &mut Priority<T>,
+        actor: SeatId,
+        action: LegendResourceAction,
+        board: &impl DeploymentState,
+    ) -> Result<AddedLegendResource, LegendResourceError> {
+        if !priority.allows(actor, Timing::Resource) {
+            return Err(PlayError::Timing.into());
+        }
+        let activation = self
+            .live_activation(world, action.source)
+            .filter(|activation| activation.scope == action.scope)
+            .ok_or(PlayError::IllegalTarget(action.source))?;
+        if !activation.accepts(self.pack, board, world, actor, action.source)? {
+            return Err(PlayError::IllegalTarget(action.source).into());
+        }
+        let request = PlayRequest {
+            actor,
+            source: action.source,
+            grant: activation
+                .spec
+                .payment_grant(self.timing)
+                .map_err(LegendResourceError::Declaration)?,
+            modes: Vec::new(),
+            targets: Vec::new(),
+            costs: CostBundle {
+                stages: vec![vec![
+                    Payment::Objects {
+                        action: LEGEND_RESOURCE_ACTION,
+                        selection: TargetSelection {
+                            spec: TargetSpec {
+                                count: [1, 1],
+                                filter: activation.candidates,
+                                group_constraint: None,
+                            },
+                            objects: vec![action.source],
+                        },
+                    },
+                    Payment::Credit {
+                        seat: actor,
+                        resource: activation.resource,
+                        amount: 1,
+                    },
+                ]],
+            },
+        };
+        let policy = ExhaustLegend {
+            timing: self.timing,
+            source: action.source,
+            actor,
+        };
+        let paid = play(world, pools, &policy, &request)?;
+        priority
+            .resource_committed(actor, ResourcePasses::Preserve)
+            .expect("the immediate activation keeps the already verified window");
+        Ok(AddedLegendResource {
+            actor,
+            source: action.source,
+            scope: action.scope,
+            resource: activation.resource,
+            receipt: paid.receipt,
+        })
+    }
+
+    /// The host calls this at turn cleanup alongside the ordinary rune pool.
+    pub fn clear_turn(&self, pools: &mut ResourcePools) -> Result<(), PlayError> {
+        for seat in [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()] {
+            for resource in self.resources.into_iter().flatten() {
+                pools.set(seat, resource, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resource_id(&self, scope: SpendingScope) -> Option<ResourceId> {
+        self.resources[scope as usize]
+    }
+
+    /// Spend matching restricted credits before taking ordinary resources or
+    /// producing runes. All entries retain their original resource identity
+    /// and commit as part of the caller's ordinary payment transaction.
+    pub fn quote_box(
+        &self,
+        runes: &RuneRules,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        cost: &BoxCost,
+        context: SpendContext,
+    ) -> Option<CostBundle> {
+        let mut remaining = cost.clone();
+        let mut restricted_energy = None;
+        let mut restricted_power = None;
+        if context.during_showdown {
+            let spend =
+                self.restricted_spend(pools, actor, SpendingScope::Showdown, remaining.energy);
+            if let Some((_, amount)) = spend {
+                remaining.energy -= amount;
+                restricted_energy = spend;
+            }
+        }
+        if let PowerRequirement::OneOf { amount, .. } = &mut remaining.power {
+            let scope = match context.purpose {
+                SpendPurpose::Spell => Some(SpendingScope::Spell),
+                SpendPurpose::GearPlay | SpendPurpose::GearAbility => Some(SpendingScope::Gear),
+                SpendPurpose::Other => None,
+            };
+            restricted_power =
+                scope.and_then(|scope| self.restricted_spend(pools, actor, scope, *amount));
+            if let Some((_, spent)) = restricted_power {
+                *amount -= spent;
+            }
+        }
+        let mut quote = runes.quote_box(world, pools, actor, &remaining)?;
+        let stage = &mut quote.stages[0];
+        let spend = |(resource, amount)| Payment::Spend {
+            payer: actor,
+            resource,
+            amount,
+        };
+        if let Some(credit) = restricted_energy {
+            let energy_index = stage
+                .iter()
+                .position(|entry| matches!(entry, Payment::Spend { .. }))
+                .unwrap_or(stage.len());
+            stage.insert(energy_index, spend(credit));
+        }
+        if let Some(credit) = restricted_power {
+            let power_index = stage.iter().position(|entry| {
+                matches!(entry, Payment::Spend { resource, .. }
+                    if *resource != runes.energy() && Some(*resource) != self.resource_id(SpendingScope::Showdown))
+            }).unwrap_or(stage.len());
+            stage.insert(power_index, spend(credit));
+        }
+        Some(quote)
+    }
+
+    fn legend_zones(&self) -> impl Iterator<Item = tcg_core::ZoneId> {
+        (0..2).filter_map(|seat| self.zones.owned(SeatId::new(seat)?, SeatZone::Legend))
+    }
+
+    fn live_activation(
+        &self,
+        world: &WorldState,
+        source: EntityRef,
+    ) -> Option<&SignedActivation<'p>> {
+        let state = world.resolve_entity(source)?;
+        let location = world.locate(source.entity)?;
+        if state.orientation != READY || !self.legend_zones().any(|zone| zone == location.zone) {
+            return None;
+        }
+        self.activations.get(&state.definition)
+    }
+
+    fn restricted_spend(
+        &self,
+        pools: &ResourcePools,
+        actor: SeatId,
+        scope: SpendingScope,
+        price: u32,
+    ) -> Option<(ResourceId, u32)> {
+        let resource = self.resource_id(scope)?;
+        let spent = pools.amount(actor, resource)?.min(price);
+        (spent > 0).then_some((resource, spent))
+    }
+}
+
+fn checked_activation(
+    spec: ActivationSpecRef<'_>,
+    scope: SpendingScope,
+    resource: ResourceId,
+    timing: u16,
+) -> Result<SignedActivation<'_>, LegendResourceError> {
+    let invalid = LegendResourceError::InvalidActivation(spec.card);
+    if spec.allow_consumed_source
+        || spec.objects_before_targets
+        || spec.usage_limit.is_some()
+        || !spec.body.is_empty()
+        || !spec.targets.is_empty()
+        || spec.condition.is_none()
+        || !matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
+        || !matches!(spec.timing, TimingRef::ImmediateNamed(symbol) if symbol.id == u32::from(timing))
+    {
+        return Err(invalid);
+    }
+    let [stage] = spec.cost.stages.as_slice() else {
+        return Err(invalid);
+    };
+    let [
+        PaymentRef::Object {
+            action: ObjectCostActionRef::Exhaust,
+            candidates,
+            count: [1, 1],
+            bind: None,
+        },
+        PaymentRef::Credit {
+            player,
+            resource: credit,
+            amount,
+        },
+    ] = stage.payments.as_slice()
+    else {
+        return Err(invalid);
+    };
+    if credit.id != u32::from(resource.0) || credit.name != scope.resource() {
+        return Err(invalid);
+    }
+    let (candidates, credit_player, credit_amount) = (candidates.index, player.index, amount.index);
+    Ok(SignedActivation {
+        spec,
+        scope,
+        resource,
+        candidates,
+        credit_player,
+        credit_amount,
+    })
+}
+
+struct ExhaustLegend {
+    timing: u16,
+    source: EntityRef,
+    actor: SeatId,
+}
+
+impl PlayPolicy for ExhaustLegend {
+    fn timing_allows(&self, _: &WorldState, actor: SeatId, source: EntityRef, timing: u16) -> bool {
+        (actor, source, timing) == (self.actor, self.source, self.timing)
+    }
+
+    fn modes_allow(&self, _: &WorldState, _: SeatId, _: EntityRef, modes: &[u16]) -> bool {
+        modes.is_empty()
+    }
+
+    fn matches_target(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        _: u32,
+        target: EntityRef,
+    ) -> bool {
+        actor == self.actor
+            && source == self.source
+            && target == self.source
+            && world
+                .resolve_entity(target)
+                .is_some_and(|state| state.orientation == READY)
+    }
+
+    fn matches_group(
+        &self,
+        _: &WorldState,
+        _: SeatId,
+        _: EntityRef,
+        _: u32,
+        _: &[EntityRef],
+    ) -> bool {
+        false
+    }
+
+    fn pay_objects(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        action: u16,
+        choices: &[EntityRef],
+    ) -> Result<(), PlayError> {
+        if actor != self.actor || action != LEGEND_RESOURCE_ACTION || choices != [self.source] {
+            return Err(PlayError::UnsupportedPayment(action));
+        }
+        context.set_orientation(self.source, EXHAUSTED)
+    }
+}

@@ -3,6 +3,7 @@
 mod board_resolution;
 mod completed_play;
 mod layers;
+mod legend_actions;
 mod prediction;
 #[cfg(test)]
 mod priority_tests;
@@ -43,6 +44,9 @@ use tcg_ir::{
 };
 use tcg_pack::{ArchivedGamePack, PackView};
 
+pub use legend_actions::CONTINUE_DEPLOYMENT_PAYMENT;
+use legend_actions::DeploymentResourceBallot;
+
 use crate::{
     ballots::{
         ActionCost, BallotError, DeferredAction, PriorityAction, PriorityBallot,
@@ -58,6 +62,7 @@ use crate::{
         AnnouncedDeployment, DeploymentChoice, DeploymentContext, DeploymentState, Deployments,
         EnteredDeployment, OptionalDeploymentOption, PendingDeploymentPayment,
     },
+    legend_resources::AddedLegendResource,
     main_deck::{self, DeckAction, DeckOutcome, DeckRequest},
     movement::{
         BattlefieldControl, MoveCommand, MoveCommit, MoveReceipt, MoveRoute, MoveState, Movement,
@@ -187,6 +192,7 @@ pub enum ChainProgress {
 pub enum PriorityPrompt {
     Wait(Window),
     Choice { request: NonZeroU32, actor: SeatId },
+    DeploymentResources { request: NonZeroU32, actor: SeatId },
     DeploymentPayment { request: NonZeroU32, actor: SeatId },
     SpellTarget { request: NonZeroU32, actor: SeatId },
     SpellRepeat { request: NonZeroU32, actor: SeatId },
@@ -198,12 +204,14 @@ pub enum PriorityPrompt {
 /// Completion or the next trusted continuation for a submitted priority option.
 pub enum PrioritySubmission {
     Deployment(ChainId),
+    DeploymentResources(NonZeroU32),
     DeploymentPayment(NonZeroU32),
     Spell(ChainId),
     SpellTarget(NonZeroU32),
     SpellRepeat(NonZeroU32),
     Move(PreparedMove),
     Rune(PaymentReceipt),
+    LegendResource(AddedLegendResource),
     EndTurn,
     Passed(Window),
     Unsupported(DeferredAction),
@@ -227,6 +235,7 @@ enum ProjectedChoice {
         request: NonZeroU32,
         pending: PendingDeploymentPayment,
     },
+    DeploymentResources(DeploymentResourceBallot),
     SpellTarget {
         window: Window,
         ballot: SpellTargetBallot,
@@ -246,6 +255,7 @@ pub struct DuelObservation<'a> {
     hidden_reserve: ZoneId,
     candidates: Option<&'a [CandidateAction]>,
     ballot: Option<&'a PriorityBallot>,
+    deployment_resources: Option<NonZeroU32>,
     deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
     spell_target: Option<NonZeroU32>,
     spell_repeat: Option<(NonZeroU32, &'a [RepeatDecision])>,
@@ -281,6 +291,9 @@ impl<'a> DuelObservation<'a> {
     }
     pub fn priority_cost(&self, id: u16) -> Option<ActionCost> {
         self.ballot?.cost(id)
+    }
+    pub fn deployment_resources_request(&self) -> Option<NonZeroU32> {
+        self.deployment_resources
     }
     pub fn deployment_payment(&self) -> Option<(NonZeroU32, &'a [OptionalDeploymentOption])> {
         self.deployment_payment
@@ -552,6 +565,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
         if self.deployment_payment().is_some()
+            || self.deployment_resources().is_some()
             || self.spell_target().is_some()
             || self.spell_repeat().is_some()
             || self.spell_repeat_target().is_some()
@@ -586,6 +600,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(PriorityPrompt::DeathReplacement {
                 request,
                 actor: pending.chooser(),
+            });
+        }
+        if let Some(ballot) = self.deployment_resources() {
+            return Ok(PriorityPrompt::DeploymentResources {
+                request: ballot.request(),
+                actor: ballot.actor(),
             });
         }
         if let Some((request, pending)) = self.deployment_payment() {
@@ -683,20 +703,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             response,
         )?;
         let result = match action {
-            PriorityAction::Deploy(option) => {
-                if let Some(pending) = self.quote_deployment_payment(option.choice)? {
-                    let request = self.next_priority_request()?;
-                    self.rebuild_observers(None)?;
-                    self.priority_sequence = request.get();
-                    self.projected_choice = ProjectedChoice::DeploymentPayment { request, pending };
-                    return Ok(PrioritySubmission::DeploymentPayment(request));
-                }
-                PrioritySubmission::Deployment(self.deploy(option.choice)?)
-            }
+            PriorityAction::Deploy(option) => return self.select_deployment(option.choice),
             PriorityAction::Move(command) => {
                 PrioritySubmission::Move(self.prepare_move(command, routes)?)
             }
             PriorityAction::Rune(action) => PrioritySubmission::Rune(self.rune(actor, action)?),
+            PriorityAction::LegendResource(action) => {
+                PrioritySubmission::LegendResource(self.activate_legend_resource(actor, action)?)
+            }
             PriorityAction::Spell(option) => return self.select_spell(option),
             PriorityAction::EndTurn => {
                 self.begin_ending(actor)?;
@@ -733,11 +747,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .spell_repeat_target()
             .filter(|pending| pending.option().actor == seat)
             .map(SpellRepeatTargets::request);
+        let deployment_resources = self
+            .deployment_resources()
+            .filter(|ballot| ballot.actor() == seat)
+            .map(DeploymentResourceBallot::request);
         let prediction = self
             .prediction_request
             .filter(|pending| pending.actor == seat)
             .map(|pending| pending.request);
         let candidates = (ballot.is_some()
+            || deployment_resources.is_some()
             || spell_target.is_some()
             || spell_repeat.is_some()
             || spell_repeat_target.is_some()
@@ -749,6 +768,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             board,
             ballot,
             candidates,
+            deployment_resources,
             spell_target,
             spell_repeat,
             spell_repeat_target,
@@ -819,6 +839,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn finish_ending(&mut self) -> Result<SeatId> {
         self.require_no_pending_triggers()?;
         let next = self.turn.finish_ending(&mut self.resources)?;
+        self.clear_legend_resources()?;
         self.ordinals = [0; 2];
         self.completed_ordinals = [0; 2];
         self.board_resolution.clear_turn_registrations();
@@ -1596,6 +1617,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.projected_choice,
             ProjectedChoice::Priority { .. }
                 | ProjectedChoice::DeploymentPayment { .. }
+                | ProjectedChoice::DeploymentResources(_)
                 | ProjectedChoice::SpellTarget { .. }
                 | ProjectedChoice::SpellRepeat { .. }
                 | ProjectedChoice::SpellRepeatTargets { .. }

@@ -15,6 +15,7 @@ use crate::{
     deployment::{
         DeploymentContext, DeploymentKind, DeploymentOption, DeploymentState, Deployments,
     },
+    legend_resources::LegendResourceAction,
     movement::{BattlefieldControl, MoveCommand, MoveError, MoveRoute, Movement, RouteRule},
     priority::{Timing, Window},
     resources::{RuneAction, RuneActionKind},
@@ -65,6 +66,7 @@ pub enum PriorityAction {
     Spell(SpellOption),
     Move(MoveCommand),
     Rune(RuneAction),
+    LegendResource(LegendResourceAction),
     EndTurn,
     Pass,
     Unsupported(DeferredAction),
@@ -246,6 +248,7 @@ impl PriorityAction {
                 subject: Some(rune.source),
                 ..ActionSpec::default()
             },
+            Self::LegendResource(action) => action.projection(),
             Self::EndTurn => ActionSpec {
                 kind: PriorityActionKind::EndTurn as u16,
                 ..ActionSpec::default()
@@ -296,6 +299,7 @@ pub enum BallotError {
     StaleProjection,
     InvalidOption,
     InvalidRune,
+    Resource(String),
     TooManyChoices,
     Move(MoveError),
 }
@@ -309,6 +313,7 @@ impl fmt::Display for BallotError {
             Self::StaleProjection => f.write_str("priority ballot projection is stale"),
             Self::InvalidOption => f.write_str("the option is outside the offered ballot"),
             Self::InvalidRune => f.write_str("invalid native rune action"),
+            Self::Resource(error) => f.write_str(error),
             Self::TooManyChoices => f.write_str("priority ballot capacity exceeded"),
             Self::Move(error) => error.fmt(f),
         }
@@ -404,6 +409,16 @@ impl PriorityChoices<'_, '_> {
             for &action in deferred {
                 ballot.push(PriorityAction::Unsupported(action))?;
             }
+        }
+        let legend_actions = self
+            .deployments
+            .legend_resources()
+            .options(deployment.world, priority, actor, deployment.board, None)
+            .map_err(|error| BallotError::Resource(error.to_string()))?;
+        for action in legend_actions {
+            ballot.push(PriorityAction::LegendResource(action))?;
+        }
+        if main {
             push_spells(&mut ballot, spells)?;
             ballot.push(PriorityAction::EndTurn)?;
         } else {

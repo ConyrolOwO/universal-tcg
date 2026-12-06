@@ -757,3 +757,305 @@ fn v136_priority_ballot_wait_pass_movement_and_deferred_round_trip() {
         PriorityBallotState::Wait(Window::FinishShowdown)
     ));
 }
+
+#[test]
+#[ignore = "requires the signed 491 archive and V136 tournament first-decision oracle"]
+fn seed_340_scoped_fire_quote_keeps_the_gear_in_hand_until_payment() {
+    use crate::{
+        deployment::{AnnouncedDeployment, DeploymentResourceOption},
+        legend_resources::{LegendResourceAction, SpendingScope},
+    };
+
+    use std::io::{BufRead, BufReader};
+
+    let pack = pack();
+    let oracle_path = std::env::var_os("TCG_RIFTBOUND_OPENING_ORACLE")
+        .expect("set TCG_RIFTBOUND_OPENING_ORACLE to the V136 tournament JSONL");
+    let row: serde_json::Value = BufReader::new(fs::File::open(oracle_path).unwrap())
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .find(|row: &serde_json::Value| row["seed"] == 340)
+        .expect("legacy tournament seed 340");
+    assert_eq!(
+        row["decks"],
+        serde_json::json!(["budapest-13", "budapest-ornn"])
+    );
+    let [a, b]: [DeckSpec; 2] = [
+        include_str!("../../../../decks/reference/tournament/budapest-13.json"),
+        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+    ]
+    .map(|source| {
+        serde_json::from_value(
+            serde_json::from_str::<serde_json::Value>(source).unwrap()["deck"].clone(),
+        )
+        .unwrap()
+    });
+    let draws = row["random"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pick| {
+            let upper = u128::from(pick[0].as_u64().unwrap());
+            let number = u128::from(pick[1].as_u64().unwrap());
+            ((((2 * number) + 1) << 63) / upper) as u64
+        })
+        .collect::<Vec<_>>();
+    let mut opening = Opening::new(&pack, [&a, &b], None, ScriptedRng::new(&draws)).unwrap();
+    for step in row["mulligans"].as_array().unwrap() {
+        let OpeningProgress::Mulligan { actor, request_id } = opening.advance() else {
+            panic!("expected mulligan")
+        };
+        let view = opening.observe(actor).unwrap();
+        let handles = step["answer"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|index| {
+                view.candidates().unwrap()[index.as_u64().unwrap() as usize]
+                    .subject
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        opening
+            .submit_mulligan(actor, request_id, &handles)
+            .unwrap();
+    }
+    opening.finish_empty_beginning().unwrap();
+    let mut entry = opening.into_first_main().unwrap();
+    assert_eq!(entry.first, B);
+    let zones = entry.zones;
+    let rune_zone = zones.owned(B, SeatZone::Runes).unwrap();
+    assert_eq!(
+        entry
+            .world
+            .members(rune_zone)
+            .unwrap()
+            .iter()
+            .map(|id| id.0 + 1)
+            .collect::<Vec<_>>(),
+        [107, 109]
+    );
+    let runes = RuneRules::read(&pack, zones).unwrap();
+    let deployments = Deployments::from_pack(pack.body, zones).unwrap();
+    let movement = Movement::from_archive(pack.body, zones).unwrap();
+    let fields = zones.fields.map(|site| BattlefieldControl {
+        site,
+        controller: None,
+    });
+    let model = BoardModel::from_archive(pack.body).unwrap();
+    let history = TurnHistory::from_pack(pack.body, 2).unwrap();
+    let facts = BoardFacts::default();
+    let board = TestBoard {
+        board: &model,
+        history: &history,
+        facts: &facts,
+        fields: &fields,
+    };
+    let choices = PriorityChoices {
+        deployments: &deployments,
+        movement: &movement,
+        fields: &fields,
+    };
+    let mut flow = TurnFlow::<AnnouncedDeployment>::from_opening(pack.body, &entry).unwrap();
+    let mut pools = ResourcePools::default();
+    let mut payment = DeploymentContext {
+        world: &mut entry.world,
+        pools: &mut pools,
+        runes: &runes,
+        board: &board,
+    };
+    let PriorityBallotState::Choice(ballot) = choices
+        .build(&payment, &flow, REQUEST, |_, _| RouteRule::default(), &[])
+        .unwrap()
+    else {
+        panic!("expected first Main priority ballot")
+    };
+    let projected = ballot
+        .trusted_actions()
+        .iter()
+        .map(|action| match action {
+            PriorityAction::Rune(rune) => {
+                let name = match rune.kind {
+                    RuneActionKind::Exhaust => "tap_rune",
+                    RuneActionKind::Recycle => "recycle_rune",
+                };
+                (name, Some(rune.source.entity.0 + 1))
+            }
+            PriorityAction::Deploy(option) if option.kind == DeploymentKind::Gear => {
+                ("play_gear", Some(option.choice.source.entity.0 + 1))
+            }
+            PriorityAction::LegendResource(option) => {
+                ("activate_resource", Some(option.source.entity.0 + 1))
+            }
+            PriorityAction::EndTurn => ("end_turn", None),
+            unexpected => panic!("unexpected seed 340 action {unexpected:?}"),
+        })
+        .collect::<Vec<_>>();
+    let legacy = row["first_decision"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|choice| {
+            let value = &choice["value"];
+            let id = value
+                .get("card")
+                .or_else(|| value.get("rune"))
+                .and_then(serde_json::Value::as_u64)
+                .map(|id| id as u16);
+            // Brutalizer and Guardian Angel still have uncovered source slots.
+            if matches!(id, Some(81 | 84)) {
+                return None;
+            }
+            Some((choice["public"]["action"].as_str().unwrap(), id))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(projected, legacy);
+    for observer in &mut entry.observers {
+        observer
+            .rebuild(payment.world, Some(ballot.projection()), |_, _, _, _| None)
+            .unwrap();
+    }
+    assert!(entry.observers[0].observe_view().candidates.is_none());
+    let observer = &entry.observers[1];
+    let poro_index = projected
+        .iter()
+        .position(|&row| row == ("play_gear", Some(87)))
+        .unwrap();
+    let scope_index = projected
+        .iter()
+        .position(|&row| row == ("activate_resource", Some(57)))
+        .unwrap();
+    let choice = |index| {
+        ballot
+            .bind(
+                payment.world,
+                flow.priority().window(),
+                observer,
+                B,
+                PriorityResponse {
+                    request: REQUEST,
+                    option: index as u16,
+                },
+            )
+            .unwrap()
+    };
+    let PriorityAction::Deploy(poro) = choice(poro_index) else {
+        panic!("expected Poro Snax")
+    };
+    assert_eq!((poro.energy, poro.power), (1, 1));
+    let PriorityAction::LegendResource(fire) = choice(scope_index) else {
+        panic!("expected Fire")
+    };
+    assert_eq!(
+        fire,
+        LegendResourceAction {
+            source: fire.source,
+            scope: SpendingScope::Gear
+        }
+    );
+    let candidate = observer.observe_view().candidates.unwrap()[scope_index];
+    assert_eq!(
+        candidate.kind,
+        crate::legend_resources::LEGEND_RESOURCE_ACTION
+    );
+    assert_eq!(candidate.aux, SpendingScope::Gear as u16);
+    assert_eq!(
+        observer.resolve_handle(payment.world, candidate.subject.unwrap()),
+        Some(fire.source)
+    );
+
+    let pending = deployments
+        .resource_payment(&payment, flow.priority(), poro.choice)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        deployments
+            .resource_payment_options(&payment, flow.priority(), &pending, B)
+            .unwrap(),
+        [DeploymentResourceOption::Activate(fire)]
+    );
+    assert!(
+        deployments
+            .resource_payment_options(&payment, flow.priority(), &pending, A)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        deployments.continue_resource_payment(&payment, flow.priority(), &pending, B),
+        Err(crate::deployment::DeploymentError::Unaffordable)
+    ));
+    let power = deployments
+        .legend_resources()
+        .resource_id(SpendingScope::Gear)
+        .unwrap();
+    let orientation = |world: &WorldState| world.resolve_entity(fire.source).unwrap().orientation;
+    assert_eq!(orientation(payment.world), crate::setup::READY);
+    assert_eq!(payment.pools.amount(B, power), Some(0));
+    assert_eq!(
+        payment
+            .world
+            .locate(poro.choice.source.entity)
+            .unwrap()
+            .zone,
+        zones.owned(B, SeatZone::Hand).unwrap()
+    );
+
+    deployments
+        .legend_resources()
+        .commit(
+            payment.world,
+            payment.pools,
+            flow.priority_mut(),
+            B,
+            fire,
+            &board,
+        )
+        .unwrap();
+    assert_eq!(flow.priority().window(), Window::Main(B));
+    assert!(flow.priority().chain().is_empty());
+    assert_eq!(orientation(payment.world), crate::turn::EXHAUSTED);
+    assert_eq!(payment.pools.amount(B, power), Some(1));
+    assert_eq!(
+        deployments
+            .resource_payment_options(&payment, flow.priority(), &pending, B)
+            .unwrap(),
+        [DeploymentResourceOption::Continue]
+    );
+    let choice = deployments
+        .continue_resource_payment(&payment, flow.priority(), &pending, B)
+        .unwrap();
+    let receipt = deployments
+        .quote(&mut payment, flow.priority(), choice)
+        .unwrap();
+    assert_eq!(receipt.spent_amount(B, power), 1);
+    assert_eq!(payment.pools.amount(B, power), Some(1));
+    let chain = deployments
+        .announce(&mut payment, flow.priority_mut(), choice)
+        .unwrap();
+    assert_eq!(payment.pools.amount(B, power), Some(0));
+    assert_eq!(
+        payment
+            .world
+            .members(rune_zone)
+            .unwrap()
+            .iter()
+            .map(|id| id.0 + 1)
+            .collect::<Vec<_>>(),
+        [107, 109]
+    );
+    assert!(matches!(
+        deployments.continue_resource_payment(&payment, flow.priority(), &pending, B),
+        Err(crate::deployment::DeploymentError::InvalidResourcePayment)
+    ));
+    let priority = flow.priority_mut();
+    priority.begin_resolution(chain).unwrap();
+    let item = &priority.chain()[0].payload;
+    assert_eq!(item.paid.receipt, receipt);
+    let entered = deployments
+        .finish_entry(&mut payment, priority, chain, item)
+        .unwrap();
+    assert_eq!(
+        (entered.object.entity.0 + 1, entered.destination),
+        (87, zones.owned(B, SeatZone::Base).unwrap())
+    );
+}

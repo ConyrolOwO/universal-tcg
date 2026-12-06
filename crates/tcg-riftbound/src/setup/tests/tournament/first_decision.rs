@@ -17,6 +17,7 @@ use tcg_pack::ArchivedSlotStatus;
 use crate::{
     ballots::{ACCELERATE, GEAR_REACTION, PriorityActionKind},
     duel::{Duel, DuelObservation, PriorityPrompt},
+    legend_resources::{LEGEND_RESOURCE_ACTION, SpendingScope},
     movement::RouteRule,
     priority::{ChainId, Window},
     resources::RuneActionKind,
@@ -189,6 +190,7 @@ fn normalized_native(
         code if code == PriorityActionKind::Pass as u16 => ("pass", None, None, false),
         code if code == RuneActionKind::Exhaust as u16 => ("tap_rune", None, None, false),
         code if code == RuneActionKind::Recycle as u16 => ("recycle_rune", None, None, false),
+        LEGEND_RESOURCE_ACTION => ("activate_resource", None, None, false),
         _ => panic!("unexpected native first decision action {kind}"),
     };
     let destination = destination.map(|raw| {
@@ -203,6 +205,19 @@ fn normalized_native(
         physical.map(|(id, observed)| json!([id.0 + 1, card_id(pack, observed.definition)]));
     let cost = view.priority_cost(candidate.cost_ref);
     assert!(candidate.target.is_none());
+    let other = match kind {
+        LEGEND_RESOURCE_ACTION if candidate.aux == SpendingScope::Spell as u16 => {
+            json!({"amount": 1, "domain": "any_domain", "resource": "power", "spend_scope": "spell"})
+        }
+        LEGEND_RESOURCE_ACTION if candidate.aux == SpendingScope::Gear as u16 => {
+            json!({"amount": 1, "domain": "any_domain", "resource": "power", "spend_scope": "gear"})
+        }
+        LEGEND_RESOURCE_ACTION if candidate.aux == SpendingScope::Showdown as u16 => {
+            json!({"amount": 1, "resource": "energy", "spend_scope": "showdown"})
+        }
+        LEGEND_RESOURCE_ACTION => panic!("unknown projected Legend scope {}", candidate.aux),
+        _ => json!({}),
+    };
     json!({
         "action": action,
         "source": source,
@@ -211,7 +226,7 @@ fn normalized_native(
         "energy": cost.map(|cost| cost.energy),
         "power": cost.map(|cost| cost.power),
         "timing": timing,
-        "other": {},
+        "other": other,
         "declaration": {},
     })
 }
