@@ -5554,6 +5554,17 @@
           "items": {
             "$ref": "#/$defs/TargetSpec"
           }
+        },
+        "timed_destination": {
+          "description": "Adds zones containing a card of this type controlled by the actor.\nThe added timing permits only destinations meeting that condition.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimedPlayDestination"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -6384,6 +6395,26 @@
         "bind",
         "count",
         "item_filter"
+      ]
+    },
+    "TimedPlayDestination": {
+      "type": "object",
+      "properties": {
+        "card_type": {
+          "type": "string"
+        },
+        "timing": {
+          "type": "string"
+        },
+        "zone_kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "timing",
+        "zone_kind",
+        "card_type"
       ]
     },
     "TimingOverride": {

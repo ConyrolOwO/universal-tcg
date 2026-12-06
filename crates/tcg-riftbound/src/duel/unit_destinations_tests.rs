@@ -1,5 +1,7 @@
 use std::fs;
 
+mod ambush_tests;
+
 use tcg_core::{EntityState, IncarnationChange, random::Xoshiro256PlusPlus};
 use tcg_pack::{
     DeckSpec,

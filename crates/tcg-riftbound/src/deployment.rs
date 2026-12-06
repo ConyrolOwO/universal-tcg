@@ -14,7 +14,7 @@ use tcg_ir::{
     eval::{EvalContext, ExprHost},
     play_spec::{
         CostOverrideRef, ExtraDestinationRule, ExtraPlayDestinationRef, GrantDurationRef,
-        PaymentRef, PlaySpecError, PlaySpecRef, TimingRef,
+        PaymentRef, PlaySpecError, PlaySpecRef, TimedPlayDestinationRef, TimingRef,
         completed_play::{CompletedPlay, CompletedPlayKind, ReceiptPlacement},
         read_play_spec,
     },
@@ -414,17 +414,13 @@ impl<'p> Deployments<'p> {
         let Some(base) = self.zones.owned(actor, SeatZone::Base) else {
             return Vec::new();
         };
-        let destinations = std::iter::once(base)
-            .chain(self.zones.fields.into_iter().filter(|_| main))
-            .collect::<Vec<_>>();
+        let [left, right] = self.zones.fields;
+        let destinations = [base, left, right];
         let mut units = Vec::new();
         let mut gear = Vec::new();
         let mut equipment = Vec::new();
         // V136 presents the non-accelerated destinations before the accelerated ones.
-        for origin in [SeatZone::Hand, SeatZone::Champion]
-            .into_iter()
-            .take(if main { 2 } else { 1 })
-        {
+        for origin in [SeatZone::Hand, SeatZone::Champion] {
             let Some(cards) = self
                 .zones
                 .owned(actor, origin)
@@ -436,9 +432,33 @@ impl<'p> Deployments<'p> {
                 let Some(source) = context.world.bind_entity(entity) else {
                     continue;
                 };
+                let candidate_destinations = if main {
+                    &destinations[..]
+                } else {
+                    let definition = context
+                        .world
+                        .resolve_entity(source)
+                        .expect("current source")
+                        .definition;
+                    let Some(card) = self.pack.cards.get(definition.0 as usize) else {
+                        continue;
+                    };
+                    if has_type(card, self.unit_type) {
+                        if read_play_spec(self.pack, definition)
+                            .ok()
+                            .flatten()
+                            .is_none_or(|spec| spec.timed_destination.is_none())
+                        {
+                            continue;
+                        }
+                        &destinations[1..]
+                    } else {
+                        &destinations[..1]
+                    }
+                };
                 for accelerate in [false, true].into_iter().take(if main { 2 } else { 1 }) {
                     let mut extra_destinations = Vec::new();
-                    for &destination in &destinations {
+                    for &destination in candidate_destinations {
                         let choice = DeploymentChoice {
                             actor,
                             source,
@@ -822,9 +842,6 @@ impl<'p> Deployments<'p> {
         } else {
             DeploymentKind::Gear
         };
-        if kind == DeploymentKind::Unit {
-            priority.check_announcement(actor, Timing::Main)?;
-        }
         if entity.owner != actor
             || entity.controller != actor
             || (Some(origin) != self.zones.owned(actor, SeatZone::Hand)
@@ -842,28 +859,49 @@ impl<'p> Deployments<'p> {
         let deploy_gear = kind == DeploymentKind::Gear && deploy;
         let spec = read_play_spec(self.pack, id)?;
         let extra = spec.as_ref().and_then(|spec| spec.extra_destination);
-        if kind != DeploymentKind::Unit && extra.is_some() {
+        let timed = spec.as_ref().and_then(|spec| spec.timed_destination);
+        if (kind != DeploymentKind::Unit && (extra.is_some() || timed.is_some()))
+            || timed.is_some_and(|grant| grant.timing.id != u32::from(self.reaction_timing))
+        {
             return Err(DeploymentError::Unsupported(id));
+        }
+        let in_main = matches!(priority.window(), Window::Main(_));
+        let unit_timing = if kind == DeploymentKind::Unit && !in_main && timed.is_some() {
+            Timing::Reaction
+        } else {
+            Timing::Main
+        };
+        if kind == DeploymentKind::Unit {
+            priority.check_announcement(actor, unit_timing)?;
         }
         let controller = at_field
             .then(|| context.board.battlefield_controller(world, destination))
             .flatten();
         let normal_destination = match kind {
-            DeploymentKind::Unit => at_base || (at_field && controller == Some(actor)),
+            DeploymentKind::Unit => in_main && (at_base || (at_field && controller == Some(actor))),
             DeploymentKind::Gear if deploy_gear => at_field,
             DeploymentKind::Gear => at_base,
         };
         let extra_destination = !normal_destination
             && at_field
-            && extra.is_some_and(|grant| {
-                extra_unit_destination(
-                    world,
-                    &context.board.expressions(world),
-                    choice,
-                    controller,
-                    grant,
-                )
-            });
+            && ((in_main
+                && extra.is_some_and(|grant| {
+                    extra_unit_destination(
+                        world,
+                        &context.board.expressions(world),
+                        choice,
+                        controller,
+                        grant,
+                    )
+                }))
+                || timed.is_some_and(|grant| {
+                    controlled_presence_destination(
+                        world,
+                        &context.board.expressions(world),
+                        choice,
+                        grant,
+                    )
+                }));
         if !normal_destination && !extra_destination {
             return Err(DeploymentError::InvalidDestination);
         }
@@ -954,6 +992,9 @@ impl<'p> Deployments<'p> {
             return Err(DeploymentError::Unsupported(id));
         } else if accelerate {
             return Err(DeploymentError::UnavailableAccelerate);
+        }
+        if kind == DeploymentKind::Unit {
+            timing = unit_timing;
         }
         if deploy_gear && timing != Timing::Main {
             return Err(DeploymentError::Unsupported(id));
@@ -1184,6 +1225,26 @@ fn extra_unit_destination(
             controller.is_some_and(|seat| seat != choice.actor) && occupied
         }
     }
+}
+
+fn controlled_presence_destination(
+    world: &WorldState,
+    view: &impl ExprHost,
+    choice: DeploymentChoice,
+    grant: TimedPlayDestinationRef<'_>,
+) -> bool {
+    world
+        .zone(choice.destination)
+        .is_some_and(|zone| u32::from(zone.kind) == grant.zone_kind.id)
+        && world.members(choice.destination).is_some_and(|members| {
+            members
+                .iter()
+                .filter_map(|&id| world.bind_entity(id))
+                .any(|entity| {
+                    view.controlled_by(entity, choice.actor) == Some(true)
+                        && view.has_card_type(entity, grant.card_type.id) == Some(true)
+                })
+        })
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

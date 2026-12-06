@@ -24,12 +24,15 @@ pub(super) fn check(
     };
     let mut reaction = false;
     let card_id = slots.first().map_or("", |slot| slot.card_id.as_str());
+    let signed_ambush = slots
+        .iter()
+        .any(|slot| super::reviewed_ambush::verifies_route(slot, payload));
     for keyword in keywords {
         let name = keyword["name"]
             .as_str()
             .ok_or_else(|| Unsupported::new("snapshot_keyword.shape", "expected a keyword name"))?;
         let permission = match name {
-            "Ambush" => Some((
+            "Ambush" if !signed_ambush => Some((
                 "play_permission.ambush",
                 "Ambush requires a reactive play route limited to battlefields containing your units",
             )),
@@ -54,6 +57,7 @@ pub(super) fn check(
             return Err(Unsupported::new(mechanism, detail));
         }
         let printed_as_intrinsic = has_intrinsic_heading(keyword, name, slots)
+            || (signed_ambush && matches!(name, "Ambush" | "Reaction"))
             || (name == "Reaction" && super::attachments::verifies_quick_draw(slots, payload))
             || super::attachments::verifies_static_composition(slots, payload, name)
             || slots.iter().any(|slot| {
@@ -142,7 +146,7 @@ pub(super) fn check(
     let reaction_timing = slots
         .iter()
         .any(|slot| slot.metadata["timing"] == "reaction");
-    if is_unit && (reaction || reaction_timing) {
+    if is_unit && (reaction || reaction_timing) && !signed_ambush {
         return Err(Unsupported::new(
             "play_permission.reaction_unit",
             "Reaction units require an explicit reactive play route with legal unit destinations",

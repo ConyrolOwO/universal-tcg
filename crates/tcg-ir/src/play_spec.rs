@@ -126,6 +126,7 @@ pub struct PlaySpecRef<'a> {
     pub entry_orientation: Option<Orientation>,
     pub concealed: Option<ConcealedPlaySpecRef<'a>>,
     pub extra_destination: Option<ExtraPlayDestinationRef<'a>>,
+    pub timed_destination: Option<TimedPlayDestinationRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub declared_zone: Option<declared_zone::DeclaredZoneRef<'a>>,
     pub chain_target: Option<chain_target::ChainTargetRef<'a>>,
@@ -133,6 +134,13 @@ pub struct PlaySpecRef<'a> {
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
     program: RuleProgram<'a>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimedPlayDestinationRef<'a> {
+    pub timing: SymbolRef<'a>,
+    pub zone_kind: SymbolRef<'a>,
+    pub card_type: SymbolRef<'a>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -806,6 +814,7 @@ pub fn read_play_spec(
         "entry_orientation",
         "concealed",
         "extra_destination",
+        "timed_destination",
         "targets",
         "declared_zone",
         "chain_target",
@@ -847,6 +856,11 @@ pub fn read_play_spec(
         fields.optional_extension("extra_destination", |value| reader.extra_destination(value))?;
     if extra_destination.is_some() && default.is_none() {
         return Err(invalid("extra_destination"));
+    }
+    let timed_destination =
+        fields.optional_extension("timed_destination", |value| reader.timed_destination(value))?;
+    if timed_destination.is_some() && default.is_none() {
+        return Err(invalid("timed_destination"));
     }
     if let Some(entry) = entry_after_cost
         && !repeat_costs.iter().any(|repeat| repeat.id == entry.cost)
@@ -905,6 +919,7 @@ pub fn read_play_spec(
         entry_orientation,
         concealed,
         extra_destination,
+        timed_destination,
         targets,
         declared_zone,
         chain_target,
@@ -922,6 +937,21 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn timed_destination(
+        self,
+        value: &ArchivedCellValue,
+    ) -> Result<TimedPlayDestinationRef<'a>, PlaySpecError> {
+        let fields = self
+            .node(value, "timed_destination")?
+            .expect_tag("timed_destination")?
+            .shape(&["timing", "zone_kind", "card_type"])?;
+        Ok(TimedPlayDestinationRef {
+            timing: fields.symbol("timing", "timing")?,
+            zone_kind: fields.symbol("zone_kind", "zone")?,
+            card_type: fields.symbol("card_type", "card_type")?,
+        })
+    }
+
     fn extra_destination(
         self,
         value: &ArchivedCellValue,

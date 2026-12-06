@@ -27,6 +27,10 @@ pub struct PlaySpec {
     /// Adds legal destinations for the default play.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_destination: Option<ExtraPlayDestination>,
+    /// Adds zones containing a card of this type controlled by the actor.
+    /// The added timing permits only destinations meeting that condition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_destination: Option<TimedPlayDestination>,
     #[serde(default)]
     pub targets: Vec<TargetSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,6 +41,14 @@ pub struct PlaySpec {
     pub chain_target: Option<ChainTarget>,
     #[serde(default)]
     pub modes: Option<ModeSelection>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimedPlayDestination {
+    pub timing: String,
+    pub zone_kind: String,
+    pub card_type: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 559,
-  "exported_slots": 559,
-  "exported_executable_slots": 527,
+  "lowered_slots": 562,
+  "exported_slots": 562,
+  "exported_executable_slots": 530,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 864,
-  "exported_cards": 537,
+  "archived_candidate_slots": 868,
+  "exported_cards": 540,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 521,
+  "exported_executable_cards": 524,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -322,7 +322,6 @@
     "interceptor/riftbound.deflect_query": 1,
     "interceptor/riftbound.entry_readiness": 7,
     "interceptor/riftbound.level_query": 1,
-    "interceptor/riftbound.might_query": 1,
     "interceptor/riftbound.move_restriction": 3,
     "interceptor/riftbound.play_cost_query": 1,
     "interceptor/riftbound.standard_move_destinations": 2,
@@ -500,7 +499,6 @@
     "metadata.unit_token_templates": 8,
     "metadata.weaponmaster_damage_profile": 2,
     "mixed_registration_and_resolution": 20,
-    "play_permission.ambush": 2,
     "play_permission.hidden": 19,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 12,
@@ -5254,12 +5252,12 @@
       "slot": "rules",
       "revision": "1d92e9af4457eb5ae4c3bc82c74197801ac2bd18d110bbab110c08eba9577a75",
       "source_program_sha256": "7d9e4488d7d62eb77b1e032549ba4f238d2153d8055156b392adf315b03cd1b0",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.ambush",
-        "detail": "Ambush requires a reactive play route limited to battlefields containing your units"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-return-friendly",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:grim-resolve",
@@ -6139,12 +6137,11 @@
       "slot": "rules",
       "revision": "a04ea18788a44f6955ee4a5010d0aac68c36345f77fbd6fa1289c3fdfa42dd72",
       "source_program_sha256": "54348b6ec100a018caceb2bf8ab1325282d5540657a0924fa390834f8720d991",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "interceptor/riftbound.might_query",
-        "detail": "the interceptor has no verified generic projection"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:insightful-investigator",
@@ -11381,12 +11378,11 @@
       "slot": "rules",
       "revision": "5126ae8e40bf2c1b73094c90e29e08ed44c01ae2e5299c20206bfaea941238ba",
       "source_program_sha256": "6cb8b0864078788cecb88c15444527c75362646b50ea655d0ae23126ced98a6b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.ambush",
-        "detail": "Ambush requires a reactive play route limited to battlefields containing your units"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:spectral-centaur",

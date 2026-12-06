@@ -447,6 +447,13 @@ impl PriorityChoices<'_, '_> {
         }
         if !main {
             push_spells(&mut ballot, private.spells)?;
+            for choice in deployments
+                .iter()
+                .copied()
+                .filter(|option| option.kind == DeploymentKind::Unit)
+            {
+                ballot.push(PriorityAction::Deploy(choice))?;
+            }
             push_revealed_units(&mut ballot, private.revealed_units)?;
             for choice in gear() {
                 ballot.push(PriorityAction::Deploy(choice))?;

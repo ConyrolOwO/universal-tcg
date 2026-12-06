@@ -59,6 +59,14 @@ pub(super) fn check_card(ctx: &Context<'_>, card: &CardBehaviorIR) -> Check {
 fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     let mut scope = Scope::default();
     check_targets(ctx, &mut scope, &play.targets)?;
+    if let Some(destination) = &play.timed_destination {
+        if play.default.is_none() {
+            return Err(invalid("a timed destination requires a default play route"));
+        }
+        ctx.require("timing", &destination.timing)?;
+        ctx.require("zone", &destination.zone_kind)?;
+        ctx.require("card_type", &destination.card_type)?;
+    }
     if let Some(destination) = &play.extra_destination {
         if play.default.is_none() {
             return Err(invalid(

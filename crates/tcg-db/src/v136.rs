@@ -53,6 +53,7 @@ mod repeat;
 mod repeat_extra;
 mod resource_gear;
 mod resource_permanents;
+mod reviewed_ambush;
 mod reviewed_bashful;
 mod reviewed_board_abilities;
 mod reviewed_board_effects;
@@ -712,6 +713,7 @@ fn lower_slot(
         || reviewed_hand_visibility::lower(slot, gameplay, token_templates, card)?
         || reviewed_unit_destinations::lower(slot, gameplay, card)?
         || reviewed_hand_recycle::lower(slot, gameplay, card)?
+        || reviewed_ambush::lower(slot, gameplay, card)?
     {
         return Ok(SlotState::GenericIr);
     }
