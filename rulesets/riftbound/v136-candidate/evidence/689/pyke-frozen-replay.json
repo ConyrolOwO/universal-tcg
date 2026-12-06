@@ -1,0 +1,16 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "archive_mode": "immutable read-only, query-only",
+  "cases": [
+    {
+      "card": "riftbound:pyke-returned",
+      "module": "tests.test_riftbound_death_event_followups.PublishedRiftboundDeathEventFollowupsTests",
+      "case": "test_pyke_has_one_notification_per_physical_source_at_a_battlefield_across_turns",
+      "case_sha256": "3cc99610e7785d1befd853acee205ddc3ca81c1803a2078c2d5182cfe6138a99",
+      "program_sha256": "ba9b5bdf1672a05498e7258fefdb8ce13f6ea8fed9a0238e9603d66c239b2b6a",
+      "observed": "Each battlefield copy captures once per turn. The base copy captures nothing."
+    }
+  ],
+  "result": {"passed": 1, "failed": 0, "skipped": 0}
+}

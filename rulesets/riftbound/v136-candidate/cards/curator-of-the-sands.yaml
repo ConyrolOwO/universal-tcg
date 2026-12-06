@@ -30,7 +30,7 @@ effects:
           kind: all
           filters:
             - {kind: card_type, card_type: rune}
-            - {kind: in_zone, zone: {kind: owned, zone: runes, owner: {kind: actor}}}
+            - {kind: zone_kind, zone: runes}
     body: &ready
       - op: for_each
         entities: {kind: target, bind: runes}

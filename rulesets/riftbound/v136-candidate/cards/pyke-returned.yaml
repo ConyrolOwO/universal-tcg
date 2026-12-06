@@ -70,7 +70,7 @@ effects:
   targets: []
   condition: null
   usage_limit:
-    kind: per_entity
+    kind: per_entity_on_capture
     count: 1
     reset:
       kind: per_turn

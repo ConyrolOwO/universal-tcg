@@ -1,0 +1,413 @@
+{
+  "verified_on": "2026-12-06",
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "pack_sha256": "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3",
+  "trajectory_sha256": "147d02b222f975ee3f48d0ed96db741c20a8ac3ccc1e769398d30e26c2133386",
+  "report_sha256": "00fdab57a4c39afcccfe36c592c14f9930523061f820be803aec85dddc3c5256",
+  "oracle": "crates/tcg-riftbound/tests/v136_trajectory_oracle.py",
+  "native_test": "setup::tests::tournament::full_match::v136_tournament_full_trajectory_exact",
+  "policy": "balanced-progression-v1",
+  "games": 36,
+  "matched_decisions": 10392,
+  "terminal_state_matches": 36,
+  "winner_matches": 36,
+  "random_cursor_matches": 36,
+  "frozen_checkpoint_windows": {
+    "main": 36,
+    "declare_targets": 36,
+    "combat_assignment": 35
+  },
+  "frozen_rejected_offers": {
+    "seed": 1075,
+    "card": "riftbound:sacrifice",
+    "submissions": [
+      {
+        "error": "Invalid choice",
+        "frame": 102,
+        "option": 20
+      },
+      {
+        "error": "Invalid choice",
+        "frame": 103,
+        "option": 17
+      },
+      {
+        "error": "Invalid choice",
+        "frame": 104,
+        "option": 15
+      },
+      {
+        "error": "Invalid choice",
+        "frame": 105,
+        "option": 0
+      },
+      {
+        "error": "Invalid choice",
+        "frame": 108,
+        "option": 15
+      }
+    ]
+  },
+  "matches": [
+    {
+      "seed": 2,
+      "decks": [
+        "budapest-04",
+        "budapest-05"
+      ],
+      "decisions": 356,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 39,
+      "decks": [
+        "budapest-05",
+        "budapest-06"
+      ],
+      "decisions": 404,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 76,
+      "decks": [
+        "budapest-06",
+        "budapest-07"
+      ],
+      "decisions": 293,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 113,
+      "decks": [
+        "budapest-07",
+        "budapest-08"
+      ],
+      "decisions": 308,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 150,
+      "decks": [
+        "budapest-08",
+        "budapest-09"
+      ],
+      "decisions": 273,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 187,
+      "decks": [
+        "budapest-09",
+        "budapest-10"
+      ],
+      "decisions": 176,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 224,
+      "decks": [
+        "budapest-10",
+        "budapest-11"
+      ],
+      "decisions": 191,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 261,
+      "decks": [
+        "budapest-11",
+        "budapest-12"
+      ],
+      "decisions": 150,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 298,
+      "decks": [
+        "budapest-12",
+        "budapest-13"
+      ],
+      "decisions": 282,
+      "winner": "B",
+      "random_cursor": 108
+    },
+    {
+      "seed": 335,
+      "decks": [
+        "budapest-13",
+        "budapest-14"
+      ],
+      "decisions": 327,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 372,
+      "decks": [
+        "budapest-14",
+        "budapest-15"
+      ],
+      "decisions": 301,
+      "winner": "A",
+      "random_cursor": 106
+    },
+    {
+      "seed": 409,
+      "decks": [
+        "budapest-15",
+        "budapest-16"
+      ],
+      "decisions": 411,
+      "winner": "B",
+      "random_cursor": 108
+    },
+    {
+      "seed": 446,
+      "decks": [
+        "budapest-16",
+        "budapest-irelia"
+      ],
+      "decisions": 283,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 483,
+      "decks": [
+        "budapest-irelia",
+        "budapest-master-yi"
+      ],
+      "decisions": 246,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 520,
+      "decks": [
+        "budapest-master-yi",
+        "budapest-ornn"
+      ],
+      "decisions": 237,
+      "winner": "A",
+      "random_cursor": 104
+    },
+    {
+      "seed": 557,
+      "decks": [
+        "budapest-ornn",
+        "manila-02"
+      ],
+      "decisions": 398,
+      "winner": "A",
+      "random_cursor": 109
+    },
+    {
+      "seed": 594,
+      "decks": [
+        "manila-02",
+        "manila-05"
+      ],
+      "decisions": 249,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 631,
+      "decks": [
+        "manila-05",
+        "manila-06"
+      ],
+      "decisions": 208,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 668,
+      "decks": [
+        "manila-06",
+        "manila-07"
+      ],
+      "decisions": 261,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 705,
+      "decks": [
+        "manila-07",
+        "manila-08"
+      ],
+      "decisions": 370,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 742,
+      "decks": [
+        "manila-08",
+        "manila-09"
+      ],
+      "decisions": 294,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 779,
+      "decks": [
+        "manila-09",
+        "manila-10"
+      ],
+      "decisions": 376,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 816,
+      "decks": [
+        "manila-10",
+        "manila-11"
+      ],
+      "decisions": 387,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 853,
+      "decks": [
+        "manila-11",
+        "manila-12"
+      ],
+      "decisions": 237,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 890,
+      "decks": [
+        "manila-12",
+        "manila-13"
+      ],
+      "decisions": 167,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 927,
+      "decks": [
+        "manila-13",
+        "manila-14"
+      ],
+      "decisions": 129,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 964,
+      "decks": [
+        "manila-14",
+        "manila-15"
+      ],
+      "decisions": 396,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 1001,
+      "decks": [
+        "manila-15",
+        "manila-16"
+      ],
+      "decisions": 154,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 1038,
+      "decks": [
+        "manila-16",
+        "manila-evelynn"
+      ],
+      "decisions": 339,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 1075,
+      "decks": [
+        "manila-evelynn",
+        "manila-kennen"
+      ],
+      "decisions": 330,
+      "winner": "A",
+      "random_cursor": 106
+    },
+    {
+      "seed": 1112,
+      "decks": [
+        "manila-kennen",
+        "manila-riven"
+      ],
+      "decisions": 494,
+      "winner": "B",
+      "random_cursor": 109
+    },
+    {
+      "seed": 1149,
+      "decks": [
+        "manila-riven",
+        "shanghai-03"
+      ],
+      "decisions": 284,
+      "winner": "B",
+      "random_cursor": 102
+    },
+    {
+      "seed": 1186,
+      "decks": [
+        "shanghai-03",
+        "shanghai-04"
+      ],
+      "decisions": 327,
+      "winner": "B",
+      "random_cursor": 104
+    },
+    {
+      "seed": 1223,
+      "decks": [
+        "shanghai-04",
+        "shanghai-fiora"
+      ],
+      "decisions": 249,
+      "winner": "B",
+      "random_cursor": 103
+    },
+    {
+      "seed": 1260,
+      "decks": [
+        "shanghai-fiora",
+        "shanghai-nasus"
+      ],
+      "decisions": 173,
+      "winner": "A",
+      "random_cursor": 102
+    },
+    {
+      "seed": 1261,
+      "decks": [
+        "shanghai-nasus",
+        "budapest-04"
+      ],
+      "decisions": 332,
+      "winner": "A",
+      "random_cursor": 102
+    }
+  ]
+}

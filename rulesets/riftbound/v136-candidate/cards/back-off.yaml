@@ -18,7 +18,7 @@ play:
               amount: {kind: constant, value: 1}
     reveal_timing: {kind: named, timing: reaction}
     reveal_base_cost: {kind: free}
-    target_scope: declared
+    target_scope: locked_zone
   targets:
     - bind: target
       count: [1, 1]

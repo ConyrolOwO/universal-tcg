@@ -1,0 +1,52 @@
+{
+  "card": "riftbound:heart-of-the-tempest",
+  "verified_on": "2026-12-06",
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "program_sha256": "e69e303b793e001b8bbe1c2c69b911d2695a09f170e0c68527e78dde55674d5a",
+  "archive_mode": "SQLite mode=ro, immutable=1, query_only=ON",
+  "python_mode": "-B, PYTHONDONTWRITEBYTECODE=1",
+  "prior_evidence": {
+    "path": "rulesets/riftbound/v136-candidate/evidence/tournament-activations/frozen-replay.json",
+    "sha256": "ea6650d6441471effea2f0bde34d9eb9722fcb93a746ed58ee4e531f0157966d"
+  },
+  "frozen_cases": [
+    {
+      "case": "tests.test_riftbound_hidden_observers.PublishedRiftboundHiddenObserverTests.test_only_completed_off_hand_cards_empower_the_legend",
+      "source_sha256": "fd8687c860120c377b1171d8602834d96c82a70f9f58e02863fcb7fd8f3f3c4a",
+      "original_release": "f9888887be3b0dc7e3a7e33b43269c130dc14c8c9d227fd6f196c19076305ca8",
+      "original_result": "passed",
+      "v136_result": "failed at the Disempower assertion in the uncountered branch"
+    },
+    {
+      "case": "tests.test_riftbound_paid_stun.PublishedRiftboundPaidStunTests.test_heart_and_its_kennen_boot_in_a_normal_duel",
+      "source_sha256": "7f72afe5a1deb9c0231f8593903dd6c13c620c6dcc29cf8c33e2677e72b8f2cc",
+      "original_release": "6f38f69a225975f1f7a8b381c6fd6732f83e9eeef05afcd79609bf1433000f5d",
+      "original_result": "passed",
+      "v136_result": "failed at the Disempower assertion"
+    }
+  ],
+  "v136_diagnostic": {
+    "empowered_before_announcement": true,
+    "empowered_after_announcement": true,
+    "classifier": "RiftboundQuoteGrantRules._is_disempower_activation",
+    "source_sha256": "d75070a68949db83de70595ddde10a5adc027fd663e534f26259ebe7f92ddda1",
+    "in_process_probe": "Composing the V136 classifier with RiftboundHiddenObserverRules._is_disempower_activation clears both failures.",
+    "probe_passed": 2
+  },
+  "native_v136": {
+    "pack_file_sha256": "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3",
+    "source": "crates/tcg-riftbound/src/duel/tournament_legend_tests.rs",
+    "source_sha256": "6d2e820f4b1e36e02886d57a1563a6e5bb178ba0b592a2a5d0b1be84224b03aa",
+    "case": "v136_heart_of_the_tempest_uses_outside_hand_receipt_and_pays_disempower",
+    "result": "passed",
+    "empowered_counter_after_announcement": 0
+  },
+  "tournament_cohort": {
+    "games": 36,
+    "decisions": 10392,
+    "activation_offers": 238,
+    "seeds_with_offers": [261, 298, 372, 409, 1075, 1112],
+    "activation_elections": 0
+  }
+}

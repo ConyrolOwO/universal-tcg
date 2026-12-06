@@ -3,7 +3,7 @@
   "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
   "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
   "schema_sha256": "f6335da1a070d674e9f3bdfa61692a1f3a03f43adff7a44a30b3d9ae52304dfa",
-  "native_tested_pack_sha256": "7c999c6f35ebf510324dc2589a68f628aeaa7fdd43166b39a7bd56eae64c6e8a",
+  "native_tested_pack_sha256": "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3",
   "historical_compatibility": {
     "previous_schema_sha256": "15a52d55726ee33e2b5c2fda6d4e9927d0d5a9ef7a2557735601d730076009b2",
     "added_traits": [
@@ -123,7 +123,7 @@
       "args": [],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/temporary_control.rs",
-        "sha256": "e05a163201e2ceab9e11cab7edc4c9c1ba0aa6db64c4f09f1aecd3855f6fd9c9",
+        "sha256": "274c930f6350ec30e1e8f7de891d8ab6a3f5086cd81dec76e84716423a430b41",
         "case": "borrow_declared_unit"
       },
       "witnesses": {
@@ -134,7 +134,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/temporary_control_tests.rs",
-          "sha256": "5dca87cd35ee64b67d7c81a0a1611578b669d96e59cd9d8fd9e64e6f757f95a3",
+          "sha256": "d5693a547c2638b547ee5bfc8854e5fab55917793bf1fa4c59cae8e87378d18b",
           "case": "v136_temporary_control_readies_the_original_unit_then_recalls_to_its_previous_controller"
         }
       }
@@ -147,7 +147,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/dynamic_battlefield.rs",
-        "sha256": "d658f458af63975cfa9371b3f0f9938c7bdf4f2329bd412e07a1346395087e23",
+        "sha256": "feb2660c5890432d51b3beef1491385a27881e348e30521abaa6c320c6246a5e",
         "case": "create_battlefield_and_enter"
       },
       "witnesses": {
@@ -319,7 +319,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_action_observer_tests.rs",
-          "sha256": "5db880ded66345e49b65383c58cc70f26b9d47024a12b61ee1c42228176c89ec",
+          "sha256": "0cebec5dde207f9beae22b305cc80c2c2541206313b7b2e1c9e55a511a62b953",
           "case": "v136_diana_predict_is_private_until_the_current_top_is_revealed_and_drawn"
         }
       }
@@ -341,7 +341,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_action_observer_tests.rs",
-          "sha256": "5db880ded66345e49b65383c58cc70f26b9d47024a12b61ee1c42228176c89ec",
+          "sha256": "0cebec5dde207f9beae22b305cc80c2c2541206313b7b2e1c9e55a511a62b953",
           "case": "v136_veiled_temple_detaches_the_declared_gear_in_place_without_erasing_captured_conquer"
         }
       }
@@ -357,7 +357,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/optional_spell_cost.rs",
-        "sha256": "cc000161bfb5bb6babe2a3cdaa6840edd223f437703ee4e9b9f0dd0f9c82502b",
+        "sha256": "69f46b690cc09dd0122c265084d0db8cf8f2191aceb647dae0c5f9c7864df134",
         "case": "apply_paid_stat"
       },
       "witnesses": {
@@ -368,7 +368,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_death_cost_tests.rs",
-          "sha256": "ab0be4d7d095ddf4b3c620045bd229bc61f371b05d68700a2bf35ac1855f7207",
+          "sha256": "a841d96c16b8e92f995bd5a336b0a475cc1e0ad1d591c349d81dea43b50496f4",
           "case": "v136_rampage_elects_its_optional_cost_once_and_uses_updated_might"
         }
       }
@@ -385,7 +385,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/instructed_units.rs",
-        "sha256": "74809fd9bdc1f719ab099942f2f282db06deba308d70e7919a770fd6bf3a39aa",
+        "sha256": "be88a4e6075e7fe60e62759e3b31f1f9b6ca78a0e694247633ac76c8db7ce32e",
         "case": "offer_instructed_unit"
       },
       "witnesses": {
@@ -396,7 +396,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_instructed_tests.rs",
-          "sha256": "d03ff6c036fdaba40d2962234ffd27d6b9ba6094754b7607909a15dbc8fddc48",
+          "sha256": "95cbdcb6586d919cd0d07de6106388f4a75254fe92fa279fa5ca3b97fd126c06",
           "case": "v136_harrowing_only_quotes_payable_trash_units_and_registers_the_child_play"
         }
       }
@@ -410,7 +410,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/instructed_units.rs",
-        "sha256": "74809fd9bdc1f719ab099942f2f282db06deba308d70e7919a770fd6bf3a39aa",
+        "sha256": "be88a4e6075e7fe60e62759e3b31f1f9b6ca78a0e694247633ac76c8db7ce32e",
         "case": "banish_and_replay_declared_unit"
       },
       "witnesses": {
@@ -421,7 +421,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_instructed_tests.rs",
-          "sha256": "d03ff6c036fdaba40d2962234ffd27d6b9ba6094754b7607909a15dbc8fddc48",
+          "sha256": "95cbdcb6586d919cd0d07de6106388f4a75254fe92fa279fa5ca3b97fd126c06",
           "case": "v136_temporal_breach_uses_the_targets_new_location_and_owners_base_rules"
         }
       }
@@ -435,7 +435,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/hidden_actions.rs",
-        "sha256": "f35d470d641465b0305b6f4ea320ef5b519e1cd4661e7df631970b4d58a7bbf4",
+        "sha256": "c3797dcbeb3213d1772e2f10bcb72c800c744f9a4f2d7f6b30590bfd0ee0e8cf",
         "case": "draw_if_cast_from"
       },
       "witnesses": {
@@ -446,7 +446,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_visibility_tests.rs",
-          "sha256": "bd41f227b4bbbb85e0f7f0b3ac83ca95f83a1512511bb8d68fbaec937547c723",
+          "sha256": "24839db6e0183394a815b68a53276de1affba48d2d10c3620c4c91f804305525",
           "case": "back_off_stuns_live_targets_and_only_hand_casts_draw"
         }
       }
@@ -470,7 +470,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_visibility_tests.rs",
-          "sha256": "bd41f227b4bbbb85e0f7f0b3ac83ca95f83a1512511bb8d68fbaec937547c723",
+          "sha256": "24839db6e0183394a815b68a53276de1affba48d2d10c3620c4c91f804305525",
           "case": "tornado_only_empowers_from_hidden_and_finishes_on_the_ending_chain"
         }
       }
@@ -481,7 +481,7 @@
       "args": [],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/show_off.rs",
-        "sha256": "d06536a99f1469c7dc613c81f100a017c3f41ff115d51d2b3587109698fc09de",
+        "sha256": "203249a8cfd74a2e687a2e7375df958c6bb5575dbcc831bbb74138c183809d87",
         "case": "ready_disclosed_selection"
       },
       "witnesses": {
@@ -492,7 +492,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_visibility_tests.rs",
-          "sha256": "bd41f227b4bbbb85e0f7f0b3ac83ca95f83a1512511bb8d68fbaec937547c723",
+          "sha256": "24839db6e0183394a815b68a53276de1affba48d2d10c3620c4c91f804305525",
           "case": "battle_preparations_binds_both_seats_runes_and_keeps_secondary_effect_independent"
         }
       }
@@ -503,7 +503,7 @@
       "args": [],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/show_off.rs",
-        "sha256": "d06536a99f1469c7dc613c81f100a017c3f41ff115d51d2b3587109698fc09de",
+        "sha256": "203249a8cfd74a2e687a2e7375df958c6bb5575dbcc831bbb74138c183809d87",
         "case": "predict_disclosed_power"
       },
       "witnesses": {
@@ -514,7 +514,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_visibility_tests.rs",
-          "sha256": "bd41f227b4bbbb85e0f7f0b3ac83ca95f83a1512511bb8d68fbaec937547c723",
+          "sha256": "24839db6e0183394a815b68a53276de1affba48d2d10c3620c4c91f804305525",
           "case": "empyrean_privately_orders_disclosed_power_and_draws_in_that_order"
         }
       }
@@ -539,7 +539,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_cost_tests.rs",
-          "sha256": "a0f1b0057a6ed992624ff8a0e5c24b560cc3f10070553c1e320ca7a52674881d",
+          "sha256": "23174caf92f1ba624a1014d87104786cb27209dc17f8e40dddc589d474f76f46",
           "case": "v136_astral_heron_grants_only_one_live_location_discount"
         }
       }
@@ -553,7 +553,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/counter_energy.rs",
-        "sha256": "ba860b776bda502896e39aab1d89f5fbd2d08ba5c8b66eab0fcd9aebdfc24df6",
+        "sha256": "3fef816c605b053e6169333a03d35dc3c819076db4f4c83743522c48d496bad1",
         "case": "counter_unless_energy"
       },
       "witnesses": {
@@ -564,7 +564,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_cost_tests.rs",
-          "sha256": "a0f1b0057a6ed992624ff8a0e5c24b560cc3f10070553c1e320ca7a52674881d",
+          "sha256": "23174caf92f1ba624a1014d87104786cb27209dc17f8e40dddc589d474f76f46",
           "case": "v136_hard_bargain_pays_each_declared_spell_independently"
         }
       }
@@ -575,7 +575,7 @@
       "args": [],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/instructed_units.rs",
-        "sha256": "74809fd9bdc1f719ab099942f2f282db06deba308d70e7919a770fd6bf3a39aa",
+        "sha256": "be88a4e6075e7fe60e62759e3b31f1f9b6ca78a0e694247633ac76c8db7ce32e",
         "case": "offer_opponent_trash_unit"
       },
       "witnesses": {
@@ -586,7 +586,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_followup_tests.rs",
-          "sha256": "d95636b662b5cf2bc79c1ab56d204ef06731cfb1a4e9fb338a5a001ce782b138",
+          "sha256": "6b37e30ac97a293d19d620191477abde6905142eec619fccc168f1caf4d495c5",
           "case": "v136_kharox_burns_before_the_actor_can_choose_or_decline_a_borrowed_unit"
         }
       }
@@ -599,7 +599,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/instructed_units.rs",
-        "sha256": "74809fd9bdc1f719ab099942f2f282db06deba308d70e7919a770fd6bf3a39aa",
+        "sha256": "be88a4e6075e7fe60e62759e3b31f1f9b6ca78a0e694247633ac76c8db7ce32e",
         "case": "play_trash_source"
       },
       "witnesses": {
@@ -610,7 +610,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_followup_tests.rs",
-          "sha256": "d95636b662b5cf2bc79c1ab56d204ef06731cfb1a4e9fb338a5a001ce782b138",
+          "sha256": "6b37e30ac97a293d19d620191477abde6905142eec619fccc168f1caf4d495c5",
           "case": "v136_restorationist_replays_the_physical_trash_source_for_one_order_power"
         }
       }
@@ -634,7 +634,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_followup_tests.rs",
-          "sha256": "d95636b662b5cf2bc79c1ab56d204ef06731cfb1a4e9fb338a5a001ce782b138",
+          "sha256": "6b37e30ac97a293d19d620191477abde6905142eec619fccc168f1caf4d495c5",
           "case": "v136_kennen_burns_and_grants_printed_flow_to_only_the_declared_spell"
         }
       }
@@ -647,7 +647,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/show_off.rs",
-        "sha256": "d06536a99f1469c7dc613c81f100a017c3f41ff115d51d2b3587109698fc09de",
+        "sha256": "203249a8cfd74a2e687a2e7375df958c6bb5575dbcc831bbb74138c183809d87",
         "case": "predict_deck_prefix"
       },
       "witnesses": {
@@ -658,7 +658,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_board_tests.rs",
-          "sha256": "c7430a881f547299c5f1df568ccaad7270e68451fda075e5a4108189854b5620",
+          "sha256": "e89ea922c810d3dfb203a9ee32346505257f675daac39ba6971ff1e576a8b81e",
           "case": "candlelit_sanctum_keeps_the_conquerors_predict_private"
         }
       }
@@ -680,7 +680,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_board_tests.rs",
-          "sha256": "c7430a881f547299c5f1df568ccaad7270e68451fda075e5a4108189854b5620",
+          "sha256": "e89ea922c810d3dfb203a9ee32346505257f675daac39ba6971ff1e576a8b81e",
           "case": "moonfall_moves_before_live_debuff_and_accepts_empty_decline_or_stale_targets"
         }
       }
@@ -694,7 +694,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/reflection.rs",
-        "sha256": "b397b3e3258b1cf5b8ba71d087219f7cad480ab7dce6341573210a6970b2c314",
+        "sha256": "a7dcc0449ffce4dfaf53ef95ce973a97efdd9138d3fcbba209d8cee2f0b2ef0a",
         "case": "play_unit_copy_token"
       },
       "witnesses": {
@@ -705,7 +705,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_reflection_tests.rs",
-          "sha256": "5d14a50c7d40318932bd1de25085978e79ec88ebdfa00d985b78dd3ace98eca3",
+          "sha256": "1d9bb17eb2baefc41144ce2d0db6a81645d980c658b3e6d7e1f0fdb8f88a1002",
           "case": "mirror_image_keeps_physical_reflection_and_copies_printed_characteristics_after_priority"
         }
       }
@@ -716,7 +716,7 @@
       "args": [],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/reflection.rs",
-        "sha256": "b397b3e3258b1cf5b8ba71d087219f7cad480ab7dce6341573210a6970b2c314",
+        "sha256": "a7dcc0449ffce4dfaf53ef95ce973a97efdd9138d3fcbba209d8cee2f0b2ef0a",
         "case": "apply_unit_copy_token"
       },
       "witnesses": {
@@ -727,7 +727,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_reflection_tests.rs",
-          "sha256": "5d14a50c7d40318932bd1de25085978e79ec88ebdfa00d985b78dd3ace98eca3",
+          "sha256": "1d9bb17eb2baefc41144ce2d0db6a81645d980c658b3e6d7e1f0fdb8f88a1002",
           "case": "mirror_image_keeps_physical_reflection_and_copies_printed_characteristics_after_priority"
         }
       }
@@ -743,7 +743,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/token_producer.rs",
-        "sha256": "b64570a3d232cf150cad58dcb5890ba3f09fa84b487f14911990bf266a18c329",
+        "sha256": "60f684a9f9d4813265f5f2a065e616a2a92f4e979a57d501216e0b302f4972b4",
         "case": "resolve_token_or_draw"
       },
       "witnesses": {
@@ -754,7 +754,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_cost_tests.rs",
-          "sha256": "a0f1b0057a6ed992624ff8a0e5c24b560cc3f10070553c1e320ca7a52674881d",
+          "sha256": "23174caf92f1ba624a1014d87104786cb27209dc17f8e40dddc589d474f76f46",
           "case": "v136_reckless_chooses_before_chain_and_quotes_draw_only_on_resolution"
         }
       }
@@ -792,7 +792,7 @@
       ],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/duel/token_play.rs",
-        "sha256": "b4ca2bd012612e1d84e8f3debe8084534c37ff18bffb93eaad7e98396139ff49",
+        "sha256": "994137c6fd26d2a453580cc758a3f54e6159345f97556c276d77350fe43caa54",
         "case": "choose_battlefield_gear_token"
       },
       "witnesses": {
@@ -803,7 +803,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_equipment_death_tests.rs",
-          "sha256": "9d93db5699a04bd1c584400db0c3894a2c5bd4a01987cba0605b5cd548af50c2",
+          "sha256": "64b7f72b0e492495c52683518bb7de15bf6594f9fc7d3bf4aeccc86af47bb390",
           "case": "v136_ziggs_places_bomb_on_hostile_battlefield_and_cascades_local_deathknells"
         }
       }
@@ -814,7 +814,7 @@
       "args": [],
       "native_binding": {
         "path": "crates/tcg-riftbound/src/battlefield_effects/death.rs",
-        "sha256": "35238c05ebd25131653e769cc8d3627275671214c14a8c800a4a8d7b6be10dbb",
+        "sha256": "442d8cb02752304531e3abf969cd3c1eaa48b928c7a54570df9806f34b032d68",
         "case": "replace_death_with_paid_legend_recall"
       },
       "witnesses": {
@@ -825,7 +825,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_equipment_death_tests.rs",
-          "sha256": "9d93db5699a04bd1c584400db0c3894a2c5bd4a01987cba0605b5cd548af50c2",
+          "sha256": "64b7f72b0e492495c52683518bb7de15bf6594f9fc7d3bf4aeccc86af47bb390",
           "case": "v136_the_boss_spends_power_and_the_casualtys_buff_then_readies_on_conquer"
         }
       }
@@ -850,7 +850,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_sideboard_rules_tests.rs",
-          "sha256": "b05632b78f8ef4322c556c6a41ce432355ba980063ad667f3eafa36f8ccc674d",
+          "sha256": "32139b23d01a143e057a7eff617431dcec498df30cb0cb1243d27322ff84465e",
           "case": "v136_deadly_flourish_watches_a_moved_unit_without_following_reentry_or_the_next_turn"
         }
       }
@@ -872,7 +872,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_sideboard_rules_tests.rs",
-          "sha256": "b05632b78f8ef4322c556c6a41ce432355ba980063ad667f3eafa36f8ccc674d",
+          "sha256": "32139b23d01a143e057a7eff617431dcec498df30cb0cb1243d27322ff84465e",
           "case": "v136_unyielding_spirit_orders_with_finite_prevention_and_expires_before_next_turn"
         }
       }
@@ -896,7 +896,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_consequence_tests.rs",
-          "sha256": "e2386cc887d10cdafc38986ce9dcc950c804c5505fde9bc04885fb43009e336d",
+          "sha256": "84a3d13f970df443564811270e4dc7883e95f84b1881fd7704bfce67f77efebe",
           "case": "v136_fiora_peerless_doubles_live_might_only_for_one_on_one_combat"
         }
       }
@@ -920,7 +920,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_consequence_tests.rs",
-          "sha256": "e2386cc887d10cdafc38986ce9dcc950c804c5505fde9bc04885fb43009e336d",
+          "sha256": "84a3d13f970df443564811270e4dc7883e95f84b1881fd7704bfce67f77efebe",
           "case": "v136_lilting_lullaby_locks_spells_until_turn_end_even_when_counter_is_prevented"
         }
       }
@@ -944,7 +944,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_sideboard_rules_tests.rs",
-          "sha256": "b05632b78f8ef4322c556c6a41ce432355ba980063ad667f3eafa36f8ccc674d",
+          "sha256": "32139b23d01a143e057a7eff617431dcec498df30cb0cb1243d27322ff84465e",
           "case": "v136_akshan_borrows_with_paid_body_and_weaponmaster_reuses_signed_equip_costs"
         }
       }
@@ -968,7 +968,7 @@
         },
         "native": {
           "path": "crates/tcg-riftbound/src/duel/tournament_sideboard_rules_tests.rs",
-          "sha256": "b05632b78f8ef4322c556c6a41ce432355ba980063ad667f3eafa36f8ccc674d",
+          "sha256": "32139b23d01a143e057a7eff617431dcec498df30cb0cb1243d27322ff84465e",
           "case": "v136_akshan_borrows_with_paid_body_and_weaponmaster_reuses_signed_equip_costs"
         }
       }

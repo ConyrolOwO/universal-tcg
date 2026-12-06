@@ -5,7 +5,7 @@ play:
     timing: {kind: named, timing: action}
     cost_override: {kind: base}
     duration: {kind: static}
-  zone_first: {bind: field, target: mover, zone_kind: battlefield, actor_object_type: unit}
+  zone_first: {bind: field, target: mover, zone_kind: battlefield, actor_object_type: unit, allow_target_in_any_zone: true}
   targets:
     - bind: mover
       count: [0, 1]
