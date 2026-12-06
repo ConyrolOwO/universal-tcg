@@ -89,24 +89,6 @@ fn option(game: &Duel<'_, Xoshiro256PlusPlus>, actor: SeatId, target: EntityRef)
         .unwrap()
 }
 
-fn cast_target(
-    game: &mut Duel<'_, Xoshiro256PlusPlus>,
-    spell: EntityRef,
-    target: EntityRef,
-) -> ChainId {
-    let PrioritySubmission::SpellTarget(request) = choose_visible_spell(game, A, spell) else {
-        panic!("ordinary target");
-    };
-    game.submit_spell_target(
-        A,
-        SpellTargetResponse {
-            request,
-            options: &[option(game, A, target)],
-        },
-    )
-    .unwrap()
-}
-
 fn start_effect(game: &mut Duel<'_, Xoshiro256PlusPlus>, id: ChainId) {
     assert_eq!(submit_pass(game, A), Window::SpellPriority(B));
     assert_eq!(submit_pass(game, B), Window::ReadyToResolve(id));
@@ -234,9 +216,37 @@ fn back_off_stuns_live_targets_and_only_hand_casts_draw() {
                 next_turn(&mut game, A);
                 next_turn(&mut game, B);
             }
-            let unit = place(&mut game, "riftbound:apprentice-smith", B, other_site);
+            let unit = place(
+                &mut game,
+                "riftbound:apprentice-smith",
+                B,
+                if hidden { site } else { other_site },
+            );
+            let offsite =
+                hidden.then(|| place(&mut game, "riftbound:apprentice-smith", B, other_site));
             let hand = own(&game, SeatZone::Hand);
-            let id = cast_target(&mut game, spell, unit);
+            let PrioritySubmission::SpellTarget(request) =
+                choose_visible_spell(&mut game, A, spell)
+            else {
+                panic!("Back Off must offer a target ballot");
+            };
+            if let Some(offsite) = offsite {
+                let view = game.observe(A).unwrap();
+                assert!(view.candidates().unwrap().iter().all(|candidate| {
+                    candidate.subject.and_then(|handle| {
+                        game.entry.observers[0].resolve_handle(game.world(), handle)
+                    }) != Some(offsite)
+                }));
+            }
+            let id = game
+                .submit_spell_target(
+                    A,
+                    SpellTargetResponse {
+                        request,
+                        options: &[option(&game, A, unit)],
+                    },
+                )
+                .unwrap();
             let before = game.world().members(hand).unwrap().len();
             if lose_target {
                 let destination = game.zones().owned(B, SeatZone::Hand).unwrap();
@@ -833,6 +843,7 @@ fn gutter_guardian_discloses_its_own_revealing_source_and_only_shows_the_chosen_
     else {
         panic!("selected Hidden donor legal");
     };
+    assert!(game.show_off_ballot().is_none());
     enter(&mut game, revealed.chain);
     assert_eq!(game.resources.amount(A, game.rules.runes.wild()), Some(1));
     assert!(

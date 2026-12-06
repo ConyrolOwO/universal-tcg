@@ -247,7 +247,7 @@ impl Spells<'_> {
             return Ok(None);
         };
         let gap = || SpellError::NeedsRule(SpellGapReason::Declaration);
-        if !matches!(origin, SpellOrigin::Hand | SpellOrigin::InstructedTrash)
+        if matches!(origin, SpellOrigin::Concealed { .. })
             || !spec.targets.is_empty()
             || spec.chain_target.is_some()
             || !spec.repeat_costs.is_empty()

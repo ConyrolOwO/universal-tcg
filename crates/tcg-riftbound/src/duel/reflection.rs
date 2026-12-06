@@ -312,6 +312,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .world
             .set_definition(recipient.entity, definition)?;
         self.entry.world.set_keywords(recipient.entity, keywords)?;
+        self.facts.mark_copied_token(recipient);
         self.refresh_witness_layers()?;
         self.rebuild_observers(None)?;
         Ok(())

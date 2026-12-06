@@ -1,24 +1,28 @@
 //! Translate the two engines' private choices into physical, typed comparisons.
 
 use serde_json::{Value, json};
-use tcg_core::{ZoneId, observation::CandidateAction, random::RngSource};
+use tcg_core::{ZoneId, choice::ChoiceSchema, observation::CandidateAction, random::RngSource};
+use tcg_ir::{trigger_spec::read_trigger_spec, vm::VmValue};
 
 use crate::{
+    deployment::DEPLOYMENT_OBJECT_COST_ACTION,
     duel::{
         ADD_COUNTER_ENERGY, CHOOSE_DRAW, CHOOSE_SHOW_OFF, CHOOSE_SHOW_OFF_SECONDARY, CHOOSE_TOKEN,
         CONTINUE_DEPLOYMENT_PAYMENT, DECLINE_COUNTER_ENERGY, DESTROY_TRIGGER_FEE,
         DISCARD_TRIGGER_FEE, DuelObservation, INSPECT_DECK_CARD, InstructedUnitStep,
         ORDER_SHOWN_DECK_CARD, PAY_COUNTER_ENERGY, PAY_OPTIONAL_SPELL_COST, PAY_TRIGGER_FEE,
         PERFORM_OPTIONAL_MOVE, PriorityPrompt, RECYCLE_SHOWN_DECK_CARD, RiftboundSession,
-        SELECT_INSTRUCTED_SPELL, SELECT_INSTRUCTED_UNIT, SELECT_INSTRUCTED_UNIT_DESTINATION,
-        SKIP_OPTIONAL_MOVE, SKIP_OPTIONAL_SPELL_COST, SKIP_SHOW_OFF, SKIP_TRIGGER_FEE,
-        SessionPhase, SessionRequest, ShowOffStep, ZoneTriggerStep,
+        SELECT_ACTIVATION_EXHAUST_COST, SELECT_ACTIVATION_TARGET, SELECT_INSTRUCTED_SPELL,
+        SELECT_INSTRUCTED_UNIT, SELECT_INSTRUCTED_UNIT_DESTINATION, SKIP_OPTIONAL_MOVE,
+        SKIP_OPTIONAL_SPELL_COST, SKIP_SHOW_OFF, SKIP_TRIGGER_FEE, SessionPhase, SessionRequest,
+        ShowOffStep, ZoneTriggerStep,
     },
     legend_resources::LEGEND_RESOURCE_ACTION,
     predict::PredictActionKind,
     spells::{
-        CONTINUE_SPELL_PAYMENT, ChainSpellStage, SELECT_ORDERED_DESTINATION, SKIP_ORDERED_TARGET,
-        SPELL_REPEAT_PAY_ACTION, SPELL_REPEAT_SKIP_ACTION,
+        CONTINUE_SPELL_PAYMENT, ChainSpellStage, SELECT_CHAIN_SPELL, SELECT_ORDERED_DESTINATION,
+        SKIP_ORDERED_TARGET, SPELL_OBJECT_COST_ACTION, SPELL_REPEAT_PAY_ACTION,
+        SPELL_REPEAT_SKIP_ACTION, SpellObjectAction,
     },
     triggers::{
         target_ballot::{TriggerActionKind, TriggerTargetStage},
@@ -29,7 +33,7 @@ use crate::{
     },
 };
 
-use super::object;
+use super::{TokenIdentities, object};
 
 const MOVE_UNIT: u16 = 0x340;
 const ORDER_TRIGGER: u16 = 0x341;
@@ -76,6 +80,10 @@ pub(super) fn native_window(
                 stage: ChainSpellStage::Target { .. },
                 ..
             } => "counter_spell_target",
+            P::ChainSpell {
+                stage: ChainSpellStage::PrecedingTarget,
+                ..
+            } => "declare_targets",
             P::ShowOff {
                 step: ShowOffStep::Donor,
                 ..
@@ -91,7 +99,13 @@ pub(super) fn native_window(
             P::OptionalZoneMove { .. } => "resolve_optional_move",
             P::DeploymentResources { .. } | P::SpellResources { .. } => "resource_payment",
             P::DeploymentPayment { .. } | P::OptionalSpellCost { .. } => "optional_play_cost",
-            P::DeploymentObject { .. } => "unit_play_cost",
+            P::DeploymentObject { .. } | P::SpellObject { .. } => "unit_play_cost",
+            P::EquipmentHost { .. } if first == Some(SELECT_ACTIVATION_TARGET) => {
+                "activation_target"
+            }
+            P::EquipmentCost { .. } if first == Some(SELECT_ACTIVATION_EXHAUST_COST) => {
+                "activation_object_cost"
+            }
             P::SpellTarget { .. }
             | P::SpellTargetRepair { .. }
             | P::SpellZoneFirst {
@@ -119,6 +133,11 @@ pub(super) fn native_window(
                 ZoneTriggerStep::Deflect => "pay_deflect",
                 ZoneTriggerStep::Return => "battlefield_unit_action",
             },
+            P::TriggerFee { .. }
+                if matches!(first, Some(LEGEND_RESOURCE_ACTION | CONTINUE_SPELL_PAYMENT)) =>
+            {
+                "resource_payment"
+            }
             P::TriggerFee { .. } => "trigger_fee",
             P::TriggerObjectFee { .. }
                 if first == Some(DISCARD_TRIGGER_FEE)
@@ -169,12 +188,17 @@ pub(super) fn native<R: RngSource + Clone>(
     request: SessionRequest,
     zones: &[(String, ZoneId)],
     view: &DuelObservation<'_>,
+    index: usize,
     candidate: &CandidateAction,
+    tokens: &TokenIdentities,
 ) -> Option<Value> {
     let window = native_window(request.phase, view.candidates()?)?;
     let kind = candidate.kind;
     let subject = || object(session, request.actor, candidate.subject?);
-    let physical = || subject().map(|(entity, card)| json!([u32::from(entity.entity.0) + 1, card]));
+    let physical = || {
+        subject()
+            .map(|(entity, card)| json!([tokens.physical(session.duel().world(), entity), card]))
+    };
     let card = || subject().map(|(_, card)| card);
     let zone = || {
         zones
@@ -190,6 +214,15 @@ pub(super) fn native<R: RngSource + Clone>(
             .map(|location| location.slot)
     };
     let seat = || ["A", "B"].get(usize::from(candidate.aux));
+    let from_hand = || {
+        let duel = session.duel();
+        let origin = duel.world().locate(subject()?.0.entity)?.zone;
+        Some(
+            duel.zones()
+                .owned(request.actor, crate::setup::SeatZone::Hand)
+                == Some(origin),
+        )
+    };
 
     Some(match window {
         "move_units" if kind == MOVE_UNIT => json!(["move_unit", physical()?]),
@@ -197,8 +230,8 @@ pub(super) fn native<R: RngSource + Clone>(
         "combat_assignment" => json!(["assign_damage", physical()?, candidate.aux]),
         "combat_overflow_target" => json!(["assign_damage", physical()?]),
         "combat_overflow_amount" => json!(["assign_damage", candidate.aux]),
-        "counter_spell_target" if kind != SELECT_ORDERED_DESTINATION => {
-            json!(["choose_spell", candidate.aux, card()?])
+        "counter_spell_target" if kind == SELECT_CHAIN_SPELL => {
+            json!(["choose_spell", physical()?])
         }
         "counter_unless_energy" => match kind {
             PAY_COUNTER_ENERGY => json!(["pay_counter_energy", candidate.cost_ref]),
@@ -211,6 +244,12 @@ pub(super) fn native<R: RngSource + Clone>(
             LEGEND_RESOURCE_ACTION => json!(["activate_resource", physical()?]),
             _ => return None,
         },
+        "activation_target" if kind == SELECT_ACTIVATION_TARGET => {
+            json!(["choose_target", physical()?, candidate.cost_ref])
+        }
+        "activation_object_cost" if kind == SELECT_ACTIVATION_EXHAUST_COST => {
+            json!(["choose_exhaust_cost", physical()?])
+        }
         "choose_controlled_unit_to_kill" => json!(["kill_controlled_unit", physical()?]),
         "deck_prefix_choice" if kind == INSPECT_DECK_CARD => {
             json!(["draw_selected", physical()?, position()?])
@@ -218,6 +257,13 @@ pub(super) fn native<R: RngSource + Clone>(
         "declare_battlefield" => json!(["choose_battlefield", zone()?, card()?]),
         "declare_move_destination" => json!(["choose_move_destination", zone()?]),
         "declare_targets" if kind == SKIP_ORDERED_TARGET => json!(["skip_optional_target"]),
+        "declare_targets" if kind == TriggerActionKind::Decline as u16 => {
+            if session.duel().has_per_location_trigger_targets() {
+                json!(["skip_location", zone()?])
+            } else {
+                json!(["decline_move_ability"])
+            }
+        }
         "declare_targets" => json!(["choose_target", physical()?]),
         "deceiver_trigger_discard" if kind == SKIP_TRIGGER_FEE => json!(["decline_deceiver"]),
         "deceiver_trigger_discard" => json!(["discard_for_deceiver", physical()?]),
@@ -225,13 +271,24 @@ pub(super) fn native<R: RngSource + Clone>(
         "trigger_discard" => json!(["discard", physical()?]),
         "trigger_kill_cost" => json!(["choose_kill_cost", physical()?]),
         "hand_reveal_choice" => json!(["choose_revealed_card", physical()?]),
+        "instructed_play_card" if kind == SELECT_INSTRUCTED_UNIT && from_hand()? => {
+            json!(["choose_instructed_card", physical()?, candidate.cost_ref])
+        }
         "instructed_play_card"
             if matches!(kind, SELECT_INSTRUCTED_UNIT | SELECT_INSTRUCTED_SPELL) =>
         {
             json!(["choose_instructed_card", physical()?])
         }
         "instructed_play_destination" if kind == SELECT_INSTRUCTED_UNIT_DESTINATION => {
-            json!(["choose_instructed_destination", zone()?, physical()?])
+            let acceleration =
+                crate::deployment::DeploymentAcceleration::from_flags(candidate.flags)?;
+            json!([
+                "choose_instructed_destination",
+                zone()?,
+                physical()?,
+                acceleration.elected(),
+                acceleration.rebated_price()
+            ])
         }
         "optional_play_cost" => match kind {
             PAY_OPTIONAL_DEPLOYMENT => json!(["pay_optional_cost", 0, candidate.aux]),
@@ -248,7 +305,81 @@ pub(super) fn native<R: RngSource + Clone>(
             n if n == TriggerActionKind::Decline as u16 => json!(["decline_trigger"]),
             _ => return None,
         },
-        "trigger_order" if kind == ORDER_TRIGGER => json!(["place_trigger", card()?]),
+        "trigger_order" if kind == ORDER_TRIGGER => {
+            // The choice refers to a captured trigger even after its donor leaves play.
+            let duel = session.duel();
+            let trigger = duel.trigger_placement_options().nth(index)?;
+            let capture = duel.pending_triggers().get(trigger)?;
+            let pack = duel.pack();
+            let event = pack.schema.symbols.iter().find_map(|symbol| {
+                let kind = pack.strings.get(symbol.kind.to_native() as usize)?;
+                let event = pack.strings.get(symbol.name.to_native() as usize)?;
+                (kind.as_str() == "event" && symbol.id.to_native() == u32::from(capture.event.0))
+                    .then(|| event.as_str())
+            })?;
+            let event = match event {
+                _ if capture.hunt().is_some() => "hunt",
+                "beginning_phase_start" => {
+                    let spec =
+                        read_trigger_spec(pack, capture.donor_definition, capture.slot).ok()??;
+                    if spec
+                        .keyword
+                        .is_some_and(|keyword| keyword.name == "Temporary")
+                    {
+                        "temporary"
+                    } else {
+                        "beginning_step"
+                    }
+                }
+                "battlefield_conquer" | "local_battlefield_conquer" => "conquer",
+                "battlefield_hold" | "local_battlefield_hold" => "hold",
+                "completed_play" | "completed_play_before_observers" => "play_card",
+                "combat_role_alone" => {
+                    let attacker = duel.turn().priority().showdown()?.attacker;
+                    if capture.origin.actor == attacker {
+                        "attack"
+                    } else {
+                        "defend"
+                    }
+                }
+                event => event,
+            };
+            let physical =
+                tokens.captured_physical(duel.world(), capture.donor, capture.donor_definition);
+            let definition = super::card_id(pack, capture.donor_definition);
+            let mut normalized = vec![
+                json!("place_trigger"),
+                json!([physical, definition]),
+                json!(event),
+            ];
+            if event == "target_declared" {
+                let subject = capture
+                    .captures
+                    .iter()
+                    .find_map(|value| match value {
+                        VmValue::Entity(subject) => Some(*subject),
+                        _ => None,
+                    })
+                    .unwrap_or(capture.donor);
+                normalized.push(json!(tokens.physical(duel.world(), subject)));
+            }
+            if event == "unit_dies" && capture.total > 1 {
+                normalized.push(json!([capture.ordinal, capture.total]));
+            }
+            if matches!(event, "hold" | "conquer")
+                && crate::has_type(
+                    pack.cards.get(capture.donor_definition.0 as usize)?,
+                    crate::pack_symbol(pack, "card_type", "legend")?,
+                )
+            {
+                let site = capture.scoring_site()?;
+                let name = zones
+                    .iter()
+                    .find_map(|(name, id)| (*id == site).then_some(name))?;
+                normalized.push(json!(name));
+            }
+            json!(normalized)
+        }
         "pay_deflect" => match kind {
             PAY_LOCAL_DEFLECT => json!(["pay_deflect", candidate.cost_ref]),
             DECLINE_LOCAL_DEFLECT => json!(["decline_deflect", candidate.cost_ref]),
@@ -296,7 +427,19 @@ pub(super) fn native<R: RngSource + Clone>(
             SKIP_TRIGGER_FEE => json!(["skip_trigger_fee"]),
             _ => return None,
         },
-        "unit_play_cost" => json!(["choose_cost_unit", physical()?]),
+        "unit_play_cost"
+            if matches!(
+                kind,
+                DEPLOYMENT_OBJECT_COST_ACTION | SPELL_OBJECT_COST_ACTION
+            ) =>
+        {
+            let operation = match candidate.aux {
+                action if action == SpellObjectAction::Destroy as u16 => "kill",
+                action if action == SpellObjectAction::Exhaust as u16 => "exhaust",
+                _ => return None,
+            };
+            json!(["choose_cost_unit", operation, physical()?])
+        }
         "battlefield_unit_action" => match kind {
             RETURN_LOCAL_UNIT => json!(["return_unit", zone()?, card()?]),
             DECLINE_LOCAL_RETURN => json!(["decline_return_unit", zone()?]),
@@ -306,7 +449,74 @@ pub(super) fn native<R: RngSource + Clone>(
     })
 }
 
-pub(super) fn legacy(window: &str, option: &Value) -> Option<Value> {
+pub(super) fn legacy_window(window: &str) -> &str {
+    match window {
+        "quick_draw_target"
+        | "kennen_trash_spell"
+        | "elder_dragon_location_target"
+        | "chain_counter_unit_target" => "declare_targets",
+        "chain_counter_item_target" => "counter_spell_target",
+        "choose_death_hand_unit" => "instructed_play_card",
+        _ => window,
+    }
+}
+
+/// Translate an unpaid native target set into the frozen protocol's incremental ballot.
+pub(super) fn free_target_steps(
+    phase: SessionPhase,
+    schema: Option<ChoiceSchema>,
+    candidates: &[CandidateAction],
+    frame: &Value,
+    selected: &[u16],
+) -> Option<Vec<u16>> {
+    let Some(ChoiceSchema::Set { min: 0, max }) = schema else {
+        return None;
+    };
+    if max == 0
+        || !matches!(
+            phase,
+            SessionPhase::Priority(PriorityPrompt::TriggerTarget(_))
+        )
+        || frame["window"] != "declare_targets"
+        || frame["schema"] != json!(["option", 1, 1])
+        || candidates.iter().any(|candidate| {
+            candidate.kind != TriggerActionKind::Target as u16
+                || candidate.cost_ref != 0
+                || candidate.subject.is_none()
+        })
+    {
+        return None;
+    }
+    let mut finishes = 0;
+    for option in frame["options"].as_array()? {
+        let public = option.get("public")?;
+        match public.get("action")?.as_str()? {
+            "choose_target" if public["deflect"] == 0 && public["payable"] == true => {}
+            "finish_targets"
+                if public["deflect"] == 0
+                    && public["count"] == selected.len()
+                    && option["value"].is_null() =>
+            {
+                finishes += 1;
+            }
+            _ => return None,
+        }
+    }
+    if finishes != 1 || selected.len() > usize::from(max) {
+        return None;
+    }
+    if selected.len() == usize::from(max) {
+        return Some(Vec::new());
+    }
+    let count = u16::try_from(candidates.len()).ok()?;
+    Some(
+        (0..count)
+            .filter(|index| !selected.contains(index))
+            .collect(),
+    )
+}
+
+pub(super) fn legacy(window: &str, option: &Value, frame: &Value) -> Option<Value> {
     let public = option.get("public")?;
     let value = option.get("value")?;
     let action = public.get("action").and_then(Value::as_str).unwrap_or("");
@@ -316,17 +526,37 @@ pub(super) fn legacy(window: &str, option: &Value) -> Option<Value> {
 
     Some(match (window, action) {
         ("move_units", "") => json!(["move_unit", object()?]),
+        ("activation_target", "choose_target") => {
+            json!([action, object()?, public.get("deflect")?])
+        }
+        ("activation_object_cost", "choose_exhaust_cost") => json!([action, object()?]),
         ("trigger_discard", "") => json!(["discard", object()?]),
         ("combat_assignment", "assign_damage") => {
             json!([action, physical(value.get(0)?)?, value.get(1)?])
         }
         ("combat_overflow_target", "assign_damage") => json!([action, object()?]),
         ("combat_overflow_amount", "assign_damage") => json!([action, value.as_u64()?]),
-        ("counter_spell_target", "choose_spell") => {
-            json!([action, public.get("item_id")?, card()?])
+        ("counter_spell_target", "choose_spell") if public.get("item_id")? == value => {
+            let zone = public.get("zone")?.as_str()?;
+            let slot = usize::try_from(public.get("position")?.as_u64()?).ok()?;
+            let entity = frame.get("world")?.get(zone)?.get(slot)?;
+            json!([action, physical(entity)?])
         }
-        ("chain_counter_item_target", "choose_chain_item") => {
-            json!([action, public.get("item_id")?, card()?])
+        ("counter_spell_target", "choose_chain_item")
+            if public.get("item_id")? == value && public.get("event")?.is_null() =>
+        {
+            let zone = format!("{}.chain", public.get("player")?.as_str()?);
+            let definition = card()?;
+            let mut entities = frame["world"][zone].as_array()?.iter().filter(|value| {
+                value
+                    .as_u64()
+                    .is_some_and(|entity| frame["objects"][entity.to_string()][0] == definition)
+            });
+            let entity = entities.next()?;
+            if entities.next().is_some() {
+                return None;
+            }
+            json!(["choose_spell", physical(entity)?])
         }
         ("counter_unless_energy", "pay_counter_energy" | "decline_counter_energy") => {
             json!([action, public.get("energy")?])
@@ -337,15 +567,76 @@ pub(super) fn legacy(window: &str, option: &Value) -> Option<Value> {
         ("deck_prefix_choice", "draw_selected") => {
             json!([action, object()?, public.get("position")?])
         }
-        ("declare_battlefield", "choose_battlefield") => json!([action, value.as_str()?, card()?]),
+        ("declare_targets", "choose_trash_spell") => json!(["choose_target", object()?]),
+        ("declare_targets", "skip_location") => json!([action, public.get("location")?]),
+        ("declare_targets", "finish_targets") => {
+            json!([action, public.get("count")?, public.get("deflect")?])
+        }
+        ("declare_battlefield", "choose_battlefield") => {
+            let zone = value.as_str()?;
+            let definition = if let Some(definition) = card() {
+                definition
+            } else {
+                let index = zone.strip_prefix("battlefield.")?.parse::<usize>().ok()?;
+                let entity = frame["world"]["battlefields"].get(index.checked_sub(1)?)?;
+                let object = frame["objects"].get(entity.as_u64()?.to_string())?;
+                object.get(0)?.as_str()?
+            };
+            json!([action, zone, definition])
+        }
         ("declare_move_destination", "choose_move_destination") => json!([action, value.as_str()?]),
         ("instructed_play_destination", "choose_instructed_destination") => {
-            json!([action, value.get("destination")?, value.get("card")?])
+            let entity = value.get("card")?.as_u64()?;
+            let object = frame.get("objects")?.get(entity.to_string())?;
+            let definition = object.get(0)?.as_str()?;
+            let acceleration = value["accelerate"].as_bool().unwrap_or(false);
+            let rebate = value
+                .get("accelerate_quote")
+                .and_then(|price| Some([price["energy"].as_u64()?, price["power"].as_u64()?]));
+            json!([
+                action,
+                value.get("destination")?,
+                [entity, definition],
+                acceleration,
+                rebate
+            ])
+        }
+        ("instructed_play_card", "play_hand_unit") => {
+            json!(["choose_instructed_card", object()?, public.get("power")?])
         }
         ("optional_play_cost", "pay_optional_cost") => {
             json!([action, public.get("energy")?, public.get("power")?])
         }
-        ("trigger_order", "place_trigger") => json!([action, card()?]),
+        ("trigger_order", "place_trigger") => {
+            let event = public.get("event")?;
+            let mut normalized = vec![
+                json!(action),
+                physical(option.get("trigger_source")?)?,
+                event.clone(),
+            ];
+            if event == "target_declared" {
+                normalized.push(option.get("trigger_subject")?.clone());
+            }
+            if event == "unit_dies"
+                && public["deathknell_total"]
+                    .as_u64()
+                    .is_some_and(|total| total > 1)
+            {
+                normalized.push(json!([
+                    public.get("deathknell_instance")?,
+                    public.get("deathknell_total")?
+                ]));
+            }
+            if (event == "hold" || event == "conquer")
+                && let Some(battlefield) = public.get("battlefield")
+            {
+                normalized.push(battlefield.clone());
+            }
+            json!(normalized)
+        }
+        ("unit_play_cost", "choose_cost_unit") => {
+            json!([action, public.get("operation")?, object()?])
+        }
         ("pay_deflect", "pay_deflect" | "decline_deflect") => json!([action, public.get("power")?]),
         ("player_effect_target", "choose_effect_player") => json!([action, value.as_str()?]),
         ("resolve_optional_move", "perform_move" | "skip_move") => {
@@ -369,7 +660,6 @@ pub(super) fn legacy(window: &str, option: &Value) -> Option<Value> {
             "choose_target"
             | "choose_buff"
             | "kill_controlled_unit"
-            | "play_hand_unit"
             | "discard_for_deceiver"
             | "choose_trigger_discard_cost"
             | "choose_kill_cost"
@@ -379,8 +669,7 @@ pub(super) fn legacy(window: &str, option: &Value) -> Option<Value> {
             | "keep_on_top"
             | "choose_recycle_card"
             | "choose_show_off"
-            | "choose_show_off_rune"
-            | "choose_cost_unit",
+            | "choose_show_off_rune",
         ) => json!([action, object()?]),
         ("predict_recycle", "recycle") => json!([action, object()?]),
         (
@@ -389,8 +678,6 @@ pub(super) fn legacy(window: &str, option: &Value) -> Option<Value> {
             | "decline_deceiver"
             | "decline_prefix_draw"
             | "decline_move_ability"
-            | "finish_targets"
-            | "skip_location"
             | "skip_optional_target"
             | "skip_optional_cost"
             | "accept_trigger"

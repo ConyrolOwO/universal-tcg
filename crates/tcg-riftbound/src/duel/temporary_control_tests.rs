@@ -103,10 +103,11 @@ fn v136_temporary_control_readies_the_original_unit_then_recalls_to_its_previous
         READY
     );
     assert_eq!(duel.world().locate(target.entity).unwrap().zone, field);
-    assert_eq!(duel.battlefield_control()[0].controller, Some(B));
+    assert_eq!(duel.battlefield_control()[0].controller, None);
     assert_eq!(submit_pass(&mut duel, A), Window::ShowdownFocus(B));
     assert_eq!(submit_pass(&mut duel, B), Window::FinishShowdown);
     let result = duel.update_showdown_control().unwrap();
+    assert_eq!(result.previous.controller, None);
     assert_eq!(result.next.controller, Some(A));
     assert!(result.conquer.is_some());
     duel.finish_showdown().unwrap();

@@ -4,7 +4,7 @@ use tcg_core::{observation::ActionSpec, play::CostBundle};
 use tcg_ir::vm::{ChoiceKind, ChoiceRequest, Immediate};
 
 use super::*;
-use crate::resources::{BoxCost, PowerRequirement, RuneAction, RuneActionKind};
+use crate::resources::{BoxCost, PowerRequirement};
 
 pub(super) const OPERATION: &str = "counter_unless_energy";
 pub const PAY_COUNTER_ENERGY: u16 = 0x297;
@@ -214,9 +214,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             cost_ref: fee,
             ..Default::default()
         });
-        self.rules
-            .runes
-            .payment_actions(self.world(), actor, &mut actions);
         actions.extend(
             self.rules
                 .spells
@@ -297,25 +294,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(BallotError::StaleProjection.into());
         }
         let ticket = pending.ticket.ok_or(BallotError::StaleRequest)?;
-        if let Some(kind) = RuneActionKind::from_code(expected.kind) {
-            let source = expected.subject.ok_or(BallotError::InvalidOption)?;
-            let payment = RuneAction { source, kind }.as_payment();
-            let costs = CostBundle {
-                stages: vec![vec![payment]],
-            };
-            self.rules.runes.pay_trigger_cost(
-                &mut self.entry.world,
-                &mut self.resources,
-                actor,
-                source,
-                &costs,
-            )?;
-            self.counter_energy
-                .as_mut()
-                .ok_or(BallotError::StaleRequest)?
-                .request = None;
-            return self.run_effect(|vm, host| vm.advance(host, 0));
-        }
         if expected.kind == ADD_COUNTER_ENERGY {
             let source = expected.subject.ok_or(BallotError::InvalidOption)?;
             let amount = expected.cost_ref;

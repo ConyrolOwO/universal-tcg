@@ -200,7 +200,7 @@ fn mirror_image_keeps_physical_reflection_and_copies_printed_characteristics_aft
         game.capture_beginning().unwrap();
         let expire = plain_trigger(&mut game);
         resolve(&mut game, expire);
-        assert!(game.world().resolve_entity(token).is_none());
+        assert!(game.world().bind_entity(token.entity).is_none());
         if leave {
             game.finish_chain_cleanup(expire).unwrap();
         } else {

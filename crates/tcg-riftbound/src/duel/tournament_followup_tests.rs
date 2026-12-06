@@ -234,10 +234,10 @@ fn v136_curator_uses_base_activation_energy_and_commits_exhaust_after_the_rune_s
                 READY
             );
             assert!(duel.observe(B).unwrap().candidates().is_none());
-            let options: Vec<_> = own
-                .iter()
+            let options: Vec<_> = [own[0], enemy]
+                .into_iter()
                 .take(count)
-                .map(|&rune| choose(&duel, rune))
+                .map(|rune| choose(&duel, rune))
                 .collect();
             let id = corrected_chain(
                 duel.submit_trigger_target_group(
@@ -275,6 +275,10 @@ fn v136_curator_uses_base_activation_energy_and_commits_exhaust_after_the_rune_s
         }
         assert_eq!(
             duel.world().resolve_entity(enemy).unwrap().orientation,
+            if count == Some(2) { READY } else { EXHAUSTED }
+        );
+        assert_eq!(
+            duel.world().resolve_entity(own[1]).unwrap().orientation,
             EXHAUSTED
         );
     }

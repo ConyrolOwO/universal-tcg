@@ -508,10 +508,12 @@ fn v136_rampage_elects_its_optional_cost_once_and_uses_updated_might() {
 #[test]
 #[ignore = "requires real V136 Akali Deadly Weapon and Risen Altar"]
 fn v136_altar_quotes_empower_and_akali_keeps_both_captured_sites() {
+    use crate::triggers::target_ballot::{TriggerActionKind, TriggerTargetResponse};
+
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
     let deck = DECK.replace("riftbound:veiled-temple", "riftbound:risen-altar");
-    for (quote, leaves) in [(0, false), (1, true)] {
+    for (quote, leaves, decline) in [(0, false, false), (1, true, false), (0, false, true)] {
         let mut duel = setup_duel(&pack, &deck);
         let zones = duel.zones();
         let [origin, destination] = zones.fields;
@@ -634,21 +636,56 @@ fn v136_altar_quotes_empower_and_akali_keeps_both_captured_sites() {
         assert!(offers[0].candidates.contains(&inlet));
         assert!(offers[0].candidates.contains(&outlet));
         assert!(!offers[0].candidates.contains(&outside));
-        let targets = TargetBindings::from([(offers[0].bind, vec![inlet])]);
         duel.begin_trigger_placement().unwrap();
-        let id = duel
-            .place_trigger(
+        let Some(PriorityPrompt::TriggerTarget(TriggerTargetPrompt {
+            request,
+            actor: A,
+            stage: TriggerTargetStage::Target,
+        })) = duel.open_trigger_targets(A, 0).unwrap()
+        else {
+            panic!("one ballot presents targets and decline");
+        };
+        assert!(duel.observe(B).unwrap().candidates().is_none());
+        let option = duel
+            .observe(A)
+            .unwrap()
+            .candidates()
+            .unwrap()
+            .iter()
+            .position(|action| {
+                if decline {
+                    action.kind == TriggerActionKind::Decline as u16 && action.subject.is_none()
+                } else {
+                    action.kind == TriggerActionKind::Target as u16
+                        && action
+                            .subject
+                            .and_then(|handle| duel.visible_choice_entity(A, handle))
+                            == Some(inlet)
+                }
+            })
+            .unwrap();
+        let TriggerTargetSubmission::Finished { chain, .. } = duel
+            .submit_trigger_target(
                 A,
-                0,
-                Announcement {
-                    accepted: true,
-                    targets,
-                    payment: None,
+                TriggerTargetResponse {
+                    request,
+                    option: option.try_into().unwrap(),
                 },
             )
             .unwrap()
-            .unwrap();
-        duel.finish_trigger_placement().unwrap();
+        else {
+            panic!("the movement declaration has no additional cost");
+        };
+        if decline {
+            assert!(chain.is_none());
+            assert!(duel.pending_triggers().is_empty());
+            assert_eq!(
+                duel.counter(inlet, duel.rules.combat.damage_counter()),
+                Some(0)
+            );
+            continue;
+        }
+        let id = chain.unwrap();
         if let Some(retreat) = retreat {
             let id = duel
                 .cast(SpellChoice {

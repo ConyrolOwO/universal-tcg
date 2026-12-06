@@ -609,8 +609,8 @@ impl<'p> CombatApplication<'p> {
                 },
             )?;
             if defeated {
-                let printed_token = self.is_printed_token(before.lki.state.definition)?;
-                deaths.push((before, policy.ceases_in_trash(&before, printed_token)));
+                let token = self.is_live_token(state.facts, &before.lki)?;
+                deaths.push((before, policy.ceases_in_trash(&before, token)));
             }
         }
         receipt.death_context = self.units_before_deaths(
@@ -834,6 +834,15 @@ impl<'p> CombatApplication<'p> {
         undo.push((unit, before.marked as i32));
         state.facts.set_counter(unit, self.damage, marked);
         Ok(())
+    }
+
+    pub(crate) fn is_live_token(
+        &self,
+        facts: &BoardFacts,
+        before: &LkiSnapshot,
+    ) -> Result<bool, CombatApplyError> {
+        Ok(facts.is_copied_token(before.entity)
+            || self.is_printed_token(before.state.definition)?)
     }
 
     pub(crate) fn is_printed_token(&self, id: CardDefId) -> Result<bool, CombatApplyError> {

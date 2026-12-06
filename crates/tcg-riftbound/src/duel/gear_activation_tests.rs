@@ -9,6 +9,36 @@ use super::*;
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 
+#[test]
+#[ignore = "requires the signed 689-slot tournament pack at TCG_RIFTBOUND_V136_PACK"]
+fn poro_snax_is_destroyed_as_a_cost_before_its_draw_resolves() {
+    let raw = std::fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&raw).unwrap();
+    let mut duel = fixture(&pack);
+    let base = duel.zones().owned(A, SeatZone::Base).unwrap();
+    let hand = duel.zones().owned(A, SeatZone::Hand).unwrap();
+    let trash = duel.zones().owned(A, SeatZone::Trash).unwrap();
+    let source = place(&mut duel, "riftbound:poro-snax", A, base);
+    for pool in [
+        duel.rules.runes.energy(),
+        duel.rules.runes.power(RuneDomain::Calm),
+    ] {
+        duel.resources.set(A, pool, 1).unwrap();
+    }
+
+    let hand_size = duel.world().members(hand).unwrap().len();
+    let id = activate(&mut duel, source, 1, 1);
+    assert_eq!(duel.world().locate(source.entity).unwrap().zone, trash);
+    assert_eq!(duel.world().members(hand).unwrap().len(), hand_size);
+    assert_eq!(submit_pass(&mut duel, A), Window::SpellPriority(B));
+    assert_eq!(submit_pass(&mut duel, B), Window::ReadyToResolve(id));
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    duel.advance_effect(96).unwrap();
+    duel.finish_chain_cleanup(id).unwrap();
+    assert_eq!(duel.world().members(hand).unwrap().len(), hand_size + 1);
+}
+
 fn fixture<'p>(pack: &PackView<'p>) -> Duel<'p, Xoshiro256PlusPlus> {
     setup_duel(
         pack,

@@ -4,7 +4,9 @@ use std::{
     cmp::Reverse,
     collections::BTreeMap,
     fs,
+    hint::black_box,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -20,6 +22,9 @@ use crate::{
 
 use super::*;
 
+#[path = "performance/audit.rs"]
+mod audit;
+
 const GAMES: usize = 36;
 const DECISION_LIMIT: usize = 4096;
 const OPEN_ACTIONS_PER_TURN: usize = 96;
@@ -29,6 +34,7 @@ type NativeSession<'p> = RiftboundSession<'p, Xoshiro256PlusPlus>;
 struct Pair<'p> {
     names: [String; 2],
     seed: u64,
+    decks: [DeckSpec; 2],
     opening: PreparedOpening<'p>,
 }
 
@@ -73,6 +79,7 @@ impl<'p> Workload<'p> {
                 Ok(Pair {
                     names: [left.0.clone(), right.0.clone()],
                     seed: (index * GAMES + opponent + 1) as u64,
+                    decks: [left.1.clone(), right.1.clone()],
                     opening: PreparedOpening::new(pack, [&left.1, &right.1])?,
                 })
             })
@@ -118,9 +125,9 @@ struct Policy {
 }
 
 impl Policy {
-    fn answer(
+    fn answer<R: RngSource + Clone>(
         &mut self,
-        session: &NativeSession<'_>,
+        session: &RiftboundSession<'_, R>,
         request: SessionRequest,
     ) -> Result<(SessionInput, Option<u16>)> {
         let view = session
@@ -233,7 +240,12 @@ impl Policy {
     }
 }
 
-fn rank(duel: &MatchDuel<'_>, actor: SeatId, action: &CandidateAction, bounded: bool) -> i16 {
+fn rank<R: RngSource + Clone>(
+    duel: &Duel<'_, R>,
+    actor: SeatId,
+    action: &CandidateAction,
+    bounded: bool,
+) -> i16 {
     use PriorityActionKind as Action;
 
     let kind = action.kind;
@@ -263,8 +275,6 @@ fn rank(duel: &MatchDuel<'_>, actor: SeatId, action: &CandidateAction, bounded: 
     }
 }
 
-type MatchDuel<'p> = Duel<'p, Xoshiro256PlusPlus>;
-
 #[derive(Default)]
 struct Counts {
     decisions: usize,
@@ -285,11 +295,28 @@ fn window_name(phase: SessionPhase) -> &'static str {
 }
 
 fn play(session: &mut NativeSession<'_>, counts: &mut Counts) -> Result<SeatId> {
+    let (winner, _) = drive(session, |request, action| {
+        *counts
+            .windows
+            .entry(window_name(request.phase))
+            .or_default() += 1;
+        if let Some(kind) = action {
+            *counts.actions.entry(kind).or_default() += 1;
+        }
+        counts.decisions += 1;
+    })?;
+    Ok(winner)
+}
+
+fn drive(
+    session: &mut NativeSession<'_>,
+    mut report: impl FnMut(SessionRequest, Option<u16>),
+) -> Result<(SeatId, usize)> {
     let mut policy = Policy::default();
     let mut last = None;
     for decision in 0..DECISION_LIMIT {
         let request = match session.advance() {
-            Ok(SessionProgress::Finished { winner }) => return Ok(winner),
+            Ok(SessionProgress::Finished { winner }) => return Ok((winner, decision)),
             Ok(SessionProgress::Choice(request)) => request,
             Err(error) => {
                 return Err(
@@ -305,29 +332,30 @@ fn play(session: &mut NativeSession<'_>, counts: &mut Counts) -> Result<SeatId> 
             .map_err(|error| {
                 format!("submit at decision {decision}, {request:?}, answer {answer:?}: {error}")
             })?;
-        *counts
-            .windows
-            .entry(window_name(request.phase))
-            .or_default() += 1;
-        if let Some(kind) = action {
-            *counts.actions.entry(kind).or_default() += 1;
-        }
-        counts.decisions += 1;
+        report(request, action);
         last = Some((request, answer, action));
     }
     Err(format!("no terminal result after {DECISION_LIMIT} native decisions").into())
 }
 
+fn tournament_pack_bytes() -> PackBytes {
+    let path = std::env::var_os("TCG_RIFTBOUND_V136_PACK").expect("set TCG_RIFTBOUND_V136_PACK");
+    let bytes = fs::read(path).unwrap();
+    let mut aligned = PackBytes::with_capacity(bytes.len());
+    aligned.extend_from_slice(&bytes);
+    aligned
+}
+
+fn tournament_decks() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament")
+}
+
 #[test]
 #[ignore = "requires TCG_RIFTBOUND_V136_PACK for the actual tournament lists"]
 fn v136_tournament_native_full_session_smoke() {
-    let pack_path = std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap();
-    let bytes = fs::read(pack_path).unwrap();
-    let mut aligned = PackBytes::with_capacity(bytes.len());
-    aligned.extend_from_slice(&bytes);
-    let pack = read_pack(&aligned).unwrap();
-    let decks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
-    let workload = Workload::load(&pack, &decks).unwrap();
+    let bytes = tournament_pack_bytes();
+    let pack = read_pack(&bytes).unwrap();
+    let workload = Workload::load(&pack, &tournament_decks()).unwrap();
 
     let mut wins = [0; 2];
     let mut failures = 0;
@@ -370,4 +398,146 @@ fn v136_tournament_native_full_session_smoke() {
     );
     assert_eq!(failures, 0, "see match-specific failure rows");
     assert_eq!(wins.into_iter().sum::<usize>(), GAMES);
+}
+
+const THROUGHPUT_SAMPLES: usize = 5;
+const ROUNDS_PER_SAMPLE: usize = 12;
+const MIN_GAMES_PER_SECOND: f64 = 500.0;
+const CLONE_SAMPLES: usize = 9;
+const CLONES_PER_SAMPLE: usize = 8192;
+const MAX_CLONE_US: f64 = 5.0;
+
+fn throughput_round(workload: &Workload<'_>) -> (usize, [usize; 2]) {
+    let mut decisions = 0;
+    let mut wins = [0; 2];
+    for pair in &workload.pairs {
+        let mut session = workload.start(pair, pair.seed).unwrap();
+        let (winner, played) = drive(&mut session, |_, _| {}).unwrap();
+        decisions += played;
+        wins[usize::from(winner.index())] += 1;
+        black_box(session);
+    }
+    (decisions, wins)
+}
+
+#[test]
+#[ignore = "run with --release, one CPU and TCG_RIFTBOUND_V136_PACK"]
+fn v136_tournament_release_session_throughput() {
+    let bytes = tournament_pack_bytes();
+    let pack = read_pack(&bytes).unwrap();
+    let workload = Workload::load(&pack, &tournament_decks()).unwrap();
+    let warmup = throughput_round(&workload);
+    let games_per_sample = GAMES * ROUNDS_PER_SAMPLE;
+    let mut rates = [0.0; THROUGHPUT_SAMPLES];
+    for (index, rate) in rates.iter_mut().enumerate() {
+        let mut decisions = 0;
+        let mut wins = [0; 2];
+        let started = Instant::now();
+        for _ in 0..ROUNDS_PER_SAMPLE {
+            let (played, per_round) = throughput_round(&workload);
+            decisions += played;
+            for (wins, per_round) in wins.iter_mut().zip(per_round) {
+                *wins += per_round;
+            }
+        }
+        let seconds = started.elapsed().as_secs_f64();
+        *rate = games_per_sample as f64 / seconds;
+        assert_eq!(decisions, warmup.0 * ROUNDS_PER_SAMPLE);
+        assert_eq!(wins, warmup.1.map(|wins| wins * ROUNDS_PER_SAMPLE));
+        println!(
+            "throughput_sample={} games={games_per_sample} decisions={decisions} seconds={seconds:.6} games_per_second={rate:.2} wins={wins:?}",
+            index + 1
+        );
+    }
+    rates.sort_by(f64::total_cmp);
+    let median = rates[THROUGHPUT_SAMPLES / 2];
+    println!(
+        "throughput_games={} warmup_games={GAMES} median_games_per_second={median:.2} min_games_per_second={:.2} max_games_per_second={:.2}",
+        games_per_sample * THROUGHPUT_SAMPLES,
+        rates[0],
+        rates[THROUGHPUT_SAMPLES - 1]
+    );
+    assert!(
+        median >= MIN_GAMES_PER_SECOND,
+        "release throughput {median:.2} < {MIN_GAMES_PER_SECOND:.0} games/s"
+    );
+}
+
+fn clone_samples(duel: &Duel<'_, Xoshiro256PlusPlus>) -> [f64; CLONE_SAMPLES] {
+    const BATCH: usize = 64;
+    let mut copies = Vec::with_capacity(BATCH);
+    for _ in 0..BATCH {
+        black_box(black_box(duel).clone());
+    }
+    let mut samples = [0.0; CLONE_SAMPLES];
+    for sample in &mut samples {
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..CLONES_PER_SAMPLE / BATCH {
+            let started = Instant::now();
+            for _ in 0..BATCH {
+                copies.push(black_box(black_box(duel).clone()));
+            }
+            elapsed += started.elapsed();
+            copies.clear();
+        }
+        *sample = elapsed.as_secs_f64() * 1e6 / CLONES_PER_SAMPLE as f64;
+    }
+    samples.sort_by(f64::total_cmp);
+    samples
+}
+
+fn project_first_main(session: &mut NativeSession<'_>) -> Result<()> {
+    let mut policy = Policy::default();
+    for _ in 0..DECISION_LIMIT {
+        let SessionProgress::Choice(request) = session.advance()? else {
+            return Err("duel ended before the first Main priority".into());
+        };
+        if matches!(
+            request.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        ) && matches!(session.duel().turn().priority().window(), Window::Main(_))
+        {
+            return Ok(());
+        }
+        let (answer, _) = policy.answer(session, request)?;
+        session.submit(request.actor, request.request, &answer)?;
+    }
+    Err("no first Main priority within the decision limit".into())
+}
+
+#[test]
+#[ignore = "run with --release, one CPU and TCG_RIFTBOUND_V136_PACK"]
+fn v136_tournament_release_duel_clone() {
+    let bytes = tournament_pack_bytes();
+    let pack = read_pack(&bytes).unwrap();
+    let workload = Workload::load(&pack, &tournament_decks()).unwrap();
+    let mut min_median = f64::INFINITY;
+    let mut max_median = 0.0_f64;
+    let mut max_sample = 0.0_f64;
+    for pair in &workload.pairs {
+        let mut session = workload.start(pair, pair.seed).unwrap();
+        let beginning = clone_samples(session.duel());
+        project_first_main(&mut session).unwrap();
+        let main = clone_samples(session.duel());
+        for (state, samples) in [("beginning", beginning), ("projected_main", main)] {
+            let median = samples[CLONE_SAMPLES / 2];
+            min_median = min_median.min(median);
+            max_median = max_median.max(median);
+            max_sample = max_sample.max(samples[CLONE_SAMPLES - 1]);
+            println!(
+                "clone seed={} state={state} median_us={median:.3} max_sample_us={:.3}",
+                pair.seed,
+                samples[CLONE_SAMPLES - 1]
+            );
+        }
+    }
+    println!(
+        "clone_pairs={GAMES} states_per_pair=2 samples_per_state={CLONE_SAMPLES} clones_per_sample={CLONES_PER_SAMPLE} total_timed_clones={} min_median_us={min_median:.3} max_median_us={max_median:.3} max_sample_us={max_sample:.3} inline_bytes={}",
+        GAMES * 2 * CLONE_SAMPLES * CLONES_PER_SAMPLE,
+        size_of::<Duel<'static, Xoshiro256PlusPlus>>()
+    );
+    assert!(
+        max_median <= MAX_CLONE_US,
+        "release clone median {max_median:.3} > {MAX_CLONE_US:.0} µs"
+    );
 }

@@ -17,7 +17,7 @@ use super::*;
 mod tests;
 
 const REVEAL_OBJECT: u16 = 0;
-const FACE_UP: u8 = 3;
+pub(crate) const FACE_UP: u8 = 3;
 pub(crate) const REVEAL_PAYMENT_FILTER: u32 = u32::MAX;
 
 pub(crate) fn reveal_payment(record: ConcealedRecord) -> Payment {
@@ -274,16 +274,13 @@ impl HiddenCards<'_> {
             return Err(unsupported());
         }
         if kind == DeploymentKind::Gear {
-            let (_, equipment) = Deployments::check_slots(
+            Deployments::check_slots(
                 self.pack,
                 definition,
                 card.slots.start.to_native(),
                 card.slots.len.to_native(),
             )
             .map_err(|_| unsupported())?;
-            if equipment {
-                return Err(unsupported());
-            }
         }
         let start = card.slots.start.to_native() as usize;
         let end = start + card.slots.len.to_native() as usize;

@@ -6,6 +6,7 @@ use tcg_core::{
         self, Payment, PaymentContext, PlayError, PlayPolicy, PlayRequest, TargetSelection,
         TargetSpec,
     },
+    usage::{UsageReset, UsageScope},
 };
 use tcg_ir::{
     ArchivedCellValue, ArchivedOperandCell, RuleProgram,
@@ -32,6 +33,8 @@ pub(super) const SELF_EXHAUST: u16 = 0x35;
 const RECYCLE_TRASH: u16 = 0x36;
 const EXHAUST_HOST: u16 = 0x37;
 const SELF_DISEMPOWER: u16 = 0x38;
+const SELF_DESTROY: u16 = 0x3a;
+const EXHAUST_DONOR: u16 = 0x3b;
 static EMPTY_BINDINGS: Bindings = Bindings::new();
 static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
 
@@ -92,6 +95,7 @@ struct Profile<'p> {
     slot: u16,
     aura: Option<StaticSpecRef<'p>>,
     body: BodyProfile,
+    donor_filter: Option<u32>,
 }
 
 impl Profile<'_> {
@@ -100,6 +104,19 @@ impl Profile<'_> {
             Timing::Action
         } else {
             Timing::Main
+        }
+    }
+
+    fn usage_attempt(&self, actor: SeatId, source: EntityRef, turn: u32) -> UsageAttempt {
+        let turn = u64::from(turn);
+        UsageAttempt {
+            actor,
+            source,
+            ability: u32::from(self.slot),
+            clock: UsageClock {
+                turn,
+                round: turn.div_ceil(2),
+            },
         }
     }
 }
@@ -121,6 +138,12 @@ struct ActivationPlan {
     request: PlayRequest,
     choices: Option<Vec<ActivationPrice>>,
     recycle: Option<ActivationRecycle>,
+    exhaust: Option<ActivationExhaust>,
+}
+
+struct ActivationExhaust {
+    filter: u32,
+    candidates: Vec<EntityRef>,
 }
 
 pub(super) struct ActivationRecycle {
@@ -187,7 +210,10 @@ fn matching_self(program: RuleProgram<'_>, node: u32, key: &str) -> Option<bool>
     else {
         return None;
     };
-    let filter = filter.to_native();
+    self_filter(program, filter.to_native())
+}
+
+fn self_filter(program: RuleProgram<'_>, filter: u32) -> Option<bool> {
     if program.node(filter).ok()?.tag.to_native() != symbol_tag("all") {
         return Some(false);
     }
@@ -230,18 +256,34 @@ enum BodyProfile {
     ShowdownRecall,
     GrantKeywords,
     BattlefieldGear,
+    PlayUnitTokens,
+    DrawAfterDestroy,
+    DrawAfterExhaust,
+    OrientTarget,
 }
 
 impl BodyProfile {
     fn is_targeted(self) -> bool {
         matches!(
             self,
-            Self::Equip | Self::ReturnObject | Self::ShowdownRecall | Self::GrantKeywords
+            Self::Equip
+                | Self::ReturnObject
+                | Self::ShowdownRecall
+                | Self::GrantKeywords
+                | Self::OrientTarget
         )
     }
 
     fn is_legend_action(self) -> bool {
         matches!(self, Self::ShowdownRecall | Self::GrantKeywords)
+    }
+
+    fn has_exhaust_donor(self) -> bool {
+        matches!(self, Self::DrawAfterExhaust | Self::OrientTarget)
+    }
+
+    fn pays_target_deflect(self) -> bool {
+        matches!(self, Self::GrantKeywords | Self::OrientTarget)
     }
 }
 
@@ -276,6 +318,27 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
                 (pack_symbol(pack, "dialect_op", name) == Some(operation)).then_some(body)
             });
         }
+        Opcode::ForEach => {
+            let ArchivedCellValue::List(body) = archived_field(fields, "body")? else {
+                return None;
+            };
+            let [child] = program.operands_in(body).ok()? else {
+                return None;
+            };
+            let ArchivedCellValue::Instruction(child) = &child.value else {
+                return None;
+            };
+            if program.opcode(child.to_native()).ok()? != Opcode::EmitIntent {
+                return None;
+            }
+            let fields = program.instruction_fields(child.to_native()).ok()?;
+            let ArchivedCellValue::Node(intent) = archived_field(fields, "intent")? else {
+                return None;
+            };
+            let operation = program.node(intent.to_native()).ok()?.tag.to_native();
+            return (operation == symbol_tag("set_orientation"))
+                .then_some(BodyProfile::OrientTarget);
+        }
         Opcode::EmitIntent => {}
         _ => return None,
     }
@@ -289,6 +352,12 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
         }
         tag if tag == symbol_tag("return_to_owner") => Some(BodyProfile::ReturnObject),
         tag if tag == symbol_tag("grant_keywords") => Some(BodyProfile::GrantKeywords),
+        tag if tag == symbol_tag("play_unit_tokens") => Some(BodyProfile::PlayUnitTokens),
+        tag if tag == symbol_tag("draw") => Some(if spec.allow_consumed_source {
+            BodyProfile::DrawAfterDestroy
+        } else {
+            BodyProfile::DrawAfterExhaust
+        }),
         tag if tag == symbol_tag("destroy") && matching_self(program, intent, "cards")? => {
             Some(BodyProfile::DestroySelf)
         }
@@ -327,9 +396,31 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
 }
 
 fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
-    !spec.allow_consumed_source
+    (spec.allow_consumed_source == (body == BodyProfile::DrawAfterDestroy))
+        && (body != BodyProfile::DrawAfterDestroy
+            || spec
+                .cost
+                .stages
+                .iter()
+                .flat_map(|stage| &stage.payments)
+                .filter(|payment| {
+                    matches!(
+                        payment,
+                        PaymentRef::Object {
+                            action: ObjectCostActionRef::Destroy,
+                            ..
+                        }
+                    )
+                })
+                .count()
+                == 1)
         && !spec.objects_before_targets
-        && spec.usage_limit.is_none()
+        && spec.usage_limit.is_none_or(|limit| {
+            body.has_exhaust_donor()
+                && limit.scope == UsageScope::PerIncarnation
+                && limit.reset == UsageReset::PerTurn
+        })
+        && (!body.has_exhaust_donor() || exhaust_donor_filter(spec).is_some())
         && if body.is_targeted() {
             matches!(spec.targets.as_slice(), [target] if target.count == [1, 1] && target.group_constraint.is_none())
         } else {
@@ -348,6 +439,9 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                     action: ObjectCostActionRef::Exhaust, count: [1, 1], bind: None, ..
                 })
                 || matches!(payment, PaymentRef::Object {
+                    action: ObjectCostActionRef::Destroy, count: [1, 1], bind: None, ..
+                } if body == BodyProfile::DrawAfterDestroy)
+                || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Recycle { .. }, count: [minimum, maximum], bind: None, ..
                 } if body == BodyProfile::Equip && minimum == maximum && *minimum > 0)
                 || matches!(payment, PaymentRef::Object {
@@ -360,6 +454,23 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                     count: [1, 1], bind: None, ..
                 } if body == BodyProfile::GrantKeywords && counter.name == "empowered")
         }))
+}
+
+fn exhaust_donor_filter(spec: &ActivationSpecRef<'_>) -> Option<u32> {
+    let [stage] = spec.cost.stages.as_slice() else {
+        return None;
+    };
+    let mut donors = stage.payments.iter().filter_map(|payment| match payment {
+        PaymentRef::Object {
+            action: ObjectCostActionRef::Exhaust,
+            candidates,
+            count: [1, 1],
+            bind: None,
+        } if self_filter(spec.program(), candidates.index) == Some(false) => Some(candidates.index),
+        _ => None,
+    });
+    let donor = donors.next()?;
+    donors.next().is_none().then_some(donor)
 }
 
 fn pays_by_exhausting_host(spec: &ActivationSpecRef<'_>) -> bool {
@@ -428,7 +539,10 @@ impl<'p> GearActivations<'p> {
                     || (!crate::has_type(card, gear)
                         && !matches!(
                             body,
-                            BodyProfile::EmpowerSelf | BodyProfile::BattlefieldGear
+                            BodyProfile::EmpowerSelf
+                                | BodyProfile::BattlefieldGear
+                                | BodyProfile::PlayUnitTokens
+                                | BodyProfile::OrientTarget
                         )
                         && !body.is_legend_action())
                 {
@@ -440,6 +554,10 @@ impl<'p> GearActivations<'p> {
                     None
                 };
                 profiles.push(Profile {
+                    donor_filter: body
+                        .has_exhaust_donor()
+                        .then(|| exhaust_donor_filter(&spec))
+                        .flatten(),
                     spec,
                     slot: u16::try_from(slot)?,
                     aura,
@@ -627,11 +745,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Ok(None);
         }
+        if let Some(limit) = spec.usage_limit
+            && self.usage.remaining(
+                self.world(),
+                limit,
+                profile.usage_attempt(actor, source, self.turn.turn()),
+            )? == 0
+        {
+            return Ok(None);
+        }
         if let [target] = spec.targets.as_slice()
             && !board.entities().into_iter().any(|entity| {
                 self.activation_target_in_scope(board, profile.body, entity)
                     && target.matches_announcement(&eval, entity).unwrap_or(false)
-                    && (profile.body != BodyProfile::GrantKeywords
+                    && (!profile.body.pays_target_deflect()
                         || self
                             .keyword_activation_tax(actor, entity)
                             .is_ok_and(|tax| tax.is_some()))
@@ -645,8 +772,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mut disempower = None;
         let mut exhaust_host = None;
         let mut recycle = None;
+        let mut experience = None;
         for payment in &spec.cost.stages[0].payments {
             match payment {
+                PaymentRef::Object {
+                    action: ObjectCostActionRef::Exhaust,
+                    candidates,
+                    count: [1, 1],
+                    bind: None,
+                } if profile.donor_filter == Some(candidates.index) => {}
                 PaymentRef::Resource {
                     payer,
                     resource,
@@ -663,6 +797,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         && power.is_none()
                     {
                         energy = Some(amount);
+                    } else if resource.name == "experience"
+                        && profile.body == BodyProfile::Equip
+                        && experience.is_none()
+                    {
+                        let resource = tcg_core::play::ResourceId(u8::try_from(resource.id)?);
+                        if self
+                            .resources
+                            .amount(actor, resource)
+                            .is_none_or(|balance| balance < amount)
+                        {
+                            return Ok(None);
+                        }
+                        experience = Some(Payment::Spend {
+                            payer: actor,
+                            resource,
+                            amount,
+                        });
                     } else if power.is_none() {
                         let Some(domain) = RuneDomain::ALL.into_iter().find(|domain| {
                             resource.id == u32::from(self.rules.runes.power(*domain).0)
@@ -759,6 +910,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     exhaust = Some(candidates.index);
                 }
                 PaymentRef::Object {
+                    action: ObjectCostActionRef::Destroy,
+                    candidates,
+                    count: [1, 1],
+                    bind: None,
+                } if profile.body == BodyProfile::DrawAfterDestroy => {
+                    if !eval
+                        .filter(candidates.index, source)
+                        .map_err(VmError::from)?
+                    {
+                        return Ok(None);
+                    }
+                }
+                PaymentRef::Object {
                     action: ObjectCostActionRef::Recycle { destination },
                     candidates,
                     count: [count, _],
@@ -795,6 +959,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 _ => return Ok(None),
             }
         }
+        let exhaust_donor = if let Some(filter) = profile.donor_filter {
+            let mut candidates = Vec::new();
+            for donor in board.entities() {
+                if (exhaust.is_none() || donor != source)
+                    && board.controller(donor) == Some(actor)
+                    && board
+                        .entity_zone(donor)
+                        .is_some_and(|zone| self.is_board_zone(zone))
+                    && self
+                        .world()
+                        .resolve_entity(donor)
+                        .is_some_and(|state| state.orientation == READY)
+                    && eval.filter(filter, donor).map_err(VmError::from)?
+                {
+                    candidates.push(donor);
+                }
+            }
+            if candidates.is_empty() {
+                return Ok(None);
+            }
+            Some(ActivationExhaust { filter, candidates })
+        } else {
+            None
+        };
         let energy = energy.unwrap_or(0);
         let power_amount = power.as_ref().map_or(0, |(amount, _)| *amount);
         let weaponmaster_discount = u32::from(
@@ -917,6 +1105,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 },
             });
         }
+        if let Some(experience) = experience {
+            costs.stages[0].insert(0, experience);
+        }
         let grant = spec.payment_grant(0)?;
         Ok(Some(ActivationPlan {
             option: GearActivationOption {
@@ -936,7 +1127,35 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             },
             choices,
             recycle,
+            exhaust: exhaust_donor,
         }))
+    }
+
+    pub(super) fn activation_exhaust_donors(
+        &self,
+        choice: GearActivationOption,
+    ) -> Result<Option<Vec<EntityRef>>> {
+        let profile = self
+            .rules
+            .gear_activations
+            .profiles
+            .iter()
+            .find(|profile| profile.slot == choice.slot)
+            .ok_or(BallotError::StaleRequest)?;
+        if profile.donor_filter.is_none() {
+            return Ok(None);
+        }
+        let plan = self
+            .gear_activation_plan(
+                &self.view(),
+                choice.actor,
+                choice.source,
+                profile,
+                ActivationElection::default(),
+            )?
+            .filter(|plan| plan.option == choice)
+            .ok_or(BallotError::StaleRequest)?;
+        Ok(plan.exhaust.map(|payment| payment.candidates))
     }
 
     pub(super) fn activation_recycle(
@@ -1022,7 +1241,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 Err(error) => Some(Err(VmError::from(error))),
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        if profile.body == BodyProfile::GrantKeywords {
+        if profile.body.pays_target_deflect() {
             let mut payable = Vec::new();
             for target in candidates {
                 if self.keyword_activation_tax(choice.actor, target)?.is_some() {
@@ -1086,9 +1305,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         choice: GearActivationOption,
         target: EntityRef,
     ) -> Result<u16> {
-        if self.rules.gear_activations.profiles.iter().any(|profile| {
-            profile.slot == choice.slot && profile.body == BodyProfile::GrantKeywords
-        }) {
+        if self
+            .rules
+            .gear_activations
+            .profiles
+            .iter()
+            .any(|profile| profile.slot == choice.slot && profile.body.pays_target_deflect())
+        {
             return self
                 .keyword_activation_tax(choice.actor, target)?
                 .map(|(amount, _)| amount)
@@ -1187,6 +1410,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         selected: &[EntityRef],
         equipment: Option<EquipPrice>,
     ) -> Result<ChainId> {
+        if self.rules.gear_activations.profiles.iter().any(|profile| {
+            profile.slot == choice.slot && profile.body == BodyProfile::DrawAfterDestroy
+        }) {
+            let mut trial = self.clone();
+            let id =
+                trial.commit_equipment_payment(choice, target, elected, selected, equipment)?;
+            *self = trial;
+            return Ok(id);
+        }
+        self.commit_equipment_payment(choice, target, elected, selected, equipment)
+    }
+
+    fn commit_equipment_payment(
+        &mut self,
+        choice: GearActivationOption,
+        target: Option<EntityRef>,
+        elected: Option<ActivationPrice>,
+        selected: &[EntityRef],
+        equipment: Option<EquipPrice>,
+    ) -> Result<ChainId> {
         let profile = self
             .rules
             .gear_activations
@@ -1202,6 +1445,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             option: fresh,
             mut request,
             recycle,
+            exhaust,
             ..
         } = self
             .gear_activation_plan(
@@ -1238,7 +1482,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     objects: vec![target],
                 });
                 targets.insert(rule.bind.index, vec![target]);
-                if profile.body == BodyProfile::GrantKeywords {
+                if profile.body.pays_target_deflect() {
                     let (_, cost) = self
                         .keyword_activation_tax(choice.actor, target)?
                         .ok_or(BallotError::InvalidOption)?;
@@ -1247,7 +1491,40 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             _ => return Err(BallotError::InvalidOption.into()),
         }
-        if let Some(recycle) = &recycle {
+        let mut donor = None;
+        if let Some(exhaust) = exhaust {
+            let [selected] = selected else {
+                return Err(BallotError::InvalidOption.into());
+            };
+            if !exhaust.candidates.contains(selected) {
+                return Err(BallotError::InvalidOption.into());
+            }
+            donor = Some((exhaust.filter, *selected));
+            let stages = &mut request.costs.stages[0];
+            let first_source_cost = stages.iter().position(|payment| {
+                matches!(
+                    payment,
+                    Payment::Objects {
+                        action: SELF_EXHAUST,
+                        ..
+                    }
+                )
+            });
+            stages.insert(
+                first_source_cost.unwrap_or(stages.len()),
+                Payment::Objects {
+                    action: EXHAUST_DONOR,
+                    selection: TargetSelection {
+                        spec: TargetSpec {
+                            count: [1, 1],
+                            filter: exhaust.filter,
+                            group_constraint: None,
+                        },
+                        objects: vec![*selected],
+                    },
+                },
+            );
+        } else if let Some(recycle) = &recycle {
             request.costs.stages[0].push(recycle.payment(selected)?);
         } else if !selected.is_empty() {
             return Err(BallotError::InvalidOption.into());
@@ -1260,6 +1537,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             target,
             granted_targets: &[],
             recycle: recycle.as_ref(),
+            donor,
             empowerment: (profile.body == BodyProfile::GrantKeywords)
                 .then(|| EmpowerRules::from_pack(self.pack).map(|rules| (rules, self.pack)))
                 .transpose()
@@ -1270,7 +1548,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .world
             .resolve_entity(choice.source)
             .is_some_and(|source| source.orientation == READY);
-        let paid = play::play_with_rng(
+        let usage = if let Some(limit) = profile.spec.usage_limit {
+            let mut usage = self.usage.clone();
+            usage.record(
+                self.world(),
+                limit,
+                profile.usage_attempt(choice.actor, choice.source, self.turn.turn()),
+            )?;
+            Some(usage)
+        } else {
+            None
+        };
+        let mut paid = play::play_with_rng(
             &mut self.entry.world,
             &mut self.resources,
             &policy,
@@ -1278,6 +1567,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &mut self.entry.rng,
         )
         .map_err(DeploymentError::from)?;
+        let destroy = profile.body == BodyProfile::DrawAfterDestroy;
+        let definition = profile.spec.card;
+        let base_energy = super::activation_receipts::printed_activation_energy(
+            &profile.spec,
+            u32::from(self.rules.runes.energy().0),
+        );
+        let allows_concealed_targets = profile.body == BodyProfile::ReturnObject;
+        if destroy {
+            self.capture_orientation_change(choice.actor, choice.source)?;
+            let outcome = self.resolve_board_intent(
+                Origin {
+                    actor: choice.actor,
+                    source: choice.source,
+                    chain_item: None,
+                },
+                &VmIntent::Destroy {
+                    cards: vec![choice.source],
+                },
+            )?;
+            if !matches!(outcome, HostStep::Complete(outcome) if outcome.actual_count == 1) {
+                return Err(BallotError::InvalidOption.into());
+            }
+            paid.receipt.stages[0].push(tcg_core::play::PaymentFact::Objects {
+                action: SELF_DESTROY,
+                selected: vec![choice.source],
+            });
+        }
         let disempowered = request.costs.stages[0].iter().any(|payment| {
             matches!(
                 payment,
@@ -1296,24 +1612,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let item = ActivatedGear {
             paid,
-            definition: profile.spec.card,
-            base_energy: super::activation_receipts::printed_activation_energy(
-                &profile.spec,
-                u32::from(self.rules.runes.energy().0),
-            ),
+            definition,
+            base_energy,
             slot: choice.slot,
             targets,
             declared: target.into_iter().collect(),
-            allows_concealed_targets: profile.body == BodyProfile::ReturnObject,
+            allows_concealed_targets,
         };
         let id = self
             .turn
             .priority_mut()
             .announce(choice.actor, timing, Item::Activation(item))?;
+        if let Some(usage) = usage {
+            self.usage = usage;
+        }
         if disempowered {
             self.refresh_witness_layers()?;
         }
-        if was_ready
+        if let Some((_, donor)) = donor
+            && donor != choice.source
+        {
+            self.capture_orientation_change(choice.actor, donor)?;
+        }
+        if !destroy
+            && was_ready
             && self
                 .entry
                 .world
@@ -1343,6 +1665,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             target: None,
             granted_targets: targets,
             recycle: None,
+            donor: None,
             empowerment: None,
         };
         Ok(
@@ -1463,6 +1786,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             target: Some(host),
             granted_targets: &[],
             recycle: recycle.as_ref(),
+            donor: None,
             empowerment: None,
         };
         play::play_with_rng(
@@ -1488,6 +1812,7 @@ struct ActivationPayment<'a> {
     target: Option<EntityRef>,
     granted_targets: &'a [EntityRef],
     recycle: Option<&'a ActivationRecycle>,
+    donor: Option<(u32, EntityRef)>,
     empowerment: Option<(EmpowerRules, &'a ArchivedGamePack)>,
 }
 
@@ -1513,6 +1838,7 @@ impl PlayPolicy for ActivationPayment<'_> {
             && world.resolve_entity(target).is_some_and(|state| {
                 self.target == Some(target)
                     || self.granted_targets.contains(&target)
+                    || self.donor == Some((filter, target))
                     || target == source && state.orientation == READY
                     || self.recycle.is_some_and(|recycle| {
                         recycle.filter == filter
@@ -1558,6 +1884,16 @@ impl PlayPolicy for ActivationPayment<'_> {
                 }
                 SELF_EXHAUST if choices == [self.source] => {
                     return context.set_orientation(self.source, EXHAUSTED);
+                }
+                EXHAUST_DONOR
+                    if let Some((_, donor)) = self.donor
+                        && choices == [donor]
+                        && context
+                            .world()
+                            .resolve_entity(donor)
+                            .is_some_and(|state| state.orientation == READY) =>
+                {
+                    return context.set_orientation(donor, EXHAUSTED);
                 }
                 EXHAUST_HOST
                     if let Some(host) = self.target

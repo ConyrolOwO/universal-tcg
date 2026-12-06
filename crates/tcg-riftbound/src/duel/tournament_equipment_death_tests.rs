@@ -87,6 +87,85 @@ fn resolve_all_deathknells(duel: &mut Duel<'_, Xoshiro256PlusPlus>, actor: SeatI
 }
 
 #[test]
+#[ignore = "requires signed V136 Pyke Returned"]
+fn v136_pyke_reserves_one_capture_per_source_in_a_simultaneous_death_wave() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel_without_abandoned_hall(&pack, DECK);
+    let [near, far] = duel.zones().fields;
+    let base = duel.zones().owned(A, SeatZone::Base).unwrap();
+    let pykes = [near, far, base].map(|zone| place(&mut duel, "riftbound:pyke-returned", A, zone));
+    let victims = [near, far].map(|zone| place(&mut duel, "riftbound:pit-rookie", B, zone));
+
+    destroy(&mut duel, A, victims.into());
+
+    let sources: Vec<_> = duel
+        .pending_triggers()
+        .iter()
+        .map(|capture| capture.donor)
+        .collect();
+    assert_eq!(sources, pykes[..2]);
+}
+
+#[test]
+#[ignore = "requires the signed V136 tournament pack"]
+fn v136_attachments_follow_their_host_in_attachment_order() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel_without_abandoned_hall(&pack, DECK);
+    let site = duel.zones().fields[0];
+    let base = duel.zones().owned(A, SeatZone::Base).unwrap();
+    let host = place(&mut duel, "riftbound:pit-crew", A, base);
+    let [first_card, second_card, third_card] =
+        std::array::from_fn(|_| place(&mut duel, "riftbound:sterak-s-gage", A, base));
+    let attached = duel.rules.action_observers.attached.unwrap();
+    for gear in [second_card, third_card, first_card] {
+        duel.apply_attachment(
+            A,
+            attached,
+            gear,
+            host,
+            tcg_ir::vm::AttachmentEligibility::Eligible,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        duel.world().members(base).unwrap(),
+        [
+            host.entity,
+            first_card.entity,
+            second_card.entity,
+            third_card.entity
+        ]
+    );
+
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let mut movement = duel
+        .prepare_move(
+            MoveCommand {
+                actor: A,
+                destination: site,
+            },
+            routes,
+        )
+        .unwrap();
+    let MoveCommit::Applied(moved) = duel.commit_move(&mut movement, &[0], routes).unwrap() else {
+        panic!("expected the equipped unit to move");
+    };
+    duel.capture_moved(moved).unwrap();
+
+    assert_eq!(
+        duel.world().members(site).unwrap(),
+        [
+            host.entity,
+            second_card.entity,
+            third_card.entity,
+            first_card.entity
+        ]
+    );
+}
+
+#[test]
 #[ignore = "requires signed V136 Karthus Eternal"]
 fn v136_karthus_repeats_friendly_deathknell_from_the_same_death_wave() {
     let bytes = archive();

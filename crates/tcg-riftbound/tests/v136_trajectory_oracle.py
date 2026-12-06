@@ -16,6 +16,7 @@ from pathlib import Path
 from tcg_data.database.effect_programs import load_verified_effect_catalog
 from tcg_kernel.session import AwaitingChoice, GameSession, InvalidChoice, MatchEnded
 from tcg_rules.riftbound.fixtures import create_published_legend_match
+from tcg_rules.riftbound.state.statuses import empower_count
 from v136_opening_oracle import (
     RELEASE,
     SEATS,
@@ -25,7 +26,7 @@ from v136_opening_oracle import (
     _read_decks,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 POLICY = "balanced-progression-v1"
 CHOICE_LIMIT = 2_000
 KNOWN_REJECTION_SEED = 1075
@@ -114,12 +115,16 @@ def _frame(session, views, start, tape, *, full_views):
     facts = session._state.facts[start:]
     # 上界为一时旧引擎也记事实，但不会推进随机数生成器。
     tape.extend(pick for pick in _random_picks(facts) if pick[0] > 1)
+    objects = {}
+    for physical, card in world.entities.items():
+        counters = card.counters.copy()
+        # 冻结引擎的 Empowered 层数存于牌面状态，和普通指示物共用对拍表示。
+        if count := empower_count(world, physical):
+            counters["empowered"] = count
+        objects[physical] = [card.card_id, card.owner, card.controller, card.orientation, counters]
     record = {
         "world": {name: zone.cards.copy() for name, zone in world.zones.items()},
-        "objects": {
-            physical: [card.card_id, card.owner, card.controller, card.orientation, card.counters]
-            for physical, card in world.entities.items()
-        },
+        "objects": objects,
         "scores": match["scores"],
         "turn": match["turn"],
         "active_player": match["active_player"],
@@ -136,15 +141,27 @@ def _frame(session, views, start, tape, *, full_views):
 
 def _offer(session, pending, index, answer):
     choice = pending.request
+    window = choice.get("window", "effect_choice")
+    options = [
+        {"public": public, "value": trusted["value"]}
+        for public, trusted in zip(choice["candidates"], session._state.pending.candidates, strict=True)
+    ]
+    if window == "trigger_order":
+        queued = session._state.rule_state["queued_triggers"]
+        for option in options:
+            capture = queued[option["value"]]
+            if option["public"]["event"] != capture["event"]:
+                raise ValueError("触发选票事件与挂起触发不一致")
+            # 冻结的选择值是队列位置。导出触发来源便于跨引擎识别实际对象。
+            option["trigger_source"] = capture["source"]
+            if capture["event"] == "target_declared":
+                option["trigger_subject"] = capture["event_subject"]
     return {
         "index": index,
-        "window": choice.get("window", "effect_choice"),
+        "window": window,
         "actor": pending.seat,
         "schema": [choice["schema"], choice["min"], choice["max"]],
-        "options": [
-            {"public": public, "value": trusted["value"]}
-            for public, trusted in zip(choice["candidates"], session._state.pending.candidates, strict=True)
-        ],
+        "options": options,
         "answer": answer,
         "request": {name: value for name, value in choice.items() if name != "candidates"},
     }
@@ -187,7 +204,25 @@ def _submit_and_check_reload(session, pending, views, answer, index):
     }
 
 
-def _trajectory(session, *, verify_checkpoints, full_views, defer_trash_flow=True):
+def _reject_unpayable_flow(session, pending, offer):
+    for option_index, option in enumerate(offer["options"]):
+        public = option["public"]
+        if (
+            public.get("card_id") != "riftbound:sacrifice"
+            or public.get("zone") != f"{pending.seat}.trash"
+            or public.get("flow") is not True
+        ):
+            continue
+        fork = session.fork()
+        try:
+            _submit(fork, pending, [option_index])
+        except InvalidChoice as error:
+            if option_index in offer["answer"]:
+                raise ValueError("完整轨迹选中了冻结引擎拒绝的候选") from error
+            option["frozen_rejection"] = str(error)
+
+
+def _trajectory(session, *, verify_checkpoints, full_views, defer_trash_flow=True, probe_rejections=False):
     opening = _mulligans(session)
     tape = list(opening["random"])
     checked = []
@@ -211,6 +246,8 @@ def _trajectory(session, *, verify_checkpoints, full_views, defer_trash_flow=Tru
             raise ValueError(f"完整对局超过 {CHOICE_LIMIT} 个选票")
         answer = _answer_indices(pending.seat, pending.request, defer_trash_flow=defer_trash_flow)
         offer = _offer(session, pending, index, answer)
+        if probe_rejections:
+            _reject_unpayable_flow(session, pending, offer)
         decisions.append({**frame, **offer})
         try:
             if offer["window"] in check_windows:
@@ -289,7 +326,10 @@ def _main():
                 "seed": seed,
                 "policy": POLICY,
                 **_trajectory(
-                    session, verify_checkpoints=arguments.verify_checkpoints, full_views=arguments.full_views
+                    session,
+                    verify_checkpoints=arguments.verify_checkpoints,
+                    full_views=arguments.full_views,
+                    probe_rejections=seed == KNOWN_REJECTION_SEED,
                 ),
             }
             if seed == KNOWN_REJECTION_SEED:

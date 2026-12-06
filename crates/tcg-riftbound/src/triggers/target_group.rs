@@ -45,17 +45,17 @@ impl TriggerTargetGroup {
         context: &TriggerTargetContext<'_, impl ExprHost>,
         request: TriggerTargetRequest,
         mut visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
-        deflect: Option<u32>,
+        funds: &DeflectFunds<'_>,
         locations: impl IntoIterator<Item = ZoneId>,
         after_fee: bool,
-    ) -> Result<Option<Self>, TriggerTargetError> {
+    ) -> Result<Option<Self>, ZoneDeflectError> {
         let capture = pending_capture(context.placement, request)?;
         let supported_fee = if after_fee {
             capture.optional && capture.payment_required
         } else {
             !capture.optional && !capture.payment_required
         };
-        if capture.is_reflexive() || !supported_fee {
+        if !capture.has_declaration() || !supported_fee {
             return Ok(None);
         }
         let spec = triggers.declaration(capture)?;
@@ -79,16 +79,15 @@ impl TriggerTargetGroup {
             if !entity_visible_to(context.world, request.chooser, object, &mut visibility) {
                 continue;
             }
-            if target.distinct_zones.is_none()
-                && context.host.controller(object) != Some(capture.origin.actor)
-                && deflect
-                    .is_some_and(|keyword| context.host.has_keyword(object, keyword) != Some(false))
-            {
-                return Ok(None);
+            let actor = capture.origin.actor;
+            let cost = funds.amount(triggers, context.host, actor, object)?;
+            if cost > 0 && funds.quote(context.world, actor, cost).is_none() {
+                continue;
             }
             actions.push(ActionSpec {
                 kind: TriggerActionKind::Target as u16,
                 subject: Some(object),
+                cost_ref: cost,
                 ..ActionSpec::default()
             });
         }
@@ -225,12 +224,13 @@ impl TriggerTargetGroup {
         cache: &ObservationCache,
         chooser: SeatId,
         response: TriggerTargetGroupResponse<'_>,
-    ) -> Result<Announcement, TriggerTargetError> {
+    ) -> Result<(Announcement, u16), TriggerTargetError> {
         let candidates = self.checked_projection(context, cache, chooser, response.request)?;
         let indices: Vec<_> = (0..self.actions.len()).map(|index| index as u16).collect();
         if !self.schema.accepts_selection(&indices, response.options) {
             return Err(TriggerTargetError::InvalidOption);
         }
+        let mut cost = 0_u16;
         let targets = response
             .options
             .iter()
@@ -238,25 +238,32 @@ impl TriggerTargetGroup {
                 let index = usize::from(index);
                 let choice = candidates[index];
                 let expected = self.actions[index];
-                choice
+                let target = choice
                     .subject
                     .and_then(|handle| cache.resolve_handle(context.world, handle))
                     .filter(|&entity| {
                         expected.subject == Some(entity)
                             && choice.kind == expected.kind
                             && choice.target.is_none()
-                            && choice.cost_ref == 0
+                            && choice.cost_ref == expected.cost_ref
                             && choice.aux == 0
                             && choice.flags == 0
                     })
-                    .ok_or(TriggerTargetError::StaleProjection)
+                    .ok_or(TriggerTargetError::StaleProjection)?;
+                cost = cost
+                    .checked_add(expected.cost_ref)
+                    .ok_or(TriggerTargetError::InvalidOption)?;
+                Ok(target)
             })
-            .collect::<Result<_, _>>()?;
-        Ok(Announcement {
-            accepted: true,
-            targets: TargetBindings::from([(self.bind, targets)]),
-            payment: None,
-        })
+            .collect::<Result<_, TriggerTargetError>>()?;
+        Ok((
+            Announcement {
+                accepted: true,
+                targets: TargetBindings::from([(self.bind, targets)]),
+                payment: None,
+            },
+            cost,
+        ))
     }
 
     fn checked_projection<'a>(

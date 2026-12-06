@@ -64,7 +64,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if self
             .pending_triggers
             .get(index)
-            .is_some_and(|capture| !capture.is_reflexive())
+            .is_some_and(CapturedTrigger::has_declaration)
             && let Some(prompt) = self.open_token_producer(chooser, index)?
         {
             return Ok(Some(prompt));

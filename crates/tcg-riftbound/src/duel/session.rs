@@ -10,7 +10,7 @@ pub(crate) use choices::{
     PAY_OPTIONAL_DEPLOYMENT, SELECT_DEATH_REPLACEMENT, SKIP_OPTIONAL_DEPLOYMENT,
 };
 
-use tcg_core::observation::ActionSpec;
+use tcg_core::observation::{ActionSpec, entity_visible_to};
 use tcg_ir::vm::{Ballot as EffectBallot, ChoiceKind, TargetBindings};
 
 use super::*;
@@ -57,6 +57,7 @@ pub enum SessionProgress {
     Finished { winner: SeatId },
 }
 
+#[cfg_attr(test, derive(Clone))]
 enum Decision {
     Priority(PriorityPrompt),
     Move(PreparedMove),
@@ -68,12 +69,12 @@ enum Decision {
 
 /// The authoritative caller can access the Duel. Seat-facing clients should
 /// read through `observe` and submit answers using the active request ID.
+#[cfg_attr(test, derive(Clone))]
 pub struct RiftboundSession<'p, R> {
     duel: Duel<'p, R>,
     pending: Option<(SessionRequest, Decision)>,
     request_sequence: u32,
     moving: Option<PreparedMove>,
-    moved: Option<MoveReceipt>,
     opening_trigger: Option<(SeatId, usize)>,
     held: usize,
     showdown: combat::ShowdownFlow,
@@ -99,7 +100,6 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             pending: None,
             request_sequence: 0,
             moving: None,
-            moved: None,
             opening_trigger: None,
             held: 0,
             showdown: combat::ShowdownFlow::default(),
@@ -145,7 +145,10 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             if !self.duel.pending_triggers().is_empty()
                 && !matches!(
                     window,
-                    Window::PlacingTriggers | Window::Resolving(_) | Window::ReadyToResolve(_)
+                    Window::PlacingTriggers
+                        | Window::Resolving(_)
+                        | Window::ReadyToResolve(_)
+                        | Window::CleaningUp(_)
                 )
                 && !self.duel.board_resolution.has_pending()
                 && !self.duel.has_combat_death_choice()
@@ -154,11 +157,11 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                 self.duel.begin_trigger_placement()?;
                 continue;
             }
-            if matches!(window, Window::Main(_))
-                && let Some(moved) = self.moved.take()
-            {
-                self.duel.open_move_showdown(&moved, false)?;
-                continue;
+            if matches!(window, Window::Main(_) | Window::BetweenTurns) {
+                self.duel.open_queued_move_contest()?;
+                if self.duel.turn().priority().window() != window {
+                    continue;
+                }
             }
             match window {
                 Window::BetweenTurns => self.advance_turn()?,
@@ -189,7 +192,18 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                     }
                 }
                 Window::CleaningUp(id) => {
-                    let next = self.duel.finish_chain_cleanup(id)?;
+                    let next = match self.duel.finish_chain_cleanup(id) {
+                        Err(error)
+                            if matches!(
+                                error.downcast_ref::<MatchError>(),
+                                Some(MatchError::PendingTriggers)
+                            ) =>
+                        {
+                            self.duel.begin_trigger_placement()?;
+                            continue;
+                        }
+                        result => result?,
+                    };
                     if next == window {
                         let native = self.duel.open_priority(standard_route, &[])?;
                         if let Some(progress) = self.publish_native(native)? {
@@ -274,7 +288,14 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                     return Err(BallotError::StaleRequest.into());
                 };
                 self.duel.capture_moved(receipt)?;
-                self.moved = Some(receipt.clone());
+                if let Some(contest) = receipt.showdown(
+                    &self.duel.rules.movement,
+                    self.duel.world(),
+                    self.duel.battlefield_control(),
+                ) {
+                    self.duel
+                        .queue_move_contest(contest.attacker, contest.battlefield);
+                }
             }
             Decision::TriggerOrder(indices) => {
                 let index = *indices
@@ -311,8 +332,11 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             TurnPhase::Beginning => {
                 if !self.duel.beginning_dispatched {
                     self.duel.capture_beginning()?;
-                } else if let Some(field) = self.duel.battlefield_control().get(self.held).copied()
-                {
+                    return Ok(());
+                }
+                // Score the Hold step before placing its captures. Reaching the
+                // winning score ends the match at that battlefield.
+                while let Some(field) = self.duel.battlefield_control().get(self.held).copied() {
                     self.held += 1;
                     if field.controller == Some(actor) {
                         let policy = score_policy(&self.duel);
@@ -324,8 +348,18 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                             },
                             policy,
                         )?;
+                        if self.duel.turn().winner().is_some() {
+                            return Ok(());
+                        }
+                        if let Some(winner) = self.duel.turn().scores().winner(self.duel.threshold)
+                        {
+                            self.duel.turn.finish(winner);
+                            self.duel.clear_finished_information()?;
+                            return Ok(());
+                        }
                     }
-                } else {
+                }
+                if self.duel.pending_triggers().is_empty() {
                     self.held = 0;
                     self.duel.finish_beginning()?;
                 }
@@ -375,12 +409,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
         }
         let actions: Vec<_> = indices
             .iter()
-            .map(|&index| ActionSpec {
-                kind: ORDER_TRIGGER,
-                subject: Some(self.duel.pending_triggers()[index].donor),
-                aux: self.duel.pending_triggers()[index].event.0,
-                ..ActionSpec::default()
-            })
+            .map(|&index| self.trigger_action(actor, index, ORDER_TRIGGER))
             .collect();
         self.project(actor, ChoiceSchema::Option, &actions)?;
         self.publish(
@@ -393,6 +422,10 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
 
     fn open_trigger(&mut self, actor: SeatId, index: usize) -> Result<Option<SessionProgress>> {
         let capture = &self.duel.pending_triggers()[index];
+        if capture.hunt().is_some() {
+            self.place_plain_trigger(actor, index, true)?;
+            return Ok(None);
+        }
         let spec = self.duel.rules.triggers.declaration(capture)?;
         let chosen = if spec.player_target.is_some() {
             self.duel.open_opponent_trigger(actor, index)?
@@ -408,13 +441,8 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             self.place_plain_trigger(actor, index, true)?;
             None
         } else {
-            let capture = &self.duel.pending_triggers()[index];
-            let actions = [ACCEPT_TRIGGER, DECLINE_TRIGGER].map(|kind| ActionSpec {
-                kind,
-                subject: Some(capture.donor),
-                aux: capture.event.0,
-                ..ActionSpec::default()
-            });
+            let actions = [ACCEPT_TRIGGER, DECLINE_TRIGGER]
+                .map(|kind| self.trigger_action(actor, index, kind));
             self.project(actor, ChoiceSchema::Option, &actions)?;
             return self
                 .publish(
@@ -428,6 +456,27 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             .map(|prompt| self.publish_native(prompt))
             .transpose()
             .map(Option::flatten)
+    }
+
+    fn trigger_action(&self, actor: SeatId, index: usize, kind: u16) -> ActionSpec {
+        let capture = &self.duel.pending_triggers()[index];
+        // A captured trigger survives a donor leaving its original incarnation.
+        let subject = entity_visible_to(
+            self.duel.world(),
+            actor,
+            capture.donor,
+            |seat, card, location, zone| self.duel.private_visibility(seat, card, location, zone),
+        )
+        .then_some(capture.donor);
+        ActionSpec {
+            kind,
+            subject,
+            aux: capture.event.0,
+            flags: capture
+                .scoring_site()
+                .map_or(0, |site| u16::from(site.0) + 1),
+            ..ActionSpec::default()
+        }
     }
 
     fn place_plain_trigger(&mut self, actor: SeatId, index: usize, accepted: bool) -> Result<()> {

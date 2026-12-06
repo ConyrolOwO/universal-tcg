@@ -442,12 +442,15 @@ fn v136_akshan_borrows_with_paid_body_and_weaponmaster_reuses_signed_equip_costs
             .unwrap();
         duel.resources.set(A, chaos, u32::from(mode == 3)).unwrap();
         let PrioritySubmission::DeploymentPayment(request) = duel
-            .select_deployment(DeploymentChoice {
-                actor: A,
-                source: akshan,
-                destination: home,
-                accelerate: false,
-            })
+            .select_deployment(
+                DeploymentChoice {
+                    actor: A,
+                    source: akshan,
+                    destination: home,
+                    accelerate: false,
+                },
+                None,
+            )
             .unwrap()
         else {
             panic!("expected signed additional Body cost");

@@ -157,6 +157,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .filter_map(|&card| self.world().bind_entity(card))
                     .all(|card| self.has_card_type(card, unit) != Some(true))
             {
+                self.trash_displaced_hidden(field.site, None)?;
                 self.fields[index].controller = None;
             }
         }

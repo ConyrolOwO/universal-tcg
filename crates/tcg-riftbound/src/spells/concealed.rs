@@ -24,10 +24,8 @@ impl<'p> Spells<'p> {
                 continue;
             }
             match self.preview_concealed(context, priority, record) {
-                Ok(preview) if preview.payment.can_continue() => {
-                    discovery.options.push(preview.option)
-                }
-                Ok(_) | Err(SpellError::WrongTargetShape | SpellError::Unaffordable) => {}
+                Ok(preview) => discovery.options.push(preview.option),
+                Err(SpellError::WrongTargetShape | SpellError::Unaffordable) => {}
                 Err(SpellError::Unsupported(_)) => discovery.gaps.push(SpellGap {
                     source: record.source,
                     reason: SpellGapReason::Declaration,
@@ -52,12 +50,7 @@ impl<'p> Spells<'p> {
     ) -> Result<SpellDeclaration, SpellError> {
         let preview = self.preview_concealed(context, priority, record)?;
         let declaration = Self::open_preview(preview, option, request, priority.window())?;
-        Ok(match declaration {
-            SpellDeclaration::Ordered(ballot) => {
-                SpellDeclaration::Ordered(ballot.with_concealed(Some(record)))
-            }
-            declaration => declaration,
-        })
+        Ok(concealed_declaration(declaration, Some(record)))
     }
 
     pub(crate) fn declare_concealed_target(
@@ -105,19 +98,14 @@ impl<'p> Spells<'p> {
         self.commit_cast(context, priority, &plan, 1)
     }
 
-    fn preview_concealed(
+    pub(super) fn preview_concealed(
         &self,
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
         record: ConcealedRecord,
     ) -> Result<SpellPreview, SpellError> {
         let selected = self.select_concealed(context, priority, record)?;
-        let preview =
-            self.preview_selected(context, priority, record.actor, record.source, &selected)?;
-        if preview.payment.relevant {
-            return Err(SpellError::NeedsRule(SpellGapReason::PaymentChoice));
-        }
-        Ok(preview)
+        self.preview_selected(context, priority, record.actor, record.source, &selected)
     }
 
     pub(super) fn select_concealed(
@@ -150,11 +138,14 @@ impl<'p> Spells<'p> {
         if !has_type(definition, self.spell_type) {
             return Err(unsupported());
         }
-        let spec = read_play_spec(self.pack, card)?.ok_or_else(unsupported)?;
+        let spec = self.cached_play(card)?.ok_or_else(unsupported)?;
         let reveal = spec.concealed.as_ref().ok_or_else(unsupported)?;
         let supported_targets = match spec.targets.as_slice() {
             [] => !reveal.reveal_requires_target_candidate,
-            [target] => target.count == [1, 1] && target.stat_budget.is_none(),
+            [target] => {
+                (target.count == [1, 1] || target_payment::is_same_zone_pair(spec, target))
+                    && target.stat_budget.is_none()
+            }
             [_, _] => {
                 spec.ordered_pair.is_some() && reveal.target_scope == RevealTargetScope::Declared
             }
@@ -181,17 +172,12 @@ impl<'p> Spells<'p> {
         let [origin_kind] = grant.origin_kinds.as_slice() else {
             return Err(unsupported());
         };
-        let start = definition.slots.start.to_native();
-        let end = start
-            .checked_add(definition.slots.len.to_native())
-            .ok_or_else(unsupported)?;
-        let resolve_slot = self.effect_slot(card, start..end)?;
-        let resolve = RuleProgram::new(self.pack, resolve_slot).map_err(VmError::from)?;
-        if tcg_ir::trigger_spec::read_player_target(self.pack, resolve)?.is_some() {
+        let (resolve_slot, opponent) = self.spell_effect(card, definition, false)?;
+        if opponent {
             return Err(unsupported());
         }
         Ok(SelectedSpell {
-            spec,
+            spec: Arc::clone(spec),
             timing: Timing::Reaction,
             timing_id,
             resolve_slot,
@@ -206,5 +192,20 @@ impl<'p> Spells<'p> {
             reveal: Some(record),
             exit_replacement: None,
         })
+    }
+}
+
+pub(super) fn concealed_declaration(
+    declaration: SpellDeclaration,
+    record: Option<ConcealedRecord>,
+) -> SpellDeclaration {
+    match declaration {
+        SpellDeclaration::Ordered(ballot) => {
+            SpellDeclaration::Ordered(ballot.with_concealed(record))
+        }
+        SpellDeclaration::Resources(ballot) => {
+            SpellDeclaration::Resources(ballot.with_concealed(record))
+        }
+        declaration => declaration,
     }
 }

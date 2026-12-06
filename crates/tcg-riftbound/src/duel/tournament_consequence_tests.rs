@@ -190,6 +190,7 @@ fn chain_counter(
     actor: SeatId,
     counter: EntityRef,
     target: EntityRef,
+    preceding: Option<EntityRef>,
 ) -> ChainId {
     let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
     let PriorityPrompt::Choice {
@@ -225,6 +226,22 @@ fn chain_counter(
     else {
         panic!("counter the paid Chain spell");
     };
+    let request = if let Some(unit) = preceding {
+        assert_eq!(
+            game.observe(actor).unwrap().chain_spell_request(),
+            Some((request, crate::spells::ChainSpellStage::PrecedingTarget))
+        );
+        let option = choose(game, unit, crate::spells::SPELL_TARGET_ACTION);
+        let PrioritySubmission::ChainSpell(next) = game
+            .submit_chain_spell(actor, PriorityResponse { request, option })
+            .unwrap()
+        else {
+            panic!("the protected unit must precede the chosen Chain item");
+        };
+        next
+    } else {
+        request
+    };
     let target_on_chain = game.world().bind_entity(target.entity).unwrap();
     let option = choose(game, target_on_chain, crate::spells::SELECT_CHAIN_SPELL);
     let PrioritySubmission::Spell(id) = game
@@ -234,6 +251,40 @@ fn chain_counter(
         panic!("paid counter");
     };
     id
+}
+
+#[test]
+#[ignore = "requires the signed V136 Riposte in TCG_RIFTBOUND_V136_PACK"]
+fn v136_riposte_declares_a_unit_then_counters_the_selected_spell() {
+    let raw = archive();
+    let pack = read_pack(&raw).unwrap();
+    let mut game = setup(&pack);
+    let site = game.zones().fields[0];
+    let ally = place(&mut game, "riftbound:navori-scout", B, site);
+    let threat = hand(&mut game, "riftbound:incinerate", A);
+    let riposte = hand(&mut game, "riftbound:riposte", B);
+    let might = pack_symbol(game.pack, "stat", "might").unwrap();
+    let before = game.view().derived_stat(ally, might).unwrap();
+    let printed = crate::resources::printed_box(game.pack, game.card_definition(threat).unwrap())
+        .unwrap()
+        .energy;
+    let older = cast(&mut game, A, threat, ally).unwrap();
+    assert_eq!(submit_pass(&mut game, A), Window::SpellPriority(B));
+    let counter = chain_counter(&mut game, B, riposte, threat, Some(ally));
+    resolve(&mut game, counter);
+
+    assert!(
+        !game
+            .turn
+            .priority()
+            .chain()
+            .iter()
+            .any(|entry| entry.id == older)
+    );
+    assert_eq!(
+        game.view().derived_stat(ally, might),
+        Some(before + i32::try_from(printed).unwrap())
+    );
 }
 
 #[test]
@@ -253,7 +304,7 @@ fn v136_lilting_lullaby_locks_spells_until_turn_end_even_when_counter_is_prevent
         let later = hand(&mut game, "riftbound:incinerate", A);
         let id = cast(&mut game, A, target, calm).unwrap();
         assert_eq!(submit_pass(&mut game, A), Window::SpellPriority(B));
-        let counter = chain_counter(&mut game, B, lullaby, target);
+        let counter = chain_counter(&mut game, B, lullaby, target, None);
         resolve(&mut game, counter);
         assert_eq!(game.facts.spell_locks, [true, false]);
         assert_eq!(
@@ -300,7 +351,7 @@ fn v136_decree_of_focus_rechecks_fury_spell_and_combat_threats() {
         assert!(cast(&mut game, B, focus, peer).is_err());
         let id = cast(&mut game, B, focus, target).unwrap();
         if counter_threat {
-            let counter = chain_counter(&mut game, B, defy, incinerate);
+            let counter = chain_counter(&mut game, B, defy, incinerate, None);
             resolve(&mut game, counter);
         }
         resolve(&mut game, id);

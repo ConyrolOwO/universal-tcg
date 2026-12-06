@@ -43,6 +43,15 @@ pub(super) fn ordinary_target<'a, 'p>(spec: &'a PlaySpecRef<'p>) -> Option<&'a T
     .then_some(target)
 }
 
+pub(super) fn is_same_zone_pair(spec: &PlaySpecRef<'_>, target: &TargetSpecRef<'_>) -> bool {
+    target.count == [2, 2]
+        && target.group_constraint.is_some_and(|group| {
+            spec.program()
+                .node(group.index)
+                .is_ok_and(|node| node.tag.to_native() == tcg_pack::symbol_tag("same_zone"))
+        })
+}
+
 impl<'p> Spells<'p> {
     pub(super) fn targeted_costs<'a>(
         &self,
@@ -125,13 +134,69 @@ impl<'p> Spells<'p> {
     ) -> Result<SpellPreview, SpellError> {
         let trash = self.fixed_trash(eval, rule);
         let targets = self.taxed_targets(context, eval, rule, locked.or(trash))?;
-        let minimum = lowest_group_tax(&targets, rule.count[0])?;
         let targeted = self.targeted_costs(
             context,
             eval.host,
             (option.actor, priority.active(), option.source),
             cost,
         )?;
+        if rule.count == [2, 2] {
+            let mut pairs = Vec::new();
+            for (index, &(first, first_tax)) in targets.iter().enumerate() {
+                for (second_index, &(second, second_tax)) in
+                    targets.iter().enumerate().skip(index + 1)
+                {
+                    if eval.host.entity_zone(first) != eval.host.entity_zone(second) {
+                        continue;
+                    }
+                    let mask =
+                        self.rebate_mask(eval.host, option.actor, &targeted, [first, second]);
+                    pairs.push((
+                        index,
+                        second_index,
+                        u32::from(first_tax) + u32::from(second_tax),
+                        mask,
+                    ));
+                }
+            }
+            if pairs.is_empty() {
+                return Err(SpellError::WrongTargetShape);
+            }
+            let payable = |pools: &ResourcePools, tax, mask| {
+                self.deflect_quote(context, priority, option.actor, targeted.price(mask))
+                    .plan(pools, tax)
+                    .is_some()
+            };
+            let payment =
+                self.preview_payment(context, priority, option.actor, cost, true, |pools| {
+                    pairs
+                        .iter()
+                        .any(|&(_, _, tax, mask)| payable(pools, tax, mask))
+                })?;
+            let mut offered = vec![false; targets.len()];
+            if payment.can_continue() {
+                for &(first, second, tax, mask) in &pairs {
+                    if payable(context.pools, tax, mask) {
+                        offered[first] = true;
+                        offered[second] = true;
+                    }
+                }
+            }
+            let candidates: Vec<_> = targets
+                .into_iter()
+                .zip(offered)
+                .filter_map(|(target, offered)| offered.then_some(target))
+                .collect();
+            let group = payable_group(candidates, rule.count, |tax| {
+                (0..targeted.count().max(1)).any(|mask| payable(context.pools, tax, mask))
+            });
+            return Ok(SpellPreview {
+                option,
+                step: PreviewStep::Target(group),
+                payment,
+            });
+        }
+        let minimum = lowest_group_tax(&targets, rule.count[0])?;
         if targeted.is_active() {
             let quoted: Vec<_> = targets
                 .iter()

@@ -164,7 +164,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.publish_spell_declaration(declaration)
     }
 
-    fn publish_spell_declaration(
+    pub(super) fn publish_spell_declaration(
         &mut self,
         declaration: SpellDeclaration,
     ) -> Result<PrioritySubmission> {
@@ -268,7 +268,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     .spells
                     .refresh_spell_resources(&context, priority, ballot, request)?;
                 drop(board);
-                self.capture_orientation_change(actor, action.source)?;
+                self.capture_resource_activation(&added)?;
                 self.publish_spell_resources(next)?;
                 Ok(PrioritySubmission::LegendResource(added))
             }

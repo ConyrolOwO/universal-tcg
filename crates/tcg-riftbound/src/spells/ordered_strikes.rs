@@ -69,6 +69,7 @@ pub struct OrderedStrikeBallot {
     chosen: Vec<StrikePick>,
     concealed: Option<Box<ConcealedRecord>>,
     optional_fee: Option<OrderedFee>,
+    fee_elected: bool,
     role: String,
     candidates: Vec<StrikePick>,
     fees: Vec<OrderedStrikeOption>,
@@ -114,6 +115,7 @@ impl OrderedStrikeBallot {
             chosen,
             concealed: None,
             optional_fee: None,
+            fee_elected: false,
             role: step.role,
             candidates: step.candidates,
             fees,
@@ -130,7 +132,12 @@ impl OrderedStrikeBallot {
 
     fn with_optional_fee(mut self, fee: Option<OrderedFee>) -> Self {
         self.optional_fee = fee;
+        self.fee_elected = true;
         self
+    }
+
+    pub(crate) const fn fee_elected(&self) -> bool {
+        self.fee_elected
     }
 
     fn with_destinations(mut self, bind: &str, destinations: Vec<DeclaredZoneChoice>) -> Self {
@@ -152,6 +159,11 @@ impl OrderedStrikeBallot {
 
     pub const fn request(&self) -> NonZeroU32 {
         self.request
+    }
+
+    pub(super) fn with_request(mut self, request: NonZeroU32) -> Self {
+        self.request = request;
+        self
     }
 
     pub const fn option(&self) -> SpellOption {
@@ -286,6 +298,7 @@ pub(super) struct OrderedStep {
     role: String,
     candidates: Vec<StrikePick>,
     schema: ChoiceSchema,
+    pub(super) optional_cost: bool,
 }
 
 struct StrikeRole<'p> {
@@ -550,6 +563,7 @@ impl StrikeRoles<'_> {
             })
             .collect();
         Some(OrderedStep {
+            optional_cost: false,
             role: role.name.to_owned(),
             schema: match (&self.group_caps, chosen) {
                 (Some(caps), [dealer]) => ChoiceSchema::Set {
@@ -727,8 +741,12 @@ impl<'p> Spells<'p> {
                 spending,
                 base: &combined,
             };
-            if prices.quote(&roles, &[], &quote, context.pools).is_some() {
-                possible.push(fee);
+            match self.preview_payment(context, priority, actor, &combined, true, |pools| {
+                prices.quote(&roles, &[], &quote, pools).is_some()
+            }) {
+                Ok(_) => possible.push(fee),
+                Err(SpellError::Unaffordable) => (),
+                Err(error) => return Err(error),
             }
         }
         Ok(Some(possible))
@@ -741,7 +759,7 @@ impl<'p> Spells<'p> {
         ballot: &OrderedStrikeBallot,
         fee: Option<OrderedFee>,
         request: NonZeroU32,
-    ) -> Result<OrderedStrikeBallot, SpellError> {
+    ) -> Result<SpellDeclaration, SpellError> {
         if fee.is_some_and(|fee| {
             !self
                 .ordered_fee_quotes(context, priority, ballot)
@@ -749,12 +767,36 @@ impl<'p> Spells<'p> {
         }) {
             return Err(SpellError::StaleDeclaration);
         }
-        let (roles, cost, _) = self.recheck_strikes(
-            context,
-            priority,
-            ballot.spell,
-            ballot.concealed.as_deref().copied(),
-        )?;
+        let origin = (ballot.spell, ballot.concealed.as_deref().copied());
+        let (payment, targets) =
+            self.ordered_election_payment(context, priority, origin, fee, request)?;
+        if payment.relevant {
+            return Ok(SpellDeclaration::Resources(
+                SpellResourceBallot::new(request, ballot.spell, priority.window(), payment)
+                    .with_concealed(origin.1)
+                    .with_ordered_fee(fee),
+            ));
+        }
+        targets
+            .map(SpellDeclaration::Ordered)
+            .ok_or(SpellError::Unaffordable)
+    }
+
+    pub(super) fn ordered_election_payment(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        (spell, concealed): (SpellOption, Option<ConcealedRecord>),
+        fee: Option<OrderedFee>,
+        request: NonZeroU32,
+    ) -> Result<
+        (
+            resource_choice::SpellPaymentPreview,
+            Option<OrderedStrikeBallot>,
+        ),
+        SpellError,
+    > {
+        let (roles, cost, _) = self.recheck_strikes(context, priority, spell, concealed)?;
         let cost = if let Some(fee) = fee {
             fee.price.combined(&cost)?
         } else {
@@ -764,24 +806,28 @@ impl<'p> Spells<'p> {
             spells: self,
             world: context.world,
             runes: context.rune_rules,
-            actor: ballot.spell.actor,
+            actor: spell.actor,
             spending: SpendContext::from_priority(SpendPurpose::Spell, priority),
             base: &cost,
         };
-        let prices =
-            self.strike_prices(context, (priority.active(), ballot.spell), &roles, &cost)?;
-        let step = roles
-            .step(&[], |chosen| {
-                prices
-                    .quote(&roles, chosen, &quote, context.pools)
-                    .is_some()
-            })
-            .ok_or(SpellError::StaleDeclaration)?;
-        Ok(
-            OrderedStrikeBallot::new(request, ballot.spell, ballot.window, Vec::new(), step)
-                .with_concealed(ballot.concealed.as_deref().copied())
-                .with_optional_fee(fee),
-        )
+        let prices = self.strike_prices(context, (priority.active(), spell), &roles, &cost)?;
+        let payment =
+            self.preview_payment(context, priority, spell.actor, &cost, true, |pools| {
+                prices.quote(&roles, &[], &quote, pools).is_some()
+            })?;
+        let targets = roles.step(&[], |chosen| {
+            prices
+                .quote(&roles, chosen, &quote, context.pools)
+                .is_some()
+        });
+        Ok((
+            payment,
+            targets.map(|step| {
+                OrderedStrikeBallot::new(request, spell, priority.window(), Vec::new(), step)
+                    .with_concealed(concealed)
+                    .with_optional_fee(fee)
+            }),
+        ))
     }
 
     pub(super) fn preview_ordered_strikes(
@@ -793,7 +839,7 @@ impl<'p> Spells<'p> {
         option: SpellOption,
         cost: &BoxCost,
     ) -> Result<SpellPreview, SpellError> {
-        let roles = self.strike_roles(context, spec, eval)?;
+        let roles = self.strike_roles(context, spec, eval, option.origin)?;
         let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
         let quote = OrderedCost {
             spells: self,
@@ -811,13 +857,14 @@ impl<'p> Spells<'p> {
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
                 prices.quote(&roles, &[], &quote, pools).is_some()
             })?;
-        let step = roles
+        let mut step = roles
             .step(&[], |prefix| {
                 prices
                     .quote(&roles, prefix, &quote, context.pools)
                     .is_some()
             })
             .ok_or(SpellError::WrongTargetShape)?;
+        step.optional_cost = optional_component(spec).is_some();
         Ok(SpellPreview {
             option,
             step: PreviewStep::Ordered(step),
@@ -1156,7 +1203,11 @@ impl<'p> Spells<'p> {
         if cost.energy != option.energy || power_amount(&cost.power) != option.power {
             return Err(SpellError::StaleDeclaration);
         }
-        Ok((self.strike_roles(context, spec, &eval)?, cost, selected))
+        Ok((
+            self.strike_roles(context, spec, &eval, option.origin)?,
+            cost,
+            selected,
+        ))
     }
 
     fn strike_roles(
@@ -1164,14 +1215,22 @@ impl<'p> Spells<'p> {
         context: &SpellContext<'_, impl SpellState>,
         spec: &PlaySpecRef<'p>,
         eval: &EvalContext<'_, '_, impl ExprHost>,
+        origin: SpellOrigin,
     ) -> Result<StrikeRoles<'p>, SpellError> {
         let mut roles = Vec::with_capacity(spec.targets.len());
         let distinct_locations = spec
             .ordered_pair
             .is_some_and(|pair| pair.distinct_locations);
         for rule in &spec.targets {
+            // The first role of a concealed cross-location pair stays at its locked site.
+            let site = match origin {
+                SpellOrigin::Concealed { site, .. } if distinct_locations && roles.is_empty() => {
+                    Some(site)
+                }
+                _ => None,
+            };
             let mut candidates = self
-                .matching_targets(context.world, eval, rule, None)?
+                .matching_targets(context.world, eval, rule, site)?
                 .into_iter()
                 .map(|object| self.strike_pick(context, eval, object, distinct_locations))
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1269,7 +1328,11 @@ impl<'p> Spells<'p> {
                 .waives_source_deflect(world, eval.actor, eval.source);
         let deflect = if !enemy || waives {
             0
-        } else if let Some(value) = context.board.effective_deflect(world, object, keyword) {
+        } else if let Some(value) =
+            context
+                .board
+                .effective_deflect_with_pools(world, context.pools, object, keyword)
+        {
             value
         } else if active {
             let card = self

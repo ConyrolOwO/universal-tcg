@@ -253,6 +253,96 @@ fn v136_harrowing_only_quotes_payable_trash_units_and_registers_the_child_play()
 
 #[test]
 #[ignore = "requires the signed V136 instructed-play pack"]
+fn v136_harrowing_accelerates_the_child_with_either_live_rebate() {
+    use crate::deployment::DeploymentAcceleration;
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for chosen in [
+        DeploymentAcceleration::RebateEnergy,
+        DeploymentAcceleration::RebatePower,
+    ] {
+        let mut duel = setup(&pack);
+        let base = owned(&duel, A, SeatZone::Base);
+        let trash = owned(&duel, A, SeatZone::Trash);
+        let child = place(&mut duel, "riftbound:reckless-innovator", A, trash);
+        place(&mut duel, "riftbound:ezreal-prodigy", A, base);
+        let parent = cast(&mut duel, "riftbound:the-harrowing", None);
+        begin(&mut duel, parent);
+        assert!(matches!(
+            duel.advance_effect(96).unwrap(),
+            ChainProgress::Effect(Progress::NeedChoice(_))
+        ));
+        choose_unit(&mut duel, parent, A, child);
+        let Some((request, InstructedUnitStep::Destination)) =
+            duel.observe(A).unwrap().instructed_unit_request()
+        else {
+            panic!("expected instructed unit destination");
+        };
+        let observation = duel.observe(A).unwrap();
+        let candidates = observation.candidates().unwrap();
+        let actions: Vec<_> = candidates
+            .iter()
+            .filter(|action| action.aux == u16::from(base.0))
+            .map(|action| DeploymentAcceleration::from_flags(action.flags).unwrap())
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                DeploymentAcceleration::Declined,
+                DeploymentAcceleration::RebateEnergy,
+                DeploymentAcceleration::RebatePower
+            ]
+        );
+        let option = u16::try_from(
+            candidates
+                .iter()
+                .position(|action| {
+                    action.aux == u16::from(base.0)
+                        && DeploymentAcceleration::from_flags(action.flags) == Some(chosen)
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        let energy = duel.rules.runes.energy();
+        let power = duel.rules.runes.power(RuneDomain::Chaos);
+        let before_energy = duel.resources.amount(A, energy).unwrap();
+        let before_power = duel.resources.amount(A, power).unwrap();
+        let InstructedUnitSubmission::Queued(_) = duel
+            .submit_instructed_unit(A, PriorityResponse { request, option })
+            .unwrap()
+        else {
+            panic!("expected the accelerated child to queue");
+        };
+        let [fee_energy, fee_power] = chosen.rebated_price().unwrap();
+        assert_eq!(
+            duel.resources.amount(A, energy),
+            Some(before_energy - fee_energy)
+        );
+        assert_eq!(
+            duel.resources.amount(A, power),
+            Some(before_power - fee_power)
+        );
+        let ChainProgress::CleaningUp {
+            entered: Some(entered),
+            ..
+        } = duel.begin_chain_resolution(FIZZLE).unwrap()
+        else {
+            panic!("expected the accelerated child to enter");
+        };
+        assert_eq!(entered.object.entity, child.entity);
+        assert_eq!(
+            duel.world()
+                .resolve_entity(entered.object)
+                .unwrap()
+                .orientation,
+            READY
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the signed V136 instructed-play pack"]
 fn v136_glasc_funds_only_eligible_units_and_can_replace_the_lone_battlefield_unit() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
@@ -448,6 +538,69 @@ fn v136_temporal_breach_uses_the_targets_new_location_and_owners_base_rules() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires the signed V136 instructed-play pack"]
+fn v136_hall_target_survives_the_staged_temporal_breach_replay() {
+    use crate::triggers::target_ballot::TriggerTargetResponse;
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let deck = DECK.replace("riftbound:veiled-temple", "riftbound:abandoned-hall");
+    let mut duel = setup_duel(&pack, &deck);
+    duel.resources.set(A, duel.rules.runes.energy(), 2).unwrap();
+    duel.resources
+        .set(A, duel.rules.runes.power(RuneDomain::Mind), 1)
+        .unwrap();
+    let hall = duel
+        .battlefield_sources()
+        .find(|site| {
+            let definition = &pack.body.cards[site.definition.0 as usize];
+            pack.body.strings[definition.card_id.to_native() as usize].as_str()
+                == "riftbound:abandoned-hall"
+        })
+        .unwrap();
+    duel.fields
+        .iter_mut()
+        .find(|field| field.site == hall.site)
+        .unwrap()
+        .controller = Some(A);
+    duel.sync_site_controllers();
+    let target = place(&mut duel, "riftbound:plundering-poro", A, hall.site);
+    let parent = cast(&mut duel, "riftbound:temporal-breach", Some(target));
+    begin(&mut duel, parent);
+    cleanup(&mut duel, parent);
+    assert_eq!(duel.pending_triggers()[0].donor, hall.card);
+    assert_eq!(
+        duel.finish_chain_cleanup(parent).unwrap(),
+        Window::CleaningUp(parent)
+    );
+    let (_, entered) = destination(&mut duel, A, hall.site);
+    assert_eq!(entered.object.entity, target.entity);
+    assert_eq!(duel.pending_triggers()[0].donor, hall.card);
+
+    duel.begin_trigger_placement().unwrap();
+    let PriorityPrompt::TriggerTarget(offer) = duel.open_priority(routes, &[]).unwrap() else {
+        panic!("Hall gets its optional declaration after the child enters");
+    };
+    let TriggerTargetSubmission::Choice(PriorityPrompt::TriggerTarget(choose)) = duel
+        .submit_trigger_target(
+            A,
+            TriggerTargetResponse {
+                request: offer.request,
+                option: 0,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("Hall's target is the unit replayed at its site");
+    };
+    assert_eq!(pick(&duel, A, entered.object), 0);
+    assert_eq!(
+        duel.observe(A).unwrap().trigger_target(),
+        Some((choose.request, TriggerTargetStage::Target))
+    );
 }
 
 #[test]
@@ -661,7 +814,7 @@ fn choose_fizz_spell(duel: &mut Duel<'_, Xoshiro256PlusPlus>, fizz: ChainId, chi
 fn v136_fizz_retains_the_childs_signed_power_deflect_and_mandatory_exhaustion() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    for targeted in [true, false] {
+    for (targeted, with_flow) in [(true, false), (false, false), (true, true)] {
         let mut duel = setup(&pack);
         let home = owned(&duel, A, SeatZone::Base);
         let hand = owned(&duel, A, SeatZone::Hand);
@@ -681,6 +834,9 @@ fn v136_fizz_retains_the_childs_signed_power_deflect_and_mandatory_exhaustion() 
             A,
             trash,
         );
+        if with_flow {
+            duel.facts.temporary_flow.insert((A, child));
+        }
         let unit = duel
             .deploy(DeploymentChoice {
                 actor: A,
@@ -762,9 +918,17 @@ fn v136_fizz_retains_the_childs_signed_power_deflect_and_mandatory_exhaustion() 
         begin(&mut duel, child_id);
         cleanup(&mut duel, child_id);
         duel.finish_chain_cleanup(child_id).unwrap();
-        assert_eq!(
-            duel.world().members(deck).unwrap().last(),
-            Some(&child.entity)
-        );
+        if with_flow {
+            assert_eq!(
+                duel.world().locate(child.entity).unwrap().zone,
+                owned(&duel, A, SeatZone::Banish)
+            );
+            assert!(duel.facts.temporary_flow.is_empty());
+        } else {
+            assert_eq!(
+                duel.world().members(deck).unwrap().last(),
+                Some(&child.entity)
+            );
+        }
     }
 }

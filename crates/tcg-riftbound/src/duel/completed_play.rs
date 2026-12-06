@@ -6,6 +6,15 @@ use crate::{
     triggers::Completed,
 };
 
+struct CompletedDetails {
+    origin: ZoneId,
+    destination: ZoneId,
+    placement: Option<ReceiptPlacement>,
+    disclosed: bool,
+    deployment_kind: Option<DeploymentKind>,
+    facts: PlayFacts,
+}
+
 impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn capture_completed_deployment(
         &mut self,
@@ -26,10 +35,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let disclosed = self.complete_show_off_deployment(id, entered);
         let captured = self.completed_play_captures(
             play,
-            announced.placement.origin,
-            entered.destination,
-            Some(announced.placement),
-            disclosed,
+            CompletedDetails {
+                origin: announced.placement.origin,
+                destination: entered.destination,
+                placement: Some(announced.placement),
+                disclosed,
+                deployment_kind: Some(entered.kind),
+                facts: announced.announcement_facts,
+            },
         )?;
         self.append_trigger_captures(captured)?;
         self.completed_ordinals[index] = ordinal.get();
@@ -43,8 +56,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         placement: Option<ReceiptPlacement>,
     ) -> Result<()> {
         let origin = placement.map_or(entered.from, |receipt| receipt.origin);
-        let captured =
-            self.completed_play_captures(play, origin, entered.destination, placement, false)?;
+        let captured = self.completed_play_captures(
+            play,
+            CompletedDetails {
+                origin,
+                destination: entered.destination,
+                placement,
+                disclosed: false,
+                deployment_kind: Some(entered.kind),
+                facts: PlayFacts::default(),
+            },
+        )?;
         self.append_trigger_captures(captured)?;
         Ok(())
     }
@@ -89,8 +111,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             origin,
             turn_player: self.turn.active(),
         };
-        let captured =
-            self.completed_play_captures(play, origin, destination, Some(placement), false)?;
+        let captured = self.completed_play_captures(
+            play,
+            CompletedDetails {
+                origin,
+                destination,
+                placement: Some(placement),
+                disclosed: false,
+                deployment_kind: None,
+                facts: spell.announcement_facts,
+            },
+        )?;
         self.append_trigger_captures(captured)?;
         self.completed_ordinals[index] = ordinal.get();
         Ok(())
@@ -99,13 +130,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     fn completed_play_captures(
         &mut self,
         play: CompletedPlay<'_>,
-        origin: ZoneId,
-        destination: ZoneId,
-        placement: Option<ReceiptPlacement>,
-        disclosed: bool,
+        CompletedDetails {
+            origin,
+            destination,
+            placement,
+            disclosed,
+            deployment_kind,
+            mut facts,
+        }: CompletedDetails,
     ) -> Result<Vec<CapturedTrigger>> {
         let actor = play.actor;
-        let mut facts = PlayFacts::default();
         if self.world().zone(origin).is_some_and(|zone| {
             Some(u32::from(zone.kind)) != pack_symbol(self.pack, "zone", "hand")
         }) && let Some(symbol) = pack_symbol(self.pack, "play_fact", "played_outside_hand")
@@ -130,6 +164,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             object: play.object,
             controller: self.controller(play.object).unwrap_or(actor),
         };
+        let route_card_type =
+            deployment_kind.map(|kind| self.rules.deployment.play_card_type(kind));
         let mut captured = Vec::new();
         for name in [
             "immediate_completed_play",
@@ -157,6 +193,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         play,
                         placement,
                         facts,
+                        route_card_type,
                     }),
                     amount: None,
                 },

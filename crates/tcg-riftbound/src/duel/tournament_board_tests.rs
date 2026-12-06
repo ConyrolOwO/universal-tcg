@@ -292,8 +292,7 @@ fn bandle_tree_ages_two_independent_facedown_cards() {
     let ready = game.concealed_records(A);
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].source, first);
-    let base = owned(&game, B, SeatZone::Base);
-    let hostile = place(&mut game, UNIT, B, base);
+    let hostile = place(&mut game, UNIT, B, site);
     let PrioritySubmission::SpellTarget(request) = choose_visible_spell(&mut game, A, first) else {
         panic!("pay only the selected Hidden card");
     };
@@ -537,11 +536,12 @@ fn elnuk_can_choose_self_and_only_a_facedown_play_recycles() {
 fn moonfall_moves_before_live_debuff_and_accepts_empty_decline_or_stale_targets() {
     let raw = bytes();
     let pack = read_pack(&raw).unwrap();
-    for (select, decline, stale) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (true, false, true),
+    for (select, decline, stale, already_there) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
     ] {
         let mut game = fixture(&pack, "riftbound:ornn-s-forge");
         let [site, other] = game.zones().fields;
@@ -554,14 +554,19 @@ fn moonfall_moves_before_live_debuff_and_accepts_empty_decline_or_stale_targets(
         fund(&mut game);
         let source = hand(&mut game, "riftbound:moonfall");
         let request = zone_first(&mut game, source, site);
-        assert!(target_index(&game, local_enemy).is_none());
+        assert!(target_index(&game, local_enemy).is_some());
         assert!(target_index(&game, remote_enemy).is_some());
-        let id = finish_zone_first(&mut game, request, select.then_some(remote_enemy));
+        let target = if already_there {
+            local_enemy
+        } else {
+            remote_enemy
+        };
+        let id = finish_zone_first(&mut game, request, select.then_some(target));
         if stale {
             replace_target(&mut game, remote_enemy, B);
         }
         let progress = resolve(&mut game, id);
-        if select && !stale {
+        if select && !stale && !already_there {
             assert!(matches!(
                 progress,
                 ChainProgress::Effect(Progress::NeedChoice(_))
@@ -588,7 +593,7 @@ fn moonfall_moves_before_live_debuff_and_accepts_empty_decline_or_stale_targets(
         }
         assert_eq!(might(&game, local_enemy), initial - 2);
         if !stale {
-            let moved = select && !decline;
+            let moved = select && !decline && !already_there;
             assert_eq!(
                 game.entity_zone(remote_enemy),
                 Some(if moved { site } else { base })

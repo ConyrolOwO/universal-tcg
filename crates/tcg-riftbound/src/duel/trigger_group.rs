@@ -26,6 +26,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         (self.turn.priority().window() == Window::PlacingTriggers).then_some(ballot)
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_per_location_trigger_targets(&self) -> bool {
+        self.targeted_trigger_group()
+            .is_some_and(TriggerTargetGroup::is_per_location)
+    }
+
     pub(super) fn open_trigger_group(
         &mut self,
         chooser: SeatId,
@@ -65,6 +71,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let view = self.view();
         let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+        let funds = DeflectFunds {
+            runes: &self.rules.runes,
+            pools: &self.resources,
+            effective_amount: &|_, target| view.effective_deflect(target, deflect?),
+        };
         let zones = self.zones();
         let locations = (0..self.world().seat_count())
             .filter_map(SeatId::new)
@@ -75,7 +86,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &self.trigger_target_context(&view),
             request,
             |seat, entity, location, zone| self.private_visibility(seat, entity, location, zone),
-            deflect,
+            &funds,
             locations,
             after_fee,
         )?
@@ -102,26 +113,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 &self.trigger_target_context(&view),
                 &funds,
             )? {
-                let index = ballot.request.index;
-                let capture = self.pending_triggers[index].clone();
-                let actor = capture.origin.actor;
-                let source = capture.origin.source;
-                let prepared = self.rules.triggers.prepare(capture, &view, announcement)?;
-                self.turn.priority().check_trigger_placement(actor)?;
-                if amount > 0 {
-                    let payment = funds
-                        .quote(self.world(), actor, amount)
-                        .ok_or(ZoneDeflectError::Unaffordable)?;
-                    self.rules.runes.pay_trigger_cost(
-                        &mut self.entry.world,
-                        &mut self.resources,
-                        actor,
-                        source,
-                        &payment,
-                    )?;
-                }
-                let chain = self.finish_prepared_trigger(index, prepared)?;
-                return self.finish_targeted_trigger(chain);
+                return self.commit_trigger_group(ballot.request.index, announcement, amount);
             }
         }
         self.rebuild_observers(Some(ballot.projection()))?;
@@ -156,16 +148,49 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             next.request.request = self.next_priority_request()?;
             return self.advance_trigger_group(next);
         }
-        let announcement = ballot.bind(
+        let (announcement, amount) = ballot.bind(
             &self.trigger_target_context(&self.view()),
             observer,
             chooser,
             response,
         )?;
-        if self.pending_triggers[index].payment_required {
-            return self.finish_trigger_fee(index, announcement);
+        self.commit_trigger_group(index, announcement, amount)
+    }
+
+    fn commit_trigger_group(
+        &mut self,
+        index: usize,
+        announcement: Announcement,
+        amount: u16,
+    ) -> Result<TriggerTargetSubmission> {
+        let capture = self.pending_triggers[index].clone();
+        if capture.payment_required {
+            return self.continue_trigger_fee(index, announcement, amount);
         }
-        let chain = self.place_trigger(chooser, index, announcement)?;
+        let actor = capture.origin.actor;
+        let source = capture.origin.source;
+        let view = self.view();
+        let prepared = self.rules.triggers.prepare(capture, &view, announcement)?;
+        self.turn.priority().check_trigger_placement(actor)?;
+        if amount > 0 {
+            let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+            let funds = DeflectFunds {
+                runes: &self.rules.runes,
+                pools: &self.resources,
+                effective_amount: &|_, target| view.effective_deflect(target, deflect?),
+            };
+            let payment = funds
+                .quote(self.world(), actor, amount)
+                .ok_or(ZoneDeflectError::Unaffordable)?;
+            self.rules.runes.pay_trigger_cost(
+                &mut self.entry.world,
+                &mut self.resources,
+                actor,
+                source,
+                &payment,
+            )?;
+        }
+        let chain = self.finish_prepared_trigger(index, prepared)?;
         self.finish_targeted_trigger(chain)
     }
 }

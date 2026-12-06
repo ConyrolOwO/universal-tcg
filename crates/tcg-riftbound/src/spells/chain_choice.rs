@@ -12,10 +12,14 @@ pub const SELECT_CHAIN_SPELL: u16 = 0x296;
 pub enum ChainSpellStage {
     Repeat,
     Target { execution: u16 },
+    PrecedingTarget,
 }
 
+type ChainCandidates = Vec<(ChainTargetChoice, Option<EntityRef>)>;
+
 pub(super) struct ChainQuote {
-    candidates: Vec<(ChainTargetChoice, Option<EntityRef>)>,
+    candidates: ChainCandidates,
+    preceding: Vec<(EntityRef, ChainCandidates)>,
     repeat: Option<RepeatQuote>,
 }
 
@@ -26,6 +30,7 @@ pub struct ChainSpellBallot {
     window: Window,
     stage: ChainSpellStage,
     paid_repeat: bool,
+    preceding: Option<EntityRef>,
     chosen: Vec<ChainTargetChoice>,
     candidates: Vec<ChainTargetChoice>,
     actions: Vec<ActionSpec>,
@@ -38,6 +43,27 @@ impl ChainSpellBallot {
         window: Window,
         details: ChainQuote,
     ) -> Self {
+        if !details.preceding.is_empty() {
+            return Self {
+                request,
+                option,
+                window,
+                stage: ChainSpellStage::PrecedingTarget,
+                paid_repeat: false,
+                preceding: None,
+                chosen: Vec::new(),
+                candidates: Vec::new(),
+                actions: details
+                    .preceding
+                    .iter()
+                    .map(|&(unit, _)| ActionSpec {
+                        kind: SPELL_TARGET_ACTION,
+                        subject: Some(unit),
+                        ..Default::default()
+                    })
+                    .collect(),
+            };
+        }
         if let Some(fee) = details.repeat {
             let mut actions = Vec::with_capacity(2);
             if fee.payable {
@@ -57,12 +83,21 @@ impl ChainSpellBallot {
                 window,
                 stage: ChainSpellStage::Repeat,
                 paid_repeat: false,
+                preceding: None,
                 chosen: Vec::new(),
                 candidates: Vec::new(),
                 actions,
             }
         } else {
-            Self::targets(request, option, window, false, Vec::new(), details)
+            Self::targets(
+                request,
+                option,
+                window,
+                false,
+                None,
+                Vec::new(),
+                details.candidates,
+            )
         }
     }
 
@@ -71,12 +106,12 @@ impl ChainSpellBallot {
         option: SpellOption,
         window: Window,
         paid_repeat: bool,
+        preceding: Option<EntityRef>,
         chosen: Vec<ChainTargetChoice>,
-        details: ChainQuote,
+        details: ChainCandidates,
     ) -> Self {
         let execution = chosen.len() as u16;
         let (candidates, actions) = details
-            .candidates
             .into_iter()
             .map(|(choice, subject)| {
                 (
@@ -96,6 +131,7 @@ impl ChainSpellBallot {
             window,
             stage: ChainSpellStage::Target { execution },
             paid_repeat,
+            preceding,
             chosen,
             candidates,
             actions,
@@ -170,14 +206,20 @@ pub(crate) enum ChainSpellProgress {
 }
 
 pub(super) fn supports_chain_declaration(spec: &PlaySpecRef<'_>) -> bool {
-    spec.targets.is_empty()
-        && spec.modes.is_none()
+    spec.modes.is_none()
         && spec.additional_cost.is_none()
-        && spec
-            .chain_target
-            .as_ref()
-            .is_some_and(|target| target.after_target.is_none())
-        && spec.repeat_costs.len() <= 1
+        && spec.chain_target.as_ref().is_some_and(|chain| {
+            match (chain.after_target, spec.targets.as_slice()) {
+                (None, []) => spec.repeat_costs.len() <= 1,
+                (Some(role), [target]) => {
+                    target.bind.index == role.index
+                        && target.count == [1, 1]
+                        && target.group_constraint.is_none()
+                        && spec.repeat_costs.is_empty()
+                }
+                _ => false,
+            }
+        })
 }
 
 impl<'p> Spells<'p> {
@@ -292,20 +334,44 @@ impl<'p> Spells<'p> {
             .as_ref()
             .ok_or(SpellError::WrongTargetShape)?;
         let items = finalized_items(priority, None);
-        let ids = target.options(eval, &items).map_err(VmError::from)?;
-        let mut candidates = Vec::with_capacity(ids.len());
-        for item in ids {
-            let choice = target
-                .choose(eval, &items, item)
+        let chain_candidates = |eval: &EvalContext<'_, '_, _>| {
+            target
+                .options(eval, &items)
                 .map_err(VmError::from)?
-                .ok_or(SpellError::StaleDeclaration)?;
-            let physical = priority
-                .chain()
-                .iter()
-                .find(|entry| entry.id.get() == item)
-                .and_then(|entry| entry.payload.physical_card());
-            candidates.push((choice, physical));
-        }
+                .into_iter()
+                .map(|item| {
+                    let choice = target
+                        .choose(eval, &items, item)
+                        .map_err(VmError::from)?
+                        .ok_or(SpellError::StaleDeclaration)?;
+                    let physical = priority
+                        .chain()
+                        .iter()
+                        .find(|entry| entry.id.get() == item)
+                        .and_then(|entry| entry.payload.physical_card());
+                    Ok((choice, physical))
+                })
+                .collect::<Result<ChainCandidates, SpellError>>()
+        };
+        let (candidates, preceding) = if let Some(role) = target.after_target {
+            let [rule] = spec.targets.as_slice() else {
+                return Err(SpellError::WrongTargetShape);
+            };
+            let mut preceding = Vec::new();
+            for unit in self.ordinary_targets(context.world, eval, rule)? {
+                let targets = TargetBindings::from([(role.index, vec![unit])]);
+                let choices = chain_candidates(&EvalContext {
+                    targets: &targets,
+                    ..*eval
+                })?;
+                if !choices.is_empty() {
+                    preceding.push((unit, choices));
+                }
+            }
+            (Vec::new(), preceding)
+        } else {
+            (chain_candidates(eval)?, Vec::new())
+        };
         let funding = self.deflect_quote(context, priority, eval.actor, cost);
         let repeat = spec
             .repeat_costs
@@ -328,7 +394,11 @@ impl<'p> Spells<'p> {
                 Ok::<_, SpellError>(fee)
             })
             .transpose()?;
-        Ok(ChainQuote { candidates, repeat })
+        Ok(ChainQuote {
+            candidates,
+            preceding,
+            repeat,
+        })
     }
 
     pub(super) fn preview_chain_spell(
@@ -341,7 +411,7 @@ impl<'p> Spells<'p> {
         cost: &BoxCost,
     ) -> Result<SpellPreview, SpellError> {
         let details = self.chain_quote(context, priority, spec, eval, cost)?;
-        if details.candidates.is_empty() {
+        if details.candidates.is_empty() && details.preceding.is_empty() {
             return Err(SpellError::WrongTargetShape);
         }
         let funding = self.deflect_quote(context, priority, eval.actor, cost);
@@ -370,7 +440,7 @@ impl<'p> Spells<'p> {
         let action = ballot.bind(context.world, cache, index)?;
         let option = ballot.option;
         let selected = self.select_spell(context, priority, option.actor, option.source)?;
-        let PreviewStep::Chain(details) = self
+        let PreviewStep::Chain(mut details) = self
             .preview_selected(context, priority, option.actor, option.source, &selected)?
             .step
         else {
@@ -386,8 +456,32 @@ impl<'p> Spells<'p> {
                 option,
                 ballot.window,
                 repeat,
+                None,
                 Vec::new(),
-                details,
+                details.candidates,
+            )));
+        }
+        let preceding = if ballot.stage == ChainSpellStage::PrecedingTarget {
+            Some(action.subject.ok_or(SpellError::StaleDeclaration)?)
+        } else {
+            ballot.preceding
+        };
+        if let Some(unit) = preceding {
+            details.candidates = details
+                .preceding
+                .into_iter()
+                .find_map(|(candidate, choices)| (candidate == unit).then_some(choices))
+                .ok_or(SpellError::StaleDeclaration)?;
+        }
+        if ballot.stage == ChainSpellStage::PrecedingTarget {
+            return Ok(ChainSpellProgress::Choose(ChainSpellBallot::targets(
+                next,
+                option,
+                ballot.window,
+                false,
+                preceding,
+                Vec::new(),
+                details.candidates,
             )));
         }
         let mut chosen = ballot.chosen.clone();
@@ -412,8 +506,9 @@ impl<'p> Spells<'p> {
                 option,
                 ballot.window,
                 true,
+                preceding,
                 chosen,
-                details,
+                details.candidates,
             )));
         }
         let host = context.board.expressions(context.world);
@@ -452,13 +547,14 @@ impl<'p> Spells<'p> {
             .find(|entry| entry.id.get() == chosen[0].item())
             .map(|entry| entry.id)
             .ok_or(SpellError::StaleDeclaration)?;
+        let targets: Vec<_> = preceding.into_iter().map(|unit| vec![unit]).collect();
         let mut plan = self.prepare_selected(
             context,
             priority,
             SpellChoice {
                 actor: option.actor,
                 source: option.source,
-                targets: &[],
+                targets: &targets,
                 chain_target: Some(first),
             },
             object_cost::AdditionalChoice::ChainCosts(costs),

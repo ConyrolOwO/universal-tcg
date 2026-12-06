@@ -53,7 +53,13 @@ pub use resource_choice::{
     SpellResourceSelection,
 };
 
-use std::{collections::BTreeMap, fmt, num::NonZeroU32, ops::Range};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    num::NonZeroU32,
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use tcg_core::{
     CardDefId, EntityRef, IncarnationChange, Location, SeatId, WorldError, WorldState, ZoneId,
@@ -78,7 +84,9 @@ use tcg_ir::{
     },
     vm::{Bindings, Origin, TargetBindings, Vm, VmError, VmIntent},
 };
-use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
+use tcg_pack::{
+    ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus, game_pack::ArchivedCardDef, symbol_tag,
+};
 
 use crate::{
     has_type,
@@ -160,6 +168,17 @@ pub trait SpellState {
         _keyword: u32,
     ) -> Option<u16> {
         None
+    }
+
+    /// Include conditional keyword grants that use live player resources.
+    fn effective_deflect_with_pools(
+        &self,
+        world: &WorldState,
+        _pools: &ResourcePools,
+        target: EntityRef,
+        keyword: u32,
+    ) -> Option<u16> {
+        self.effective_deflect(world, target, keyword)
     }
 
     /// Some Battlefield rules suppress the whole Deflect charge if any
@@ -437,6 +456,7 @@ impl SpellTargetBallot {
 pub struct CastSpell {
     pub definition: CardDefId,
     pub paid: PaidPlay,
+    pub(crate) announcement_facts: tcg_ir::play_spec::completed_play::PlayFacts,
     origin: SpellOrigin,
     exit_replacement: Option<SpellExit>,
     object_cost: Option<PaidSpellObject>,
@@ -645,6 +665,7 @@ impl From<WorldError> for SpellError {
 pub struct Spells<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,
+    cards: Arc<[SpellCardCache<'p>]>,
     spell_type: u32,
     unit_type: u32,
     hand_kind: u8,
@@ -655,8 +676,16 @@ pub struct Spells<'p> {
     deflect_keyword: u8,
     energy: u32,
     payment_sources: BTreeMap<CardDefId, Vec<ActivationSpecRef<'p>>>,
+    has_unhandled_payment_sources: bool,
     legends: LegendResources<'p>,
     local_costs: LocalPlayCosts<'p>,
+}
+
+#[derive(Default)]
+struct SpellCardCache<'p> {
+    play: OnceLock<Result<Option<Arc<PlaySpecRef<'p>>>, PlaySpecError>>,
+    effect: OnceLock<(u32, bool)>,
+    printed: OnceLock<BoxCost>,
 }
 
 impl<'p> Spells<'p> {
@@ -670,9 +699,12 @@ impl<'p> Spells<'p> {
             u16::try_from(symbol("timing", name)?).map_err(|_| SpellError::MissingSymbol(name))
         });
         let [main, action, reaction] = timing_ids;
-        Ok(Self {
+        let mut rules = Self {
             pack,
             zones,
+            cards: (0..pack.cards.len())
+                .map(|_| SpellCardCache::default())
+                .collect(),
             spell_type: symbol("card_type", "spell")?,
             unit_type: symbol("card_type", "unit")?,
             hand_kind: narrow("zone", "hand")?,
@@ -683,10 +715,74 @@ impl<'p> Spells<'p> {
             deflect_keyword: narrow("keyword", "Deflect")?,
             energy: symbol("resource", "energy")?,
             payment_sources: signed_payment_sources(pack)?,
+            has_unhandled_payment_sources: false,
             legends: LegendResources::from_archive(pack, zones)?,
             local_costs: LocalPlayCosts::from_archive(pack, zones)
                 .map_err(SpellError::LocalPlayCost)?,
-        })
+        };
+        rules.has_unhandled_payment_sources = rules.payment_sources.iter().any(|(&card, rows)| {
+            rows.iter().any(|activation| {
+                !rules
+                    .legends
+                    .handles_activation(card, activation.slot_index)
+            })
+        });
+        Ok(rules)
+    }
+
+    fn cached_card(&self, card: CardDefId) -> Result<&SpellCardCache<'p>, PlaySpecError> {
+        self.cards
+            .get(card.0 as usize)
+            .ok_or(PlaySpecError::UnknownCard(card))
+    }
+
+    fn cached_play(&self, card: CardDefId) -> Result<Option<&Arc<PlaySpecRef<'p>>>, SpellError> {
+        self.cached_card(card)?
+            .play
+            .get_or_init(|| read_play_spec(self.pack, card).map(|play| play.map(Arc::new)))
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|error| (*error).into())
+    }
+
+    fn spell_effect(
+        &self,
+        card: CardDefId,
+        definition: &ArchivedCardDef,
+        modal: bool,
+    ) -> Result<(u32, bool), SpellError> {
+        let cached = &self.cached_card(card)?.effect;
+        if let Some(&effect) = cached.get() {
+            return Ok(effect);
+        }
+        let effect = if modal {
+            let slot = definition
+                .play_slot
+                .as_ref()
+                .ok_or(SpellError::Unsupported(card))?;
+            (slot.to_native(), false)
+        } else {
+            let start = definition.slots.start.to_native();
+            let end = start
+                .checked_add(definition.slots.len.to_native())
+                .ok_or(SpellError::Unsupported(card))?;
+            let slot = self.effect_slot(card, start..end)?;
+            let program = RuleProgram::new(self.pack, slot).map_err(VmError::from)?;
+            let opponent = tcg_ir::trigger_spec::read_player_target(self.pack, program)?.is_some();
+            (slot, opponent)
+        };
+        let _ = cached.set(effect);
+        Ok(effect)
+    }
+
+    fn printed_cost(&self, card: CardDefId) -> Result<BoxCost, SpellError> {
+        let cached = &self.cached_card(card)?.printed;
+        if let Some(cost) = cached.get() {
+            return Ok(cost.clone());
+        }
+        let cost = printed_box(self.pack, card)?;
+        let _ = cached.set(cost.clone());
+        Ok(cost)
     }
 
     /// Quote the acting Hand, followed by authorized alternate Trash routes,
@@ -766,6 +862,9 @@ impl<'p> Spells<'p> {
             return Ok(SpellDeclaration::ObjectCost(SpellObjectBallot::new(
                 request, option, window, group,
             )));
+        }
+        if matches!(&preview.step, PreviewStep::Ordered(step) if step.optional_cost) {
+            return preview.into_declaration(request, window);
         }
         if preview.payment.relevant {
             return Ok(SpellDeclaration::Resources(SpellResourceBallot::new(
@@ -912,9 +1011,14 @@ impl<'p> Spells<'p> {
             ([], _) => None,
             (
                 [target],
-                CostOverrideRef::Base | CostOverrideRef::Alternative(_) | CostOverrideRef::Free,
-            ) if matches!(target.count, [1, 1] | [0, 2] | [0, 3] | [0, u16::MAX])
-                || spec.zone_first.is_some() && target.count == [0, 1] =>
+                CostOverrideRef::Base
+                | CostOverrideRef::Alternative(_)
+                | CostOverrideRef::Discount(_)
+                | CostOverrideRef::Free,
+            ) if matches!(
+                target.count,
+                [0, 1] | [1, 1] | [0, 2] | [0, 3] | [0, u16::MAX]
+            ) || target_payment::is_same_zone_pair(spec, target) =>
             {
                 Some(target)
             }
@@ -1062,7 +1166,8 @@ impl<'p> Spells<'p> {
             .world
             .resolve_entity(option.source)
             .ok_or(SpellError::StaleDeclaration)?;
-        let spec = read_play_spec(self.pack, source.definition)?
+        let spec = self
+            .cached_play(source.definition)?
             .ok_or(SpellError::Unsupported(source.definition))?;
         let [rule] = &spec.targets[..] else {
             return Err(SpellError::WrongTargetShape);
@@ -1118,7 +1223,7 @@ impl<'p> Spells<'p> {
         has_target: bool,
     ) -> Result<bool, SpellError> {
         let uses_power = has_target || cost.power.total() != 0;
-        if cost.energy == 0 && !uses_power {
+        if !self.has_unhandled_payment_sources || (cost.energy == 0 && !uses_power) {
             return Ok(false);
         }
         let actor_zones = [SeatZone::Base, SeatZone::Legend]
@@ -1138,10 +1243,13 @@ impl<'p> Spells<'p> {
                     continue;
                 }
                 if activations.iter().any(|activation| {
-                    activation
-                        .active_zones
-                        .iter()
-                        .any(|active| active.id == kind)
+                    !self
+                        .legends
+                        .handles_activation(state.definition, activation.slot_index)
+                        && activation
+                            .active_zones
+                            .iter()
+                            .any(|active| active.id == kind)
                         && self.relevant_credit(
                             activation,
                             source,
@@ -1259,6 +1367,7 @@ impl<'p> Spells<'p> {
             .chain(self.zones.active_battlefields(world))
             .filter(|_| explicit_zone.is_none());
         let mut targets = Vec::new();
+        let mut bound = TargetBindings::new();
         for zone in explicit_zone.into_iter().chain(board_zones) {
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
             for &id in members {
@@ -1267,7 +1376,9 @@ impl<'p> Spells<'p> {
                     continue;
                 }
                 let selected = [object];
-                let bound = TargetBindings::from([(rule.bind.index, selected.to_vec())]);
+                let binding = bound.entry(rule.bind.index).or_default();
+                binding.clear();
+                binding.push(object);
                 let candidate = EvalContext {
                     targets: &bound,
                     ..*eval
@@ -1355,6 +1466,7 @@ impl<'p> Spells<'p> {
         }
         let item = CastSpell {
             definition: plan.spec.card,
+            announcement_facts: Default::default(),
             origin: plan.origin,
             exit_replacement: plan.exit_replacement,
             object_cost: plan.object_cost,
@@ -1434,10 +1546,12 @@ impl<'p> Spells<'p> {
         if index != 0 && priority.window() != Window::Resolving(id) {
             return Err(PriorityError::WrongWindow(priority.window()).into());
         }
-        let spec = read_play_spec(self.pack, item.definition)?
+        let spec = self
+            .cached_play(item.definition)?
+            .map(Arc::as_ref)
             .ok_or(SpellError::Unsupported(item.definition))?;
         if spec.modes.is_some() {
-            return self.prepare_modal_execution(context, item, &spec, index);
+            return self.prepare_modal_execution(context, item, spec, index);
         }
         let targets = spec
             .resolution_targets(&item.paid.receipt, &item.paid.targets)?
@@ -1447,10 +1561,10 @@ impl<'p> Spells<'p> {
             rules: self,
             board: context.board,
             rune_rules: context.rune_rules,
-            spec: &spec,
-            announced: announced_bindings(&spec, targets),
+            spec,
+            announced: announced_bindings(spec, targets),
             timing: u16::MAX,
-            locked_target: item.origin.locked_target_zone(&spec).or_else(|| {
+            locked_target: item.origin.locked_target_zone(spec).or_else(|| {
                 spec.zone_first
                     .filter(|rule| rule.target_in_selected_zone)
                     .and_then(|_| item.zone_first.map(|choice| choice.destination()))
@@ -1497,7 +1611,7 @@ impl<'p> Spells<'p> {
             } else {
                 fizzle
             },
-            if spec.repeat_costs.is_empty() && stat_budget::ordinary_budget(&spec).is_none() {
+            if spec.repeat_costs.is_empty() && stat_budget::ordinary_budget(spec).is_none() {
                 GroupInvalidPolicy::LoseGroup
             } else {
                 GroupInvalidPolicy::Reselect
@@ -1507,7 +1621,7 @@ impl<'p> Spells<'p> {
         };
         if let [group @ CheckedGroup::NeedsReselection { .. }] = groups.as_slice() {
             let selection = self
-                .repair_selection(context, item, &spec, &policy, group)
+                .repair_selection(context, item, spec, &policy, group)
                 .ok_or(SpellError::NeedsRule(SpellGapReason::TargetReselection))?;
             return Ok(SpellExecutionStart::Repair(SpellTargetRepair {
                 item: id,
@@ -1998,7 +2112,7 @@ impl<'p> Spells<'p> {
         if !has_type(definition, self.spell_type) {
             return Err(SpellError::Unsupported(card));
         }
-        let spec = read_play_spec(self.pack, card)?.ok_or(match origin {
+        let spec = self.cached_play(card)?.ok_or(match origin {
             SpellOrigin::Hand => SpellError::Unsupported(card),
             SpellOrigin::Trash | SpellOrigin::InstructedTrash | SpellOrigin::Concealed { .. } => {
                 SpellError::InvalidSource
@@ -2026,7 +2140,7 @@ impl<'p> Spells<'p> {
                 let exit = route
                     .exit_replacement
                     .map(|_| {
-                        self.owned_banish_exit(context, &spec, route, actor, source, entity.owner)
+                        self.owned_banish_exit(context, spec, route, actor, source, entity.owner)
                             .map(SpellExit::Resolution)
                     })
                     .transpose()?;
@@ -2047,7 +2161,7 @@ impl<'p> Spells<'p> {
             }
             SpellOrigin::Trash => {
                 let (index, route, exit) =
-                    self.trash_grant(context, &spec, actor, source, entity.owner)?;
+                    self.trash_grant(context, spec, actor, source, entity.owner)?;
                 (Some(index), route, Some(SpellExit::LeavesChain(exit)))
             }
             SpellOrigin::InstructedTrash => {
@@ -2058,7 +2172,7 @@ impl<'p> Spells<'p> {
             SpellOrigin::Concealed { .. } => return Err(SpellError::InvalidSource),
         };
         let modal = spec.modes.is_some();
-        if (spec.declared_zone.is_some() && !ordered_strikes::has_ordered_targets(&spec))
+        if (spec.declared_zone.is_some() && !ordered_strikes::has_ordered_targets(spec))
             || (modal
                 && (origin != SpellOrigin::Hand
                     || !spec.targets.is_empty()
@@ -2068,7 +2182,7 @@ impl<'p> Spells<'p> {
                     || spec.ordered_pair.is_some()
                     || !matches!(route.cost_override, CostOverrideRef::Base)))
             || (spec.ordered_pair.is_some()
-                && (!ordered_strikes::has_ordered_targets(&spec)
+                && (!ordered_strikes::has_ordered_targets(spec)
                     || !matches!(route.cost_override, CostOverrideRef::Base)))
             || route.target_filter.is_some()
             || !matches!(route.duration, GrantDurationRef::Static)
@@ -2082,11 +2196,11 @@ impl<'p> Spells<'p> {
                 .targets
                 .iter()
                 .any(|target| target.stat_budget.is_some())
-                && stat_budget::ordinary_budget(&spec).is_none())
+                && stat_budget::ordinary_budget(spec).is_none())
         {
             return Err(SpellError::Unsupported(card));
         }
-        self.object_clause(&spec, origin)?;
+        self.object_clause(spec, origin)?;
         let printed = if entity.keywords.contains(self.reaction_keyword) {
             Timing::Reaction
         } else if entity.keywords.contains(self.action_keyword) {
@@ -2125,25 +2239,7 @@ impl<'p> Spells<'p> {
             .zones
             .owned(actor, SeatZone::Chain)
             .ok_or(SpellError::InvalidSource)?;
-        let (resolve_slot, opponent) = if modal {
-            let slot = definition
-                .play_slot
-                .as_ref()
-                .ok_or(SpellError::Unsupported(card))?;
-            (slot.to_native(), false)
-        } else {
-            let start = definition.slots.start.to_native();
-            let end = start
-                .checked_add(definition.slots.len.to_native())
-                .ok_or(SpellError::Unsupported(card))?;
-            let slot = self.effect_slot(card, start..end)?;
-            let opponent = tcg_ir::trigger_spec::read_player_target(
-                self.pack,
-                RuleProgram::new(self.pack, slot).map_err(VmError::from)?,
-            )?
-            .is_some();
-            (slot, opponent)
-        };
+        let (resolve_slot, opponent) = self.spell_effect(card, definition, modal)?;
         if opponent
             && (origin != SpellOrigin::Hand
                 || !spec.targets.is_empty()
@@ -2155,7 +2251,7 @@ impl<'p> Spells<'p> {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
         }
         Ok(SelectedSpell {
-            spec,
+            spec: Arc::clone(spec),
             timing,
             timing_id,
             resolve_slot,
@@ -2182,7 +2278,7 @@ impl<'p> Spells<'p> {
                 power: PowerRequirement::None,
             },
             CostOverrideRef::Alternative(cost) => self.alternate_box(context, eval, card, cost)?,
-            _ => printed_box(self.pack, card)?,
+            _ => self.printed_cost(card)?,
         };
         context
             .board
@@ -2254,7 +2350,7 @@ pub struct SpellContext<'a, B> {
 }
 
 struct SelectedSpell<'p> {
-    spec: PlaySpecRef<'p>,
+    spec: Arc<PlaySpecRef<'p>>,
     timing: Timing,
     timing_id: u16,
     resolve_slot: u32,
@@ -2411,7 +2507,7 @@ fn signed_payment_sources(
 }
 
 struct SpellPlan<'p> {
-    spec: PlaySpecRef<'p>,
+    spec: Arc<PlaySpecRef<'p>>,
     timing: Timing,
     timing_id: u16,
     resolve_slot: u32,

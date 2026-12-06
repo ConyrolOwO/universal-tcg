@@ -81,6 +81,181 @@ fn funds(duel: &mut Duel<'_, Xoshiro256PlusPlus>, actor: SeatId, source: EntityR
 }
 
 #[test]
+#[ignore = "requires signed V136 Momentary Companion at TCG_RIFTBOUND_V136_PACK"]
+fn v136_off_turn_momentary_companion_expires_without_granting_its_next_incarnation() {
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+    );
+    let zones = duel.zones();
+    let site = zones.fields[0];
+    let hand = zones.owned(A, SeatZone::Hand).unwrap();
+    let base = zones.owned(A, SeatZone::Base).unwrap();
+    let trash = zones.owned(A, SeatZone::Trash).unwrap();
+    let temporary = pack_symbol(pack.body, "keyword", "Temporary").unwrap();
+    occupy(&mut duel, A, 0);
+    let hidden = cover(&mut duel, A, "riftbound:momentary-companion", site)
+        .record
+        .source;
+    advance_turn(&mut duel, A);
+    let reaction = place(
+        &mut duel,
+        "riftbound:discipline",
+        B,
+        zones.owned(B, SeatZone::Hand).unwrap(),
+    );
+    let friend = place(
+        &mut duel,
+        "riftbound:watchful-sentry",
+        B,
+        zones.owned(B, SeatZone::Base).unwrap(),
+    );
+    funds(&mut duel, B, reaction);
+    let lower = duel
+        .cast(SpellChoice {
+            actor: B,
+            source: reaction,
+            targets: &[vec![friend]],
+            chain_target: None,
+        })
+        .unwrap();
+    assert_eq!(submit_pass(&mut duel, B), Window::SpellPriority(A));
+    let [option]: [crate::hidden::HiddenUnitOption; 1] =
+        duel.discover_revealed_units(A).try_into().unwrap();
+    assert_eq!(option.choice.source, hidden);
+    let reveal = duel.reveal_unit(option.choice).unwrap();
+    assert_eq!(
+        duel.turn.priority().window(),
+        Window::ReadyToResolve(reveal.chain)
+    );
+    let ChainProgress::CleaningUp {
+        entered: Some(entered),
+        ..
+    } = duel
+        .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap()
+    else {
+        panic!("the revealed Companion must enter");
+    };
+    assert_eq!(
+        duel.view().has_keyword(entered.object, temporary),
+        Some(false)
+    );
+    let place_trigger = |duel: &mut Duel<'_, Xoshiro256PlusPlus>| {
+        assert_eq!(duel.pending_triggers().len(), 1);
+        assert_eq!(duel.pending_triggers()[0].donor, entered.object);
+        duel.begin_trigger_placement().unwrap();
+        let chain = duel
+            .place_trigger(
+                A,
+                0,
+                Announcement {
+                    accepted: true,
+                    targets: TargetBindings::new(),
+                    payment: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let Window::SpellPriority(actor) = duel.finish_trigger_placement().unwrap() else {
+            panic!("the Companion trigger must open a response window");
+        };
+        resolve_spell(duel, actor, chain)
+    };
+    let Window::SpellPriority(actor) = place_trigger(&mut duel) else {
+        panic!("the lower spell still awaits resolution");
+    };
+    assert_eq!(
+        duel.view().has_keyword(entered.object, temporary),
+        Some(true)
+    );
+
+    let mut returned = duel.clone();
+    let in_hand = crate::combat_apply::move_to(
+        &mut returned.entry.world,
+        entered.object,
+        hand,
+        IncarnationChange::Advance,
+    )
+    .unwrap();
+    let replayed = crate::combat_apply::move_to(
+        &mut returned.entry.world,
+        in_hand,
+        base,
+        IncarnationChange::Advance,
+    )
+    .unwrap();
+    assert_ne!(entered.object, replayed);
+    assert_eq!(
+        returned.view().has_keyword(replayed, temporary),
+        Some(false)
+    );
+
+    assert_eq!(resolve_spell(&mut duel, actor, lower), Window::Main(B));
+    duel.begin_ending(B).unwrap();
+    duel.finish_ending().unwrap();
+    duel.awaken(false).unwrap();
+    assert_eq!(duel.capture_beginning().unwrap(), 1);
+    place_trigger(&mut duel);
+    let departed = duel.world().bind_entity(entered.object.entity).unwrap();
+    assert_eq!(duel.entity_zone(departed), Some(trash));
+    assert_eq!(duel.view().has_keyword(departed, temporary), Some(false));
+}
+
+#[test]
+#[ignore = "requires the signed V136 Hidden Blade at TCG_RIFTBOUND_V136_PACK"]
+fn v136_abandoning_a_site_sends_its_hidden_card_to_the_owners_trash() {
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+    );
+    let site = duel.zones().fields[0];
+    let holder = occupy(&mut duel, A, 0);
+    let hidden = cover(&mut duel, A, "riftbound:hidden-blade", site)
+        .record
+        .source;
+    let base = duel.zones().owned(A, SeatZone::Base).unwrap();
+    let trash = duel.zones().owned(A, SeatZone::Trash).unwrap();
+    let mut movement = duel
+        .prepare_move(
+            MoveCommand {
+                actor: A,
+                destination: base,
+            },
+            routes,
+        )
+        .unwrap();
+    let index = movement
+        .candidates()
+        .iter()
+        .position(|candidate| candidate.unit == holder)
+        .unwrap();
+    let options = [u16::try_from(index).unwrap()];
+    assert!(matches!(
+        duel.commit_move(&mut movement, &options, routes).unwrap(),
+        MoveCommit::Applied(_)
+    ));
+    let revealed = duel.world().bind_entity(hidden.entity).unwrap();
+    assert_ne!(revealed, hidden);
+    assert_eq!(duel.entity_zone(revealed), Some(trash));
+    assert_eq!(
+        duel.world().resolve_entity(revealed).unwrap().orientation,
+        READY
+    );
+    assert_eq!(duel.battlefield_control()[0].controller, None);
+    assert_eq!(duel.observe(B).unwrap().hidden_backs().count(), 0);
+    assert!(matches!(
+        duel.commit_move(&mut movement, &options, routes).unwrap(),
+        MoveCommit::Replayed(_)
+    ));
+    assert_eq!(duel.world().bind_entity(hidden.entity), Some(revealed));
+}
+
+#[test]
 #[ignore = "requires the signed V136 Hidden Blade, Pouty Poro and Flash at TCG_RIFTBOUND_V136_PACK"]
 fn v136_hidden_blade_reveal_pays_deflect_and_rechecks_the_original_battlefield() {
     let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();

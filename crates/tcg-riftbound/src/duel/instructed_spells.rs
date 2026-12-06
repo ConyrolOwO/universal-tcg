@@ -272,8 +272,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .zones()
             .owned(actor, SeatZone::Chain)
             .ok_or(VmError::InvalidChoice)?;
+        let exit = if self.facts.temporary_flow.contains(&(actor, *source)) {
+            self.zones()
+                .owned(actor, SeatZone::Banish)
+                .ok_or(VmError::InvalidChoice)?
+        } else {
+            choice.permission.exit
+        };
         let permission = InstructedSpellPermission {
             source: *source,
+            exit,
             ..choice.permission
         };
         self.facts.instructed_spell = Some(permission);

@@ -452,6 +452,14 @@ fn v136_trigger_move_retains_distinct_origin_and_destination() {
         )
         .unwrap();
     assert_eq!(placement_options(&captured, A).collect::<Vec<_>>(), [0, 1]);
+    let mut later = captured[0].clone();
+    later.event = EventKind(u16::MAX - 1);
+    let mut queued = [captured[0].clone(), later];
+    assert_eq!(placement_options(&queued, A).collect::<Vec<_>>(), [0]);
+    for capture in &mut queued {
+        capture.placement_event = Some(PlacementEvent::Play(unit));
+    }
+    assert_eq!(placement_options(&queued, A).collect::<Vec<_>>(), [0, 1]);
     let [captured, attached] = captured.as_slice() else {
         panic!("unexpected captures {captured:?}");
     };
@@ -786,6 +794,7 @@ fn v136_trigger_checks_completed_plays_and_archived_payment_requirements() {
         },
         placement: None,
         facts: PlayFacts::default(),
+        route_card_type: None,
     };
     let mut event = event(
         pack,

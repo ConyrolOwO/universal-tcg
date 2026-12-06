@@ -393,12 +393,12 @@ fn forge_tracks_first_finalized_gear_globally_and_resets_next_turn() {
     let (mut duel, site) = setup(&pack, "riftbound:ornn-s-forge");
     let base = own(&duel, SeatZone::Base);
     let hand = own(&duel, SeatZone::Hand);
-    let first = place(&mut duel, "riftbound:long-sword", A, hand);
-    let second = place(&mut duel, "riftbound:long-sword", A, hand);
+    let first = place(&mut duel, "riftbound:mask-of-foresight", A, hand);
+    let second = place(&mut duel, "riftbound:mask-of-foresight", A, hand);
     let energy = duel.rules.runes.energy();
+    place(&mut duel, "riftbound:watchful-sentry", A, site);
     set_control(&mut duel, site, A);
-    let domain = printed_power(&duel, first);
-    fund(&mut duel, Some(domain));
+    fund(&mut duel, None);
     let before = duel.resources.amount(A, energy).unwrap();
     deploy(&mut duel, first, base).unwrap();
     let once = duel.resources.amount(A, energy).unwrap();
@@ -407,8 +407,8 @@ fn forge_tracks_first_finalized_gear_globally_and_resets_next_turn() {
     assert_eq!(once - twice, before - once + 1);
     advance(&mut duel, A, B);
     advance(&mut duel, B, A);
-    let third = place(&mut duel, "riftbound:long-sword", A, hand);
-    fund(&mut duel, Some(domain));
+    let third = place(&mut duel, "riftbound:mask-of-foresight", A, hand);
+    fund(&mut duel, None);
     deploy(&mut duel, third, base).unwrap();
     assert_eq!(duel.resources.amount(A, energy).unwrap(), once);
 }

@@ -345,8 +345,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 Some(route.before.entity),
             )?;
         }
+        let resolving = matches!(self.turn.priority().window(), Window::Resolving(_));
         for (index, field) in self.fields.into_iter().enumerate() {
-            if field.controller.is_some()
+            if !resolving
+                && field.controller.is_some()
                 && moves
                     .iter()
                     .any(|route| route.before.location.zone == field.site)
@@ -363,6 +365,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             .is_some_and(|unit| self.has_card_type(unit, unit_type) == Some(true))
                     })
             {
+                self.trash_displaced_hidden(field.site, None)?;
                 self.fields[index].controller = None;
             }
         }
@@ -428,8 +431,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn open_queued_move_contest(&mut self) -> Result<()> {
-        if !matches!(self.turn.priority().window(), Window::Main(_))
-            || !self.pending_triggers.is_empty()
+        if !matches!(
+            self.turn.priority().window(),
+            Window::Main(_) | Window::BetweenTurns
+        ) || !self.pending_triggers.is_empty()
         {
             return Ok(());
         }
@@ -441,7 +446,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 site,
             ) {
                 self.open_showdown_members(showdown, false)?;
-                self.move_contests.pop_front();
+                self.move_contests.retain(|&(_, queued)| queued != site);
                 break;
             }
             self.move_contests.pop_front();

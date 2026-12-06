@@ -86,7 +86,7 @@ fn standard(_: &WorldState, _: MoveRoute) -> RouteRule {
 fn native_faefolk_accepts_or_declines_in_private_before_resuming_focus() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    for accept in [false, true] {
+    for (accept, has_target) in [(false, true), (true, true), (true, false)] {
         let mut duel = duel(&pack);
         let zones = duel.zones();
         let field = zones.fields[0];
@@ -96,12 +96,14 @@ fn native_faefolk_accepts_or_declines_in_private_before_resuming_focus() {
             A,
             zones.owned(A, SeatZone::Base).unwrap(),
         );
-        let rival = put(
-            &mut duel,
-            "veteran-poro",
-            B,
-            zones.owned(B, SeatZone::Base).unwrap(),
-        );
+        let rival = has_target.then(|| {
+            put(
+                &mut duel,
+                "veteran-poro",
+                B,
+                zones.owned(B, SeatZone::Base).unwrap(),
+            )
+        });
         let mut movement = duel
             .prepare_move(
                 MoveCommand {
@@ -170,7 +172,7 @@ fn native_faefolk_accepts_or_declines_in_private_before_resuming_focus() {
                 .downcast_ref::<TriggerTargetError>()
                 .is_some_and(|error| matches!(error, TriggerTargetError::StaleRequest))
         );
-        if !accept {
+        if !accept || !has_target {
             assert_eq!(
                 decided,
                 TriggerTargetSubmission::Finished {
@@ -179,12 +181,15 @@ fn native_faefolk_accepts_or_declines_in_private_before_resuming_focus() {
                 }
             );
             assert!(duel.turn.priority().chain().is_empty());
-            assert_eq!(
-                duel.entry.world.locate(rival.entity).unwrap().zone,
-                zones.owned(B, SeatZone::Base).unwrap()
-            );
+            if let Some(rival) = rival {
+                assert_eq!(
+                    duel.entry.world.locate(rival.entity).unwrap().zone,
+                    zones.owned(B, SeatZone::Base).unwrap()
+                );
+            }
             continue;
         }
+        let rival = rival.unwrap();
         let TriggerTargetSubmission::Choice(PriorityPrompt::TriggerTarget(TriggerTargetPrompt {
             request: target,
             actor: A,

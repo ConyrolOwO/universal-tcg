@@ -57,6 +57,7 @@ pub struct Completed<'a> {
     pub play: CompletedPlay<'a>,
     pub placement: Option<ReceiptPlacement>,
     pub facts: PlayFacts,
+    pub route_card_type: Option<u32>,
 }
 
 /// The core event carries its dictionary kind, actor, timing and pre-event LKI.
@@ -84,8 +85,22 @@ pub struct CapturedTrigger {
     pub payment_required: bool,
     pub ordinal: u16,
     pub total: u16,
+    placement_event: Option<PlacementEvent>,
     completed_zone_lock: Option<ZoneId>,
-    reflexive: bool,
+    body: CaptureBody,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CaptureBody {
+    Archived,
+    Reflexive,
+    Hunt(crate::scoring::HuntTrigger),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PlacementEvent {
+    Play(EntityRef),
+    Score(crate::scoring::UnitScoringKind, ZoneId),
 }
 
 impl CapturedTrigger {
@@ -111,13 +126,75 @@ impl CapturedTrigger {
             payment_required: false,
             ordinal: 1,
             total: 1,
+            placement_event: None,
             completed_zone_lock: None,
-            reflexive: true,
+            body: CaptureBody::Reflexive,
+        }
+    }
+
+    pub(crate) fn from_hunt(
+        event: EventKind,
+        definition: CardDefId,
+        hunt: crate::scoring::HuntTrigger,
+    ) -> Self {
+        Self {
+            event,
+            donor: hunt.origin.source,
+            donor_definition: definition,
+            origin: hunt.origin,
+            chooser: hunt.origin.actor,
+            slot: u32::MAX,
+            captures: Vec::new(),
+            last_known: None,
+            optional: false,
+            usage: None,
+            payment_required: false,
+            ordinal: 1,
+            total: 1,
+            placement_event: Some(PlacementEvent::Score(
+                hunt.dispatch.kind,
+                hunt.dispatch.site,
+            )),
+            completed_zone_lock: None,
+            body: CaptureBody::Hunt(hunt),
         }
     }
 
     pub(crate) fn is_reflexive(&self) -> bool {
-        self.reflexive
+        matches!(self.body, CaptureBody::Reflexive)
+    }
+
+    pub(crate) fn has_declaration(&self) -> bool {
+        matches!(self.body, CaptureBody::Archived)
+    }
+
+    pub(crate) fn hunt(&self) -> Option<crate::scoring::HuntTrigger> {
+        match self.body {
+            CaptureBody::Hunt(hunt) => Some(hunt),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn group_score(&mut self, kind: crate::scoring::UnitScoringKind, site: ZoneId) {
+        self.placement_event = Some(PlacementEvent::Score(kind, site));
+    }
+
+    pub(crate) const fn scoring_site(&self) -> Option<ZoneId> {
+        match self.placement_event {
+            Some(PlacementEvent::Score(_, site)) => Some(site),
+            _ => None,
+        }
+    }
+
+    fn same_placement_event(&self, other: &Self) -> bool {
+        match (self.placement_event, other.placement_event) {
+            (Some(PlacementEvent::Score(first, _)), Some(PlacementEvent::Score(second, _))) => {
+                first == second
+            }
+            (Some(first), Some(second)) => first == second,
+            (None, None) => self.event == other.event,
+            _ => false,
+        }
     }
     fn lki(&self) -> &[LkiSnapshot] {
         self.last_known
@@ -227,20 +304,23 @@ impl TriggerPlacements {
     }
 }
 
-/// Offer only the active player's pending triggers when that player has any.
-/// Otherwise the first remaining controller orders their own triggers.
+/// Place the earliest event's triggers before advancing to the next event.
+/// A completed play may dispatch multiple dictionary events in the same group.
+/// The active player places their triggers first within each group.
 pub fn placement_options(
     captured: &[CapturedTrigger],
     active: SeatId,
 ) -> impl Iterator<Item = usize> + '_ {
-    let actor = captured
+    let first = captured.first();
+    let wave = captured
         .iter()
+        .take_while(move |item| first.is_some_and(|first| first.same_placement_event(item)));
+    let actor = wave
+        .clone()
         .find(|item| item.origin.actor == active)
-        .or_else(|| captured.first())
+        .or(first)
         .map(|item| item.origin.actor);
-    captured
-        .iter()
-        .enumerate()
+    wave.enumerate()
         .filter_map(move |(index, item)| (actor == Some(item.origin.actor)).then_some(index))
 }
 
@@ -295,6 +375,22 @@ impl From<EvalError> for TriggerError {
     }
 }
 
+const CURRENT: u8 = 1 << 0;
+const CURRENT_LAST: u8 = 1 << 1;
+const LKI: u8 = 1 << 2;
+const LKI_LAST: u8 = 1 << 3;
+
+struct EventObservers {
+    flags: u8,
+    cards: Box<[u8]>,
+}
+
+impl EventObservers {
+    fn card_flags(&self, card: CardDefId) -> u8 {
+        self.cards.get(card.0 as usize).copied().unwrap_or_default()
+    }
+}
+
 #[derive(Clone)]
 pub struct Triggers<'p> {
     pack: &'p ArchivedGamePack,
@@ -303,6 +399,7 @@ pub struct Triggers<'p> {
     deathknell: Option<u32>,
     additional_deathknell: Option<u32>,
     deathknell_rules: Arc<BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>>,
+    observers: Arc<BTreeMap<EventKind, EventObservers>>,
 }
 
 impl<'p> Triggers<'p> {
@@ -352,6 +449,31 @@ impl<'p> Triggers<'p> {
                 Ok::<_, TriggerError>(triggers)
             })
             .collect::<Result<Arc<[_]>, _>>()?;
+        let mut observers = BTreeMap::new();
+        for (card, specs) in cards.iter().enumerate() {
+            for spec in specs {
+                let Ok(event) = u16::try_from(spec.event.event.id) else {
+                    continue;
+                };
+                let flag = match (
+                    spec.capture.uses_last_known(),
+                    spec.event.require_last_timing,
+                ) {
+                    (false, false) => CURRENT,
+                    (false, true) => CURRENT_LAST,
+                    (true, false) => LKI,
+                    (true, true) => LKI_LAST,
+                };
+                let entry = observers
+                    .entry(EventKind(event))
+                    .or_insert_with(|| EventObservers {
+                        flags: 0,
+                        cards: vec![0; cards.len()].into_boxed_slice(),
+                    });
+                entry.flags |= flag;
+                entry.cards[card] |= flag;
+            }
+        }
         let death_events = ["unit_dies", "gear_dies"].map(|name| {
             crate::pack_symbol(pack, "event", name)
                 .and_then(|id| u16::try_from(id).ok())
@@ -364,6 +486,7 @@ impl<'p> Triggers<'p> {
             deathknell: crate::pack_symbol(pack, "keyword", "Deathknell"),
             additional_deathknell: crate::pack_symbol(pack, "trait", "additional_deathknell"),
             deathknell_rules: Arc::new(deathknell_rules),
+            observers: Arc::new(observers),
         })
     }
 
@@ -378,15 +501,13 @@ impl<'p> Triggers<'p> {
     }
 
     pub(crate) fn card_observes(&self, card: CardDefId, event: EventKind) -> bool {
-        self.specs(card)
-            .iter()
-            .any(|spec| spec.event.event.id == u32::from(event.0))
+        self.observers
+            .get(&event)
+            .is_some_and(|observers| observers.card_flags(card) != 0)
     }
 
     pub(crate) fn has_event(&self, card: CardDefId, event: EventKind) -> bool {
-        self.specs(card)
-            .iter()
-            .any(|spec| spec.event.event.id == u32::from(event.0))
+        self.card_observes(card, event)
     }
 
     /// Capture using the state immediately after the event commits. The host
@@ -498,12 +619,28 @@ impl<'p> Triggers<'p> {
         extra: impl Fn(u32, &LkiSnapshot) -> u16,
         observes: impl Fn(EntityRef) -> bool,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        let Some(event_observers) = self.observers.get(&event.kind) else {
+            return Ok(Vec::new());
+        };
+        let (current_mask, lki_mask) = match event.timing {
+            TimingFlag::Last => (CURRENT | CURRENT_LAST, LKI | LKI_LAST),
+            TimingFlag::NotLast => (CURRENT, LKI),
+        };
         let host = view.host;
         let mut collected = Vec::new();
-        for donor in host.entities().into_iter().filter(|&donor| observes(donor)) {
+        let interested = event_observers.flags & current_mask != 0;
+        let donors = if interested {
+            host.entities()
+        } else {
+            Vec::new()
+        };
+        for donor in donors.into_iter().filter(|&donor| observes(donor)) {
             let Some(card) = host.card_definition(donor) else {
                 continue;
             };
+            if event_observers.card_flags(card) & current_mask == 0 {
+                continue;
+            }
             for spec in self
                 .specs(card)
                 .iter()
@@ -547,7 +684,9 @@ impl<'p> Triggers<'p> {
             })
             .flatten();
         for snapshot in event.lki.iter().filter(|snapshot| {
-            observes(snapshot.entity) && dead_source.is_none_or(|source| source == snapshot.entity)
+            event_observers.card_flags(snapshot.state.definition) & lki_mask != 0
+                && observes(snapshot.entity)
+                && dead_source.is_none_or(|source| source == snapshot.entity)
         }) {
             for spec in self
                 .specs(snapshot.state.definition)
@@ -595,7 +734,7 @@ impl<'p> Triggers<'p> {
                     total: instance.total,
                     ..record(
                         spec,
-                        event.kind,
+                        event,
                         snapshot.entity,
                         origin,
                         chooser,
@@ -669,15 +808,7 @@ impl<'p> Triggers<'p> {
         let source_context = context(self.pack, spec, host, origin, &inputs);
         if condition_matches(spec, &source_context)? {
             let chooser = choose(spec, &source_context)?;
-            let mut capture = record(
-                spec,
-                event.kind,
-                donor.source,
-                origin,
-                chooser,
-                captures,
-                None,
-            );
+            let mut capture = record(spec, event, donor.source, origin, chooser, captures, None);
             if let Some(lock) = spec
                 .zone_target
                 .as_ref()
@@ -778,7 +909,7 @@ impl<'p> Triggers<'p> {
         player_target: Option<SeatId>,
         declared_field: Option<DeclaredField>,
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
-        if captured.is_reflexive() {
+        if !captured.has_declaration() {
             if !announcement.targets.is_empty()
                 || announcement.payment.is_some()
                 || player_target.is_some()
@@ -1034,7 +1165,7 @@ impl<'p> Triggers<'p> {
         fizzle: FizzlePolicy,
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
         let capture = &prepared.capture;
-        if capture.is_reflexive() {
+        if !capture.has_declaration() {
             return Ok(Some(prepared));
         }
         let spec = self.declaration(capture)?;
@@ -1143,6 +1274,11 @@ pub(crate) fn matches_event_filter(
         let Some(played) = payload.completed else {
             return Ok(false);
         };
+        if let (Some(expected), Some(route)) = (completed.card_type, played.route_card_type)
+            && expected.id != route
+        {
+            return Ok(false);
+        }
         if !completed.matches_with_facts(
             context.pack,
             world,
@@ -1163,7 +1299,7 @@ pub(crate) fn matches_event_filter(
 
 fn record(
     spec: &TriggerSpecRef<'_>,
-    event: EventKind,
+    event: &Event<Committed<'_>>,
     donor: EntityRef,
     origin: Origin,
     chooser: SeatId,
@@ -1171,7 +1307,7 @@ fn record(
     last_known: Option<LkiSnapshot>,
 ) -> CapturedTrigger {
     CapturedTrigger {
-        event,
+        event: event.kind,
         donor,
         donor_definition: spec.card,
         origin,
@@ -1184,8 +1320,12 @@ fn record(
         payment_required: spec.finalization_cost.is_some(),
         ordinal: 1,
         total: 1,
+        placement_event: event
+            .payload
+            .completed
+            .map(|receipt| PlacementEvent::Play(receipt.play.object)),
         completed_zone_lock: None,
-        reflexive: false,
+        body: CaptureBody::Archived,
     }
 }
 

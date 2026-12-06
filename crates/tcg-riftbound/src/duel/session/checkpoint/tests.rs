@@ -100,9 +100,12 @@ fn progression<R: RngSource + Clone>(
 }
 
 #[test]
-#[ignore = "requires the frozen tournament validation pack in TCG_RIFTBOUND_SETUP_PACK"]
+#[ignore = "requires the frozen tournament validation pack"]
 fn tournament_pending_requests_restore_with_the_same_observation_and_resume() {
-    let data = fs::read(std::env::var_os("TCG_RIFTBOUND_SETUP_PACK").unwrap()).unwrap();
+    let path = std::env::var_os("TCG_RIFTBOUND_SETUP_PACK")
+        .or_else(|| std::env::var_os("TCG_RIFTBOUND_V136_PACK"))
+        .expect("set TCG_RIFTBOUND_SETUP_PACK or TCG_RIFTBOUND_V136_PACK to the validation pack");
+    let data = fs::read(path).unwrap();
     let mut bytes = PackBytes::with_capacity(data.len());
     bytes.extend_from_slice(&data);
     let pack = read_pack(&bytes).unwrap();
@@ -114,21 +117,27 @@ fn tournament_pending_requests_restore_with_the_same_observation_and_resume() {
     };
     let mut original = origin.start(&pack).unwrap();
     let mut journal = Vec::new();
-    let mut outside_priority = false;
+    let mut typed_checkpoints = 0;
     for index in 0..18 {
         let SessionProgress::Choice(request) = original.advance().unwrap() else {
             panic!("unexpected terminal at {index}");
         };
         let input = progression(&original, request);
-        if index == 0
-            || !matches!(
-                request.phase,
-                SessionPhase::Priority(PriorityPrompt::Choice { .. })
-            )
-        {
+        let typed = !matches!(
+            request.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        );
+        if index == 0 || typed {
             let saved = save(&pack, &original, &origin, &journal).unwrap();
             let mut resumed = restore(&pack, &saved).unwrap();
             assert_eq!(resumed.request(request.actor), Some(request));
+            for seat in [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()] {
+                assert_eq!(
+                    observation_bytes(&resumed, seat).unwrap(),
+                    observation_bytes(&original, seat).unwrap(),
+                    "checkpoint {index}, seat {seat:?}"
+                );
+            }
             assert_eq!(save(&pack, &resumed, &origin, &journal).unwrap(), saved);
             let mut resumed_journal = journal.clone();
             submit_journaled(&mut resumed, request, &input, &mut resumed_journal).unwrap();
@@ -145,12 +154,13 @@ fn tournament_pending_requests_restore_with_the_same_observation_and_resume() {
                 restore(&pack, &corrupt),
                 Err(CheckpointError::ChecksumMismatch)
             ));
-            if index > 0 {
-                outside_priority = true;
-            }
+            typed_checkpoints += usize::from(typed);
         } else {
             submit_journaled(&mut original, request, &input, &mut journal).unwrap();
         }
     }
-    assert!(outside_priority);
+    assert!(
+        typed_checkpoints >= 2,
+        "restored {typed_checkpoints} typed requests"
+    );
 }

@@ -600,7 +600,7 @@ impl<'p> Spells<'p> {
         &self,
         context: &SpellContext<'_, impl SpellState>,
         item: &CastSpell,
-        spec: &PlaySpecRef<'_>,
+        spec: &PlaySpecRef<'p>,
         index: u16,
     ) -> Result<SpellExecutionStart, SpellError> {
         let modes = &spec

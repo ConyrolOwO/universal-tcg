@@ -604,8 +604,7 @@ impl<'p> BattlefieldEffects<'p> {
             }
             let token = policy.ceases_on_exit(
                 &exit,
-                self.board
-                    .is_printed_token(exit.before.lki.state.definition)?,
+                self.board.is_live_token(state.facts, &exit.before.lki)?,
             );
             if exit.kind == PermanentKind::Unit && exit.cause != DepartureKind::Return {
                 deaths.push((exit, token));

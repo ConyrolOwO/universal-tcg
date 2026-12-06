@@ -60,7 +60,9 @@ impl<'p> Spells<'p> {
         if priority.window() != Window::Resolving(repair.item) || item.paid.actor != repair.actor {
             return Err(SpellError::StaleDeclaration);
         }
-        let spec = read_play_spec(self.pack, item.definition)?
+        let spec = self
+            .cached_play(item.definition)?
+            .map(Arc::as_ref)
             .ok_or(SpellError::Unsupported(item.definition))?;
         let [rule] = spec.targets.as_slice() else {
             return Err(SpellError::StaleDeclaration);
@@ -73,16 +75,16 @@ impl<'p> Spells<'p> {
             rules: self,
             board: context.board,
             rune_rules: context.rune_rules,
-            spec: &spec,
-            announced: announced_bindings(&spec, announced),
+            spec,
+            announced: announced_bindings(spec, announced),
             timing: u16::MAX,
-            locked_target: item.origin.locked_target_zone(&spec),
+            locked_target: item.origin.locked_target_zone(spec),
             reveal: None,
         };
         let targets = match &repair.selection {
             TargetRepairSelection::Stat { selection, .. } => {
                 let (_, budget) =
-                    stat_budget::ordinary_budget(&spec).ok_or(SpellError::StaleDeclaration)?;
+                    stat_budget::ordinary_budget(spec).ok_or(SpellError::StaleDeclaration)?;
                 let view = context.board.expressions(context.world);
                 selection.resolve(context.world, &policy, answer, |target| {
                     budget.weight(&view, target)

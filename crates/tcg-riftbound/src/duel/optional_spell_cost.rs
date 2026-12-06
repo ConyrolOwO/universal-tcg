@@ -53,6 +53,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         ballot: OrderedStrikeBallot,
     ) -> Result<PrioritySubmission> {
+        if ballot.fee_elected() {
+            return self.publish_ordered_strike(ballot);
+        }
         let source = ballot.option().source;
         let definition = self
             .card_definition(source)
@@ -167,7 +170,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             request,
         )?;
         drop(board);
-        self.publish_ordered_strike(next)
+        self.publish_spell_declaration(next)
     }
 
     pub(super) fn apply_paid_stat(

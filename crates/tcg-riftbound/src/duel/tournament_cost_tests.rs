@@ -62,6 +62,84 @@ fn start_observer(duel: &mut Duel<'_, Xoshiro256PlusPlus>, donor: EntityRef) -> 
 
 #[test]
 #[ignore = "requires the focused V136 cost and discard cards at TCG_RIFTBOUND_V136_PACK"]
+fn v136_patched_porobot_uses_the_unit_route_and_retains_both_live_types() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel_without_abandoned_hall(&pack, DECK);
+    let site = duel
+        .battlefield_sources()
+        .find(|site| {
+            let definition = duel.world().resolve_entity(site.card).unwrap().definition;
+            let card = &pack.body.cards[definition.0 as usize];
+            pack.body.strings[card.card_id.to_native() as usize].as_str()
+                == "riftbound:ornn-s-forge"
+        })
+        .unwrap()
+        .site;
+    duel.fields
+        .iter_mut()
+        .find(|field| field.site == site)
+        .unwrap()
+        .controller = Some(A);
+    duel.sync_site_controllers();
+    let hand = duel.zones().owned(A, SeatZone::Hand).unwrap();
+    let base = duel.zones().owned(A, SeatZone::Base).unwrap();
+    let pit_crew = place(&mut duel, "riftbound:pit-crew", A, site);
+    let porobot = place(&mut duel, "riftbound:patched-porobot", A, hand);
+    let gear = place(&mut duel, "riftbound:mask-of-foresight", A, hand);
+    fund(&mut duel);
+
+    let source_cost = |duel: &Duel<'_, Xoshiro256PlusPlus>, source: EntityRef| {
+        let definition = duel.world().resolve_entity(source).unwrap().definition;
+        printed_box(pack.body, definition).unwrap().energy
+    };
+    let play = |duel: &mut Duel<'_, Xoshiro256PlusPlus>, source, price| {
+        let energy = duel.rules.runes.energy();
+        let before = duel.resources.amount(A, energy).unwrap();
+        let id = duel
+            .deploy(DeploymentChoice {
+                actor: A,
+                source,
+                destination: base,
+                accelerate: false,
+            })
+            .unwrap();
+        assert_eq!(duel.resources.amount(A, energy), Some(before - price));
+        if duel.turn.priority().window() == Window::SpellPriority(A) {
+            assert_eq!(submit_pass(duel, A), Window::SpellPriority(B));
+            assert_eq!(submit_pass(duel, B), Window::ReadyToResolve(id));
+        }
+        let ChainProgress::CleaningUp {
+            entered: Some(entered),
+            ..
+        } = duel.begin_chain_resolution(FIZZLE).unwrap()
+        else {
+            panic!("the played permanent must enter");
+        };
+        entered
+    };
+    let cost = source_cost(&duel, porobot);
+    let entered = play(&mut duel, porobot, cost);
+    assert_eq!(entered.kind, DeploymentKind::Unit);
+    for name in ["unit", "gear"] {
+        let card_type = pack_symbol(pack.body, "card_type", name).unwrap();
+        assert_eq!(
+            duel.view().has_card_type(entered.object, card_type),
+            Some(true)
+        );
+    }
+    let trigger = start_observer(&mut duel, entered.object);
+    duel.advance_effect(64).unwrap();
+    duel.finish_chain_cleanup(trigger).unwrap();
+
+    let cost = source_cost(&duel, gear);
+    assert_eq!(play(&mut duel, gear, cost).kind, DeploymentKind::Gear);
+    assert_eq!(duel.pending_triggers().len(), 1);
+    assert_eq!(duel.pending_triggers()[0].donor, pit_crew);
+}
+
+#[test]
+#[ignore = "requires the focused V136 cost and discard cards at TCG_RIFTBOUND_V136_PACK"]
 fn v136_astral_heron_grants_only_one_live_location_discount() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
@@ -110,6 +188,42 @@ fn v136_astral_heron_grants_only_one_live_location_discount() {
         } else {
             assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(A));
         }
+        let mut accelerated = duel.clone();
+        let watcher = place(
+            &mut accelerated,
+            "riftbound:thousand-tailed-watcher",
+            A,
+            hand,
+        );
+        let watcher_box = printed_box(
+            pack.body,
+            accelerated
+                .world()
+                .resolve_entity(watcher)
+                .unwrap()
+                .definition,
+        )
+        .unwrap();
+        fund(&mut accelerated);
+        accelerated
+            .deploy(DeploymentChoice {
+                actor: A,
+                source: watcher,
+                destination: base,
+                accelerate: true,
+            })
+            .unwrap();
+        let energy = accelerated.rules.runes.energy();
+        let mind = accelerated.rules.runes.power(RuneDomain::Mind);
+        let discount = 2 * u32::from(at_battlefield);
+        assert_eq!(
+            accelerated.resources.amount(A, energy),
+            Some(12 - (watcher_box.energy + 1).saturating_sub(discount))
+        );
+        assert_eq!(
+            accelerated.resources.amount(A, mind),
+            Some(6 - (watcher_box.power.total() + 1).saturating_sub(discount))
+        );
         for discount in [u32::from(at_battlefield) * 2, 0] {
             let source = place(&mut duel, "riftbound:apprentice-smith", A, hand);
             fund(&mut duel);
@@ -124,6 +238,143 @@ fn v136_astral_heron_grants_only_one_live_location_discount() {
             assert_eq!(duel.finish_chain_cleanup(paid).unwrap(), Window::Main(A));
         }
     }
+}
+
+#[test]
+#[ignore = "requires the focused V136 cost and discard cards at TCG_RIFTBOUND_V136_PACK"]
+fn v136_board_activations_authenticate_their_unit_exhaust_payment() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let resolve = |duel: &mut Duel<'_, Xoshiro256PlusPlus>, id| {
+        assert_eq!(submit_pass(duel, A), Window::SpellPriority(B));
+        assert_eq!(submit_pass(duel, B), Window::ReadyToResolve(id));
+        assert_eq!(
+            duel.begin_chain_resolution(FIZZLE).unwrap(),
+            ChainProgress::Effect(Progress::Running)
+        );
+        assert_eq!(
+            duel.advance_effect(64).unwrap(),
+            ChainProgress::CleaningUp { id, entered: None }
+        );
+        assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(A));
+    };
+    let offer = |duel: &Duel<'_, Xoshiro256PlusPlus>, source| {
+        duel.discover_gear_activations(A)
+            .unwrap()
+            .into_iter()
+            .find(|option| option.source == source)
+    };
+    let choose = |duel: &Duel<'_, Xoshiro256PlusPlus>, kind, source| {
+        duel.observe(A)
+            .unwrap()
+            .candidates()
+            .unwrap()
+            .iter()
+            .position(|candidate| {
+                candidate.kind == kind
+                    && candidate.subject.and_then(|handle| {
+                        duel.entry.observers[0].resolve_handle(duel.world(), handle)
+                    }) == Some(source)
+            })
+            .unwrap() as u16
+    };
+    let mut duel = setup_duel_without_abandoned_hall(&pack, DECK);
+    let zones = duel.zones();
+    let base = zones.owned(A, SeatZone::Base).unwrap();
+    let hand = zones.owned(A, SeatZone::Hand).unwrap();
+    let bloom = place(&mut duel, "riftbound:invigorating-bloom", A, base);
+    let donor = place(&mut duel, "riftbound:blitzcrank-impassive", A, base);
+    let weak = place(&mut duel, "riftbound:lonely-poro", A, base);
+    duel.entry
+        .world
+        .set_orientation(donor.entity, EXHAUSTED)
+        .unwrap();
+    assert!(offer(&duel, bloom).is_none());
+    duel.entry
+        .world
+        .set_orientation(donor.entity, READY)
+        .unwrap();
+    let PrioritySubmission::EquipmentCost(request) = duel
+        .select_gear_activation(offer(&duel, bloom).unwrap())
+        .unwrap()
+    else {
+        panic!("Bloom requires a separate friendly Unit exhaust payment");
+    };
+    assert!(duel.observe(B).unwrap().candidates().is_none());
+    assert_eq!(duel.observe(A).unwrap().candidates().unwrap().len(), 1);
+    let donor_option = choose(&duel, SELECT_ACTIVATION_EXHAUST_COST, donor);
+    let hand_before = duel.world().members(hand).unwrap().len();
+    let id = duel
+        .submit_equipment_cost(
+            A,
+            SpellTargetResponse {
+                request,
+                options: &[donor_option],
+            },
+        )
+        .unwrap();
+    for exhausted in [bloom, donor] {
+        assert_eq!(
+            duel.world().resolve_entity(exhausted).unwrap().orientation,
+            EXHAUSTED
+        );
+    }
+    assert_eq!(
+        duel.world().resolve_entity(weak).unwrap().orientation,
+        READY
+    );
+    resolve(&mut duel, id);
+    assert_eq!(duel.world().members(hand).unwrap().len(), hand_before + 1);
+
+    let riven = place(&mut duel, "riftbound:riven-deserter", A, base);
+    duel.entry
+        .world
+        .set_orientation(riven.entity, EXHAUSTED)
+        .unwrap();
+    assert!(offer(&duel, riven).is_some());
+    duel.entry
+        .world
+        .set_orientation(riven.entity, READY)
+        .unwrap();
+    let PrioritySubmission::EquipmentHost(request) = duel
+        .select_gear_activation(offer(&duel, riven).unwrap())
+        .unwrap()
+    else {
+        panic!("Riven must declare its recipient before paying for the activation");
+    };
+    let target = choose(&duel, SELECT_ACTIVATION_TARGET, riven);
+    let PrioritySubmission::EquipmentCost(request) = duel
+        .submit_equipment_host_choice(
+            A,
+            PriorityResponse {
+                request,
+                option: target,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("Riven can pay by exhausting a friendly Unit");
+    };
+    let donor_option = choose(&duel, SELECT_ACTIVATION_EXHAUST_COST, riven);
+    let id = duel
+        .submit_equipment_cost(
+            A,
+            SpellTargetResponse {
+                request,
+                options: &[donor_option],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        duel.world().resolve_entity(riven).unwrap().orientation,
+        EXHAUSTED
+    );
+    resolve(&mut duel, id);
+    assert_eq!(
+        duel.world().resolve_entity(riven).unwrap().orientation,
+        READY
+    );
+    assert!(offer(&duel, riven).is_none());
 }
 
 #[test]

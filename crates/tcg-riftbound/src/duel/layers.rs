@@ -208,6 +208,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         duration: Duration,
     ) -> Result<VmOutcome> {
         let layer = u8::try_from(layer)?;
+        if modifier == VmModifier::RestrictOpponentTargeting {
+            if duration != Duration::UntilEndOfTurn {
+                return Err(VmError::Malformed("unsupported target restriction duration").into());
+            }
+            let mut count = 0;
+            for (index, &target) in targets.iter().enumerate() {
+                if self.is_live(target) && !targets[..index].contains(&target) {
+                    self.facts.protect_from_opponent_targeting(target);
+                    count += 1;
+                }
+            }
+            return Ok(applied(count, None));
+        }
         let operation = layer_operation(self.pack, modifier)?;
         let duration = match duration {
             Duration::Static => LayerDuration::Ongoing,
@@ -252,6 +265,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn expire_board_layers(&mut self) -> Result<()> {
         let next_turn = u64::from(self.turn.turn());
         self.facts.expire_keywords(next_turn);
+        self.facts.expire_target_protection();
         let world = &self.entry.world;
         self.runtime_layers.retain(|rule| {
             !matches!(rule.duration, LayerDuration::Until(end) if next_turn >= end)

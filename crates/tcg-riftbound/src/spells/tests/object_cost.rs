@@ -196,7 +196,7 @@ fn v136_life_from_stone_exhausts_its_own_unit_before_response_priority() {
 fn v136_sacrifice_checks_live_might_and_finishes_real_destroy_or_replacement() {
     let bytes = pack_bytes();
     let pack = read_pack(&bytes).unwrap();
-    for protected in [false, true] {
+    for (protected, flow) in [(false, false), (true, false), (false, true)] {
         let mut entry = match_entry(&pack);
         let zones = entry.zones;
         let hand = zones.owned(A, SeatZone::Hand).unwrap();
@@ -211,7 +211,8 @@ fn v136_sacrifice_checks_live_might_and_finishes_real_destroy_or_replacement() {
             B,
             zones.fields[0],
         );
-        let source = place(pack.body, &mut entry.world, "sacrifice", A, hand);
+        let origin = if flow { trash } else { hand };
+        let source = place(pack.body, &mut entry.world, "sacrifice", A, origin);
         let gear: Vec<_> = (0..usize::from(protected) * 2)
             .map(|_| place(pack.body, &mut entry.world, "zhonya-s-hourglass", A, base))
             .collect();
@@ -231,6 +232,9 @@ fn v136_sacrifice_checks_live_might_and_finishes_real_destroy_or_replacement() {
             .unwrap();
         let history = TurnHistory::from_pack(pack.body, 2).unwrap();
         let mut facts = BoardFacts::default();
+        if flow {
+            facts.temporary_flow.insert((A, source));
+        }
         let runes = RuneRules::read(&pack, zones).unwrap();
         let rules = Spells::from_pack(pack.body, zones).unwrap();
         let mut pools = ResourcePools::default();
@@ -273,7 +277,7 @@ fn v136_sacrifice_checks_live_might_and_finishes_real_destroy_or_replacement() {
                 panic!("Sacrifice waits for the signed death continuation");
             };
             assert_eq!(context.pools.amount(A, runes.energy()), Some(0));
-            assert_eq!(context.world.locate(source.entity).unwrap().zone, hand);
+            assert_eq!(context.world.locate(source.entity).unwrap().zone, origin);
             assert!(priority.chain().is_empty());
             pending
         };
@@ -306,7 +310,7 @@ fn v136_sacrifice_checks_live_might_and_finishes_real_destroy_or_replacement() {
                 assert_eq!(replacement.options_for(A).len(), 2);
                 assert!(replacement.options_for(B).is_empty());
                 assert_eq!(state.world.locate(ally.entity).unwrap().zone, base);
-                assert_eq!(state.world.locate(source.entity).unwrap().zone, hand);
+                assert_eq!(state.world.locate(source.entity).unwrap().zone, origin);
                 assert!(priority.chain().is_empty());
                 let choice = replacement.options_for(A)[0];
                 let DeathProgress::Applied(receipt) = effects
@@ -360,12 +364,30 @@ fn v136_sacrifice_checks_live_might_and_finishes_real_destroy_or_replacement() {
         assert_eq!(priority.window(), Window::SpellPriority(A));
         assert_eq!(priority.chain().len(), 1);
         let item = priority.chain()[0].payload.clone();
+        assert_eq!(
+            item.origin(),
+            if flow {
+                SpellOrigin::Trash
+            } else {
+                SpellOrigin::Hand
+            }
+        );
         assert_eq!(context.pools.amount(A, runes.energy()), Some(0));
         assert_object_receipt(&item, selection, A, runes.energy());
         priority.pass(A).unwrap();
         priority.pass(B).unwrap();
         priority.begin_resolution(id).unwrap();
         assert_draw_then_channel(&rules, &context, &priority, id, &item, zones, 2);
+        let exited = rules
+            .discard_resolved(context.world, &item)
+            .unwrap()
+            .unwrap();
+        let exit = if flow {
+            zones.owned(A, SeatZone::Banish).unwrap()
+        } else {
+            trash
+        };
+        assert_eq!(context.world.locate(exited.entity).unwrap().zone, exit);
     }
 }
 

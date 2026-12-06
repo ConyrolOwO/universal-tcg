@@ -132,6 +132,7 @@ pub(super) enum DisclosurePlay {
         actor: SeatId,
         source: EntityRef,
         destination: ZoneId,
+        acceleration: crate::deployment::DeploymentAcceleration,
     },
 }
 
@@ -241,11 +242,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         actor: SeatId,
         source: EntityRef,
         destination: ZoneId,
+        acceleration: crate::deployment::DeploymentAcceleration,
     ) -> Result<Option<PrioritySubmission>> {
         self.offer_disclosure(DisclosurePlay::Instructed {
             actor,
             source,
             destination,
+            acceleration,
         })
     }
 
@@ -379,11 +382,21 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         actor: SeatId,
         response: ShowOffResponse<'_>,
     ) -> Result<PrioritySubmission> {
-        self.require_no_pending_triggers()?;
         let ballot = self
             .show_off_ballot()
             .cloned()
             .ok_or(BallotError::StaleRequest)?;
+        if !matches!(
+            ballot,
+            ShowOffBallot::Donor {
+                play: DisclosurePlay::Instructed { .. },
+                ..
+            }
+        ) {
+            self.require_no_pending_triggers()?;
+        } else if self.board_resolution.waiting_card_cost() {
+            return Err(MatchError::PendingDeathReplacement.into());
+        }
         let cache = self
             .entry
             .observers
@@ -439,7 +452,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 }
                 let result = match play {
                     DisclosurePlay::Priority(PriorityAction::Deploy(option)) => {
-                        self.select_deployment(option.choice)
+                        self.select_deployment(option.choice, Some(option.acceleration))
                     }
                     DisclosurePlay::Priority(PriorityAction::RevealUnit(option)) => self
                         .reveal_unit(option.choice)
@@ -447,9 +460,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     DisclosurePlay::Priority(PriorityAction::Spell(option)) => {
                         self.select_spell(option)
                     }
-                    DisclosurePlay::Instructed { destination, .. } => {
-                        self.commit_instructed_unit_destination(destination)
-                    }
+                    DisclosurePlay::Instructed {
+                        destination,
+                        acceleration,
+                        ..
+                    } => self.commit_instructed_unit_destination(destination, acceleration),
                     _ => unreachable!("a disclosure belongs to a play"),
                 };
                 if result.is_err() {

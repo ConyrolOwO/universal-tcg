@@ -234,7 +234,7 @@ impl<'p> Spells<'p> {
             rules: self,
             board: context.board,
             rune_rules: context.rune_rules,
-            spec: &spec,
+            spec,
             announced,
             timing,
             locked_target: None,
@@ -243,6 +243,7 @@ impl<'p> Spells<'p> {
         let paid = play::play(context.world, context.pools, &policy, &request)?;
         Ok(CastSpell {
             definition: staged.definition,
+            announcement_facts: Default::default(),
             origin: SpellOrigin::Trash,
             exit_replacement: Some(SpellExit::Resolution(staged.trash)),
             object_cost: None,
@@ -258,9 +259,12 @@ impl<'p> Spells<'p> {
         })
     }
 
-    fn instructed_spec(&self, definition: CardDefId) -> Result<PlaySpecRef<'p>, SpellError> {
+    fn instructed_spec(&self, definition: CardDefId) -> Result<&PlaySpecRef<'p>, SpellError> {
         let unsupported = || SpellError::Unsupported(definition);
-        let spec = read_play_spec(self.pack, definition)?.ok_or_else(unsupported)?;
+        let spec = self
+            .cached_play(definition)?
+            .map(Arc::as_ref)
+            .ok_or_else(unsupported)?;
         let [rule]: &[TargetSpecRef<'_>] = spec.targets.as_slice() else {
             return Err(unsupported());
         };

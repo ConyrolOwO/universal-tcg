@@ -2,7 +2,7 @@
 
 use tcg_core::{
     observation::ActionSpec,
-    play::{CostBundle, PaymentFact},
+    play::{CostBundle, PaymentFact, PlayError},
 };
 use tcg_ir::{
     eval::EvalContext,
@@ -12,9 +12,10 @@ use tcg_ir::{
 
 use super::*;
 use crate::{
-    legend_resources::{SpendContext, SpendPurpose},
+    legend_resources::{LegendResourceAction, SpendContext, SpendPurpose, SpendingScope},
     resources::{BoxCost, PowerRequirement, RuneDomain},
     setup::READY,
+    spells::{CONTINUE_SPELL_PAYMENT, SpellResourceOption},
     turn::EXHAUSTED,
 };
 
@@ -43,6 +44,7 @@ pub(super) struct TriggerFeeBallot {
     index: usize,
     capture: CapturedTrigger,
     payable: bool,
+    resources: Option<Vec<SpellResourceOption>>,
 }
 
 #[derive(Clone)]
@@ -144,9 +146,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(fee) = self.resource_trigger_fee(&capture)? else {
             return Ok(None);
         };
-        let payable = self.quote_trigger_fee(&capture, &fee).is_some();
-        if payable
-            && fee.exhaust_source
+        let payable = self.can_fund_trigger_fee(&capture, &fee)?
+            && self.has_minimum_trigger_targets(&capture)?;
+        if fee.exhaust_source
             && fee.price.energy == 0
             && fee.price.power == PowerRequirement::None
             && self
@@ -161,6 +163,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .objects
                 .filter(|objects| objects.action == DISCARD_TRIGGER_FEE)
         {
+            if !payable {
+                self.remove_unavailable_trigger(index)?;
+                return Ok(None);
+            }
             let announcement = Announcement {
                 accepted: true,
                 targets: TargetBindings::new(),
@@ -177,6 +183,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             index,
             capture,
             payable,
+            resources: None,
         };
         self.rebuild_observers(Some(ProjectionBallot {
             active: chooser,
@@ -209,6 +216,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let index = ballot.index;
         let option = usize::from(response.option);
+        if let Some(resources) = &ballot.resources {
+            let choice = *resources.get(option).ok_or(BallotError::InvalidOption)?;
+            let observer = &self.entry.observers[usize::from(chooser.index())];
+            let expected = trigger_resource_action(choice);
+            let actual = observer
+                .observe_view()
+                .candidates
+                .and_then(|options| options.get(option))
+                .ok_or(BallotError::StaleProjection)?;
+            if !observer.is_current(self.world())
+                || actual.kind != expected.kind
+                || actual.aux != expected.aux
+                || actual
+                    .subject
+                    .and_then(|handle| observer.resolve_handle(self.world(), handle))
+                    != expected.subject
+            {
+                return Err(BallotError::StaleProjection.into());
+            }
+            return match choice {
+                SpellResourceOption::Activate(action) => {
+                    self.activate_trigger_resource(index, action)
+                }
+                SpellResourceOption::Continue => self.finish_trigger_fee_election(index, true),
+            };
+        }
         let actions = fee_actions();
         let expected = actions[usize::from(!ballot.payable)..]
             .get(option)
@@ -224,17 +257,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Err(BallotError::StaleProjection.into());
         }
-        let capture = ballot.capture.clone();
         let accept = expected == PAY_TRIGGER_FEE;
-        if accept
-            && !self
-                .rules
-                .triggers
-                .declaration(&capture)?
-                .targets
-                .is_empty()
-        {
-            if matches!(self.rules.triggers.declaration(&capture)?.targets.as_slice(),
+        if accept && let Some(prompt) = self.publish_trigger_resources(index, false)? {
+            return Ok(TriggerTargetSubmission::Choice(prompt));
+        }
+        self.finish_trigger_fee_election(index, accept)
+    }
+
+    fn finish_trigger_fee_election(
+        &mut self,
+        index: usize,
+        accept: bool,
+    ) -> Result<TriggerTargetSubmission> {
+        let capture = &self.pending_triggers[index];
+        let chooser = capture.chooser;
+        if accept && !self.rules.triggers.declaration(capture)?.targets.is_empty() {
+            if matches!(self.rules.triggers.declaration(capture)?.targets.as_slice(),
                 [target] if target.count == [1, 1] && target.group_constraint.is_none())
             {
                 return self.open_paid_trigger_target(chooser, index);
@@ -252,12 +290,148 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )
     }
 
-    pub(super) fn finish_trigger_fee(
+    fn trigger_resources(
+        &self,
+        capture: &CapturedTrigger,
+        fee: &TriggerFee,
+    ) -> Result<Vec<LegendResourceAction>> {
+        let actor = capture.origin.actor;
+        if actor != capture.chooser {
+            return Ok(Vec::new());
+        }
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: self.battlefield_control(),
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let spending = SpendContext::from_priority(SpendPurpose::Other, self.turn.priority());
+        Ok(self
+            .rules
+            .deployment
+            .legend_resources()
+            .payment_options(self.world(), actor, &board, Some(spending))?
+            .into_iter()
+            .filter(|action| match action.scope {
+                SpendingScope::Showdown => fee.price.energy > 0,
+                SpendingScope::Board => fee.price.power != PowerRequirement::None,
+                SpendingScope::Spell | SpendingScope::Gear => false,
+            })
+            .collect())
+    }
+
+    fn can_fund_trigger_fee(&self, capture: &CapturedTrigger, fee: &TriggerFee) -> Result<bool> {
+        if !fee.available {
+            return Ok(false);
+        }
+        if self
+            .quote_trigger_fee(capture, fee, &self.resources)
+            .is_some()
+        {
+            return Ok(true);
+        }
+        let activations = self.trigger_resources(capture, fee)?;
+        if activations.is_empty() {
+            return Ok(false);
+        }
+        let actor = capture.origin.actor;
+        let legends = self.rules.deployment.legend_resources();
+        let mut preview = self.resources.clone();
+        for action in activations {
+            let resource = legends
+                .action_resource(self.world(), action)
+                .ok_or(MatchError::MissingSymbol(action.scope.resource()))?;
+            let current = preview
+                .amount(actor, resource)
+                .ok_or(PlayError::UnknownResource(resource))?;
+            preview.set(actor, resource, current.saturating_add(1))?;
+        }
+        Ok(self.quote_trigger_fee(capture, fee, &preview).is_some())
+    }
+
+    fn publish_trigger_resources(
         &mut self,
         index: usize,
-        announcement: Announcement,
+        continuing: bool,
+    ) -> Result<Option<PriorityPrompt>> {
+        let capture = self.pending_triggers[index].clone();
+        let actor = capture.origin.actor;
+        let fee = self
+            .resource_trigger_fee(&capture)?
+            .ok_or(BallotError::StaleRequest)?;
+        let mut resources: Vec<_> = self
+            .trigger_resources(&capture, &fee)?
+            .into_iter()
+            .map(SpellResourceOption::Activate)
+            .collect();
+        if resources.is_empty() && !continuing {
+            return Ok(None);
+        }
+        let payable = self
+            .quote_trigger_fee(&capture, &fee, &self.resources)
+            .is_some();
+        if payable {
+            resources.push(SpellResourceOption::Continue);
+        }
+        if resources.is_empty() {
+            return Err(BallotError::StaleProjection.into());
+        }
+        let actions: Vec<_> = resources
+            .iter()
+            .copied()
+            .map(trigger_resource_action)
+            .collect();
+        let request = self.next_priority_request()?;
+        self.rebuild_observers(Some(ProjectionBallot {
+            active: actor,
+            schema: ChoiceSchema::Option,
+            actions: &actions,
+        }))?;
+        self.priority_sequence = request.get();
+        let ballot = TriggerFeeBallot {
+            request,
+            index,
+            capture,
+            payable,
+            resources: Some(resources),
+        };
+        let prompt = ballot.prompt();
+        self.projected_choice = ProjectedChoice::TriggerFee(Box::new(ballot));
+        Ok(Some(prompt))
+    }
+
+    fn activate_trigger_resource(
+        &mut self,
+        index: usize,
+        action: LegendResourceAction,
     ) -> Result<TriggerTargetSubmission> {
-        self.continue_trigger_fee(index, announcement, 0)
+        let mut next = self.clone();
+        let actor = next.pending_triggers[index].chooser;
+        let board = DeploymentBoard {
+            board: &next.board,
+            fields: &next.fields[..next.field_count()],
+            services: BoardServices {
+                history: next.turn.history(),
+                resources: None,
+                facts: &next.facts,
+            },
+        };
+        let added = next.rules.deployment.legend_resources().commit_activation(
+            &mut next.entry.world,
+            &mut next.resources,
+            actor,
+            action,
+            &board,
+        )?;
+        next.capture_resource_activation(&added)?;
+        let prompt = next
+            .publish_trigger_resources(index, true)?
+            .ok_or(BallotError::StaleRequest)?;
+        *self = next;
+        Ok(TriggerTargetSubmission::Choice(prompt))
     }
 
     pub(super) fn continue_trigger_fee(
@@ -420,7 +594,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 _ => return Err(BallotError::InvalidOption.into()),
             }
             let costs = self
-                .quote_trigger_fee(&capture, &fee)
+                .quote_trigger_fee(&capture, &fee, &self.resources)
                 .ok_or(BallotError::StaleRequest)?;
             let mut world = self.world().clone();
             let mut pools = self.resources.clone();
@@ -674,7 +848,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     let actor = capture.origin.actor;
                     let hand = self.zones().owned(actor, SeatZone::Hand);
                     let discard = matches!(action, ObjectCostActionRef::Discard);
-                    let gear = pack_symbol(self.pack, "card_type", "gear");
+                    let permanents =
+                        ["unit", "gear"].map(|kind| pack_symbol(self.pack, "card_type", kind));
                     let kind = if discard {
                         DISCARD_TRIGGER_FEE
                     } else {
@@ -690,9 +865,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             self.entity_zone(object)
                                 .is_some_and(|zone| self.is_board_zone(zone))
                                 && self.controller(object) == Some(actor)
-                                && gear.is_some_and(|kind| {
-                                    self.has_card_type(object, kind) == Some(true)
-                                })
+                                && permanents
+                                    .iter()
+                                    .flatten()
+                                    .any(|&kind| self.has_card_type(object, kind) == Some(true))
                         };
                         if eligible && eval.filter(candidates.index, object)? {
                             legal.push(object);
@@ -718,14 +894,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }))
     }
 
-    fn quote_trigger_fee(&self, capture: &CapturedTrigger, fee: &TriggerFee) -> Option<CostBundle> {
+    fn quote_trigger_fee(
+        &self,
+        capture: &CapturedTrigger,
+        fee: &TriggerFee,
+        pools: &ResourcePools,
+    ) -> Option<CostBundle> {
         if !fee.available {
             return None;
         }
         self.rules.deployment.legend_resources().quote_box(
             &self.rules.runes,
             self.world(),
-            &self.resources,
+            pools,
             capture.origin.actor,
             &fee.price,
             SpendContext::from_priority(SpendPurpose::Other, self.turn.priority()),
@@ -738,4 +919,14 @@ fn fee_actions() -> [ActionSpec; 2] {
         kind,
         ..ActionSpec::default()
     })
+}
+
+fn trigger_resource_action(choice: SpellResourceOption) -> ActionSpec {
+    match choice {
+        SpellResourceOption::Activate(action) => action.projection(),
+        SpellResourceOption::Continue => ActionSpec {
+            kind: CONTINUE_SPELL_PAYMENT,
+            ..ActionSpec::default()
+        },
+    }
 }

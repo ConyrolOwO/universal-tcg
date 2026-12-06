@@ -60,7 +60,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(op) = self.rules.token_producer_op else {
             return Ok(false);
         };
-        if capture.is_reflexive() {
+        if !capture.has_declaration() {
             return Ok(false);
         }
         battlefield_exchange::is_exchange_trigger(op, self.rules.triggers.declaration(capture)?)

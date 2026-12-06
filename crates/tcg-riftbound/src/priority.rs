@@ -159,6 +159,13 @@ impl<T> Priority<T> {
         &self.items
     }
 
+    pub(crate) fn last_payload_mut(&mut self, id: ChainId) -> Option<&mut T> {
+        self.items
+            .last_mut()
+            .filter(|entry| entry.id == id)
+            .map(|entry| &mut entry.payload)
+    }
+
     /// Checks the window and controller only. Card conditions, target choices
     /// and payment belong to the host and must succeed before commitment.
     pub fn allows(&self, seat: SeatId, timing: Timing) -> bool {
@@ -175,6 +182,25 @@ impl<T> Priority<T> {
         if !matches!(self.window, Window::Main(_)) {
             return Err(PriorityError::WrongWindow(self.window));
         }
+        self.start_showdown(battlefield, attacker, has_pending_attack);
+        Ok(())
+    }
+
+    pub(crate) fn open_turn_step_showdown(
+        &mut self,
+        battlefield: ZoneId,
+        attacker: SeatId,
+        has_pending_attack: bool,
+    ) -> Result<(), PriorityError> {
+        check_seat(attacker)?;
+        if self.window != Window::BetweenTurns {
+            return Err(PriorityError::WrongWindow(self.window));
+        }
+        self.start_showdown(battlefield, attacker, has_pending_attack);
+        Ok(())
+    }
+
+    fn start_showdown(&mut self, battlefield: ZoneId, attacker: SeatId, has_pending_attack: bool) {
         self.showdown = Some(Showdown {
             battlefield,
             attacker,
@@ -185,7 +211,6 @@ impl<T> Priority<T> {
         } else {
             Window::ShowdownFocus(attacker)
         });
-        Ok(())
     }
 
     /// Record an announced and paid Chain action. The announcer has priority
@@ -422,11 +447,19 @@ impl<T> Priority<T> {
     }
 
     pub fn finish_showdown(&mut self) -> Result<(), PriorityError> {
+        self.close_showdown(Window::Main(self.active))
+    }
+
+    pub(crate) fn finish_turn_step_showdown(&mut self) -> Result<(), PriorityError> {
+        self.close_showdown(Window::BetweenTurns)
+    }
+
+    fn close_showdown(&mut self, next: Window) -> Result<(), PriorityError> {
         if self.window != Window::FinishShowdown {
             return Err(PriorityError::WrongWindow(self.window));
         }
         self.showdown = None;
-        self.open(Window::Main(self.active));
+        self.open(next);
         Ok(())
     }
 

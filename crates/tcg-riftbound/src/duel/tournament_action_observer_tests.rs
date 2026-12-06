@@ -237,6 +237,75 @@ fn v136_rippers_bay_charges_the_actual_receiver_and_only_observes_returns_from_h
 
 #[test]
 #[ignore = "requires the signed V136 tournament pack"]
+fn v136_diana_can_elect_a_fee_funded_by_scorn_of_the_moon() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let fixture = include_str!("../../../../decks/reference/tournament/budapest-16.json");
+    let mut duel = setup_duel(
+        &pack,
+        &fixture.replace("riftbound:abandoned-hall", "riftbound:veiled-temple"),
+    );
+    let zones = duel.zones();
+    let legend = zones.owned(A, SeatZone::Legend).unwrap();
+    let runes = zones.owned(A, SeatZone::Runes).unwrap();
+    let base = zones.owned(A, SeatZone::Base).unwrap();
+    let scorn = duel
+        .world()
+        .bind_entity(duel.world().members(legend).unwrap()[0])
+        .unwrap();
+    for rune in duel.world().members(runes).unwrap().to_vec() {
+        duel.entry.world.set_orientation(rune, EXHAUSTED).unwrap();
+    }
+    let diana = place(&mut duel, "riftbound:diana-lunari", A, base);
+    enter_showdown(&mut duel, diana, zones.fields[0]);
+    duel.begin_trigger_placement().unwrap();
+    let select = |duel: &mut Duel<'_, Xoshiro256PlusPlus>, kind| {
+        let PriorityPrompt::TriggerFee { request, actor: A } =
+            duel.open_priority(routes, &[]).unwrap()
+        else {
+            panic!("expected Diana's pending fee");
+        };
+        let option = duel
+            .observe(A)
+            .unwrap()
+            .candidates()
+            .unwrap()
+            .iter()
+            .position(|candidate| candidate.kind == kind)
+            .unwrap();
+        duel.submit_trigger_fee(
+            A,
+            PriorityResponse {
+                request,
+                option: option as u16,
+            },
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        select(&mut duel, PAY_TRIGGER_FEE),
+        TriggerTargetSubmission::Choice(_)
+    ));
+    assert_eq!(
+        duel.world().resolve_entity(scorn).unwrap().orientation,
+        READY
+    );
+    assert!(matches!(
+        select(&mut duel, crate::legend_resources::LEGEND_RESOURCE_ACTION),
+        TriggerTargetSubmission::Choice(_)
+    ));
+    assert_eq!(
+        duel.world().resolve_entity(scorn).unwrap().orientation,
+        EXHAUSTED
+    );
+    assert!(matches!(
+        select(&mut duel, crate::spells::CONTINUE_SPELL_PAYMENT),
+        TriggerTargetSubmission::Finished { chain: Some(_), .. }
+    ));
+}
+
+#[test]
+#[ignore = "requires the signed V136 tournament pack"]
 fn v136_diana_predict_is_private_until_the_current_top_is_revealed_and_drawn() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();

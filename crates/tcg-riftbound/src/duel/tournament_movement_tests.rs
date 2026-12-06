@@ -81,6 +81,113 @@ fn resolve_next_spell(duel: &mut Duel<'_, Xoshiro256PlusPlus>, id: ChainId) {
 }
 
 #[test]
+#[ignore = "requires the signed V136 Portable Portal candidate"]
+fn v136_portable_portal_grants_ganking_only_to_friendly_units_on_its_field() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(&pack, DECK);
+    let [held, destination] = duel.zones().fields;
+    let portal = place(&mut duel, "riftbound:portable-portal", A, held);
+    let friendly = place(&mut duel, "riftbound:veteran-poro", A, held);
+    let enemy = place(&mut duel, "riftbound:veteran-poro", B, held);
+    let ganking = pack_symbol(pack.body, "keyword", "Ganking").unwrap();
+    assert_eq!(duel.has_keyword(friendly, ganking), Some(true));
+    assert_eq!(duel.has_keyword(enemy, ganking), Some(false));
+    let command = MoveCommand {
+        actor: A,
+        destination,
+    };
+    assert!(
+        duel.prepare_move(command, routes)
+            .unwrap()
+            .candidates()
+            .iter()
+            .any(|candidate| candidate.unit == friendly)
+    );
+
+    let trash = pack_symbol(pack.body, "zone", "trash").unwrap();
+    duel.return_to_owners(A, &[portal], trash).unwrap();
+    assert_eq!(duel.has_keyword(friendly, ganking), Some(false));
+    assert!(duel.prepare_move(command, routes).is_err());
+}
+
+#[test]
+#[ignore = "requires the signed V136 Windswept Hillock candidate"]
+fn v136_windswept_hillock_grants_ganking_to_both_sides_on_its_site() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let initial = setup_duel(&pack, DECK);
+    let chosen = initial.battlefield_sources().next().unwrap().definition;
+    let original = pack.body.cards[chosen.0 as usize].card_id.to_native();
+    let fixture = DECK.replace(
+        pack.body.strings[original as usize].as_str(),
+        "riftbound:windswept-hillock",
+    );
+    let mut duel = setup_duel(&pack, &fixture);
+    let [hillock, other] = duel.zones().fields;
+    let ganking = pack_symbol(pack.body, "keyword", "Ganking").unwrap();
+    for seat in [A, B] {
+        let unit = place(&mut duel, "riftbound:veteran-poro", seat, hillock);
+        assert_eq!(duel.has_keyword(unit, ganking), Some(true));
+    }
+    let unrelated = place(&mut duel, "riftbound:veteran-poro", A, other);
+    assert_eq!(duel.has_keyword(unrelated, ganking), Some(false));
+}
+
+#[test]
+#[ignore = "requires the signed V136 Twilight Shroud candidate"]
+fn v136_twilight_shroud_protects_only_its_target_until_turn_end() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(&pack, DECK);
+    let zones = duel.zones();
+    let base = zones.owned(A, SeatZone::Base).unwrap();
+    let protected = place(&mut duel, "riftbound:veteran-poro", A, base);
+    let other = place(&mut duel, "riftbound:veteran-poro", A, base);
+    let shroud = place(
+        &mut duel,
+        "riftbound:twilight-shroud",
+        A,
+        zones.owned(A, SeatZone::Hand).unwrap(),
+    );
+    let friendly = place(
+        &mut duel,
+        "riftbound:discipline",
+        A,
+        zones.owned(A, SeatZone::Hand).unwrap(),
+    );
+    let enemy = place(
+        &mut duel,
+        "riftbound:gust",
+        B,
+        zones.owned(B, SeatZone::Hand).unwrap(),
+    );
+    let might = pack_symbol(pack.body, "stat", "might").unwrap();
+    let before = duel.derived_stat(protected, might).unwrap();
+    assert!(duel.allows_target(B, enemy, protected));
+
+    duel.resources.set(A, duel.rules.runes.energy(), 1).unwrap();
+    let id = duel
+        .cast(SpellChoice {
+            actor: A,
+            source: shroud,
+            targets: &[vec![protected]],
+            chain_target: None,
+        })
+        .unwrap();
+    resolve_next_spell(&mut duel, id);
+    assert_eq!(duel.derived_stat(protected, might), Some(before + 1));
+    assert!(!duel.allows_target(B, enemy, protected));
+    assert!(duel.allows_target(B, enemy, other));
+    assert!(duel.allows_target(A, friendly, protected));
+
+    duel.begin_ending(A).unwrap();
+    assert_eq!(duel.finish_ending().unwrap(), B);
+    assert_eq!(duel.derived_stat(protected, might), Some(before));
+    assert!(duel.allows_target(B, enemy, protected));
+}
+
+#[test]
 #[ignore = "requires the signed V136 Akali, Silent candidate"]
 fn v136_akali_observes_a_move_and_loses_protection_only_in_combat() {
     let bytes = archive();

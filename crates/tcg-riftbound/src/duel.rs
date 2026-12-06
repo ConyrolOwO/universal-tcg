@@ -64,6 +64,8 @@ mod temporary_control;
 #[cfg(test)]
 mod tests;
 mod token_play;
+#[cfg(test)]
+pub(crate) use token_play::birth_trace as token_birth_trace;
 mod token_producer;
 mod trigger_actions;
 mod trigger_group;
@@ -119,6 +121,8 @@ pub use battlefield_exchange::{
 };
 use deck_inspection::DeckInspection;
 pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
+#[cfg(test)]
+pub(crate) use equipment::{SELECT_ACTIVATION_EXHAUST_COST, SELECT_ACTIVATION_TARGET};
 pub use equipment::{SELECT_EMPOWER_COST, SELECT_EQUIPMENT_HOST};
 pub use gear_activations::ActivatedGear;
 use gear_activations::GearActivations;
@@ -186,7 +190,7 @@ use crate::{
     predict::{KnownDeckPosition, Predict, PredictEvent},
     priority::{ChainId, Window},
     resources::{RuneAction, RuneRules},
-    scoring::UnitScoringKind,
+    scoring::{HuntError, HuntRules, UnitScoringDispatch, UnitScoringKind},
     setup::{DuelEntry, READY, SeatZone, Zones},
     showdown_members::{ShowdownMemberRules, ShowdownMembers},
     spells::{
@@ -861,6 +865,7 @@ impl<'a> DuelObservation<'a> {
 pub struct DuelRules<'p> {
     pack_sha256: [u8; 32],
     zones: Zones,
+    events: std::collections::BTreeMap<&'p str, EventKind>,
     board_catalog: Arc<BoardCatalog<'p>>,
     site_relation: u32,
     battlefield_exchange_op: Option<u16>,
@@ -902,6 +907,7 @@ pub struct DuelRules<'p> {
     combat: CombatApplication<'p>,
     battlefield_effects: BattlefieldEffects<'p>,
     damage: damage_rules::DamageRules<'p>,
+    hunt: Option<HuntRules>,
     showdown_members: ShowdownMemberRules<'p>,
     triggers: Triggers<'p>,
 }
@@ -910,10 +916,30 @@ impl<'p> DuelRules<'p> {
     pub fn prepare(pack: &PackView<'p>, zones: Zones) -> Result<Arc<Self>> {
         let site_relation =
             pack_symbol(pack.body, "relation", "site").ok_or(MatchError::MissingSymbol("site"))?;
+        let mut events = std::collections::BTreeMap::new();
+        for symbol in pack.body.schema.symbols.iter() {
+            let Some(kind) = pack.body.strings.get(symbol.kind.to_native() as usize) else {
+                continue;
+            };
+            if kind.as_str() != "event" {
+                continue;
+            }
+            if let Some(name) = pack.body.strings.get(symbol.name.to_native() as usize) {
+                events.entry(name.as_str()).or_insert(symbol.id.to_native());
+            }
+        }
+        let events = events
+            .into_iter()
+            .filter_map(|(name, id)| Some((name, EventKind(u16::try_from(id).ok()?))))
+            .collect();
         Ok(Arc::new(Self {
             pack_sha256: pack.header.content_sha256,
             zones,
+            events,
             board_catalog: BoardCatalog::from_archive(pack.body)?,
+            hunt: pack_symbol(pack.body, "keyword", "Hunt")
+                .map(|_| HuntRules::from_pack(pack.body))
+                .transpose()?,
             site_relation,
             temporary_control_op: pack_symbol(
                 pack.body,
@@ -1224,6 +1250,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn world(&self) -> &WorldState {
         &self.entry.world
     }
+
+    #[cfg(test)]
+    pub(crate) fn stored_counters(&self) -> impl Iterator<Item = (EntityRef, u32, i32)> + '_ {
+        self.facts.stored_counters()
+    }
     pub fn rng(&self) -> &R {
         &self.entry.rng
     }
@@ -1315,25 +1346,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let mut queued = Vec::with_capacity(captures.len());
         let mut updated_usage = None;
         for mut capture in captures {
-            if let Some(limit) = capture.usage
-                && self.rules.triggers.declaration(&capture)?.usage_on_capture
-            {
-                let turn = u64::from(self.turn.turn());
-                let attempt = UsageAttempt {
-                    actor: capture.origin.actor,
-                    source: capture.origin.source,
-                    ability: capture.slot,
-                    clock: UsageClock {
-                        turn,
-                        round: turn.div_ceil(2),
-                    },
-                };
-                let usage = updated_usage.get_or_insert_with(|| self.usage.clone());
+            if let Some(limit) = capture.usage {
+                let attempt = trigger_usage_attempt(&capture, self.turn.turn());
+                let usage = updated_usage.as_ref().unwrap_or(&self.usage);
                 if usage.remaining(&self.entry.world, limit, attempt)? == 0 {
                     continue;
                 }
-                usage.record(&self.entry.world, limit, attempt)?;
-                capture.usage = None;
+                if self.rules.triggers.declaration(&capture)?.usage_on_capture {
+                    let usage = updated_usage.get_or_insert_with(|| self.usage.clone());
+                    usage.record(&self.entry.world, limit, attempt)?;
+                    capture.usage = None;
+                }
             }
             queued.push(capture);
         }
@@ -1347,6 +1370,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     /// Dispatch the receipt from an Applied standard move before entering the Showdown.
     pub fn capture_moved(&mut self, moved: &MoveReceipt) -> Result<()> {
+        for unit in &moved.units {
+            self.capture_orientation_change(moved.command.actor, unit.before.entity)?;
+        }
         for event in moved.unit_events() {
             let unit = event.payload;
             self.move_host_attachments(unit.before.entity, unit.destination)?;
@@ -1431,7 +1457,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if self.is_token_producer(&captured)? {
             return Err(BallotError::StaleRequest.into());
         }
-        if !captured.is_reflexive()
+        if captured.has_declaration()
             && let Some(op) = self.rules.battlefield_exchange_op
             && battlefield_exchange::is_exchange_trigger(
                 op,
@@ -1454,37 +1480,43 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         index: usize,
         prepared: Option<PreparedTrigger>,
     ) -> Result<Option<ChainId>> {
-        let placed = if let Some(prepared) = prepared {
-            let mut usage = self.usage.clone();
+        let (placed, usage) = if let Some(prepared) = prepared {
             let capture = &prepared.capture;
             let actor = capture.origin.actor;
-            if let Some(limit) = capture.usage {
-                let turn = u64::from(self.turn.turn());
+            let usage = if let Some(limit) = capture.usage {
+                let mut usage = self.usage.clone();
                 usage.record(
                     &self.entry.world,
                     limit,
-                    UsageAttempt {
-                        ability: capture.slot,
-                        source: capture.origin.source,
-                        actor,
-                        clock: UsageClock {
-                            turn,
-                            round: turn.div_ceil(2),
-                        },
-                    },
+                    trigger_usage_attempt(capture, self.turn.turn()),
                 )?;
-            }
+                Some(usage)
+            } else {
+                None
+            };
             let declared = prepared.targets.values().flatten().copied().collect();
             let id = self
                 .turn
                 .priority_mut()
                 .place_trigger(actor, Item::Trigger { prepared, declared })?;
-            self.usage = usage;
-            Some(id)
+            (Some(id), usage)
         } else {
-            None
+            (None, None)
         };
         self.pending_triggers.remove(index);
+        if let Some(usage) = usage {
+            let turn = self.turn.turn();
+            self.pending_triggers.retain(|capture| {
+                !capture.usage.is_some_and(|limit| {
+                    usage.remaining(
+                        &self.entry.world,
+                        limit,
+                        trigger_usage_attempt(capture, turn),
+                    ) == Ok(0)
+                })
+            });
+            self.usage = usage;
+        }
         if let Some(id) = placed {
             let actor = self
                 .turn
@@ -1853,7 +1885,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             let reflexive = {
                 let mut options = self.trigger_placement_options();
                 match (options.next(), options.next()) {
-                    (Some(index), None) if self.pending_triggers[index].is_reflexive() => {
+                    (Some(index), None) if !self.pending_triggers[index].has_declaration() => {
                         Some(index)
                     }
                     _ => None,
@@ -1910,7 +1942,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let spells = self.discover_spells(actor)?;
         let mut gear_activations = self.discover_gear_activations(actor)?;
         gear_activations.extend(self.discover_granted_equipment(actor)?);
-        let hides = self.discover_hide_placements(actor);
+        let hides = self.discover_hide_placements(actor)?;
         let revealed_units = self.discover_revealed_units(actor);
         let revealed_gear = self.discover_revealed_gear(actor);
         let board = DeploymentBoard {
@@ -1996,7 +2028,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(submission);
         }
         let result = match action {
-            PriorityAction::Deploy(option) => return self.select_deployment(option.choice),
+            PriorityAction::Deploy(option) => {
+                return self.select_deployment(option.choice, Some(option.acceleration));
+            }
             PriorityAction::ActivateGear(option) => return self.select_gear_activation(option),
             PriorityAction::Move(command) => {
                 PrioritySubmission::Move(self.prepare_move(command, routes)?)
@@ -2005,7 +2039,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             PriorityAction::LegendResource(action) => {
                 PrioritySubmission::LegendResource(self.activate_legend_resource(actor, action)?)
             }
-            PriorityAction::Hide(option) => PrioritySubmission::Hide(self.hide(option.choice)?),
+            PriorityAction::Hide(option) => return self.select_hide(option.choice),
             PriorityAction::RevealUnit(option) => {
                 PrioritySubmission::RevealUnit(self.reveal_unit(option.choice)?)
             }
@@ -2051,12 +2085,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let enemy = SeatId::new(1 - seat.index())?;
         let board = cache.observe_view();
         let ballot = self.priority_ballot().filter(|ballot| {
-            ballot.actor() == seat
-                && board.cards.first().is_some_and(|card| {
-                    cache
-                        .resolve_handle(&self.entry.world, card.handle)
-                        .is_some()
-                })
+            ballot.actor() == seat && !board.cards.is_empty() && cache.is_current(&self.entry.world)
         });
         let spell_modal = self.spell_modal().filter(|ballot| ballot.actor() == seat);
         let target_ballot = self
@@ -2573,6 +2602,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     fn capture_score(&mut self, score: BattlefieldScore) -> Result<()> {
+        let first = self.pending_triggers.len();
         let (site_event, unit_event) = match score.kind {
             UnitScoringKind::Hold => ("battlefield_hold", "hold"),
             UnitScoringKind::Conquer => ("battlefield_conquer", "conquer"),
@@ -2585,13 +2615,20 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             let mut event = board_event(kind, score.actor, Some(site.card));
             event.payload.to = Some(score.site);
             let source = site.card;
+            let legends = [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()]
+                .map(|seat| self.zones().owned(seat, SeatZone::Legend));
             let captured = self.rules.triggers.capture_filtered(
                 &self.entry.world,
                 &self.view(),
                 &event,
                 self.turn.active(),
                 |_, _| 0,
-                |candidate| candidate == source,
+                |candidate| {
+                    candidate == source
+                        || self
+                            .entity_zone(candidate)
+                            .is_some_and(|zone| legends.contains(&Some(zone)))
+                },
             )?;
             self.pending_triggers.extend(captured);
             self.capture_delayed_event(&event)?;
@@ -2606,6 +2643,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 {
                     let event = board_event(kind, score.actor, Some(object));
                     self.capture_event(&event, |_, _| 0)?;
+                    self.capture_hunt(kind, score, object)?;
                 }
             }
         }
@@ -2615,7 +2653,52 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         };
         self.capture_attacking_conquer(score)?;
         self.capture_local_field(local, score.actor, score.site)?;
-        self.capture_local_field("battlefield_score", score.actor, score.site)
+        self.capture_local_field("battlefield_score", score.actor, score.site)?;
+        for capture in &mut self.pending_triggers[first..] {
+            capture.group_score(score.kind, score.site);
+        }
+        Ok(())
+    }
+
+    fn capture_hunt(
+        &mut self,
+        event: EventKind,
+        score: BattlefieldScore,
+        unit: EntityRef,
+    ) -> Result<()> {
+        let Some(rules) = self.rules.hunt else {
+            return Ok(());
+        };
+        let keyword = rules.keyword();
+        let view = self.view();
+        if view.has_keyword(unit, keyword) != Some(true) {
+            return Ok(());
+        }
+        let actual = self
+            .board
+            .derived(self.world(), unit)
+            .ok_or(HuntError::MissingUnitState)?;
+        let printed = if actual.keywords.contains(u8::try_from(keyword)?) {
+            rules.printed_amount(self.pack, actual.definition)?
+        } else {
+            0
+        };
+        let extra = view
+            .extra_keyword_amount(unit, keyword)
+            .ok_or(HuntError::MissingUnitState)?;
+        let amount = printed
+            .checked_add(u16::try_from(extra)?)
+            .ok_or(HuntError::InvalidPrintedKeyword)?;
+        let dispatch = UnitScoringDispatch {
+            kind: score.kind,
+            source: unit,
+            site: score.site,
+        };
+        if let Some(hunt) = rules.capture(self.world(), &view, dispatch, |_, _| Some(amount))? {
+            self.pending_triggers
+                .push(CapturedTrigger::from_hunt(event, actual.definition, hunt));
+        }
+        Ok(())
     }
 
     fn capture_local_field(&mut self, name: &str, actor: SeatId, site: ZoneId) -> Result<()> {
@@ -2634,9 +2717,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     fn event_kind(&self, name: &str) -> Option<EventKind> {
-        pack_symbol(self.pack, "event", name)
-            .and_then(|id| u16::try_from(id).ok())
-            .map(EventKind)
+        self.rules.events.get(name).copied()
     }
 
     pub fn finish_beginning(&mut self) -> Result<()> {
@@ -2723,6 +2804,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .rules
             .movement
             .commit(&mut state, request, picks, rules)?;
+        if let MoveCommit::Applied(receipt) = &result {
+            for field in &receipt.abandoned {
+                self.trash_displaced_hidden(field.site, None)?;
+            }
+        }
         self.sync_site_controllers();
         Ok(result)
     }
@@ -2751,11 +2837,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         has_pending_attack: bool,
     ) -> Result<()> {
         let ledger = self.rules.showdown_members.open(&self.view(), showdown)?;
-        self.turn.priority_mut().open_showdown(
-            showdown.battlefield,
-            showdown.attacker,
-            has_pending_attack,
-        )?;
+        let priority = self.turn.priority_mut();
+        if priority.window() == Window::BetweenTurns {
+            priority.open_turn_step_showdown(
+                showdown.battlefield,
+                showdown.attacker,
+                has_pending_attack,
+            )?;
+        } else {
+            priority.open_showdown(showdown.battlefield, showdown.attacker, has_pending_attack)?;
+        }
         self.showdown_ledger = Some(ledger);
         self.combat_victory_dispatched = false;
         self.capture_showdown_beginning(showdown.attacker, showdown.battlefield)?;
@@ -2970,6 +3061,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .rules
             .combat
             .control_change(&state, self.fields[index])?;
+        if control.previous.controller != control.next.controller {
+            self.trash_displaced_hidden(site, control.next.controller)?;
+        }
         self.fields[index] = control.next;
         self.sync_site_controllers();
         Ok(control)
@@ -2988,7 +3082,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.showdown_ledger = None;
             return Ok(());
         }
-        self.turn.priority_mut().finish_showdown()?;
+        if self.turn.phase() == TurnPhase::Main {
+            self.turn.priority_mut().finish_showdown()?;
+        } else {
+            self.turn.priority_mut().finish_turn_step_showdown()?;
+        }
         self.capture_ending_combat_members()?;
         self.capture_mighty_crossings()?;
         self.open_queued_move_contest()
@@ -3036,6 +3134,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn deploy(&mut self, choice: DeploymentChoice) -> Result<ChainId> {
+        self.deploy_selected(choice, None)
+    }
+
+    fn deploy_selected(
+        &mut self,
+        choice: DeploymentChoice,
+        acceleration: Option<crate::deployment::DeploymentAcceleration>,
+    ) -> Result<ChainId> {
         self.require_no_pending_triggers()?;
         let actor = choice.actor;
         let ordinal = self.next_ordinal(actor)?;
@@ -3049,7 +3155,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 facts: &self.facts,
             },
         };
-        let id = self.rules.deployment.announce(
+        let id = self.rules.deployment.announce_selected(
             &mut DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -3058,6 +3164,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             },
             priority,
             choice,
+            acceleration,
         )?;
         self.record_announced(actor, id, ordinal)?;
         self.invalidate_priority_ballot();
@@ -3067,6 +3174,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     fn quote_deployment_payment(
         &mut self,
         choice: DeploymentChoice,
+        acceleration: Option<crate::deployment::DeploymentAcceleration>,
     ) -> Result<Option<PendingDeploymentPayment>> {
         let board = DeploymentBoard {
             board: &self.board,
@@ -3077,7 +3185,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 facts: &self.facts,
             },
         };
-        Ok(self.rules.deployment.optional_payment(
+        Ok(self.rules.deployment.selected_optional_payment(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -3086,6 +3194,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             },
             self.turn.priority(),
             choice,
+            acceleration,
         )?)
     }
 
@@ -3239,6 +3348,19 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 })
             }
             Item::Trigger { prepared, .. } => {
+                if let Some(hunt) = prepared.capture.hunt() {
+                    self.turn.priority_mut().begin_resolution(id)?;
+                    let origin = Origin {
+                        chain_item: Some(id.get()),
+                        ..hunt.origin
+                    };
+                    let HostStep::Complete(_) =
+                        tcg_ir::vm::VmHost::emit(self, origin, hunt.into_intent())?
+                    else {
+                        return Err(VmError::Malformed("Hunt must resolve without a choice").into());
+                    };
+                    return self.finish_spell(id);
+                }
                 let vm = self
                     .rules
                     .triggers
@@ -3326,34 +3448,83 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if let Some(window) = self.promote_token_after_cleanup(id)? {
             return Ok(window);
         }
-        self.drop_unannouncable_triggers()?;
-        self.require_no_pending_triggers()?;
         if let Some(winner) = self.turn.scores().winner(self.threshold) {
-            self.turn.finish(winner);
-            self.clear_finished_information()?;
-            return Ok(Window::Ended);
+            self.drop_unannouncable_triggers()?;
+            if self.pending_triggers.is_empty() {
+                self.turn.finish(winner);
+                self.clear_finished_information()?;
+                return Ok(Window::Ended);
+            }
         }
+        // A staged play still belongs to this item. Trigger placement leaves
+        // the cleanup window, so complete that play before yielding to triggers.
         if let Some(window) = self.open_scoped_spell_after_cleanup(id)? {
             return Ok(window);
         }
         if self.open_replay_after_cleanup(id)?
             || self.open_linked_replay(id)?
             || self.open_instructed_unit_destination(id)?
-            || self.capture_showdown_role_gains()?
         {
             return Ok(Window::CleaningUp(id));
         }
+        self.drop_unannouncable_triggers()?;
+        self.require_no_pending_triggers()?;
+        if self.capture_showdown_role_gains()? {
+            return Ok(Window::CleaningUp(id));
+        }
         self.turn.priority_mut().finish_cleanup(id)?;
+        if self.turn.priority().chain().is_empty() {
+            self.clear_field_control_after_chain()?;
+        }
         self.open_queued_move_contest()?;
         Ok(self.turn.priority().window())
     }
 
-    fn drop_unannouncable_triggers(&mut self) -> Result<()> {
-        use tcg_ir::{trigger_spec::read_trigger_spec, vm::TargetBindings};
+    fn clear_field_control_after_chain(&mut self) -> Result<()> {
+        let unit =
+            pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
+        let showdown = self.turn.priority().showdown().map(|open| open.battlefield);
+        let mut changed = false;
+        for (index, field) in self.fields.into_iter().take(self.field_count()).enumerate() {
+            let Some(controller) = field.controller else {
+                continue;
+            };
+            if showdown == Some(field.site)
+                || self
+                    .world()
+                    .members(field.site)
+                    .ok_or(WorldError::NoZone(field.site))?
+                    .iter()
+                    .filter_map(|&id| self.world().bind_entity(id))
+                    .any(|card| {
+                        self.controller(card) == Some(controller)
+                            && self.has_card_type(card, unit) == Some(true)
+                    })
+            {
+                continue;
+            }
+            self.trash_displaced_hidden(field.site, None)?;
+            self.fields[index].controller = None;
+            changed = true;
+        }
+        if changed {
+            self.sync_site_controllers();
+            self.refresh_witness_layers()?;
+        }
+        Ok(())
+    }
 
+    fn drop_unannouncable_triggers(&mut self) -> Result<()> {
+        use tcg_ir::trigger_spec::read_trigger_spec;
+
+        // Order a simultaneous wave before announcing its targets. An earlier
+        // declaration can change what is legal for the next capture.
+        if self.trigger_placement_options().nth(1).is_some() {
+            return Ok(());
+        }
         let mut unavailable = Vec::new();
         for (index, pending) in self.pending_triggers.iter().enumerate() {
-            if pending.is_reflexive() {
+            if !pending.has_declaration() {
                 continue;
             }
             let spec = read_trigger_spec(self.pack, pending.donor_definition, pending.slot)?;
@@ -3366,12 +3537,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 }
                 continue;
             }
-            let offers =
-                self.rules
-                    .triggers
-                    .target_offers(pending, &self.view(), &TargetBindings::new())?;
-            if let [target] = offers.as_slice()
-                && target.candidates.len() < usize::from(target.count[0])
+            // A paid optional trigger still offers its decline when its target
+            // cannot be declared.
+            if !(pending.optional && pending.payment_required)
+                && !self.has_minimum_trigger_targets(pending)?
             {
                 unavailable.push(index);
             }
@@ -3380,6 +3549,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.pending_triggers.remove(index);
         }
         Ok(())
+    }
+
+    fn has_minimum_trigger_targets(&self, capture: &CapturedTrigger) -> Result<bool> {
+        let offers = self.rules.triggers.target_offers(
+            capture,
+            &self.view(),
+            &tcg_ir::vm::TargetBindings::new(),
+        )?;
+        Ok(offers
+            .iter()
+            .all(|target| target.candidates.len() >= usize::from(target.count[0])))
     }
 
     fn run_effect(
@@ -3494,7 +3674,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .last()
             .filter(|entry| entry.id == id)
             .expect("new announcement exists");
-        let (played, destination) = match &item.payload {
+        let (played, deployment) = match &item.payload {
             Item::Spell(spell) => (
                 CompletedPlay {
                     actor,
@@ -3509,7 +3689,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ),
             Item::Deployment(deployment) => (
                 deployment.completed_play(ordinal),
-                Some(deployment.destination),
+                Some((deployment.destination, deployment.kind)),
             ),
             Item::Trigger { .. } | Item::Token(_) | Item::Activation(_) => {
                 unreachable!("only cards use the paid announcement path")
@@ -3517,15 +3697,18 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         };
         self.show_off
             .attach_paid(&self.entry.world, id, played.object, actor);
-        if let Some(destination) = destination {
-            let board = self.board.view(
-                &self.entry.world,
-                BoardServices {
-                    history,
-                    resources: None,
-                    facts: &self.facts,
-                },
-            );
+        if let Some((destination, kind)) = deployment {
+            let board = self
+                .board
+                .view(
+                    &self.entry.world,
+                    BoardServices {
+                        history,
+                        resources: None,
+                        facts: &self.facts,
+                    },
+                )
+                .with_play_card_type(played.object, self.rules.deployment.play_card_type(kind));
             let sources = self
                 .rules
                 .deployment
@@ -3544,8 +3727,21 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 history.record_permanent_at(actor, source)?;
             }
         }
-        history.record_play(self.pack, &self.entry.world, &played, destination)?;
+        let announcement_facts = history.record_play(
+            self.pack,
+            &self.entry.world,
+            &played,
+            deployment.map(|(destination, _)| destination),
+        )?;
         let source = played.object;
+        match priority
+            .last_payload_mut(id)
+            .expect("new announcement exists")
+        {
+            Item::Spell(spell) => spell.announcement_facts = announcement_facts,
+            Item::Deployment(deployment) => deployment.announcement_facts = announcement_facts,
+            _ => unreachable!("only cards use the paid announcement path"),
+        }
         self.facts
             .temporary_flow
             .retain(|&(seat, granted)| seat != actor || granted.entity != source.entity);
@@ -3631,6 +3827,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ProjectedChoice::Priority { .. }
                 | ProjectedChoice::ChainSpell(_)
                 | ProjectedChoice::ShowOff(_)
+                | ProjectedChoice::HandSelection(_)
+                | ProjectedChoice::ControlledUnit(_)
+                | ProjectedChoice::EquipmentHost(_)
+                | ProjectedChoice::EmpowerCost(_)
                 | ProjectedChoice::DeploymentPayment { .. }
                 | ProjectedChoice::DeploymentResources(_)
                 | ProjectedChoice::DeploymentObject(_)
@@ -3639,7 +3839,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 | ProjectedChoice::SpellModal(_)
                 | ProjectedChoice::SpellObject { .. }
                 | ProjectedChoice::TriggerTarget(_)
+                | ProjectedChoice::ProducerElection(_)
+                | ProjectedChoice::TriggerGroup(_)
                 | ProjectedChoice::TriggerOpponent(_)
+                | ProjectedChoice::TriggerZone(_)
                 | ProjectedChoice::TriggerFee(_)
                 | ProjectedChoice::SpellOpponent(_)
                 | ProjectedChoice::SpellZoneFirst(_)
@@ -3667,6 +3870,19 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 }
 
+fn trigger_usage_attempt(capture: &CapturedTrigger, turn: u32) -> UsageAttempt {
+    let turn = u64::from(turn);
+    UsageAttempt {
+        actor: capture.origin.actor,
+        source: capture.origin.source,
+        ability: capture.slot,
+        clock: UsageClock {
+            turn,
+            round: turn.div_ceil(2),
+        },
+    }
+}
+
 struct DeploymentBoard<'a, 'p> {
     board: &'a BoardModel<'p>,
     fields: &'a [BattlefieldControl],
@@ -3677,6 +3893,17 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
     fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's {
         self.board.view(world, self.services)
     }
+
+    fn play_cost_expressions<'s>(
+        &'s self,
+        world: &'s WorldState,
+        source: EntityRef,
+        card_type: u32,
+    ) -> impl ExprHost + 's {
+        self.board
+            .view(world, self.services)
+            .with_play_card_type(source, card_type)
+    }
     fn adjust_next_card_box(
         &self,
         _: &WorldState,
@@ -3684,6 +3911,11 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
         cost: &mut crate::resources::BoxCost,
     ) {
         self.services.facts.adjust_next_card_box(actor, cost);
+    }
+    fn optional_cost_rebates(&self, world: &WorldState, actor: SeatId) -> u32 {
+        self.board
+            .view(world, self.services)
+            .optional_cost_rebates(actor)
     }
     fn battlefield_controller(&self, _: &WorldState, zone: ZoneId) -> Option<SeatId> {
         self.fields
@@ -3744,6 +3976,7 @@ impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
         fn zone_members(zone: ZoneId) -> Option<Vec<EntityRef>>;
         fn owner(entity: EntityRef) -> Option<SeatId>;
         fn controller(entity: EntityRef) -> Option<SeatId>;
+        fn allows_target(actor: SeatId, source: EntityRef, target: EntityRef) -> bool;
         fn controlled_by(entity: EntityRef, player: SeatId) -> Option<bool>;
         fn opponent(player: SeatId) -> Option<SeatId>;
         fn derived_stat(entity: EntityRef, stat: u32) -> Option<i32>;
@@ -3892,7 +4125,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let world = &mut self.entry.world;
         let mark = world.begin()?;
         let result = (|| {
-            for &(card, owner, zone, _) in &moves {
+            for &(card, owner, zone, before) in &moves {
+                if before.is_some() && self.facts.is_copied_token(card) {
+                    world.retire_entity(card)?;
+                    continue;
+                }
                 let slot = world.members(zone).ok_or(WorldError::NoZone(zone))?.len() as u16;
                 world.move_entity(
                     card.entity,
@@ -3900,6 +4137,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     IncarnationChange::Advance,
                 )?;
                 world.set_controller(card.entity, owner)?;
+                if before.is_some() {
+                    world.set_orientation(card.entity, READY)?;
+                }
             }
             Ok::<_, WorldError>(())
         })();
@@ -4302,6 +4542,24 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 amount,
             } => self.set_board_counter(origin.actor, target, counter, amount),
             intent @ VmIntent::GrantKeywords { .. } => self.grant_board_keywords(&intent),
+            VmIntent::ChangeKeyword {
+                target,
+                keyword,
+                present,
+                duration,
+            } => {
+                let layer = pack_symbol(self.pack, "layer", "keywords")
+                    .ok_or(MatchError::MissingSymbol("keyword layer"))?;
+                let modifier = if present {
+                    tcg_ir::vm::VmModifier::AddKeyword {
+                        keyword,
+                        argument: None,
+                    }
+                } else {
+                    tcg_ir::vm::VmModifier::RemoveKeyword(keyword)
+                };
+                self.add_board_modifiers(&[target], layer, modifier, duration)
+            }
             VmIntent::AddModifier {
                 target,
                 layer,

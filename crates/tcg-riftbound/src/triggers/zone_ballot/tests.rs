@@ -330,6 +330,7 @@ impl<'p> Fixture<'p> {
                                     },
                                     placement: Some(item.placement),
                                     facts: Default::default(),
+                                    route_card_type: None,
                                 }),
                                 amount: None,
                             },

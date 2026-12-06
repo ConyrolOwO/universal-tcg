@@ -357,6 +357,7 @@ fn encode_priority(out: &mut Writer, prompt: PriorityPrompt) -> Result<()> {
                 out.u8(1);
                 out.u16(execution);
             }
+            ChainSpellStage::PrecedingTarget => out.u8(2),
         },
         ShowOff { step, .. } => out.u8(step as u8),
         GrantedAttachment {

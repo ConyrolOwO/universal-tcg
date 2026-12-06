@@ -54,6 +54,13 @@ pub struct SpellResourceBallot {
     options: Vec<SpellResourceOption>,
     actions: Vec<ActionSpec>,
     object: Option<PaidSpellObject>,
+    concealed: Option<ConcealedRecord>,
+    ordered_fee: Option<OrderedFeeElection>,
+}
+
+#[derive(Clone, Copy)]
+struct OrderedFeeElection {
+    payable_fee: Option<OrderedFee>,
 }
 
 impl SpellResourceBallot {
@@ -81,7 +88,19 @@ impl SpellResourceBallot {
             options,
             actions,
             object: None,
+            concealed: None,
+            ordered_fee: None,
         }
+    }
+
+    pub(super) fn with_ordered_fee(mut self, fee: Option<OrderedFee>) -> Self {
+        self.ordered_fee = Some(OrderedFeeElection { payable_fee: fee });
+        self
+    }
+
+    pub(super) fn with_concealed(mut self, record: Option<ConcealedRecord>) -> Self {
+        self.concealed = record;
+        self
     }
 
     pub(super) fn with_object(
@@ -194,6 +213,22 @@ impl Spells<'_> {
         next_request: NonZeroU32,
     ) -> Result<SpellResourceSelection, SpellError> {
         let action = ballot.bind(context.world, cache, response)?;
+        if let Some(election) = ballot.ordered_fee {
+            let (payment, targets) = self.ordered_resources(context, priority, ballot, election)?;
+            return match action {
+                SpellResourceOption::Activate(source) if payment.activations.contains(&source) => {
+                    Ok(SpellResourceSelection::Activate(source))
+                }
+                SpellResourceOption::Continue => {
+                    let targets = targets.ok_or(SpellError::Unaffordable)?;
+                    let targets = targets.with_request(next_request);
+                    Ok(SpellResourceSelection::Continue(Box::new(
+                        SpellDeclaration::Ordered(targets),
+                    )))
+                }
+                _ => Err(SpellError::StaleDeclaration),
+            };
+        }
         let refreshed = self.resource_preview(context, priority, ballot)?;
         match action {
             SpellResourceOption::Activate(source)
@@ -207,7 +242,9 @@ impl Spells<'_> {
                     Some(object) => refreshed.finish_object(priority.window(), object)?,
                     None => refreshed.into_declaration(next_request, priority.window())?,
                 };
-                Ok(SpellResourceSelection::Continue(Box::new(declaration)))
+                Ok(SpellResourceSelection::Continue(Box::new(
+                    concealed::concealed_declaration(declaration, ballot.concealed),
+                )))
             }
         }
     }
@@ -220,10 +257,12 @@ impl Spells<'_> {
         prior: &SpellResourceBallot,
         request: NonZeroU32,
     ) -> Result<SpellResourceBallot, SpellError> {
-        let preview = self.resource_preview(context, priority, prior)?;
+        let payment = self.resource_payment(context, priority, prior)?;
         let mut ballot =
-            SpellResourceBallot::new(request, preview.option, priority.window(), preview.payment);
+            SpellResourceBallot::new(request, prior.option, priority.window(), payment)
+                .with_concealed(prior.concealed);
         ballot.object = prior.object;
+        ballot.ordered_fee = prior.ordered_fee;
         Ok(ballot)
     }
 
@@ -236,18 +275,51 @@ impl Spells<'_> {
         previous: &SpellResourceBallot,
         action: LegendResourceAction,
     ) -> Result<AddedLegendResource, SpellError> {
-        let preview = self.resource_preview(context, priority, previous)?;
-        if !preview.payment.activations.contains(&action) {
+        let payment = self.resource_payment(context, priority, previous)?;
+        if !payment.activations.contains(&action) {
             return Err(SpellError::StaleDeclaration);
         }
         Ok(self.legends.commit(
             context.world,
             context.pools,
             priority,
-            preview.option.actor,
+            previous.option.actor,
             action,
             &ScopedSpellBoard(context.board),
         )?)
+    }
+
+    fn resource_payment(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        prior: &SpellResourceBallot,
+    ) -> Result<SpellPaymentPreview, SpellError> {
+        if let Some(election) = prior.ordered_fee {
+            return self
+                .ordered_resources(context, priority, prior, election)
+                .map(|(payment, _)| payment);
+        }
+        Ok(self.resource_preview(context, priority, prior)?.payment)
+    }
+
+    fn ordered_resources(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        ballot: &SpellResourceBallot,
+        election: OrderedFeeElection,
+    ) -> Result<(SpellPaymentPreview, Option<OrderedStrikeBallot>), SpellError> {
+        if ballot.window != priority.window() {
+            return Err(SpellError::StaleDeclaration);
+        }
+        self.ordered_election_payment(
+            context,
+            priority,
+            (ballot.option, ballot.concealed),
+            election.payable_fee,
+            ballot.request,
+        )
     }
 
     fn resource_preview(
@@ -260,7 +332,10 @@ impl Spells<'_> {
             return Err(SpellError::StaleDeclaration);
         }
         let option = prior.option;
-        let preview = self.preview_spell(context, priority, option.actor, option.source)?;
+        let preview = match prior.concealed {
+            Some(record) => self.preview_concealed(context, priority, record)?,
+            None => self.preview_spell(context, priority, option.actor, option.source)?,
+        };
         if preview.option != option {
             return Err(SpellError::StaleDeclaration);
         }
@@ -288,7 +363,7 @@ impl Spells<'_> {
             Some(spending),
         )?;
         let relevant = activations.iter().any(|activation| match activation.scope {
-            SpendingScope::Spell => power_decision,
+            SpendingScope::Spell | SpendingScope::Board => power_decision,
             SpendingScope::Showdown => cost.energy > 0,
             SpendingScope::Gear => false,
         });
@@ -301,7 +376,7 @@ impl Spells<'_> {
             for activation in &activations {
                 let resource = self
                     .legends
-                    .resource_id(activation.scope)
+                    .action_resource(context.world, *activation)
                     .ok_or(SpellError::MissingSymbol(activation.scope.resource()))?;
                 let amount = preview
                     .amount(actor, resource)

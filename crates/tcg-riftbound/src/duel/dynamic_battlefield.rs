@@ -309,6 +309,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         };
         if let Some(field) = field {
+            #[cfg(test)]
+            super::token_birth_trace::record_battlefield(field, item.paid.actor);
             self.additional_battlefield = Some(field);
             self.fields[field_count] = BattlefieldControl {
                 site: field.site,

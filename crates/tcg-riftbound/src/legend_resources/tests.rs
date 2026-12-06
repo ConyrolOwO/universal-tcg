@@ -238,9 +238,10 @@ fn actual_legend_activations_exhaust_preserve_priority_and_rollback_overflow() {
     assert_eq!(pack.header.snapshot_id, SNAPSHOT);
     for scope in SpendingScope::ALL {
         let mut fixture = Fixture::new(&pack);
-        let source = fixture.place(scope.card(), A, SeatZone::Legend);
-        fixture.place(scope.card(), B, SeatZone::Legend);
-        fixture.place(scope.card(), A, SeatZone::Base);
+        let card = scope.card().unwrap();
+        let source = fixture.place(card, A, SeatZone::Legend);
+        fixture.place(card, B, SeatZone::Legend);
+        fixture.place(card, A, SeatZone::Base);
         let action = LegendResourceAction { source, scope };
         assert_eq!(fixture.options(A, None), [action]);
         assert!(fixture.options(B, None).is_empty());
@@ -290,6 +291,55 @@ fn actual_legend_activations_exhaust_preserve_priority_and_rollback_overflow() {
         assert!(fixture.priority.chain().is_empty());
         assert_eq!(fixture.priority.pass(A).unwrap(), Window::FinishShowdown);
     }
+}
+
+#[test]
+#[ignore = "requires the signed 689-slot tournament pack at TCG_RIFTBOUND_LEGEND_RESOURCES_PACK"]
+fn signed_board_credits_require_a_ready_controlled_source_in_play() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut fixture = Fixture::new(&pack);
+    let source = fixture.place("riftbound:seal-of-discord", A, SeatZone::Base);
+    fixture.place("riftbound:seal-of-discord", A, SeatZone::Hand);
+    fixture.place("riftbound:seal-of-focus", B, SeatZone::Base);
+    let action = LegendResourceAction {
+        source,
+        scope: SpendingScope::Board,
+    };
+    assert_eq!(fixture.options(A, None), [action]);
+    assert!(fixture.options(B, None).is_empty());
+
+    let credit = fixture.commit(action).unwrap();
+    let chaos = ResourceId(
+        u8::try_from(pack_symbol(pack.body, "resource", "power_chaos").unwrap()).unwrap(),
+    );
+    assert_eq!(credit.resource, chaos);
+    assert_eq!(fixture.pools.amount(A, chaos), Some(1));
+    assert_eq!(
+        fixture.world.resolve_entity(source).unwrap().orientation,
+        EXHAUSTED
+    );
+    assert!(fixture.options(A, None).is_empty());
+    assert!(fixture.commit(action).is_err());
+
+    let gold = fixture.place("riftbound:gold", A, SeatZone::Base);
+    let action = LegendResourceAction {
+        source: gold,
+        scope: SpendingScope::Board,
+    };
+    let wild = ResourceId(
+        u8::try_from(pack_symbol(pack.body, "resource", "power_wild").unwrap()).unwrap(),
+    );
+    fixture.pools.set(A, wild, u32::MAX).unwrap();
+    assert!(fixture.commit(action).is_err());
+    assert_eq!(
+        fixture.world.resolve_entity(gold).unwrap().orientation,
+        READY
+    );
+    fixture.pools.set(A, wild, 0).unwrap();
+    assert_eq!(fixture.commit(action).unwrap().resource, wild);
+    assert_eq!(fixture.world.resolve_entity(gold), None);
+    assert_eq!(fixture.pools.amount(A, wild), Some(1));
 }
 
 #[test]
@@ -343,7 +393,7 @@ fn actual_scopes_pay_only_the_matching_printed_spell_gear_or_showdown_price() {
         (SpendingScope::Showdown, SpendPurpose::Spell, &incinerate, 1),
     ] {
         let mut fixture = Fixture::new(&pack);
-        let source = fixture.place(scope.card(), A, SeatZone::Legend);
+        let source = fixture.place(scope.card().unwrap(), A, SeatZone::Legend);
         for _ in 0..count {
             fixture.place("riftbound:mind-rune", A, SeatZone::Runes);
         }

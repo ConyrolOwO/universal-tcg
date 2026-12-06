@@ -308,7 +308,7 @@ pub fn submit_journaled<R: RngSource + Clone>(
     Ok(())
 }
 
-fn identity(pack: &PackView<'_>) -> SnapshotIdentity {
+pub(super) fn identity(pack: &PackView<'_>) -> SnapshotIdentity {
     SnapshotIdentity {
         pack_sha256: pack.header.content_sha256,
         ir_abi_version: pack.header.ir_abi_version,

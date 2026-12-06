@@ -4,13 +4,12 @@ use std::{
     io::{BufWriter, Write},
 };
 
-use tcg_core::{
-    EntityId,
-    observation::{CandidateAction, ObservedCard, OpaqueHandle},
-};
+use tcg_core::observation::CandidateAction;
 use tcg_ir::{
-    play_spec::{TimingRef, read_play_spec},
-    vm::TargetBindings,
+    activation_spec::read_activation_spec,
+    eval::EvalContext,
+    play_spec::{ObjectCostActionRef, PaymentRef, TimingRef, read_play_spec},
+    vm::{Bindings, TargetBindings},
 };
 use tcg_pack::ArchivedSlotStatus;
 
@@ -31,6 +30,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub(super) fn normalized_legacy(candidate: &Value) -> Value {
     let public = candidate["public"].as_object().unwrap();
     let value = &candidate["value"];
+    let action = public.get("action").unwrap_or(&value["action"]);
     let other: BTreeMap<_, _> = public
         .iter()
         .filter(|(key, value)| {
@@ -53,6 +53,7 @@ pub(super) fn normalized_legacy(candidate: &Value) -> Value {
                     | "power"
                     | "timing"
             ) && !(key.as_str() == "hidden" && **value == false)
+                && !(action == "activate_ability" && key.as_str() == "exhaust" && **value == false)
         })
         .collect();
     let encoded = value.as_object().map(|fields| {
@@ -63,11 +64,13 @@ pub(super) fn normalized_legacy(candidate: &Value) -> Value {
                     key.as_str(),
                     "action" | "card" | "destination" | "accelerate"
                 ) && !(key.as_str() == "hidden" && **value == false)
+                    && !(action == "activate_ability"
+                        && public.get("ability").is_some()
+                        && matches!(key.as_str(), "ability_ref" | "path"))
                     && public.get(key.as_str()) != Some(*value)
             })
             .collect::<BTreeMap<_, _>>()
     });
-    let action = public.get("action").unwrap_or(&value["action"]);
     let object = public
         .get("card_id")
         .map(|card| json!([value["card"], card]));
@@ -90,6 +93,23 @@ pub(super) fn normalized_legacy(candidate: &Value) -> Value {
     })
 }
 
+fn legacy_ability(card: &str, activation: &str) -> Option<&'static str> {
+    Some(match (card, activation) {
+        ("riftbound:steel-paws" | "riftbound:nasus-ascended", "rules-0") => "empower",
+        (_, "rules-empower") => "empower_source",
+        ("riftbound:rogue-assassin", "rules-showdown-recall") => "rogue_assassin_recall",
+        ("riftbound:heart-of-the-tempest", "rules-grant-assault") => "grant_keywords",
+        ("riftbound:bashful-bloom", "rules-0") => "make_ready_sprite",
+        ("riftbound:pack-of-wonders", "rules-return-object") => "return_friendly_board_object",
+        ("riftbound:poro-snax" | "riftbound:invigorating-bloom", "rules-1") => "draw",
+        ("riftbound:treasure-trove", "rules-kill-source") => "kill_source",
+        ("riftbound:riven-deserter", "rules-ready") => "ready",
+        ("riftbound:ziggs-explosive", "rules-bomb") => "play_battlefield_gear_token",
+        ("riftbound:forge-of-the-fluft", "rules-granted-attach") => "attach_equipment",
+        _ => return None,
+    })
+}
+
 pub(super) fn world_zones(world: &WorldState, zones: &[(String, ZoneId)], legacy: &Value) -> Value {
     let positions: BTreeMap<_, Vec<_>> = zones
         .iter()
@@ -104,42 +124,43 @@ pub(super) fn world_zones(world: &WorldState, zones: &[(String, ZoneId)], legacy
     json!(positions)
 }
 
-fn physical_object<'a>(
-    world: &WorldState,
-    view: &DuelObservation<'a>,
-    zones: &[(String, ZoneId)],
-    handle: OpaqueHandle,
-) -> (EntityId, &'a ObservedCard) {
-    let observed = zones
-        .iter()
-        .filter_map(|(_, zone)| view.cards_in(*zone))
-        .flatten()
-        .find(|object| object.handle == handle)
-        .expect("projected subject appears in its seat's visible zones");
-    let position = usize::from(
-        observed
-            .anchor
-            .slot
-            .expect("whole visible choice source zone"),
-    );
-    let id = world.members(observed.anchor.zone).unwrap()[position];
-    let current = world.entity(id).unwrap();
-    assert_eq!(current.definition, observed.definition);
-    (id, observed)
-}
-
-pub(super) fn normalized_native(
-    pack: &ArchivedGamePack,
-    world: &WorldState,
+pub(super) fn normalized_native<R: RngSource + Clone>(
+    duel: &Duel<'_, R>,
+    actor: SeatId,
     view: &DuelObservation<'_>,
     zones: &[(String, ZoneId)],
-    window: Window,
     candidate: &CandidateAction,
 ) -> Value {
+    let pack = duel.pack();
+    let window = duel.turn().priority().window();
     let kind = candidate.kind;
-    let physical = candidate
-        .subject
-        .map(|handle| physical_object(world, view, zones, handle));
+    let physical = candidate.subject.map(|handle| {
+        let entity = duel
+            .visible_choice_entity(actor, handle)
+            .expect("projected subject has a live seat-local handle");
+        (entity.entity, duel.world().resolve_entity(entity).unwrap())
+    });
+    let activation = (kind == PriorityActionKind::ActivateGear as u16).then(|| {
+        let (_, source) = physical.expect("activation has a source");
+        let slot = u32::from(candidate.aux);
+        let owns_slot = |card: &tcg_pack::game_pack::ArchivedCardDef| {
+            let start = card.slots.start.to_native();
+            (start..start + card.slots.len.to_native()).contains(&slot)
+        };
+        let definition = if owns_slot(&pack.cards[source.definition.0 as usize]) {
+            source.definition
+        } else {
+            CardDefId(
+                pack.cards
+                    .iter()
+                    .position(owns_slot)
+                    .expect("granted ability has a signed donor") as u32,
+            )
+        };
+        read_activation_spec(pack, definition, slot)
+            .expect("signed activation slot")
+            .expect("activation declaration")
+    });
     let (action, destination, timing, accelerate) = match kind {
         code if code == PriorityActionKind::PlayUnit as u16 && candidate.flags == REVEALED_UNIT => {
             ("play_unit", Some(candidate.aux), Some("reaction"), false)
@@ -148,7 +169,7 @@ pub(super) fn normalized_native(
             "play_unit",
             Some(candidate.aux),
             None,
-            candidate.flags == ACCELERATE,
+            candidate.flags & ACCELERATE != 0,
         ),
         code if code == PriorityActionKind::PlayGear as u16
             && candidate.flags & GEAR_REACTION != 0 =>
@@ -194,24 +215,19 @@ pub(super) fn normalized_native(
         code if code == PriorityActionKind::Hide as u16 => {
             ("hide_card", Some(candidate.aux), None, false)
         }
-        code if code == PriorityActionKind::ActivateGear as u16 => {
-            let equip = pack
-                .bytecode
-                .slots
-                .get(usize::from(candidate.aux))
-                .and_then(|slot| pack.strings.get(slot.name.to_native() as usize))
-                .is_some_and(|name| name.as_str() == "rules-equip");
-            (
-                if equip {
-                    "activate_equip"
-                } else {
-                    "activate_ability"
-                },
-                None,
-                None,
-                false,
-            )
-        }
+        code if code == PriorityActionKind::ActivateGear as u16 => (
+            if activation
+                .as_ref()
+                .is_some_and(|spec| spec.id.value == "rules-equip")
+            {
+                "activate_equip"
+            } else {
+                "activate_ability"
+            },
+            None,
+            None,
+            false,
+        ),
         code if code == PriorityActionKind::EndTurn as u16 => ("end_turn", None, None, false),
         code if code == PriorityActionKind::Pass as u16 => ("pass", None, None, false),
         code if code == RuneActionKind::Exhaust as u16 => ("tap_rune", None, None, false),
@@ -219,28 +235,96 @@ pub(super) fn normalized_native(
         LEGEND_RESOURCE_ACTION => ("activate_resource", None, None, false),
         _ => panic!("unexpected native first decision action {kind}"),
     };
-    let destination = destination.map(|raw| {
+    let zone_name = |raw| {
         let raw = u8::try_from(raw).unwrap();
         &zones
             .iter()
             .find(|(_, zone)| zone.0 == raw)
             .expect("known first decision destination")
             .0
-    });
+    };
+    let destination = destination.map(zone_name);
     let source =
         physical.map(|(id, observed)| json!([id.0 + 1, card_id(pack, observed.definition)]));
     let cost = view.priority_cost(candidate.cost_ref);
     assert!(candidate.target.is_none());
     let hiding = kind == PriorityActionKind::Hide as u16;
     let other = match kind {
+        code if code == PriorityActionKind::ActivateGear as u16 => activation
+            .zip(physical)
+            .and_then(|(spec, (entity, _))| {
+                let card = card_id(pack, spec.card);
+                if spec.id.value == "rules-equip" {
+                    let registers = Bindings::new();
+                    let targets = TargetBindings::new();
+                    let eval = EvalContext {
+                        pack,
+                        program: spec.program(),
+                        host: duel,
+                        actor,
+                        source: duel.world().bind_entity(entity).unwrap(),
+                        registers: &registers,
+                        inputs: &registers,
+                        targets: &targets,
+                    };
+                    let mut extra = serde_json::Map::new();
+                    for payment in spec.cost.stages.iter().flat_map(|stage| &stage.payments) {
+                        match payment {
+                            PaymentRef::Resource { resource, amount, .. } if resource.name == "experience" => {
+                                extra.insert("xp".into(), json!(eval.int(amount.index).unwrap()));
+                            }
+                            PaymentRef::Object { action: ObjectCostActionRef::Recycle { .. }, count: [min, max], .. } if min == max => {
+                                extra.insert("equip_physical_cost".into(), json!("recycle_trash"));
+                                extra.insert("count".into(), json!(min));
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Some(Value::Object(extra));
+                }
+                legacy_ability(card, spec.id.value).map(|ability| {
+                    if card == "riftbound:poro-snax" {
+                        let exhausts = spec
+                            .cost
+                            .stages
+                            .iter()
+                            .flat_map(|stage| &stage.payments)
+                            .any(|payment| {
+                                matches!(
+                                    payment,
+                                    PaymentRef::Object {
+                                        action: ObjectCostActionRef::Exhaust,
+                                        ..
+                                    }
+                                )
+                            });
+                        json!({"ability": ability, "exhaust": exhausts, "kill_cost": {"kind": "source"}})
+                    } else {
+                        json!({"ability": ability})
+                    }
+                })
+            })
+            .unwrap_or_else(|| json!({})),
         code if code == PriorityActionKind::Hide as u16 => json!({"battlefield": destination}),
         code if code == PriorityActionKind::PlayUnit as u16 && candidate.flags == REVEALED_UNIT => {
+            json!({"hidden": true})
+        }
+        code if code == PriorityActionKind::PlayUnit as u16 && accelerate => {
+            crate::deployment::DeploymentAcceleration::from_flags(candidate.flags)
+                .and_then(crate::deployment::DeploymentAcceleration::rebated_price)
+                .map_or_else(|| json!({}), |[energy, power]| {
+                    json!({"accelerate_quote": {"energy": energy, "power": power}})
+                })
+        }
+        code if code == PriorityActionKind::PlayGear as u16
+            && candidate.flags & crate::ballots::GEAR_CONCEALED != 0 =>
+        {
             json!({"hidden": true})
         }
         code if code == PriorityActionKind::PlaySpell as u16
             && candidate.flags & crate::ballots::SPELL_CONCEALED != 0 =>
         {
-            json!({"hidden": true})
+            json!({"hidden": true, "battlefield": zone_name(candidate.aux)})
         }
         code if code == PriorityActionKind::PlaySpell as u16
             && candidate.flags & SPELL_FLOW != 0 =>
@@ -255,6 +339,25 @@ pub(super) fn normalized_native(
         }
         LEGEND_RESOURCE_ACTION if candidate.aux == SpendingScope::Showdown as u16 => {
             json!({"amount": 1, "resource": "energy", "spend_scope": "showdown"})
+        }
+        LEGEND_RESOURCE_ACTION if candidate.aux == SpendingScope::Board as u16 => {
+            let (_, source) = physical.expect("resource activation has a source");
+            let card = &pack.cards[source.definition.0 as usize];
+            let first = card.slots.start.to_native();
+            let domain = (first..first + card.slots.len.to_native())
+                .filter_map(|slot| read_activation_spec(pack, source.definition, slot).ok().flatten())
+                .filter(|spec| matches!(spec.timing, TimingRef::ImmediateNamed(timing) if timing.name == "resource_ability"))
+                .flat_map(|spec| spec.cost.stages.into_iter().flat_map(|stage| stage.payments))
+                .find_map(|payment| match payment {
+                    PaymentRef::Credit { resource, .. } => resource.name.strip_prefix("power_"),
+                    _ => None,
+                })
+                .expect("signed board resource domain");
+            if domain == "wild" {
+                json!({"amount": 1, "domain": "any_domain"})
+            } else {
+                json!({"amount": 1, "domain": domain, "resource": "power"})
+            }
         }
         LEGEND_RESOURCE_ACTION => panic!("unknown projected Legend scope {}", candidate.aux),
         _ => json!({}),
@@ -367,16 +470,7 @@ fn first_native(
         .candidates()
         .unwrap()
         .iter()
-        .map(|candidate| {
-            normalized_native(
-                pack.body,
-                duel.world(),
-                &view,
-                &zones,
-                duel.turn().priority().window(),
-                candidate,
-            )
-        })
+        .map(|candidate| normalized_native(&duel, actor, &view, &zones, candidate))
         .collect();
     let gap: Vec<_> = duel.priority_spell_gaps().iter().map(|gap| {
         let object = duel.world().resolve_entity(gap.source).unwrap();

@@ -2538,14 +2538,14 @@ fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
         duel.world().resolve_entity(reserve).unwrap().orientation,
         reserve_pose
     );
-    assert!(
-        duel.battlefield_control()
-            .iter()
-            .all(|field| field.controller.is_none())
-    );
     assert_eq!(
         duel.finish_chain_cleanup(upper).unwrap(),
         Window::SpellPriority(a)
+    );
+    assert!(
+        duel.battlefield_control()
+            .iter()
+            .all(|field| field.controller == Some(b))
     );
 
     submit_pass(&mut duel, a);
@@ -2560,6 +2560,11 @@ fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
         }
     );
     assert_eq!(duel.finish_chain_cleanup(lower).unwrap(), Window::Main(a));
+    assert!(
+        duel.battlefield_control()
+            .iter()
+            .all(|field| field.controller.is_none())
+    );
     assert_eq!(
         duel.world().members(hand).unwrap().last(),
         Some(&expected_draw)
@@ -3264,8 +3269,9 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
             duel.world().locate(ally.entity).unwrap().zone,
             if blocked { base } else { site }
         );
-        assert_eq!(duel.fields[0].controller, (!blocked).then_some(a));
+        assert_eq!(duel.fields[0].controller, Some(a));
         assert_eq!(duel.finish_chain_cleanup(effect).unwrap(), Window::Main(a));
+        assert_eq!(duel.fields[0].controller, (!blocked).then_some(a));
     }
 }
 

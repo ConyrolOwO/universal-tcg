@@ -9,6 +9,8 @@ use crate::duel::gear_activations::{ActivationPrice, EquipPrice};
 pub const SELECT_EQUIPMENT_HOST: u16 = 0x287;
 pub const SELECT_EMPOWER_COST: u16 = 0x28a;
 pub const SELECT_EQUIPMENT_RECYCLE: u16 = 0x28b;
+pub const SELECT_ACTIVATION_TARGET: u16 = 0x28e;
+pub const SELECT_ACTIVATION_EXHAUST_COST: u16 = 0x28f;
 pub const SELECT_EQUIPMENT_POWER: u16 = 0x2d0;
 pub const SELECT_EQUIPMENT_EXHAUST: u16 = 0x2d1;
 
@@ -39,12 +41,18 @@ pub(super) struct EquipmentBallot {
     choice: GearActivationOption,
     window: Window,
     actions: Vec<ActionSpec>,
-    host: Option<EntityRef>,
+    stage: EquipmentStage,
+}
+
+#[derive(Clone, Copy)]
+enum EquipmentStage {
+    Host,
+    Cost { target: Option<EntityRef> },
 }
 
 impl EquipmentBallot {
     pub(super) fn prompt(&self) -> PriorityPrompt {
-        if self.host.is_some() {
+        if matches!(self.stage, EquipmentStage::Cost { .. }) {
             PriorityPrompt::EquipmentCost {
                 request: self.request,
                 actor: self.choice.actor,
@@ -58,11 +66,15 @@ impl EquipmentBallot {
     }
 
     pub(super) fn visible_request(&self, viewer: SeatId, current: bool) -> Option<NonZeroU32> {
-        (viewer == self.choice.actor && current && self.host.is_none()).then_some(self.request)
+        (viewer == self.choice.actor && current && matches!(self.stage, EquipmentStage::Host))
+            .then_some(self.request)
     }
 
     pub(super) fn visible_cost_request(&self, viewer: SeatId, current: bool) -> Option<NonZeroU32> {
-        (viewer == self.choice.actor && current && self.host.is_some()).then_some(self.request)
+        (viewer == self.choice.actor
+            && current
+            && matches!(self.stage, EquipmentStage::Cost { .. }))
+        .then_some(self.request)
     }
 }
 
@@ -219,7 +231,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             });
             return Ok(PrioritySubmission::EmpowerCost(request));
         }
+        let donors = self.activation_exhaust_donors(choice)?;
         let Some(candidates) = self.activation_targets(choice)? else {
+            if let Some(donors) = donors {
+                return self.publish_activation_exhaust_cost(choice, None, donors);
+            }
             let id = self.activate_gear(choice)?;
             self.invalidate_priority_ballot();
             return Ok(PrioritySubmission::Activation(id));
@@ -227,21 +243,39 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if candidates.is_empty() {
             return Err(BallotError::StaleRequest.into());
         }
-        let request = self.next_priority_request()?;
+        let kind = if donors.is_some() {
+            SELECT_ACTIVATION_TARGET
+        } else {
+            SELECT_EQUIPMENT_HOST
+        };
         let actions = candidates
             .into_iter()
             .map(|host| {
                 Ok(ActionSpec {
-                    kind: SELECT_EQUIPMENT_HOST,
+                    kind,
                     subject: Some(host),
                     cost_ref: self.activation_target_tax(choice, host)?,
                     ..ActionSpec::default()
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        self.publish_equipment_ballot(choice, EquipmentStage::Host, ChoiceSchema::Option, actions)
+    }
+
+    fn publish_equipment_ballot(
+        &mut self,
+        choice: GearActivationOption,
+        stage: EquipmentStage,
+        schema: ChoiceSchema,
+        actions: Vec<ActionSpec>,
+    ) -> Result<PrioritySubmission> {
+        if actions.is_empty() {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let request = self.next_priority_request()?;
         self.rebuild_observers(Some(ProjectionBallot {
             active: choice.actor,
-            schema: ChoiceSchema::Option,
+            schema,
             actions: &actions,
         }))?;
         self.priority_sequence = request.get();
@@ -250,9 +284,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             choice,
             actions,
             window: self.turn.priority().window(),
-            host: None,
+            stage,
         });
-        Ok(PrioritySubmission::EquipmentHost(request))
+        Ok(match stage {
+            EquipmentStage::Host => PrioritySubmission::EquipmentHost(request),
+            EquipmentStage::Cost { .. } => PrioritySubmission::EquipmentCost(request),
+        })
+    }
+
+    fn publish_activation_exhaust_cost(
+        &mut self,
+        choice: GearActivationOption,
+        target: Option<EntityRef>,
+        donors: Vec<EntityRef>,
+    ) -> Result<PrioritySubmission> {
+        self.publish_equipment_ballot(
+            choice,
+            EquipmentStage::Cost { target },
+            ChoiceSchema::Set { min: 1, max: 1 },
+            donors
+                .into_iter()
+                .map(|donor| ActionSpec {
+                    kind: SELECT_ACTIVATION_EXHAUST_COST,
+                    subject: Some(donor),
+                    ..ActionSpec::default()
+                })
+                .collect(),
+        )
     }
 
     pub fn submit_empower_cost(
@@ -302,10 +360,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<ChainId> {
         let choice = self
             .equipment_ballot()
-            .filter(|ballot| ballot.request == response.request && ballot.host.is_none())
+            .filter(|ballot| {
+                ballot.request == response.request && matches!(ballot.stage, EquipmentStage::Host)
+            })
             .ok_or(BallotError::StaleRequest)?
             .choice;
-        if self.activation_recycle(choice)?.is_some() || self.has_equip_price_election(choice)? {
+        if self.activation_recycle(choice)?.is_some()
+            || self.has_equip_price_election(choice)?
+            || self.activation_exhaust_donors(choice)?.is_some()
+        {
             return Err(BallotError::InvalidOption.into());
         }
         match self.submit_equipment_host_choice(actor, response)? {
@@ -321,7 +384,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<PrioritySubmission> {
         let ballot = self
             .equipment_ballot()
-            .filter(|ballot| ballot.request == response.request && ballot.host.is_none())
+            .filter(|ballot| {
+                ballot.request == response.request && matches!(ballot.stage, EquipmentStage::Host)
+            })
             .ok_or(BallotError::StaleRequest)?;
         let choice = ballot.choice;
         if actor != choice.actor {
@@ -347,6 +412,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .and_then(|subject| observer.resolve_handle(self.world(), subject))
             .filter(|&host| Some(host) == action.subject)
             .ok_or(BallotError::StaleProjection)?;
+        if let Some(donors) = self.activation_exhaust_donors(choice)? {
+            return self.publish_activation_exhaust_cost(choice, Some(host), donors);
+        }
         let ballot = if let Some(prices) = self.equip_prices(choice, host, false)? {
             let actions = prices
                 .into_iter()
@@ -385,24 +453,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             None
         };
         if let Some((schema, actions)) = ballot {
-            if actions.is_empty() {
-                return Err(BallotError::StaleRequest.into());
-            }
-            let request = self.next_priority_request()?;
-            self.rebuild_observers(Some(ProjectionBallot {
-                active: actor,
-                schema,
-                actions: &actions,
-            }))?;
-            self.priority_sequence = request.get();
-            self.projected_choice = ProjectedChoice::EquipmentHost(EquipmentBallot {
-                request,
+            return self.publish_equipment_ballot(
                 choice,
-                window: self.turn.priority().window(),
+                EquipmentStage::Cost { target: Some(host) },
+                schema,
                 actions,
-                host: Some(host),
-            });
-            return Ok(PrioritySubmission::EquipmentCost(request));
+            );
         }
         let id = self.activate_gear_with_target(choice, Some(host))?;
         self.invalidate_priority_ballot();
@@ -417,8 +473,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<ChainId> {
         let ballot = self
             .equipment_ballot()
-            .filter(|ballot| ballot.request == response.request && ballot.host.is_some())
+            .filter(|ballot| ballot.request == response.request)
             .ok_or(BallotError::StaleRequest)?;
+        let EquipmentStage::Cost { target } = ballot.stage else {
+            return Err(BallotError::StaleRequest.into());
+        };
         if actor != ballot.choice.actor {
             return Err(BallotError::WrongSeat.into());
         }
@@ -450,8 +509,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if visible != action.subject {
                 return Err(BallotError::StaleProjection.into());
             }
-            if action.kind == SELECT_EQUIPMENT_RECYCLE
-                && let Some(card) = visible
+            if matches!(
+                action.kind,
+                SELECT_EQUIPMENT_RECYCLE | SELECT_ACTIVATION_EXHAUST_COST
+            ) && let Some(card) = visible
             {
                 if selected.contains(&card) {
                     return Err(BallotError::InvalidOption.into());
@@ -467,8 +528,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 };
             }
         }
-        let id =
-            self.activate_equipment_payment(ballot.choice, ballot.host, None, &selected, price)?;
+        let id = self.activate_equipment_payment(ballot.choice, target, None, &selected, price)?;
         self.invalidate_priority_ballot();
         self.capture_announced_targets(id, actor)?;
         Ok(id)

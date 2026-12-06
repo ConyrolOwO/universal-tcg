@@ -738,3 +738,87 @@ fn v136_fixed_token_uses_live_restriction_without_requiring_field_control() {
         Some(true)
     );
 }
+
+#[test]
+#[ignore = "requires signed V136 Lillia movement and Sprite token rules"]
+fn v136_lillia_sprite_opens_a_showdown_after_entering_the_abandoned_site() {
+    use crate::{
+        ballots::PriorityActionKind,
+        duel::{RiftboundSession, SessionInput, SessionProgress},
+    };
+
+    let bytes = pack_bytes();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = Duel::from_opening(&pack, open(&pack)).unwrap();
+    let site = duel.zones().fields[0];
+    let base = duel.zones().owned(A, SeatZone::Base).unwrap();
+    let lillia = duel
+        .entry
+        .world
+        .add_entity(
+            EntityState {
+                definition: definition(pack.body, "riftbound:lillia-fae-fawn"),
+                owner: A,
+                controller: A,
+                orientation: READY,
+                ..EntityState::default()
+            },
+            Location {
+                zone: site,
+                slot: 0,
+            },
+        )
+        .unwrap();
+    duel.fields[0].controller = Some(A);
+    duel.sync_site_controllers();
+    let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let mut movement = duel
+        .prepare_move(
+            MoveCommand {
+                actor: A,
+                destination: base,
+            },
+            routes,
+        )
+        .unwrap();
+    let MoveCommit::Applied(receipt) = duel.commit_move(&mut movement, &[0], routes).unwrap()
+    else {
+        panic!("Lillia must be able to return to her base");
+    };
+    duel.capture_moved(receipt).unwrap();
+    assert_eq!(duel.world().locate(lillia).unwrap().zone, base);
+    assert_eq!(duel.battlefield_control()[0].controller, None);
+    let mut session = RiftboundSession::new(duel);
+    for actor in [A, B] {
+        let SessionProgress::Choice(request) = session.advance().unwrap() else {
+            panic!("Lillia's movement trigger must open responses");
+        };
+        assert_eq!(request.actor, actor);
+        let pass = session
+            .observe(actor)
+            .unwrap()
+            .candidates()
+            .unwrap()
+            .iter()
+            .position(|action| action.kind == PriorityActionKind::Pass as u16)
+            .unwrap();
+        session
+            .submit(actor, request.request, &SessionInput::Option(pass as u16))
+            .unwrap();
+    }
+    assert!(matches!(
+        session.advance().unwrap(),
+        SessionProgress::Choice(_)
+    ));
+    let duel = session.duel();
+    assert_eq!(duel.turn().priority().window(), Window::ShowdownFocus(A));
+    let showdown = duel.turn().priority().showdown().unwrap();
+    assert_eq!((showdown.battlefield, showdown.attacker), (site, A));
+    let [sprite] = duel.world().members(site).unwrap() else {
+        panic!("the token must enter the battlefield vacated by Lillia");
+    };
+    assert_eq!(
+        duel.world().entity(*sprite).unwrap().definition,
+        definition(pack.body, "riftbound:sprite")
+    );
+}

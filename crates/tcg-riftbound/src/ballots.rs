@@ -202,11 +202,7 @@ impl PriorityBallot {
             .projected
             .get(index)
             .ok_or(BallotError::InvalidOption)?;
-        if view
-            .cards
-            .first()
-            .is_some_and(|card| cache.resolve_handle(world, card.handle).is_none())
-        {
+        if !view.cards.is_empty() && !cache.is_current(world) {
             return Err(BallotError::StaleProjection);
         }
         let candidate = view
@@ -247,7 +243,7 @@ impl PriorityAction {
                 subject: Some(option.choice.source),
                 aux: u16::from(option.choice.destination.0),
                 flags: match option.kind {
-                    DeploymentKind::Unit if option.choice.accelerate => ACCELERATE,
+                    DeploymentKind::Unit => option.acceleration as u16,
                     DeploymentKind::Gear if option.timing == Timing::Reaction => GEAR_REACTION,
                     _ => 0,
                 },

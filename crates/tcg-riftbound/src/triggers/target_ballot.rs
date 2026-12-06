@@ -7,7 +7,7 @@ use tcg_core::{
     choice::ChoiceSchema,
     observation::{ActionSpec, Ballot, ObservationCache, entity_visible_to},
 };
-use tcg_ir::{eval::ExprHost, vm::TargetBindings};
+use tcg_ir::{eval::ExprHost, trigger_spec::TriggerCapture, vm::TargetBindings};
 
 use crate::priority::Window;
 
@@ -160,8 +160,8 @@ impl TriggerTargetBallot {
         Self::target_ballot(triggers, context, request, capture, visibility)
     }
 
-    /// Mandatory triggers go directly to their targets. Optional triggers first
-    /// ask their chooser whether to announce, as a separate protected request.
+    /// A captured route's optional Move ability can choose a target or decline in one request.
+    /// Other optional triggers first ask whether to announce.
     pub fn offer(
         triggers: &Triggers<'_>,
         context: &TriggerTargetContext<'_, impl ExprHost>,
@@ -169,8 +169,11 @@ impl TriggerTargetBallot {
         mut visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
     ) -> Result<Option<Self>, TriggerTargetError> {
         let capture = pending_capture(context.placement, request)?.clone();
-        let has_target = if capture.is_reflexive() {
-            false
+        let (combined_move, announce_before_targets) = if !capture.has_declaration() {
+            if !capture.optional {
+                return Err(TriggerTargetError::Unsupported);
+            }
+            (false, true)
         } else {
             let spec = triggers.declaration(&capture)?;
             if spec.finalization_cost.is_some()
@@ -180,23 +183,35 @@ impl TriggerTargetBallot {
                 return Err(TriggerTargetError::Unsupported);
             }
             match spec.targets.as_slice() {
-                [] if capture.optional => false,
-                [target] if target.count == [1, 1] => true,
+                [] if capture.optional => (false, true),
+                [target] if target.count == [1, 1] => {
+                    let moves = spec.event.event.name == "move";
+                    (
+                        moves && spec.capture == TriggerCapture::EventRoute,
+                        moves && spec.capture == TriggerCapture::EventDestination,
+                    )
+                }
                 _ => return Err(TriggerTargetError::Unsupported),
             }
         };
         if capture.optional {
-            if has_target
-                && Self::target_ballot(
+            if !announce_before_targets {
+                let Some(mut ballot) = Self::target_ballot(
                     triggers,
                     context,
                     request,
                     capture.clone(),
                     &mut visibility,
                 )?
-                .is_none()
-            {
-                return Ok(None);
+                else {
+                    return Ok(None);
+                };
+                if combined_move {
+                    ballot
+                        .actions
+                        .push(action(TriggerActionKind::Decline, None));
+                    return Ok(Some(ballot));
+                }
             }
             return Ok(Some(Self {
                 request,
@@ -332,7 +347,7 @@ impl TriggerTargetBallot {
                 Ok(TriggerTargetChoice::Announce(announcement))
             }
             (None, None) if expected.kind == TriggerActionKind::Accept as u16 => {
-                if self.capture.is_reflexive()
+                if !self.capture.has_declaration()
                     || triggers.declaration(&self.capture)?.targets.is_empty()
                 {
                     let announcement = Announcement {

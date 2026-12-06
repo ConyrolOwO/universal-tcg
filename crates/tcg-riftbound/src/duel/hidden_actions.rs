@@ -8,6 +8,7 @@ use crate::{
         HiddenUnitOption, HiddenUnitWindow, HideChoice, HideContext, HideOption, HideWindow,
         RevealedPermanent, RevealedUnit,
     },
+    legend_resources::{LegendResourceAction, SpendingScope},
 };
 
 use super::*;
@@ -41,13 +42,53 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         sites
     }
 
-    pub(super) fn discover_hide_placements(&mut self, actor: SeatId) -> Vec<HideOption> {
+    pub(super) fn hide_resource_activations(
+        &self,
+        actor: SeatId,
+    ) -> Result<Vec<LegendResourceAction>> {
+        if !matches!(self.turn.priority().window(), Window::Main(seat) if seat == actor) {
+            return Ok(Vec::new());
+        }
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: self.battlefield_control(),
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let mut actions = self.rules.deployment.legend_resources().options(
+            self.world(),
+            self.turn.priority(),
+            actor,
+            &board,
+            None,
+        )?;
+        actions.retain(|action| action.scope == SpendingScope::Board);
+        Ok(actions)
+    }
+
+    pub(super) fn discover_hide_placements(&mut self, actor: SeatId) -> Result<Vec<HideOption>> {
         let sites = self.hidden_sites();
         let sites = &sites[..self.field_count()];
-        self.hidden.options(
+        let mut preview = None;
+        let legends = self.rules.deployment.legend_resources();
+        for action in self.hide_resource_activations(actor)? {
+            if let Some(resource) = legends.action_resource(self.world(), action) {
+                let pools = preview.get_or_insert_with(|| self.resources.clone());
+                if let Some(amount) = pools
+                    .amount(actor, resource)
+                    .and_then(|amount| amount.checked_add(1))
+                {
+                    pools.set(actor, resource, amount)?;
+                }
+            }
+        }
+        Ok(self.hidden.options(
             &HideContext {
                 world: &mut self.entry.world,
-                pools: &mut self.resources,
+                pools: preview.as_mut().unwrap_or(&mut self.resources),
                 runes: &self.rules.runes,
             },
             &HideWindow {
@@ -56,7 +97,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 sites,
             },
             actor,
-        )
+        ))
+    }
+
+    pub(super) fn can_hide(&mut self, choice: HideChoice) -> bool {
+        let sites = self.hidden_sites();
+        let sites = &sites[..self.field_count()];
+        self.hidden
+            .quote(
+                &HideContext {
+                    world: &mut self.entry.world,
+                    pools: &mut self.resources,
+                    runes: &self.rules.runes,
+                },
+                &HideWindow {
+                    priority: self.turn.priority(),
+                    turn: self.turn.turn(),
+                    sites,
+                },
+                choice,
+            )
+            .is_ok()
     }
 
     pub(super) fn hide(&mut self, choice: HideChoice) -> Result<HideReceipt> {
@@ -213,6 +274,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             kind,
         )?;
         self.record_announced(choice.actor, revealed.chain, ordinal)?;
+        self.invalidate_priority_ballot();
         self.rebuild_observers(None)?;
         Ok(revealed)
     }
@@ -243,6 +305,35 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             IncarnationChange::Preserve,
         )?;
         self.observe_showdown_move(entered.destination, base)
+    }
+
+    pub(super) fn trash_displaced_hidden(
+        &mut self,
+        site: ZoneId,
+        controller: Option<SeatId>,
+    ) -> Result<()> {
+        let Some(zone) = self.zones().concealed_at(self.world(), site) else {
+            return Ok(());
+        };
+        let displaced: Vec<_> = self
+            .world()
+            .members(zone)
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| self.world().bind_entity(id))
+            .filter(|&card| self.controller(card) != controller)
+            .collect();
+        if displaced.is_empty() {
+            return Ok(());
+        }
+        let trash =
+            pack_symbol(self.pack, "zone", "trash").ok_or(MatchError::MissingSymbol("trash"))?;
+        self.return_to_owners(self.turn.active(), &displaced, trash)?;
+        for card in displaced {
+            self.entry.world.set_orientation(card.entity, READY)?;
+        }
+        self.hidden.prune_moved(&self.entry.world);
+        Ok(())
     }
 }
 

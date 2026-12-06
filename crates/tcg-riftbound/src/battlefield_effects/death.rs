@@ -875,10 +875,8 @@ impl BattlefieldEffects<'_> {
             before,
             destination,
         };
-        let token = policy.ceases_on_exit(
-            &draft,
-            self.board.is_printed_token(before.lki.state.definition)?,
-        );
+        let token =
+            policy.ceases_on_exit(&draft, self.board.is_live_token(state.facts, &before.lki)?);
         let arrived = move_to(
             state.world,
             choice.target,

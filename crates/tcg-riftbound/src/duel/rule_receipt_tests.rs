@@ -298,6 +298,78 @@ fn v136_sumpworks_map_captures_once_per_legitimate_opposing_hold() {
 }
 
 #[test]
+#[ignore = "requires the signed V136 Hunt unit at TCG_RIFTBOUND_GEAR_RECEIPT_PACK"]
+fn v136_hunt_gains_captured_experience_after_priority() {
+    let bytes = corpus();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = fixture(&pack);
+    let site = duel.zones().fields[0];
+    let home = duel.zones().owned(B, SeatZone::Base).unwrap();
+    let hunter = place(&mut duel, "riftbound:master-yi-tempered", B, site);
+    duel.fields[0].controller = Some(B);
+    duel.sync_site_controllers();
+    duel.begin_ending(A).unwrap();
+    duel.finish_ending().unwrap();
+    duel.awaken(false).unwrap();
+    duel.capture_beginning().unwrap();
+    let score = BattlefieldScore {
+        actor: B,
+        site,
+        kind: UnitScoringKind::Hold,
+    };
+    let policy = session::score_policy(&duel);
+    duel.score(score, policy).unwrap();
+
+    let [capture] = duel.pending_triggers() else {
+        panic!("one Hunt for the scoring unit");
+    };
+    assert_eq!(capture.donor, hunter);
+    assert_eq!(capture.hunt().unwrap().quantity, 2);
+    let resource = ResourceId(
+        pack_symbol(pack.body, "resource", "experience")
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(duel.resources.amount(B, resource), Some(0));
+    duel.begin_trigger_placement().unwrap();
+    let id = duel
+        .place_trigger(
+            B,
+            0,
+            Announcement {
+                accepted: true,
+                targets: TargetBindings::new(),
+                payment: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        duel.finish_trigger_placement().unwrap(),
+        Window::SpellPriority(B)
+    );
+
+    crate::combat_apply::move_to(
+        &mut duel.entry.world,
+        hunter,
+        home,
+        IncarnationChange::Advance,
+    )
+    .unwrap();
+    assert_eq!(duel.pass(B).unwrap(), Window::SpellPriority(A));
+    assert_eq!(duel.pass(A).unwrap(), Window::ReadyToResolve(id));
+    assert_eq!(duel.resources.amount(B, resource), Some(0));
+    assert_eq!(
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap(),
+        ChainProgress::CleaningUp { id, entered: None }
+    );
+    assert_eq!(duel.resources.amount(B, resource), Some(2));
+    assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::BetweenTurns);
+}
+
+#[test]
 #[ignore = "requires the signed 548+ V136 pack at TCG_RIFTBOUND_GEAR_RECEIPT_PACK"]
 fn v136_treasure_trove_exit_keeps_the_original_controller_receipt() {
     let bytes = corpus();

@@ -146,6 +146,7 @@ impl Movement<'_> {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub struct PreparedMove {
     command: MoveCommand,
     turn: u32,

@@ -125,7 +125,7 @@ impl<'p> Spells<'p> {
             || eval.host.controller(target) == Some(eval.actor)
             || context
                 .board
-                .effective_deflect(world, target, keyword)
+                .effective_deflect_with_pools(world, context.pools, target, keyword)
                 .is_some()
         {
             return Ok(printed);

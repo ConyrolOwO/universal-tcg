@@ -290,6 +290,7 @@ impl<C> TurnFlow<C> {
         match (self.phase, score.kind) {
             (TurnPhase::Beginning, UnitScoringKind::Hold) if score.actor == self.active() => {}
             (TurnPhase::Main, UnitScoringKind::Conquer) => {}
+            (_, UnitScoringKind::Conquer) if self.priority.window() == Window::FinishShowdown => {}
             _ => return Err(TurnError::WrongPhase(self.phase)),
         }
         let result = self.history.scores_mut().score(score, controller, policy)?;

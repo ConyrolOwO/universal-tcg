@@ -9,7 +9,9 @@ use tcg_ir::{
 
 use super::*;
 use crate::{
-    deployment::{InstructedLocation, InstructedPayment, UnitPlayInstruction},
+    deployment::{
+        DeploymentAcceleration, InstructedLocation, InstructedPayment, UnitPlayInstruction,
+    },
     has_type,
     resources::{RuneDomain, printed_box},
     spells::SpellOrigin,
@@ -101,6 +103,12 @@ struct StagedUnit {
     rules: DirectedUnit,
     source: EntityRef,
     ballot: Option<(NonZeroU32, Vec<ActionSpec>)>,
+}
+
+struct InstructedDestination {
+    zone: ZoneId,
+    cost: ActionCost,
+    acceleration: DeploymentAcceleration,
 }
 
 #[derive(Clone, Default)]
@@ -351,11 +359,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             {
                 continue;
             }
-            if let Some((_, quote)) = self.instructed_destinations(rules, card, false)?.first() {
+            if let Some(choice) = self.instructed_destinations(rules, card, false)?.first() {
                 actions.push(ActionSpec {
                     kind: SELECT_INSTRUCTED_UNIT,
                     subject: Some(card),
-                    cost_ref: u16::try_from(quote.power)?,
+                    cost_ref: u16::try_from(choice.cost.power)?,
                     ..ActionSpec::default()
                 });
             }
@@ -617,10 +625,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let actions: Vec<_> = self
             .instructed_destinations(child.rules, child.source, true)?
             .into_iter()
-            .map(|(zone, _)| ActionSpec {
+            .map(|choice| ActionSpec {
                 kind: SELECT_INSTRUCTED_UNIT_DESTINATION,
                 subject: Some(child.source),
-                aux: u16::from(zone.0),
+                aux: u16::from(choice.zone.0),
+                flags: choice.acceleration as u16,
                 ..ActionSpec::default()
             })
             .collect();
@@ -662,7 +671,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         rule: DirectedUnit,
         source: EntityRef,
         staged: bool,
-    ) -> Result<Vec<(ZoneId, ActionCost)>> {
+    ) -> Result<Vec<InstructedDestination>> {
         let actor = rule.player;
         let zones = self.zones();
         let base = zones
@@ -687,7 +696,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             board: &board,
         };
         let mut result = Vec::new();
-        for destination in destinations {
+        for &destination in &destinations {
             let choice = DeploymentChoice {
                 actor,
                 source,
@@ -701,7 +710,39 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 rule.instruction,
                 staged,
             )? {
-                result.push((destination, ActionCost { energy, power }));
+                result.push(InstructedDestination {
+                    zone: destination,
+                    cost: ActionCost { energy, power },
+                    acceleration: DeploymentAcceleration::Declined,
+                });
+            }
+        }
+        if staged {
+            let rebates = board.optional_cost_rebates(context.world, actor);
+            for destination in destinations {
+                for &acceleration in DeploymentAcceleration::choices(rebates) {
+                    let choice = DeploymentChoice {
+                        actor,
+                        source,
+                        destination,
+                        accelerate: true,
+                    };
+                    if let Some((energy, power)) =
+                        self.rules.deployment.quote_instructed_acceleration(
+                            &context,
+                            self.turn.priority(),
+                            choice,
+                            rule.instruction,
+                            acceleration,
+                        )?
+                    {
+                        result.push(InstructedDestination {
+                            zone: destination,
+                            cost: ActionCost { energy, power },
+                            acceleration,
+                        });
+                    }
+                }
             }
         }
         Ok(result)
@@ -756,6 +797,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .filter(|action| {
                 action.kind == expected.kind
                     && action.aux == expected.aux
+                    && action.flags == expected.flags
                     && action.cost_ref == expected.cost_ref
             })
             .ok_or(BallotError::StaleProjection)?;
@@ -782,8 +824,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let source = source.ok_or(BallotError::StaleProjection)?;
         let destination = ZoneId(u8::try_from(expected.aux)?);
+        let acceleration =
+            DeploymentAcceleration::from_flags(expected.flags).ok_or(BallotError::InvalidOption)?;
         if let Some(PrioritySubmission::ShowOff(request)) =
-            self.offer_instructed_show_off(actor, source, destination)?
+            self.offer_instructed_show_off(actor, source, destination, acceleration)?
         {
             self.instructed_units
                 .staged
@@ -792,7 +836,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .ballot = None;
             return Ok(InstructedUnitSubmission::ShowOff(request));
         }
-        let submission = self.commit_instructed_unit_destination(destination)?;
+        let submission = self.commit_instructed_unit_destination(destination, acceleration)?;
         let PrioritySubmission::Deployment(id) = submission else {
             return Err(BallotError::StaleRequest.into());
         };
@@ -802,6 +846,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn commit_instructed_unit_destination(
         &mut self,
         destination: ZoneId,
+        acceleration: DeploymentAcceleration,
     ) -> Result<PrioritySubmission> {
         let child = self
             .instructed_units
@@ -834,9 +879,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 actor,
                 source,
                 destination,
-                accelerate: false,
+                accelerate: acceleration.elected(),
             },
             child.rules.instruction,
+            acceleration,
         )?;
         let id = priority.resolve_queued_after_cleanup(
             child.rules.parent,
@@ -845,6 +891,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )?;
         self.instructed_units.staged = None;
         self.record_announced(actor, id, ordinal)?;
+        self.invalidate_priority_ballot();
         self.rebuild_observers(None)?;
         Ok(PrioritySubmission::Deployment(id))
     }

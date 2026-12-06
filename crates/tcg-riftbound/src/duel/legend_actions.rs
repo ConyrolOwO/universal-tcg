@@ -1,7 +1,8 @@
 //! Match-owned priority continuation for immediate scoped Legend resources.
 
 use crate::{
-    deployment::{DeploymentResourceOption, PendingDeploymentResources},
+    deployment::{DeploymentAcceleration, DeploymentResourceOption, PendingDeploymentResources},
+    hidden::HideChoice,
     legend_resources::{AddedLegendResource, LegendResourceAction},
 };
 
@@ -12,17 +13,32 @@ mod tests;
 
 pub const CONTINUE_DEPLOYMENT_PAYMENT: u16 = 0x261;
 
+#[derive(Clone, Copy)]
+enum PendingPermanentResources {
+    Deploy(PendingDeploymentResources),
+    Hide(HideChoice),
+}
+
+impl PendingPermanentResources {
+    fn actor(self) -> SeatId {
+        match self {
+            Self::Deploy(pending) => pending.actor(),
+            Self::Hide(choice) => choice.actor,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct DeploymentResourceBallot {
     request: NonZeroU32,
     window: Window,
-    pending: PendingDeploymentResources,
+    pending: PendingPermanentResources,
     options: Vec<DeploymentResourceOption>,
     actions: Vec<tcg_core::observation::ActionSpec>,
 }
 
 impl DeploymentResourceBallot {
-    pub(super) const fn actor(&self) -> SeatId {
+    pub(super) fn actor(&self) -> SeatId {
         self.pending.actor()
     }
 
@@ -106,8 +122,54 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             action,
             &board,
         )?;
-        self.capture_orientation_change(actor, action.source)?;
+        self.capture_resource_activation(&added)?;
         Ok(added)
+    }
+
+    pub(super) fn capture_resource_activation(
+        &mut self,
+        added: &AddedLegendResource,
+    ) -> Result<()> {
+        let Some((mut state, location)) = added.consumed else {
+            return self.capture_orientation_change(added.actor, added.source);
+        };
+        state.orientation = crate::turn::EXHAUSTED;
+        let before = LkiSnapshot {
+            entity: added.source,
+            state,
+            location,
+            derived: None,
+        };
+        let trash = self
+            .zones()
+            .owned(state.owner, SeatZone::Trash)
+            .ok_or(BallotError::WrongSeat)?;
+        self.observe_board_departure(location.zone, trash, None)?;
+        self.capture_board_exit(added.actor, before, trash)?;
+        if let Some(kind) = self.event_kind("gear_dies") {
+            let event = Event {
+                payload: Committed {
+                    subject: Some(TriggerSubject {
+                        object: added.source,
+                        controller: state.controller,
+                    }),
+                    from: Some(location.zone),
+                    to: Some(trash),
+                    ..Committed::default()
+                },
+                lki: vec![before],
+                ..board_event(kind, state.controller, None)
+            };
+            self.capture_death_event(
+                &event,
+                crate::combat_apply::UnitBeforeCombatEvent {
+                    lki: before,
+                    marked: 0,
+                    traits: 0,
+                },
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn capture_orientation_change(
@@ -151,19 +213,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn select_deployment(
         &mut self,
         choice: DeploymentChoice,
+        acceleration: Option<DeploymentAcceleration>,
     ) -> Result<PrioritySubmission> {
         if let Some(request) = self.offer_deployment_object(choice)? {
             return Ok(PrioritySubmission::DeploymentObject(request));
         }
-        if let Some(request) = self.prepare_deployment_resources(choice)? {
+        if let Some(request) = self.prepare_deployment_resources(choice, acceleration)? {
             return Ok(PrioritySubmission::DeploymentResources(request));
         }
-        self.complete_deployment_selection(choice)
+        self.complete_deployment_selection(choice, acceleration)
     }
 
     fn prepare_deployment_resources(
         &mut self,
         choice: DeploymentChoice,
+        acceleration: Option<DeploymentAcceleration>,
     ) -> Result<Option<NonZeroU32>> {
         let board = DeploymentBoard {
             board: &self.board,
@@ -180,24 +244,37 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             runes: &self.rules.runes,
             board: &board,
         };
-        let Some(pending) =
-            self.rules
-                .deployment
-                .resource_payment(&context, self.turn.priority(), choice)?
+        let Some(pending) = self.rules.deployment.selected_resource_payment(
+            &context,
+            self.turn.priority(),
+            choice,
+            acceleration,
+        )?
         else {
             return Ok(None);
         };
         let request = self.next_priority_request()?;
-        self.project_deployment_resources(pending, request)?;
+        self.project_deployment_resources(PendingPermanentResources::Deploy(pending), request)?;
         Ok(Some(request))
+    }
+
+    pub(super) fn select_hide(&mut self, choice: HideChoice) -> Result<PrioritySubmission> {
+        if self.hide_resource_activations(choice.actor)?.is_empty() {
+            let receipt = self.hide(choice)?;
+            self.invalidate_priority_ballot();
+            return Ok(PrioritySubmission::Hide(receipt));
+        }
+        let request = self.next_priority_request()?;
+        self.project_deployment_resources(PendingPermanentResources::Hide(choice), request)?;
+        Ok(PrioritySubmission::DeploymentResources(request))
     }
 
     fn project_deployment_resources(
         &mut self,
-        pending: PendingDeploymentResources,
+        pending: PendingPermanentResources,
         request: NonZeroU32,
     ) -> Result<()> {
-        let options = self.deployment_resource_options(&pending, pending.actor())?;
+        let options = self.deployment_resource_options(pending, pending.actor())?;
         let actions = options
             .iter()
             .map(|choice| match choice {
@@ -223,9 +300,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     fn deployment_resource_options(
         &mut self,
-        pending: &PendingDeploymentResources,
+        pending: PendingPermanentResources,
         actor: SeatId,
     ) -> Result<Vec<DeploymentResourceOption>> {
+        let pending = match pending {
+            PendingPermanentResources::Deploy(pending) => pending,
+            PendingPermanentResources::Hide(choice) => {
+                let activations = self.hide_resource_activations(actor)?;
+                let mut options: Vec<_> = activations
+                    .into_iter()
+                    .map(DeploymentResourceOption::Activate)
+                    .collect();
+                if self.can_hide(choice) {
+                    options.push(DeploymentResourceOption::Continue);
+                }
+                return Ok(options);
+            }
+        };
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
@@ -243,7 +334,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 board: &board,
             },
             self.turn.priority(),
-            pending,
+            &pending,
             actor,
         )?)
     }
@@ -251,15 +342,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     fn complete_deployment_selection(
         &mut self,
         choice: DeploymentChoice,
+        acceleration: Option<DeploymentAcceleration>,
     ) -> Result<PrioritySubmission> {
-        if let Some(pending) = self.quote_deployment_payment(choice)? {
+        if let Some(pending) = self.quote_deployment_payment(choice, acceleration)? {
             let request = self.next_priority_request()?;
             self.rebuild_observers(None)?;
             self.priority_sequence = request.get();
             self.projected_choice = ProjectedChoice::DeploymentPayment { request, pending };
             Ok(PrioritySubmission::DeploymentPayment(request))
         } else {
-            Ok(PrioritySubmission::Deployment(self.deploy(choice)?))
+            Ok(PrioritySubmission::Deployment(
+                self.deploy_selected(choice, acceleration)?,
+            ))
         }
     }
 
@@ -279,7 +373,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let option = ballot.bind(&self.entry.world, observer, actor, response)?;
         let pending = ballot.pending;
         if !self
-            .deployment_resource_options(&pending, actor)?
+            .deployment_resource_options(pending, actor)?
             .contains(&option)
         {
             return Err(BallotError::InvalidOption.into());
@@ -291,9 +385,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.project_deployment_resources(pending, request)?;
                 Ok(PrioritySubmission::LegendResource(receipt))
             }
-            DeploymentResourceOption::Continue => {
-                self.complete_deployment_selection(pending.choice())
-            }
+            DeploymentResourceOption::Continue => match pending {
+                PendingPermanentResources::Deploy(pending) => {
+                    self.complete_deployment_selection(pending.choice(), pending.acceleration())
+                }
+                PendingPermanentResources::Hide(choice) => {
+                    let receipt = self.hide(choice)?;
+                    self.invalidate_priority_ballot();
+                    Ok(PrioritySubmission::Hide(receipt))
+                }
+            },
         }
     }
 }

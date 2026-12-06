@@ -617,6 +617,8 @@ impl TokenPlays {
             });
         }
         world.commit(savepoint)?;
+        #[cfg(test)]
+        birth_trace::record(&new);
         self.pending.extend(new);
         Ok(applied(i32::from(batch.count), destination))
     }
@@ -816,43 +818,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if let Some(request) = TokenChoiceRequest::from_intent(intent, locked_zone) {
             return self.emit_choose_legal_token_play(origin, request);
         }
-        let request = TokenRequest::from_intent(intent, locked_zone)?;
-        self.validate_fixed_token_route(request)?;
         self.emit_fixed_token_play(origin, intent, locked_zone, false)
-    }
-
-    pub(super) fn validate_fixed_token_route(&self, request: TokenRequest) -> Result<()> {
-        let (kind, _) = template(self.pack, request.batch)?;
-        if kind == DeploymentKind::Unit
-            && self.view().restricts_site_action(
-                request.batch.actor,
-                request.destination,
-                "play_unit",
-            )
-        {
-            return Ok(());
-        }
-        self.check_token_contest(request.batch.actor, request.destination, kind)
-    }
-
-    fn check_token_contest(&self, actor: SeatId, site: ZoneId, kind: DeploymentKind) -> Result<()> {
-        if kind == DeploymentKind::Unit
-            && self
-                .fields
-                .iter()
-                .any(|field| field.site == site && field.controller != Some(actor))
-            && self
-                .turn
-                .priority()
-                .showdown()
-                .is_none_or(|showdown| showdown.battlefield != site)
-        {
-            return Err(VmError::HostFailure(
-                "token placement requires a new battlefield contest".into(),
-            )
-            .into());
-        }
-        Ok(())
     }
 
     pub(super) fn resolve_fixed_token_entry(
@@ -860,7 +826,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         id: ChainId,
         token: QueuedTokenPlay,
     ) -> Result<ChainProgress> {
-        self.check_token_contest(token.actor, token.destination, token.kind)?;
         let zones = self.zones();
         let additional_ready = token.kind == DeploymentKind::Unit
             && self
@@ -896,6 +861,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )?;
         self.turn.priority_mut().finish_resolution(id)?;
         self.observe_showdown_move(entry.from, entry.destination)?;
+        if entry.kind == DeploymentKind::Unit {
+            self.queue_move_contest(entry.actor, entry.destination);
+        }
         self.capture_completed_board_play(play, entry, None)?;
         self.capture_copy_token(token, entry.object)?;
         self.rebuild_observers(None)?;
@@ -971,5 +939,70 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 impl<'a> DuelObservation<'a> {
     pub fn token_destination(&self) -> Option<(NonZeroU32, &'a [ZoneId])> {
         self.token_destination
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod birth_trace {
+    use super::*;
+    use std::cell::RefCell;
+
+    pub(crate) struct Birth {
+        pub object: EntityRef,
+        pub definition: CardDefId,
+        pub owner: SeatId,
+        pub destination: Option<ZoneId>,
+        pub fact: &'static str,
+    }
+
+    thread_local! {
+        static BIRTHS: RefCell<Option<Vec<Birth>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) struct Capture;
+
+    impl Capture {
+        pub(crate) fn start() -> Self {
+            BIRTHS.with_borrow_mut(|births| assert!(births.replace(Vec::new()).is_none()));
+            Self
+        }
+
+        pub(crate) fn drain(&self) -> Vec<Birth> {
+            BIRTHS.with_borrow_mut(|births| std::mem::take(births.as_mut().unwrap()))
+        }
+    }
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            BIRTHS.with_borrow_mut(|births| *births = None);
+        }
+    }
+
+    pub(super) fn record(tokens: &[PendingToken]) {
+        BIRTHS.with_borrow_mut(|births| {
+            if let Some(births) = births {
+                births.extend(tokens.iter().map(|token| Birth {
+                    object: token.object,
+                    definition: token.definition,
+                    owner: token.actor,
+                    destination: token.destination,
+                    fact: "TokenPending",
+                }));
+            }
+        });
+    }
+
+    pub(crate) fn record_battlefield(field: crate::setup::SelectedBattlefield, owner: SeatId) {
+        BIRTHS.with_borrow_mut(|births| {
+            if let Some(births) = births {
+                births.push(Birth {
+                    object: field.card,
+                    definition: field.definition,
+                    owner,
+                    destination: Some(field.site),
+                    fact: "BattlefieldCreated",
+                });
+            }
+        });
     }
 }

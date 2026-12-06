@@ -106,6 +106,49 @@ fn target_costs(duel: &Duel<'_, Xoshiro256PlusPlus>) -> Vec<(EntityRef, u16)> {
 
 #[test]
 #[ignore = "requires the signed V136 archive at TCG_RIFTBOUND_V136_PACK"]
+fn v136_master_yi_deflect_uses_live_controller_experience() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for experience in [5, 6] {
+        let mut duel = setup_duel(&pack, DECK);
+        let zones = duel.zones();
+        let source = place(&mut duel, BLADE, A, zones.owned(A, SeatZone::Hand).unwrap());
+        let target = place(
+            &mut duel,
+            "riftbound:master-yi-tempered",
+            B,
+            zones.fields[0],
+        );
+        set_printed_funds(&mut duel, BLADE);
+        let resource = tcg_core::play::ResourceId(
+            pack_symbol(pack.body, "resource", "experience")
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        duel.resources.set(B, resource, experience).unwrap();
+        let power = duel.rules.runes.power(RuneDomain::Mind);
+        duel.resources.set(A, power, 1).unwrap();
+        let charge = u16::from(experience == 6);
+        let PrioritySubmission::SpellTarget(request) = choose_visible_spell(&mut duel, A, source)
+        else {
+            panic!("expected Hidden Blade's target ballot");
+        };
+        assert_eq!(target_costs(&duel), [(target, charge)]);
+        duel.submit_spell_target(
+            A,
+            SpellTargetResponse {
+                request,
+                options: &[0],
+            },
+        )
+        .unwrap();
+        assert_eq!(duel.resources.amount(A, power), Some(1 - u32::from(charge)));
+    }
+}
+
+#[test]
+#[ignore = "requires the signed V136 archive at TCG_RIFTBOUND_V136_PACK"]
 fn v136_singularity_joint_deflect_rejects_an_unaffordable_subset_atomically() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();

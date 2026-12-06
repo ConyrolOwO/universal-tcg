@@ -21,7 +21,7 @@ use tcg_core::{
 };
 use tcg_ir::{
     eval::ExprHost,
-    static_spec::{StaticSpecRef, read_static_spec},
+    static_spec::{StaticSpecRef, StaticTargetZone, read_static_spec},
     vm::{Orientation, VmError, VmModifier},
 };
 use tcg_pack::{
@@ -113,10 +113,13 @@ pub struct BoardFacts {
     counters: BTreeMap<(EntityRef, u32), i32>,
     associated: BTreeMap<(EntityRef, u32), ZoneId>,
     site_controllers: BTreeMap<EntityRef, Option<SeatId>>,
-    related: BTreeSet<(u32, EntityRef, EntityRef)>,
+    // Attachments follow their host in the order the relations were created.
+    related: Vec<(u32, EntityRef, EntityRef)>,
     runtime_stats: BTreeSet<(EntityRef, u32)>,
     traits: BTreeMap<(EntityRef, u32), bool>,
     keyword_grants: Vec<ActiveKeywordGrant>,
+    temporary_target_protection: BTreeSet<EntityRef>,
+    copied_tokens: BTreeSet<EntityRef>,
     combat_site: Option<(ZoneId, SeatId)>,
     combat_might_bonuses: BTreeMap<EntityRef, i32>,
     attacking_excess: u32,
@@ -140,6 +143,13 @@ pub(crate) struct ActiveKeywordGrant {
 }
 
 impl BoardFacts {
+    #[cfg(test)]
+    pub(crate) fn stored_counters(&self) -> impl Iterator<Item = (EntityRef, u32, i32)> + '_ {
+        self.counters
+            .iter()
+            .map(|(&(entity, counter), &amount)| (entity, counter, amount))
+    }
+
     pub(crate) fn grant_next_card_discount(&mut self, seat: SeatId, energy: u32, power: u32) {
         let price = &mut self.next_card_discounts[usize::from(seat.index())];
         price.0 = price.0.saturating_add(energy);
@@ -179,6 +189,23 @@ impl BoardFacts {
         self.keyword_grants
             .retain(|grant| grant.expires.is_none_or(|end| turn < end));
     }
+
+    pub(crate) fn protect_from_opponent_targeting(&mut self, target: EntityRef) {
+        self.temporary_target_protection.insert(target);
+    }
+
+    pub(crate) fn expire_target_protection(&mut self) {
+        self.temporary_target_protection.clear();
+    }
+
+    pub(crate) fn mark_copied_token(&mut self, token: EntityRef) {
+        self.copied_tokens.insert(token);
+    }
+
+    pub(crate) fn is_copied_token(&self, token: EntityRef) -> bool {
+        self.copied_tokens.contains(&token)
+    }
+
     pub(crate) fn set_combat_site(&mut self, site: Option<(ZoneId, SeatId)>) {
         if self.combat_site != site {
             self.combat_might_bonuses.clear();
@@ -222,10 +249,11 @@ impl BoardFacts {
         target: EntityRef,
         present: bool,
     ) {
-        if present {
-            self.related.insert((relation, source, target));
-        } else {
-            self.related.remove(&(relation, source, target));
+        let entry = (relation, source, target);
+        if !present {
+            self.related.retain(|&existing| existing != entry);
+        } else if !self.related.contains(&entry) {
+            self.related.push(entry);
         }
     }
 
@@ -276,6 +304,9 @@ impl BoardFacts {
         self.runtime_stats.retain(|&(entity, _)| live(entity));
         self.traits.retain(|&(entity, _), _| live(entity));
         self.keyword_grants.retain(|grant| live(grant.target));
+        self.temporary_target_protection
+            .retain(|&target| live(target));
+        self.copied_tokens.retain(|&token| live(token));
         self.attached_this_turn.retain(|&gear| live(gear));
         self.buff_layers.retain(|&unit, _| live(unit));
     }
@@ -313,11 +344,15 @@ pub(crate) struct BoardCatalog<'p> {
     target_restrictions: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     self_stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     self_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    local_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    site_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    local_keyword_zones: BTreeSet<u32>,
     optional_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     combat_spell_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     optional_cost_rebate: Option<u32>,
     empower_cost_rebate: Option<u32>,
     battlefield_cards_kind: Option<u32>,
+    battlefield_kind: Option<u32>,
     legend_kind: Option<u32>,
     site_relation: Option<u32>,
     own_beginning: Option<u32>,
@@ -370,6 +405,11 @@ impl<'p> BoardCatalog<'p> {
         let mut target_restrictions = BTreeMap::<_, Vec<_>>::new();
         let mut self_stats = BTreeMap::<_, Vec<_>>::new();
         let mut self_keywords = BTreeMap::<_, Vec<_>>::new();
+        let mut local_keywords = BTreeMap::<_, Vec<_>>::new();
+        let mut site_keywords = BTreeMap::<_, Vec<_>>::new();
+        let mut local_keyword_zones = BTreeSet::new();
+        let battlefield_kind = crate::pack_symbol(pack, "zone", "battlefield");
+        let site_relation = crate::pack_symbol(pack, "relation", "site");
         let mut optional_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut combat_spell_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut combat = combat::CombatLayers::new(pack);
@@ -387,6 +427,28 @@ impl<'p> BoardCatalog<'p> {
                         "restrictions" => &mut target_restrictions,
                         "self_stats" => &mut self_stats,
                         "self_keywords" => &mut self_keywords,
+                        "keywords" => match spec
+                            .target_zone_scope()
+                            .map_err(|_| BoardError::InvalidRestriction(definition, slot))?
+                        {
+                            Some(StaticTargetZone::Source) => {
+                                if spec.active_zones.is_empty() {
+                                    local_keyword_zones
+                                        .extend(symbols("zone").map(|(zone, _)| zone));
+                                } else {
+                                    local_keyword_zones
+                                        .extend(spec.active_zones.iter().map(|zone| zone.id));
+                                }
+                                &mut local_keywords
+                            }
+                            Some(StaticTargetZone::Associated(relation))
+                                if Some(relation) == site_relation =>
+                            {
+                                local_keyword_zones.extend(battlefield_kind);
+                                &mut site_keywords
+                            }
+                            _ => continue,
+                        },
                         "combat_spell_cost" => &mut combat_spell_cost_rules,
                         "optional_cost_policy" | "activation_cost_policy" => {
                             &mut optional_cost_rules
@@ -419,13 +481,17 @@ impl<'p> BoardCatalog<'p> {
             target_restrictions,
             self_stats,
             self_keywords,
+            local_keywords,
+            site_keywords,
+            local_keyword_zones,
             optional_cost_rules,
             combat_spell_cost_rules,
             optional_cost_rebate: crate::pack_symbol(pack, "trait", "optional_cost_rebate"),
             empower_cost_rebate: crate::pack_symbol(pack, "trait", "empower_cost_rebate"),
             battlefield_cards_kind: crate::pack_symbol(pack, "zone", "battlefields"),
+            battlefield_kind,
             legend_kind: crate::pack_symbol(pack, "zone", "legend"),
-            site_relation: crate::pack_symbol(pack, "relation", "site"),
+            site_relation,
             own_beginning: crate::pack_symbol(pack, "metric", "in_own_beginning"),
             attached_this_turn: crate::pack_symbol(pack, "counter", "attached_this_turn"),
             stunned: crate::pack_symbol(pack, "counter", "stunned").zip(
@@ -477,6 +543,7 @@ impl<'p> BoardModel<'p> {
             model: self,
             services,
             self_layers: true,
+            play_card_type: None,
         }
     }
 
@@ -570,14 +637,19 @@ impl SpellState for SpellBoard<'_, '_> {
             .contains(&(actor, source))
     }
 
-    fn effective_deflect(
+    fn effective_deflect_with_pools(
         &self,
         world: &WorldState,
+        pools: &ResourcePools,
         target: EntityRef,
         keyword: u32,
     ) -> Option<u16> {
+        let services = BoardServices {
+            resources: Some(pools),
+            ..self.services
+        };
         self.model
-            .view(world, self.services)
+            .view(world, services)
             .effective_deflect(target, keyword)
     }
 
@@ -630,9 +702,15 @@ pub struct BoardView<'a, 'p> {
     model: &'a BoardModel<'p>,
     services: BoardServices<'a>,
     self_layers: bool,
+    play_card_type: Option<(EntityRef, u32)>,
 }
 
 impl<'p> BoardView<'_, 'p> {
+    pub(crate) fn with_play_card_type(mut self, source: EntityRef, card_type: u32) -> Self {
+        self.play_card_type = Some((source, card_type));
+        self
+    }
+
     pub(crate) fn empower_cost_rebates(&self, actor: SeatId, unit: EntityRef) -> u32 {
         let catalog = &self.model.catalog;
         let (Some(rebate), Some(kind), Some(site)) = (
@@ -858,6 +936,9 @@ impl<'p> BoardView<'_, 'p> {
                 }
             }
         }
+        if self.self_layers && !self.model.catalog.local_keyword_zones.is_empty() {
+            self.add_local_keywords(entity, entry.controller, &mut result)?;
+        }
         if !self.services.facts.keyword_grants.is_empty() {
             let zone = self
                 .entity_zone(entity)
@@ -875,6 +956,55 @@ impl<'p> BoardView<'_, 'p> {
             }
         }
         Some(result)
+    }
+
+    fn add_local_keywords(
+        &self,
+        target: EntityRef,
+        controller: SeatId,
+        result: &mut Vec<(u32, u32)>,
+    ) -> Option<()> {
+        let zone = self.entity_zone(target)?;
+        let kind = self.zone_kind(zone)?;
+        let catalog = &self.model.catalog;
+        if !catalog.local_keyword_zones.contains(&kind) {
+            return Some(());
+        }
+        let lower = Self {
+            self_layers: false,
+            ..*self
+        };
+        let local = self
+            .world
+            .members(zone)?
+            .iter()
+            .filter_map(|&id| self.world.bind_entity(id))
+            .map(|source| (source, &catalog.local_keywords));
+        let battlefield =
+            if !catalog.site_keywords.is_empty() && catalog.battlefield_kind == Some(kind) {
+                self.site_card(zone)
+            } else {
+                None
+            };
+        let sources = local.chain(battlefield.map(|site| (site, &catalog.site_keywords)));
+        for (source, rules) in sources {
+            let Some(declarations) = rules.get(&lower.card_definition(source)?) else {
+                continue;
+            };
+            let actor = lower.controller(source).unwrap_or(controller);
+            for spec in declarations {
+                for modifier in spec
+                    .modifiers_for_actor(&lower, source, target, actor)
+                    .ok()?
+                {
+                    let VmModifier::AddKeyword { keyword, argument } = modifier else {
+                        return None;
+                    };
+                    result.push((keyword, u32::try_from(argument.unwrap_or(1)).ok()?));
+                }
+            }
+        }
+        Some(())
     }
 
     pub(crate) fn extra_keyword_amount(&self, entity: EntityRef, keyword: u32) -> Option<u32> {
@@ -985,6 +1115,21 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn allows_target(&self, actor: SeatId, source: EntityRef, target: EntityRef) -> bool {
+        if self
+            .services
+            .facts
+            .temporary_target_protection
+            .contains(&target)
+            && self.controller(target).and_then(|seat| self.opponent(seat)) == Some(actor)
+            && let Some(kind) = self
+                .entity_zone(target)
+                .and_then(|zone| self.zone_kind(zone))
+            && ["base", "battlefield"]
+                .into_iter()
+                .any(|name| crate::pack_symbol(self.model.catalog.pack, "zone", name) == Some(kind))
+        {
+            return false;
+        }
         let restrictions = &self.model.catalog.target_restrictions;
         restrictions.is_empty()
             || self
@@ -1116,6 +1261,11 @@ impl ExprHost for BoardView<'_, '_> {
     fn has_card_type(&self, entity: EntityRef, card_type: u32) -> Option<bool> {
         if !self.model.catalog.types.contains(&card_type) {
             return None;
+        }
+        if let Some((source, route)) = self.play_card_type
+            && source == entity
+        {
+            return Some(route == card_type);
         }
         Some(self.model.derived(self.world, entity)?.types & (1 << card_type) != 0)
     }
