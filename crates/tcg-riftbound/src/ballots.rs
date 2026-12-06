@@ -15,7 +15,7 @@ use crate::{
     deployment::{
         DeploymentContext, DeploymentKind, DeploymentOption, DeploymentState, Deployments,
     },
-    hidden::{HiddenUnitOption, HideOption},
+    hidden::{HiddenPermanentOption, HiddenUnitOption, HideOption},
     legend_resources::LegendResourceAction,
     movement::{BattlefieldControl, MoveCommand, MoveError, MoveRoute, Movement, RouteRule},
     priority::{Timing, Window},
@@ -41,7 +41,9 @@ pub enum PriorityActionKind {
 pub const ACCELERATE: u16 = 1;
 pub const REVEALED_UNIT: u16 = 2;
 pub const GEAR_REACTION: u16 = 1;
+pub const GEAR_CONCEALED: u16 = 1 << 1;
 pub const SPELL_FLOW: u16 = 1 << 2;
+pub const SPELL_CONCEALED: u16 = 1 << 3;
 pub const NO_ZONE: u16 = u16::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +76,7 @@ pub enum PriorityAction {
     LegendResource(LegendResourceAction),
     Hide(HideOption),
     RevealUnit(HiddenUnitOption),
+    RevealGear(HiddenPermanentOption),
     ActivateGear(GearActivationOption),
     EndTurn,
     Pass,
@@ -135,7 +138,9 @@ impl PriorityBallot {
             PriorityAction::Deploy(deployment) => Some((deployment.energy, deployment.power)),
             PriorityAction::Spell(spell) => Some((spell.energy, spell.power)),
             PriorityAction::Hide(hide) => Some((0, hide.power)),
-            PriorityAction::RevealUnit(unit) => Some((unit.energy, unit.power)),
+            PriorityAction::RevealUnit(option) | PriorityAction::RevealGear(option) => {
+                Some((option.energy, option.power))
+            }
             PriorityAction::ActivateGear(activation) => Some((activation.energy, activation.power)),
             _ => None,
         };
@@ -256,7 +261,15 @@ impl PriorityAction {
                     Timing::Action => 1,
                     Timing::Reaction => 2,
                     Timing::Resource => 3,
-                }) | (u16::from(option.origin == SpellOrigin::Trash) * SPELL_FLOW),
+                }) | match option.origin {
+                    SpellOrigin::Hand => 0,
+                    SpellOrigin::Trash => SPELL_FLOW,
+                    SpellOrigin::Concealed { .. } => SPELL_CONCEALED,
+                },
+                aux: match option.origin {
+                    SpellOrigin::Concealed { site, .. } => u16::from(site.0),
+                    _ => 0,
+                },
                 ..ActionSpec::default()
             },
             Self::Move(command) => ActionSpec {
@@ -281,6 +294,13 @@ impl PriorityAction {
                 subject: Some(option.choice.source),
                 aux: u16::from(option.choice.destination.0),
                 flags: REVEALED_UNIT,
+                ..ActionSpec::default()
+            },
+            Self::RevealGear(option) => ActionSpec {
+                kind: PriorityActionKind::PlayGear as u16,
+                subject: Some(option.choice.source),
+                aux: u16::from(option.choice.destination.0),
+                flags: GEAR_REACTION | GEAR_CONCEALED,
                 ..ActionSpec::default()
             },
             Self::ActivateGear(option) => ActionSpec {
@@ -374,6 +394,7 @@ pub struct PriorityPrivateOptions<'a> {
     pub gear_activations: &'a [GearActivationOption],
     pub hides: &'a [HideOption],
     pub revealed_units: &'a [HiddenUnitOption],
+    pub revealed_gear: &'a [HiddenPermanentOption],
 }
 
 impl PriorityChoices<'_, '_> {
@@ -459,6 +480,12 @@ impl PriorityChoices<'_, '_> {
             for choice in gear() {
                 ballot.push(PriorityAction::Deploy(choice))?;
             }
+            for &option in private.revealed_gear {
+                if option.choice.actor != actor {
+                    return Err(BallotError::WrongSeat);
+                }
+                ballot.push(PriorityAction::RevealGear(option))?;
+            }
             for &action in deferred {
                 ballot.push(PriorityAction::Unsupported(action))?;
             }
@@ -484,6 +511,12 @@ impl PriorityChoices<'_, '_> {
             }
             for choice in gear() {
                 ballot.push(PriorityAction::Deploy(choice))?;
+            }
+            for &option in private.revealed_gear {
+                if option.choice.actor != actor {
+                    return Err(BallotError::WrongSeat);
+                }
+                ballot.push(PriorityAction::RevealGear(option))?;
             }
             for &action in deferred {
                 ballot.push(PriorityAction::Unsupported(action))?;

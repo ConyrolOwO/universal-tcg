@@ -29,8 +29,11 @@ use crate::{
 #[path = "hidden/reveal.rs"]
 mod reveal;
 
+pub(crate) use reveal::{REVEAL_PAYMENT_FILTER, apply_reveal_payment, reveal_payment};
+
 pub use reveal::{
-    HiddenUnitChoice, HiddenUnitOption, HiddenUnitWindow, RevealUnitError, RevealedUnit,
+    HiddenPermanentChoice, HiddenPermanentOption, HiddenUnitChoice, HiddenUnitOption,
+    HiddenUnitWindow, RevealUnitError, RevealedPermanent, RevealedUnit,
 };
 
 #[cfg(test)]
@@ -548,7 +551,7 @@ fn placement_window<T>(priority: &Priority<T>, viewer: SeatId) -> bool {
         && priority.chain().is_empty()
 }
 
-fn current(world: &WorldState, record: ConcealedRecord) -> bool {
+pub(crate) fn current(world: &WorldState, record: ConcealedRecord) -> bool {
     world
         .resolve_entity(record.source)
         .is_some_and(|state| state.controller == record.actor && state.orientation == FACE_DOWN)

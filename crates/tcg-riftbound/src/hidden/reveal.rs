@@ -1,11 +1,11 @@
-//! Reveal and immediately queue one ordinary Unit at its original site.
+//! Reveal and immediately queue an ordinary board card at its original site.
 
 use tcg_core::{CardDefId, play::PlayGrant};
 use tcg_ir::play_spec::{CostOverrideRef, TimingRef, completed_play::ReceiptPlacement};
 use tcg_pack::ArchivedSlotStatus;
 
 use crate::{
-    deployment::AnnouncedDeployment,
+    deployment::{AnnouncedDeployment, DeploymentKind, Deployments},
     has_type,
     priority::{ChainId, PriorityError},
 };
@@ -18,20 +18,55 @@ mod tests;
 
 const REVEAL_OBJECT: u16 = 0;
 const FACE_UP: u8 = 3;
+pub(crate) const REVEAL_PAYMENT_FILTER: u32 = u32::MAX;
+
+pub(crate) fn reveal_payment(record: ConcealedRecord) -> Payment {
+    Payment::Objects {
+        action: REVEAL_OBJECT,
+        selection: TargetSelection {
+            spec: TargetSpec {
+                count: [1, 1],
+                filter: REVEAL_PAYMENT_FILTER,
+                group_constraint: None,
+            },
+            objects: vec![record.source],
+        },
+    }
+}
+
+pub(crate) fn apply_reveal_payment(
+    context: &mut PaymentContext<'_>,
+    record: ConcealedRecord,
+    actor: SeatId,
+    action: u16,
+    choices: &[EntityRef],
+) -> Result<(), PlayError> {
+    if action != REVEAL_OBJECT
+        || actor != record.actor
+        || choices != [record.source]
+        || !current(context.world(), record)
+    {
+        return Err(PlayError::IllegalTarget(record.source));
+    }
+    context.set_orientation(record.source, FACE_UP)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HiddenUnitChoice {
+pub struct HiddenPermanentChoice {
     pub actor: SeatId,
     pub source: EntityRef,
     pub destination: ZoneId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HiddenUnitOption {
-    pub choice: HiddenUnitChoice,
+pub struct HiddenPermanentOption {
+    pub choice: HiddenPermanentChoice,
     pub energy: u32,
     pub power: u32,
 }
+
+pub type HiddenUnitChoice = HiddenPermanentChoice;
+pub type HiddenUnitOption = HiddenPermanentOption;
 
 pub struct HiddenUnitWindow<'a> {
     pub turn: u32,
@@ -51,12 +86,14 @@ impl HiddenUnitWindow<'_> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RevealedUnit {
+pub struct RevealedPermanent {
     pub chain: ChainId,
     pub record: ConcealedRecord,
     pub source: EntityRef,
     pub opponent_back: HiddenBackHandle,
 }
+
+pub type RevealedUnit = RevealedPermanent;
 
 #[derive(Debug)]
 pub enum RevealUnitError {
@@ -71,11 +108,11 @@ impl fmt::Display for RevealUnitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ineligible => {
-                f.write_str("the facedown Unit cannot be played at the locked site")
+                f.write_str("the facedown card cannot be played at the locked site")
             }
             Self::Unsupported(card) => write!(
                 f,
-                "card {} requires a different facedown Unit declaration",
+                "card {} requires a different facedown declaration",
                 card.0
             ),
             Self::Priority(error) => error.fmt(f),
@@ -95,6 +132,17 @@ impl HiddenCards<'_> {
         window: &HiddenUnitWindow<'_>,
         viewer: SeatId,
     ) -> Vec<HiddenUnitOption> {
+        self.permanent_options(world, priority, window, viewer, DeploymentKind::Unit)
+    }
+
+    pub(crate) fn permanent_options<T>(
+        &self,
+        world: &WorldState,
+        priority: &Priority<T>,
+        window: &HiddenUnitWindow<'_>,
+        viewer: SeatId,
+        kind: DeploymentKind,
+    ) -> Vec<HiddenPermanentOption> {
         self.ready_to_reveal(world, &window.placement(priority), viewer)
             .filter_map(|record| {
                 let choice = HiddenUnitChoice {
@@ -102,7 +150,8 @@ impl HiddenCards<'_> {
                     source: record.source,
                     destination: record.placement.locked_zone,
                 };
-                self.unit_grant(world, window, choice, record).ok()?;
+                self.permanent_grant(world, window, choice, record, kind)
+                    .ok()?;
                 Some(HiddenUnitOption {
                     choice,
                     energy: 0,
@@ -120,6 +169,18 @@ impl HiddenCards<'_> {
         window: &HiddenUnitWindow<'_>,
         choice: HiddenUnitChoice,
     ) -> Result<RevealedUnit, RevealUnitError> {
+        self.announce_permanent(world, pools, priority, window, choice, DeploymentKind::Unit)
+    }
+
+    pub(crate) fn announce_permanent<T: From<AnnouncedDeployment>>(
+        &mut self,
+        world: &mut WorldState,
+        pools: &mut ResourcePools,
+        priority: &mut Priority<T>,
+        window: &HiddenUnitWindow<'_>,
+        choice: HiddenPermanentChoice,
+        kind: DeploymentKind,
+    ) -> Result<RevealedPermanent, RevealUnitError> {
         priority
             .check_announcement(choice.actor, Timing::Reaction)
             .map_err(RevealUnitError::Priority)?;
@@ -135,7 +196,7 @@ impl HiddenCards<'_> {
         {
             return Err(RevealUnitError::Ineligible);
         }
-        let (definition, grant) = self.unit_grant(world, window, choice, record)?;
+        let (definition, grant) = self.permanent_grant(world, window, choice, record, kind)?;
         let request = PlayRequest {
             actor: choice.actor,
             source: choice.source,
@@ -143,17 +204,7 @@ impl HiddenCards<'_> {
             modes: Vec::new(),
             targets: Vec::new(),
             costs: play::CostBundle {
-                stages: vec![vec![Payment::Objects {
-                    action: REVEAL_OBJECT,
-                    selection: TargetSelection {
-                        spec: TargetSpec {
-                            count: [1, 1],
-                            filter: 0,
-                            group_constraint: None,
-                        },
-                        objects: vec![choice.source],
-                    },
-                }]],
+                stages: vec![vec![reveal_payment(record)]],
             },
         };
         let paid = play::play(
@@ -167,7 +218,7 @@ impl HiddenCards<'_> {
         )
         .map_err(RevealUnitError::Payment)?;
         let source = paid.source;
-        let item = AnnouncedDeployment::revealed_unit(
+        let item = AnnouncedDeployment::revealed_permanent(
             paid,
             definition,
             choice.destination,
@@ -175,6 +226,7 @@ impl HiddenCards<'_> {
                 origin: record.private_zone,
                 turn_player: priority.active(),
             },
+            kind,
         );
         let chain = priority
             .announce_immediate(choice.actor, Timing::Reaction, item.into())
@@ -188,12 +240,13 @@ impl HiddenCards<'_> {
         })
     }
 
-    fn unit_grant(
+    fn permanent_grant(
         &self,
         world: &WorldState,
         window: &HiddenUnitWindow<'_>,
         choice: HiddenUnitChoice,
         record: ConcealedRecord,
+        kind: DeploymentKind,
     ) -> Result<(CardDefId, PlayGrant), RevealUnitError> {
         if record.placement.locked_zone != choice.destination
             || !(window.allows_unit)(world, choice)
@@ -212,8 +265,25 @@ impl HiddenCards<'_> {
             .cards
             .get(definition.0 as usize)
             .ok_or_else(unsupported)?;
-        if !has_type(card, unit_type) || has_type(card, gear_type) {
+        let is_unit = has_type(card, unit_type);
+        let is_gear = has_type(card, gear_type);
+        if !match kind {
+            DeploymentKind::Unit => is_unit && !is_gear,
+            DeploymentKind::Gear => is_gear && !is_unit,
+        } {
             return Err(unsupported());
+        }
+        if kind == DeploymentKind::Gear {
+            let (_, equipment) = Deployments::check_slots(
+                self.pack,
+                definition,
+                card.slots.start.to_native(),
+                card.slots.len.to_native(),
+            )
+            .map_err(|_| unsupported())?;
+            if equipment {
+                return Err(unsupported());
+            }
         }
         let start = card.slots.start.to_native() as usize;
         let end = start + card.slots.len.to_native() as usize;
@@ -300,7 +370,7 @@ impl PlayPolicy for RevealPayment {
     ) -> bool {
         actor == self.record.actor
             && source == self.record.source
-            && filter == 0
+            && filter == REVEAL_PAYMENT_FILTER
             && target == source
     }
 
@@ -322,13 +392,6 @@ impl PlayPolicy for RevealPayment {
         action: u16,
         choices: &[EntityRef],
     ) -> Result<(), PlayError> {
-        if action != REVEAL_OBJECT
-            || actor != self.record.actor
-            || choices != [self.record.source]
-            || !current(context.world(), self.record)
-        {
-            return Err(PlayError::IllegalTarget(self.record.source));
-        }
-        context.set_orientation(self.record.source, FACE_UP)
+        apply_reveal_payment(context, self.record, actor, action, choices)
     }
 }

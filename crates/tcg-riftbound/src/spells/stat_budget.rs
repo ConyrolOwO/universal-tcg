@@ -225,6 +225,8 @@ impl<'p> Spells<'p> {
             spec: &spec,
             announced: announced_bindings(&spec, &item.paid.targets),
             timing: u16::MAX,
+            locked_target: None,
+            reveal: None,
         };
         let view = context.board.expressions(context.world);
         let targets = repair

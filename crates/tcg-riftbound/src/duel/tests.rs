@@ -14,6 +14,8 @@ mod decree_tests;
 mod gear_activation_tests;
 #[path = "hand_spell_tests.rs"]
 mod hand_spell_tests;
+#[path = "hidden_reveal_tests.rs"]
+mod hidden_reveal_tests;
 #[path = "mask_of_foresight_tests.rs"]
 mod mask_of_foresight_tests;
 #[path = "morbid_return_tests.rs"]

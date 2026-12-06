@@ -391,6 +391,7 @@ pub enum PrioritySubmission {
     LegendResource(AddedLegendResource),
     Hide(HideReceipt),
     RevealUnit(crate::hidden::RevealedUnit),
+    RevealGear(crate::hidden::RevealedPermanent),
     EndTurn,
     Passed(Window),
     Unsupported(DeferredAction),
@@ -1215,6 +1216,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let gear_activations = self.discover_gear_activations(actor)?;
         let hides = self.discover_hide_placements(actor);
         let revealed_units = self.discover_revealed_units(actor);
+        let revealed_gear = self.discover_revealed_gear(actor);
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields,
@@ -1244,6 +1246,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 gear_activations: &gear_activations,
                 hides: &hides,
                 revealed_units: &revealed_units,
+                revealed_gear: &revealed_gear,
             },
             deferred,
         )?;
@@ -1297,6 +1300,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             PriorityAction::Hide(option) => PrioritySubmission::Hide(self.hide(option.choice)?),
             PriorityAction::RevealUnit(option) => {
                 PrioritySubmission::RevealUnit(self.reveal_unit(option.choice)?)
+            }
+            PriorityAction::RevealGear(option) => {
+                PrioritySubmission::RevealGear(self.reveal_gear(option.choice)?)
             }
             PriorityAction::Spell(option) => return self.select_spell(option),
             PriorityAction::EndTurn => {
@@ -1928,6 +1934,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn cast(&mut self, choice: SpellChoice<'_>) -> Result<ChainId> {
+        self.cast_from(choice, None)
+    }
+
+    fn cast_from(
+        &mut self,
+        choice: SpellChoice<'_>,
+        record: Option<tcg_core::concealed::ConcealedRecord>,
+    ) -> Result<ChainId> {
         self.require_no_pending_triggers()?;
         let actor = choice.actor;
         let ordinal = self.next_ordinal(actor)?;
@@ -1937,19 +1951,26 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let id = self.rules.spells.cast(
-            &mut SpellContext {
-                world: &mut self.entry.world,
-                pools: &mut self.resources,
-                rune_rules: &self.rules.runes,
-                board: &board,
-            },
-            priority,
-            choice,
-        )?;
+        let mut context = SpellContext {
+            world: &mut self.entry.world,
+            pools: &mut self.resources,
+            rune_rules: &self.rules.runes,
+            board: &board,
+        };
+        let id = if let Some(record) = record {
+            self.rules
+                .spells
+                .cast_concealed(&mut context, priority, choice, record)?
+        } else {
+            self.rules.spells.cast(&mut context, priority, choice)?
+        };
         drop(board);
         self.record_announced(actor, id, ordinal)?;
         self.invalidate_priority_ballot();
+        if record.is_some() {
+            self.hidden.prune_moved(&self.entry.world);
+            self.rebuild_observers(None)?;
+        }
         Ok(id)
     }
 
@@ -2155,6 +2176,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     self.queue_move_contest(entered.actor, entered.destination);
                 }
                 self.capture_completed_deployment(&item, entered)?;
+                self.recall_entered_hidden_gear(&item, entered)?;
                 Ok(ChainProgress::CleaningUp {
                     id,
                     entered: Some(entered),

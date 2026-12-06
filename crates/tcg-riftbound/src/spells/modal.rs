@@ -567,6 +567,7 @@ impl<'p> Spells<'p> {
                 resolve_slot: selected.resolve_slot,
                 declared_player: None,
                 origin: selected.origin,
+                reveal: None,
                 exit_replacement: selected.exit_replacement,
                 object_cost: None,
                 prepaid_resources: None,
@@ -635,6 +636,8 @@ impl<'p> Spells<'p> {
                 spec,
                 announced: TargetBindings::from([(rule.bind.index, announced.objects.clone())]),
                 timing: u16::MAX,
+                locked_target: None,
+                reveal: None,
             };
             let CheckedTargets::Resolve(groups) = play::revalidate_selected_targets(
                 context.world,

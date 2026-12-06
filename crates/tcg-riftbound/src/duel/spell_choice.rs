@@ -1,8 +1,10 @@
+use tcg_core::concealed::ConcealedRecord;
+
 use crate::spells::{
     PendingSpellDestroy, PreparedObjectSpell, PreparedRepeatedSpell, SpellDeclaration,
-    SpellDiscovery, SpellObjectAction, SpellObjectBallot, SpellObjectPayment, SpellObjectResponse,
-    SpellOption, SpellRepeatProgress, SpellRepeatResponse, SpellRepeatStep, SpellResourceResponse,
-    SpellResourceSelection, SpellTargetResponse,
+    SpellDiscovery, SpellError, SpellObjectAction, SpellObjectBallot, SpellObjectPayment,
+    SpellObjectResponse, SpellOption, SpellOrigin, SpellRepeatProgress, SpellRepeatResponse,
+    SpellRepeatStep, SpellResourceResponse, SpellResourceSelection, SpellTargetResponse,
 };
 
 use super::{board_resolution::PaidCardDestroy, *};
@@ -21,16 +23,22 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        Ok(self.rules.spells.discover(
-            &SpellContext {
-                world: &mut self.entry.world,
-                pools: &mut self.resources,
-                rune_rules: &self.rules.runes,
-                board: &board,
-            },
-            self.turn.priority(),
-            actor,
-        )?)
+        let records = self.concealed_records(actor);
+        let context = SpellContext {
+            world: &mut self.entry.world,
+            pools: &mut self.resources,
+            rune_rules: &self.rules.runes,
+            board: &board,
+        };
+        let priority = self.turn.priority();
+        let mut discovery = self.rules.spells.discover(&context, priority, actor)?;
+        self.rules.spells.discover_concealed(
+            &context,
+            priority,
+            records.into_iter(),
+            &mut discovery,
+        )?;
+        Ok(discovery)
     }
 
     /// Source gaps require additional rules before they can be quoted.
@@ -99,24 +107,51 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
     }
 
+    fn signed_concealed_origin(&self, option: SpellOption) -> Result<Option<ConcealedRecord>> {
+        let SpellOrigin::Concealed { site, private_zone } = option.origin else {
+            return Ok(None);
+        };
+        let record = self
+            .concealed_records(option.actor)
+            .into_iter()
+            .find(|record| {
+                record.source == option.source
+                    && record.private_zone == private_zone
+                    && record.placement.locked_zone == site
+            })
+            .ok_or(SpellError::StaleDeclaration)?;
+        Ok(Some(record))
+    }
+
+    fn cast_prepared_spell(&mut self, prepared: &crate::spells::PreparedSpell) -> Result<ChainId> {
+        let record = self.signed_concealed_origin(prepared.option())?;
+        self.cast_from(prepared.choice(), record)
+    }
+
     pub(super) fn select_spell(&mut self, option: SpellOption) -> Result<PrioritySubmission> {
+        let record = self.signed_concealed_origin(option)?;
         let request = self.next_priority_request()?;
         let board = self.board.spells(BoardServices {
             history: self.turn.history(),
             resources: None,
             facts: &self.facts,
         });
-        let declaration = self.rules.spells.begin_declaration(
-            &SpellContext {
-                world: &mut self.entry.world,
-                pools: &mut self.resources,
-                rune_rules: &self.rules.runes,
-                board: &board,
-            },
-            self.turn.priority(),
-            option,
-            request,
-        )?;
+        let context = SpellContext {
+            world: &mut self.entry.world,
+            pools: &mut self.resources,
+            rune_rules: &self.rules.runes,
+            board: &board,
+        };
+        let priority = self.turn.priority();
+        let declaration = if let Some(record) = record {
+            self.rules
+                .spells
+                .begin_concealed(&context, priority, option, request, record)?
+        } else {
+            self.rules
+                .spells
+                .begin_declaration(&context, priority, option, request)?
+        };
         drop(board);
         self.publish_spell_declaration(declaration)
     }
@@ -126,9 +161,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         declaration: SpellDeclaration,
     ) -> Result<PrioritySubmission> {
         match declaration {
-            SpellDeclaration::Ready(prepared) => {
-                Ok(PrioritySubmission::Spell(self.cast(prepared.choice())?))
-            }
+            SpellDeclaration::Ready(prepared) => Ok(PrioritySubmission::Spell(
+                self.cast_prepared_spell(&prepared)?,
+            )),
             SpellDeclaration::Opponent(ballot) => self.publish_spell_opponent(ballot),
             SpellDeclaration::Modal(ballot) => self.publish_spell_modal(ballot),
             SpellDeclaration::Resources(ballot) => {
@@ -383,21 +418,28 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
-        let prepared = self.rules.spells.declare_target(
-            &SpellContext {
-                world: &mut self.entry.world,
-                pools: &mut self.resources,
-                rune_rules: &self.rules.runes,
-                board: &board,
-            },
-            self.turn.priority(),
-            ballot,
-            cache,
-            actor,
-            response,
-        )?;
+        if actor != ballot.option().actor {
+            return Err(BallotError::WrongSeat.into());
+        }
+        let record = self.signed_concealed_origin(ballot.option())?;
+        let context = SpellContext {
+            world: &mut self.entry.world,
+            pools: &mut self.resources,
+            rune_rules: &self.rules.runes,
+            board: &board,
+        };
+        let priority = self.turn.priority();
+        let prepared = if let Some(record) = record {
+            self.rules
+                .spells
+                .declare_concealed_target(&context, priority, ballot, cache, response, record)?
+        } else {
+            self.rules
+                .spells
+                .declare_target(&context, priority, ballot, cache, actor, response)?
+        };
         drop(board);
-        self.cast(prepared.choice())
+        self.cast_prepared_spell(&prepared)
     }
 
     /// Record the seat's choice of whether to Repeat, without paying yet.

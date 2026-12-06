@@ -198,21 +198,25 @@ pub struct AnnouncedDeployment {
 }
 
 impl AnnouncedDeployment {
-    pub(crate) fn revealed_unit(
+    pub(crate) fn revealed_permanent(
         paid: PaidPlay,
         definition: CardDefId,
         destination: ZoneId,
         placement: ReceiptPlacement,
+        kind: DeploymentKind,
     ) -> Self {
         Self {
             paid,
             definition,
-            kind: DeploymentKind::Unit,
+            kind,
             destination,
             placement,
             optional_calm_paid: None,
             paid_object: None,
-            orientation: EXHAUSTED,
+            orientation: match kind {
+                DeploymentKind::Unit => EXHAUSTED,
+                DeploymentKind::Gear => READY,
+            },
         }
     }
 
@@ -907,7 +911,8 @@ impl<'p> Deployments<'p> {
             return Err(DeploymentError::InvalidDestination);
         }
 
-        let (can_inherit_default, equipment) = self.check_slots(
+        let (can_inherit_default, equipment) = Self::check_slots(
+            self.pack,
             id,
             archived.slots.start.to_native(),
             archived.slots.len.to_native(),
@@ -1134,8 +1139,8 @@ impl<'p> Deployments<'p> {
 
     /// Reject unimplemented or executable resolution bodies. Ambient abilities
     /// are installed or captured by the host's existing entry and trigger hooks.
-    fn check_slots(
-        &self,
+    pub(crate) fn check_slots(
+        pack: &ArchivedGamePack,
         card: CardDefId,
         start: u32,
         len: u32,
@@ -1143,25 +1148,24 @@ impl<'p> Deployments<'p> {
         let unsupported = || DeploymentError::Unsupported(card);
         let end = start
             .checked_add(len)
-            .filter(|end| *end as usize <= self.pack.bytecode.slots.len())
+            .filter(|end| *end as usize <= pack.bytecode.slots.len())
             .ok_or_else(unsupported)?;
         let mut can_inherit_default = false;
         let mut equipment = false;
         for index in start..end {
-            let slot = &self.pack.bytecode.slots[index as usize];
+            let slot = &pack.bytecode.slots[index as usize];
             match slot.status {
                 ArchivedSlotStatus::BaseRules => can_inherit_default = true,
                 ArchivedSlotStatus::Unimplemented => return Err(unsupported()),
                 ArchivedSlotStatus::Executable if matches!(slot.kind, ArchivedSlotKind::Effect) => {
-                    let program = RuleProgram::new(self.pack, index).map_err(|_| unsupported())?;
+                    let program = RuleProgram::new(pack, index).map_err(|_| unsupported())?;
                     let tag = program.root().ok_or_else(unsupported)?.tag.to_native();
                     if ![symbol_tag("activated"), symbol_tag("triggered")].contains(&tag) {
                         return Err(unsupported());
                     }
                     equipment |= tag == symbol_tag("activated")
                         && slot.binding.as_ref().is_some_and(|binding| {
-                            self.pack.strings[binding.to_native() as usize].as_str()
-                                == "rules-equip"
+                            pack.strings[binding.to_native() as usize].as_str() == "rules-equip"
                         });
                     can_inherit_default = true;
                 }

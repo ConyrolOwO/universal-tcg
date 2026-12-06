@@ -52,14 +52,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .checked_add(1)
             .and_then(NonZeroU16::new)
             .ok_or(MatchError::OrdinalOverflow)?;
-        let from = match spell.origin() {
-            SpellOrigin::Hand => SeatZone::Hand,
-            SpellOrigin::Trash => SeatZone::Trash,
-        };
-        let origin = self
-            .zones()
-            .owned(actor, from)
-            .ok_or(SpellError::InvalidSource)?;
+        let zones = self.zones();
+        let origin = match spell.origin() {
+            SpellOrigin::Hand => zones.owned(actor, SeatZone::Hand),
+            SpellOrigin::Trash => zones.owned(actor, SeatZone::Trash),
+            SpellOrigin::Concealed { private_zone, .. } => Some(private_zone),
+        }
+        .ok_or(SpellError::InvalidSource)?;
         let destination = self
             .entry
             .world

@@ -26,10 +26,10 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         option: SpellOption,
         rule: &TargetSpecRef<'_>,
-        cost: &BoxCost,
+        (cost, locked): (&BoxCost, Option<ZoneId>),
     ) -> Result<SpellPreview, SpellError> {
         let trash = self.fixed_trash(eval, rule);
-        let mut candidates = self.matching_targets(context.world, eval, rule, trash)?;
+        let mut candidates = self.matching_targets(context.world, eval, rule, locked.or(trash))?;
         if candidates.is_empty() {
             return Err(SpellError::WrongTargetShape);
         }
