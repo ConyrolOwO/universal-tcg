@@ -446,7 +446,7 @@ impl<'p> Triggers<'p> {
                 };
                 let mut inputs = Bindings::default();
                 let mut arguments = Vec::new();
-                if let Some(bind) = spec.zone_binding() {
+                if let Some(bind) = spec.capture_binding() {
                     let zone = VmValue::Zone(snapshot.location.zone);
                     inputs.insert(bind, zone.clone());
                     arguments.push(zone);
@@ -491,9 +491,12 @@ impl<'p> Triggers<'p> {
             TriggerCapture::EventDestination => {
                 spec.capture_event_destination(event, |payload| payload.to)
             }
+            TriggerCapture::EventSubject => spec.capture_event_subject(event, |payload| {
+                payload.subject.map(|subject| subject.object)
+            }),
             _ => None,
         };
-        if spec.zone_binding().is_some() && captures.is_none() {
+        if spec.capture_binding().is_some() && captures.is_none() {
             return Ok(());
         }
         let captures = captures.into_iter().collect::<Vec<_>>();
@@ -989,7 +992,7 @@ fn active_source(host: &impl ExprHost, spec: &TriggerSpecRef<'_>, donor: EntityR
 }
 
 fn bindings(spec: &TriggerSpecRef<'_>, captures: &[VmValue]) -> Bindings {
-    spec.zone_binding()
+    spec.capture_binding()
         .zip(captures.first().cloned())
         .into_iter()
         .collect()

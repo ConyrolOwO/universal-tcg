@@ -61,6 +61,7 @@ mod reviewed_board_effects;
 mod reviewed_board_operations;
 mod reviewed_burn;
 mod reviewed_checked_costs;
+mod reviewed_combat_support;
 mod reviewed_control;
 mod reviewed_death_sites;
 mod reviewed_deploy_gear;
@@ -710,6 +711,7 @@ fn lower_slot(
         || reviewed_strikes_and_runes::lower(slot, gameplay, card)?
         || reviewed_stun::lower(slot, gameplay, card)?
         || reviewed_zone_declaration::lower(slot, gameplay, card)?
+        || reviewed_combat_support::lower(slot, gameplay, card)?
         || reviewed_death_sites::lower(slot, gameplay, token_templates, card)?
         || reviewed_gear_receipts::lower(slot, gameplay, card)?
         || reviewed_hand_visibility::lower(slot, gameplay, token_templates, card)?

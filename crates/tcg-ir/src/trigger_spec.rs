@@ -79,6 +79,7 @@ pub enum TriggerCapture {
     SourceLastKnownOrigin,
     EventOrigin,
     EventDestination,
+    EventSubject,
     SubjectAsSource,
 }
 
@@ -122,7 +123,7 @@ pub struct TriggerSpecRef<'a> {
     pub usage_limit: Option<UsageLimit>,
     pub usage_on_capture: bool,
     pub body: Vec<u32>,
-    zone_binding: Option<u32>,
+    capture_binding: Option<u32>,
     program: RuleProgram<'a>,
 }
 
@@ -211,9 +212,20 @@ impl<'a> TriggerSpecRef<'a> {
         }))
     }
 
-    /// The input name for target declaration as well as body evaluation.
-    pub fn zone_binding(&self) -> Option<u32> {
-        self.zone_binding
+    /// The captured input is available during declaration and body evaluation.
+    pub fn capture_binding(&self) -> Option<u32> {
+        self.capture_binding
+    }
+
+    pub fn capture_event_subject<E>(
+        &self,
+        event: &Event<E>,
+        subject: impl FnOnce(&E) -> Option<EntityRef>,
+    ) -> Option<VmValue> {
+        if self.capture != TriggerCapture::EventSubject || !self.matches_dispatch(event) {
+            return None;
+        }
+        subject(&event.payload).map(VmValue::Entity)
     }
 
     fn capture_event_zone<E>(
@@ -357,7 +369,7 @@ pub fn read_trigger_spec(
         "usage_limit",
         "body",
     ])?;
-    let (capture, zone_binding) = match fields.text("capture") {
+    let (capture, capture_binding) = match fields.text("capture") {
         Ok(value) if value.value == "source_last_known" => (TriggerCapture::SourceLastKnown, None),
         Ok(value) if value.value == "source_last_known_origin" => {
             (TriggerCapture::SourceLastKnownOrigin, Some(value.index))
@@ -367,6 +379,9 @@ pub fn read_trigger_spec(
         }
         Ok(value) if value.value == "event_destination" => {
             (TriggerCapture::EventDestination, Some(value.index))
+        }
+        Ok(value) if value.value == "event_subject" => {
+            (TriggerCapture::EventSubject, Some(value.index))
         }
         Ok(value) if value.value == "subject_as_source" => (TriggerCapture::SubjectAsSource, None),
         Ok(value) if value.value == "current" => (TriggerCapture::Current, None),
@@ -385,14 +400,14 @@ pub fn read_trigger_spec(
     }
     let player_target = read_player_target(pack, program)?;
     if player_target
-        .is_some_and(|PlayerTargetSpecRef::Opponent { bind }| Some(bind.index) == zone_binding)
+        .is_some_and(|PlayerTargetSpecRef::Opponent { bind }| Some(bind.index) == capture_binding)
     {
         return Err(PlaySpecError::InvalidField("player_target.bind").into());
     }
     let zone_target = read_trigger_zone_target(pack, program)?;
     let targets = fields.targets()?;
     if zone_target.is_some_and(|selection| {
-        Some(selection.bind.index) == zone_binding
+        Some(selection.bind.index) == capture_binding
             || player_target.is_some_and(|PlayerTargetSpecRef::Opponent { bind }| {
                 selection.bind.index == bind.index
             })
@@ -417,7 +432,7 @@ pub fn read_trigger_spec(
         active_zones: fields.list("active_zones", |value| reader.symbol(value, "zone"))?,
         event,
         capture,
-        zone_binding,
+        capture_binding,
         keyword,
         optional: fields.boolean("optional")?,
         chooser: fields.optional_expr("chooser", ExprKind::Player)?,

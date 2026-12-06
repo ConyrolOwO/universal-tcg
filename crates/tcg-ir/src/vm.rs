@@ -1606,11 +1606,13 @@ fn trigger_inputs(
 
     let mut inputs = Bindings::new();
     let mut arguments = arguments.into_iter();
-    if let Some(name) = trigger_zone_input(pack, program)? {
-        let Some(value @ VmValue::Zone(_)) = arguments.next() else {
-            return Err(VmError::InvalidArguments(slot));
+    if let Some(capture) = trigger_capture_input(pack, program)? {
+        let value = match (capture, arguments.next()) {
+            (TriggerInput::Zone(_), Some(value @ VmValue::Zone(_)))
+            | (TriggerInput::Entity(_), Some(value @ VmValue::Entity(_))) => value,
+            _ => return Err(VmError::InvalidArguments(slot)),
         };
-        inputs.insert(name, value);
+        inputs.insert(capture.name(), value);
     }
     if let Some(selection) = read_trigger_zone_target(pack, program)
         .map_err(|_| VmError::Malformed("invalid trigger zone declaration"))?
@@ -1638,10 +1640,24 @@ fn trigger_inputs(
     Ok(inputs)
 }
 
-fn trigger_zone_input(
+#[derive(Clone, Copy)]
+enum TriggerInput {
+    Zone(u32),
+    Entity(u32),
+}
+
+impl TriggerInput {
+    const fn name(self) -> u32 {
+        match self {
+            Self::Zone(name) | Self::Entity(name) => name,
+        }
+    }
+}
+
+fn trigger_capture_input(
     pack: &ArchivedGamePack,
     program: RuleProgram<'_>,
-) -> Result<Option<u32>, VmError> {
+) -> Result<Option<TriggerInput>, VmError> {
     let Some(root) = program
         .root()
         .filter(|root| root.tag.to_native() == symbol_tag("triggered"))
@@ -1653,11 +1669,13 @@ fn trigger_zone_input(
         return Ok(None);
     };
     let name = string_id(pack, name)?;
-    Ok(matches!(
-        pack.strings[name as usize].as_str(),
-        "event_origin" | "event_destination" | "source_last_known_origin"
-    )
-    .then_some(name))
+    Ok(match pack.strings[name as usize].as_str() {
+        "event_origin" | "event_destination" | "source_last_known_origin" => {
+            Some(TriggerInput::Zone(name))
+        }
+        "event_subject" => Some(TriggerInput::Entity(name)),
+        _ => None,
+    })
 }
 
 fn declared_entry<'p>(

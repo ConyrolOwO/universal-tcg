@@ -972,10 +972,10 @@ fn frame_arguments(
     inputs: &Bindings,
 ) -> Result<Vec<VmValue>> {
     if !matches!(program.slot().kind, ArchivedSlotKind::Subroutine) {
-        if let Some(name) = super::trigger_zone_input(pack, program)? {
+        if let Some(capture) = super::trigger_capture_input(pack, program)? {
             let value = inputs
-                .get(&name)
-                .ok_or_else(|| invalid("frame is missing its captured event zone"))?;
+                .get(&capture.name())
+                .ok_or_else(|| invalid("frame is missing its captured event input"))?;
             return Ok(vec![value.clone()]);
         }
         return Ok(Vec::new());

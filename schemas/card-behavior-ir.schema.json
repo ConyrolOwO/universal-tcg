@@ -6555,6 +6555,11 @@
           "const": "event_destination"
         },
         {
+          "description": "Bind the committed event's subject as the `event_subject` input.",
+          "type": "string",
+          "const": "event_subject"
+        },
+        {
           "description": "The declaration belongs to a donor, but the triggered ability comes from its event subject.",
           "type": "string",
           "const": "subject_as_source"

@@ -23,7 +23,36 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .showdown_members
             .begin_combat(&mut ledger, &self.view());
         self.showdown_ledger = Some(ledger);
-        Ok(result?)
+        result?;
+        self.capture_showdown_role_gains()?;
+        Ok(())
+    }
+
+    pub(super) fn capture_showdown_role_gains(&mut self) -> Result<bool> {
+        let Some(kind) = self.event_kind("combat_role_alone") else {
+            return Ok(false);
+        };
+        let Some(mut ledger) = self.showdown_ledger.take() else {
+            return Ok(false);
+        };
+        let field = ledger.field();
+        let attacker = ledger.attacker();
+        let opening = !ledger.has_role_designations();
+        let subjects = self
+            .showdown_members
+            .capture_role_gains(&mut ledger, &self.view());
+        self.showdown_ledger = Some(ledger);
+        let was_empty = self.pending_triggers.is_empty();
+        let mut count = 0;
+        for subject in subjects?.into_iter().flatten() {
+            let mut event = board_event(kind, subject.controller, Some(subject.object));
+            event.payload.to = Some(field);
+            count += self.capture_event(&event, |_, _| 0)?;
+        }
+        if opening && was_empty && count != 0 {
+            self.combat_role_order = Some(attacker);
+        }
+        Ok(count != 0)
     }
 
     pub(super) fn observe_showdown_move(&mut self, from: ZoneId, to: ZoneId) -> Result<()> {

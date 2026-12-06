@@ -8,6 +8,8 @@ mod death_site_tests;
 mod gear_activation_tests;
 #[path = "hand_spell_tests.rs"]
 mod hand_spell_tests;
+#[path = "mask_of_foresight_tests.rs"]
+mod mask_of_foresight_tests;
 #[path = "player_information_tests.rs"]
 mod player_information_tests;
 #[path = "rule_receipt_tests.rs"]

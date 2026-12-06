@@ -35,6 +35,7 @@ pub struct ShowdownMembers {
     defender: SeatId,
     combat: bool,
     members: Vec<EntityRef>,
+    role_designations: Option<[Vec<EntityRef>; 2]>,
 }
 
 impl ShowdownMembers {
@@ -44,6 +45,14 @@ impl ShowdownMembers {
 
     pub const fn is_combat(&self) -> bool {
         self.combat
+    }
+
+    pub const fn attacker(&self) -> SeatId {
+        self.attacker
+    }
+
+    pub const fn has_role_designations(&self) -> bool {
+        self.role_designations.is_some()
     }
 
     pub fn participants(&self) -> &[EntityRef] {
@@ -143,6 +152,7 @@ impl<'p> ShowdownMemberRules<'p> {
             defender,
             combat: false,
             members: Vec::new(),
+            role_designations: None,
         };
         if opened.combat {
             self.begin_combat(&mut ledger, board)?;
@@ -187,6 +197,55 @@ impl<'p> ShowdownMemberRules<'p> {
             });
         }
         Ok(())
+    }
+
+    /// Observe the committed roster, including units that gain a role after opening.
+    /// Each designation persists across Board moves and ends when the incarnation leaves.
+    pub fn capture_role_gains(
+        &self,
+        ledger: &mut ShowdownMembers,
+        board: &impl ExprHost,
+    ) -> Result<[Option<TriggerSubject>; 2], ShowdownMemberError> {
+        let field = board
+            .zone_members(ledger.field)
+            .ok_or(ShowdownMemberError::InvalidField(ledger.field))?;
+        let [attacker, defender] = [ledger.attacker, ledger.defender];
+        let roles = [attacker, defender];
+        let friendly_units = |seat| {
+            field.iter().copied().filter(move |&unit| {
+                board.has_card_type(unit, self.unit) == Some(true)
+                    && board.controller(unit) == Some(seat)
+            })
+        };
+        if !ledger.combat {
+            if roles
+                .iter()
+                .any(|&seat| friendly_units(seat).next().is_none())
+            {
+                return Ok([None; 2]);
+            }
+            self.begin_combat(ledger, board)?;
+        }
+        let seen = ledger
+            .role_designations
+            .get_or_insert_with(Default::default);
+        let mut solitary = [None; 2];
+        for (role, controller) in roles.into_iter().enumerate() {
+            let mut units = friendly_units(controller).peekable();
+            let Some(first) = units.next() else { continue };
+            if units.peek().is_none() && !seen[role].contains(&first) {
+                solitary[role] = Some(TriggerSubject {
+                    object: first,
+                    controller,
+                });
+            }
+            for unit in std::iter::once(first).chain(units) {
+                if !seen[role].contains(&unit) {
+                    seen[role].push(unit);
+                }
+            }
+        }
+        Ok(solitary)
     }
 
     /// Consume after combat-win and Conquer follow-ups finish. Capture and

@@ -1,0 +1,64 @@
+card: riftbound:mask-of-foresight
+effects:
+- kind: triggered
+  id: rules-friendly-alone
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: combat_role_alone
+    player:
+      kind: actor
+    subject:
+      kind: card_type
+      card_type: unit
+    from: null
+    to: null
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: card_type
+        card_type: gear
+    require_last_timing: false
+  capture: event_subject
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_group_modifier
+      targets:
+        kind: filtered
+        entities:
+          kind: entities
+          entities:
+          - kind: input
+            name: event_subject
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: unit
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+      layer: add_might
+      modifier:
+        kind: stat
+        stat: might
+        operation:
+          kind: add
+        amount:
+          kind: constant
+          value: 1
+      duration:
+        kind: until_end_of_turn
+    bind: null

@@ -709,6 +709,11 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             if let Some(name) = captured_zone {
                 scope.inputs.insert(name.into(), RegisterType::Zone);
             }
+            if matches!(capture, TriggerCapture::EventSubject) {
+                scope
+                    .inputs
+                    .insert("event_subject".into(), RegisterType::Entity);
+            }
             if let Some(keyword) = keyword {
                 ctx.require("keyword", keyword)?;
             }

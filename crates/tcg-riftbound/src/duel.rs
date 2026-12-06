@@ -496,6 +496,7 @@ pub struct Duel<'p, R> {
     revealed_hand_choice: Option<RevealedHandChoice>,
     showdown_members: ShowdownMemberRules<'p>,
     showdown_ledger: Option<ShowdownMembers>,
+    combat_role_order: Option<SeatId>,
     combat_victory_dispatched: bool,
     triggers: Triggers<'p>,
     pending_triggers: Vec<CapturedTrigger>,
@@ -567,6 +568,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             revealed_hand_choice: None,
             showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
             showdown_ledger: None,
+            combat_role_order: None,
             combat_victory_dispatched: false,
             triggers: Triggers::from_archive(pack.body)?,
             pending_triggers: Vec::new(),
@@ -723,7 +725,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn trigger_placement_options(&self) -> impl Iterator<Item = usize> + '_ {
-        placement_options(&self.pending_triggers, self.turn.active())
+        placement_options(
+            &self.pending_triggers,
+            self.combat_role_order.unwrap_or_else(|| self.turn.active()),
+        )
     }
 
     /// The caller submits a finalized and paid announcement. An optional
@@ -798,6 +803,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             None
         };
         self.pending_triggers.remove(index);
+        if self.pending_triggers.is_empty() {
+            self.combat_role_order = None;
+        }
         if matches!(
             self.projected_choice,
             ProjectedChoice::TriggerTarget(_)
@@ -1283,6 +1291,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn pass(&mut self, actor: SeatId) -> Result<Window> {
+        self.require_no_pending_triggers()?;
         let window = self.turn.priority_mut().pass(actor)?;
         self.invalidate_priority_ballot();
         Ok(window)
@@ -1552,6 +1561,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )?;
         self.showdown_ledger = Some(ledger);
         self.combat_victory_dispatched = false;
+        self.capture_showdown_role_gains()?;
         Ok(())
     }
 
@@ -1964,6 +1974,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.turn.finish(winner);
             self.clear_finished_information()?;
             return Ok(Window::Ended);
+        }
+        if self.capture_showdown_role_gains()? {
+            return Ok(Window::CleaningUp(id));
         }
         self.turn.priority_mut().finish_cleanup(id)?;
         self.open_queued_move_contest()?;

@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 563,
-  "exported_slots": 563,
-  "exported_executable_slots": 531,
+  "lowered_slots": 564,
+  "exported_slots": 564,
+  "exported_executable_slots": 532,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 870,
-  "exported_cards": 541,
+  "archived_candidate_slots": 871,
+  "exported_cards": 542,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 525,
+  "exported_executable_cards": 526,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -364,7 +364,7 @@
     "metadata.combat_excess_observer": 5,
     "metadata.combat_outcome_role_fee": 1,
     "metadata.combat_outcome_version": 2,
-    "metadata.combat_support_profile": 4,
+    "metadata.combat_support_profile": 3,
     "metadata.completed_activation_profile": 2,
     "metadata.completed_play_battlefield": 5,
     "metadata.completed_play_observer": 4,
@@ -7471,12 +7471,11 @@
       "slot": "rules",
       "revision": "a0680d0a5edc3c95455c48cb122911990e111b77ebb274d611300cb2929ea5de",
       "source_program_sha256": "f816fa4000bcb843d4779dcf7e57e95ed9b59934e98207aaffca02bba7cd9447",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.combat_support_profile",
-        "detail": "combat_support_profile, combat_support_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-friendly-alone"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:master-bingwen",
