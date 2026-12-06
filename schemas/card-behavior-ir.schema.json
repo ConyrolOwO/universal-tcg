@@ -1757,6 +1757,52 @@
         "event"
       ]
     },
+    "ExtraPlayDestination": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "card_type": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "uncontrolled_without"
+            },
+            "zone_kind": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone_kind",
+            "card_type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "card_type": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "opponent_with"
+            },
+            "zone_kind": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone_kind",
+            "card_type"
+          ]
+        }
+      ]
+    },
     "FilterExpr": {
       "description": "匹配当前候选实体。RelatedTo 和 RelatedFrom 区分关系边的方向。",
       "oneOf": [
@@ -5429,6 +5475,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Orientation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "extra_destination": {
+          "description": "Adds legal destinations for the default play.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtraPlayDestination"
             },
             {
               "type": "null"

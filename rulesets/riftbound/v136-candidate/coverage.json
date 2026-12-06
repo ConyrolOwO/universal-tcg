@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 549,
-  "exported_slots": 549,
-  "exported_executable_slots": 517,
+  "lowered_slots": 553,
+  "exported_slots": 553,
+  "exported_executable_slots": 521,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 851,
-  "exported_cards": 527,
+  "archived_candidate_slots": 856,
+  "exported_cards": 531,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 511,
+  "exported_executable_cards": 515,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -468,7 +468,7 @@
     "metadata.repeat_cost": 3,
     "metadata.resource_alternate_unit_cost": 1,
     "metadata.resource_spend_reader": 1,
-    "metadata.reviewed_effect_requirements": 10,
+    "metadata.reviewed_effect_requirements": 9,
     "metadata.rulings_completion_version": 19,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -495,7 +495,7 @@
     "metadata.turn_policy_profile": 7,
     "metadata.typed_board_spell": 3,
     "metadata.unique_turn_mode_plans": 2,
-    "metadata.unit_deployment": 2,
+    "metadata.unit_deployment": 1,
     "metadata.unit_play_cost": 2,
     "metadata.unit_token_templates": 9,
     "metadata.weaponmaster_damage_profile": 2,
@@ -503,7 +503,7 @@
     "play_permission.ambush": 2,
     "play_permission.hidden": 19,
     "play_permission.reaction_unit": 1,
-    "resolution_entry": 14,
+    "resolution_entry": 12,
     "riftbound.banish_and_play_unit": 2,
     "riftbound.damage_with_death_watch": 1,
     "riftbound.deal_area_damage": 1,
@@ -3058,12 +3058,11 @@
       "slot": "rules",
       "revision": "1d85f337754066ea21dd6d3781c199ff658d4b50a1691f0e61a262159d481325",
       "source_program_sha256": "d0fffe79650c8321546170510915941ff42cd1da97e2e1d10a594e37e5a8f28e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "resolution_entry",
-        "detail": "explicit entry is required for non-spell instructions"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:dazzling-aurora",
@@ -3082,12 +3081,11 @@
       "slot": "rules",
       "revision": "f69e9edb65b8a7d53e1d15dfd4e497955ff45a40be0bd23210af7834270d0c35",
       "source_program_sha256": "68f7d31fa95a151858180c436983bf868298737fbfaf6fb026ae12a8b1eae314",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.unit_deployment",
-        "detail": "unit_deployment"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:deadly-flourish",
@@ -10240,12 +10238,12 @@
       "slot": "rules",
       "revision": "1530bb9522477c98743f0277cd30cdeb42d32cb509d0abcb28d55fa7376b5289",
       "source_program_sha256": "37c19d0a3a8d76247e8db300a25d0bfd02d07dfac0a7a74d7ff33f9c54ba319b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements, unit_deployment"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-vision",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:salvage",
@@ -11210,12 +11208,11 @@
       "slot": "rules",
       "revision": "5f2c6be038708d8ac32a517d7b76ea77f4db897dc0c2466ece9f448e9cdf97bf",
       "source_program_sha256": "d0fffe79650c8321546170510915941ff42cd1da97e2e1d10a594e37e5a8f28e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "resolution_entry",
-        "detail": "explicit entry is required for non-spell instructions"
-      }
+      "exported": true,
+      "archive_slots": [
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sneaky-zeebles",

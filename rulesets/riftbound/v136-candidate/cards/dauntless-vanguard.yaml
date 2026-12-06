@@ -1,0 +1,25 @@
+card: riftbound:dauntless-vanguard
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    - champion
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  extra_destination:
+    kind: opponent_with
+    zone_kind: battlefield
+    card_type: unit
+  targets: []
+  modes: null

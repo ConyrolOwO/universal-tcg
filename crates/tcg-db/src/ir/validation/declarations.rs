@@ -6,9 +6,9 @@ use super::super::{
     CardBehaviorIR,
     declarations::{
         ChainEntryKind, ChainTarget, Cost, CostBundle, CostOverride, Effect, EventFilter,
-        GrantDuration, Modifier, ObjectCostAction, PlayGrant, PlayMode, PlaySpec, PlayerTargetSpec,
-        Replacement, Restriction, StaticAbility, Subroutine, TargetSpec, TimingOverride,
-        TriggerCapture, UsageLimit, UsageReset,
+        ExtraPlayDestination, GrantDuration, Modifier, ObjectCostAction, PlayGrant, PlayMode,
+        PlaySpec, PlayerTargetSpec, Replacement, Restriction, StaticAbility, Subroutine,
+        TargetSpec, TimingOverride, TriggerCapture, UsageLimit, UsageReset,
     },
     expr::{BoolExpr, PlayerExpr},
     instructions::RegisterType,
@@ -59,6 +59,25 @@ pub(super) fn check_card(ctx: &Context<'_>, card: &CardBehaviorIR) -> Check {
 fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     let mut scope = Scope::default();
     check_targets(ctx, &mut scope, &play.targets)?;
+    if let Some(destination) = &play.extra_destination {
+        if play.default.is_none() {
+            return Err(invalid(
+                "an extra destination requires a default play route",
+            ));
+        }
+        let (zone, card_type) = match destination {
+            ExtraPlayDestination::UncontrolledWithout {
+                zone_kind,
+                card_type,
+            }
+            | ExtraPlayDestination::OpponentWith {
+                zone_kind,
+                card_type,
+            } => (zone_kind, card_type),
+        };
+        ctx.require("zone", zone)?;
+        ctx.require("card_type", card_type)?;
+    }
     if let Some(pair) = &play.ordered_pair
         && (!matches!(play.targets.as_slice(), [first, second]
             if first.bind == pair.first && second.bind == pair.second

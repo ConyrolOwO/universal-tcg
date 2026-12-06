@@ -24,6 +24,9 @@ pub struct PlaySpec {
     pub entry_orientation: Option<Orientation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concealed: Option<ConcealedPlaySpec>,
+    /// Adds legal destinations for the default play.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_destination: Option<ExtraPlayDestination>,
     #[serde(default)]
     pub targets: Vec<TargetSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +37,19 @@ pub struct PlaySpec {
     pub chain_target: Option<ChainTarget>,
     #[serde(default)]
     pub modes: Option<ModeSelection>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExtraPlayDestination {
+    UncontrolledWithout {
+        zone_kind: String,
+        card_type: String,
+    },
+    OpponentWith {
+        zone_kind: String,
+        card_type: String,
+    },
 }
 
 /// Select a physical zone after the named target is announced. Its binding is

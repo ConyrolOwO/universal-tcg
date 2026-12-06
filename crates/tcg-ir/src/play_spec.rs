@@ -125,6 +125,7 @@ pub struct PlaySpecRef<'a> {
     pub entry_after_cost: Option<EntryAfterCostRef<'a>>,
     pub entry_orientation: Option<Orientation>,
     pub concealed: Option<ConcealedPlaySpecRef<'a>>,
+    pub extra_destination: Option<ExtraPlayDestinationRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub declared_zone: Option<declared_zone::DeclaredZoneRef<'a>>,
     pub chain_target: Option<chain_target::ChainTargetRef<'a>>,
@@ -132,6 +133,19 @@ pub struct PlaySpecRef<'a> {
     pub modes: Option<ModeSelectionRef<'a>>,
     definition: &'a ArchivedCardDef,
     program: RuleProgram<'a>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtraDestinationRule {
+    UncontrolledWithout,
+    OpponentWith,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExtraPlayDestinationRef<'a> {
+    pub rule: ExtraDestinationRule,
+    pub zone_kind: SymbolRef<'a>,
+    pub card_type: SymbolRef<'a>,
 }
 
 impl fmt::Debug for PlaySpecRef<'_> {
@@ -791,6 +805,7 @@ pub fn read_play_spec(
         "entry_after_cost",
         "entry_orientation",
         "concealed",
+        "extra_destination",
         "targets",
         "declared_zone",
         "chain_target",
@@ -828,6 +843,11 @@ pub fn read_play_spec(
         orientation(value, "entry_orientation")
     })?;
     let concealed = fields.optional_extension("concealed", |value| reader.concealed(value))?;
+    let extra_destination =
+        fields.optional_extension("extra_destination", |value| reader.extra_destination(value))?;
+    if extra_destination.is_some() && default.is_none() {
+        return Err(invalid("extra_destination"));
+    }
     if let Some(entry) = entry_after_cost
         && !repeat_costs.iter().any(|repeat| repeat.id == entry.cost)
     {
@@ -884,6 +904,7 @@ pub fn read_play_spec(
         entry_after_cost,
         entry_orientation,
         concealed,
+        extra_destination,
         targets,
         declared_zone,
         chain_target,
@@ -901,6 +922,27 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn extra_destination(
+        self,
+        value: &ArchivedCellValue,
+    ) -> Result<ExtraPlayDestinationRef<'a>, PlaySpecError> {
+        let fields = self
+            .node(value, "extra_destination")?
+            .shape(&["zone_kind", "card_type"])?;
+        let rule = match fields.tag {
+            tag if tag == symbol_tag("uncontrolled_without") => {
+                ExtraDestinationRule::UncontrolledWithout
+            }
+            tag if tag == symbol_tag("opponent_with") => ExtraDestinationRule::OpponentWith,
+            _ => return Err(invalid("extra_destination")),
+        };
+        Ok(ExtraPlayDestinationRef {
+            rule,
+            zone_kind: fields.symbol("zone_kind", "zone")?,
+            card_type: fields.symbol("card_type", "card_type")?,
+        })
+    }
+
     fn concealed(
         self,
         value: &ArchivedCellValue,

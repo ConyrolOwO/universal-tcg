@@ -72,6 +72,7 @@ mod reviewed_source_routes;
 mod reviewed_strikes_and_runes;
 mod reviewed_stun;
 mod reviewed_trigger_composition;
+mod reviewed_unit_destinations;
 mod reviewed_zone_declaration;
 mod score_observers;
 mod source;
@@ -706,6 +707,7 @@ fn lower_slot(
         || reviewed_zone_declaration::lower(slot, gameplay, card)?
         || reviewed_gear_receipts::lower(slot, gameplay, card)?
         || reviewed_hand_visibility::lower(slot, gameplay, token_templates, card)?
+        || reviewed_unit_destinations::lower(slot, gameplay, card)?
     {
         return Ok(SlotState::GenericIr);
     }
