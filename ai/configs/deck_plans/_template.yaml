@@ -1,0 +1,16 @@
+deck_id: template-deck
+archetype: midrange
+mulligan:
+  must_keep: []
+  keep_cost_curve_le: 3
+  min_units_in_opener: 1
+reserve_mana:
+  keep_energy_for_reaction: 2
+  reaction_cards:
+    - defy
+    - hard-bargain
+    - gust
+priority_threats:
+  remove_first: []
+  protect_first: []
+combo_pairs: []

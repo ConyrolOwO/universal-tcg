@@ -1,0 +1,11 @@
+name: v2-tiny
+d_model: 192
+nhead: 4
+num_layers: 3
+d_ff: 512
+cand_layers: 2
+priv_layers: 2
+card_proj_dim: 96
+card_struct_dim: 64
+card_delta_dim: 32
+dropout: 0.0
