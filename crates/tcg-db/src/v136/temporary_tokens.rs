@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::ir::{
     CardBehaviorIR,
     declarations::{
-        Cost, CostBundle, CostStage, Effect, EventFilter, ObjectCostAction, PlaySpec,
-        TimingOverride, TriggerCapture,
+        CompletedPlayFilter, Cost, CostBundle, CostStage, Effect, EventFilter, ObjectCostAction,
+        PlaySpec, TimingOverride, TriggerCapture,
     },
     expr::{BoolExpr, EntityExpr, EntitySetExpr, FilterExpr, IntExpr, PlayerExpr, ZoneExpr},
     instructions::{Instruction, Intent, Orientation, TokenDestination},
@@ -28,6 +28,7 @@ const MECHANISM: &str = "temporary_tokens.signed_slot";
 #[derive(Clone, Copy)]
 enum Profile {
     Sprite,
+    Fountain,
     Mother,
     Queen,
     Trevor,
@@ -47,6 +48,15 @@ struct Pin {
 }
 
 const PINS: &[Pin] = &[
+    Pin {
+        profile: Profile::Fountain,
+        card: "riftbound:sprite-fountain",
+        revision: "2b4c5a04f7b587f8d016c6625c9d4459d6cfcc4b7759b2261b3058100a160c2f",
+        source: "025640930577b6aa9c1c9a010f605d01200949ed4d6ff6fa9a9013bf66e56e79",
+        program: "a1e3fafe3fe1db9b9fe3c1b32e913597ee9eea18c76bde9b171d69704b735111",
+        metadata: "33cc65a41dbe7bf50031b24e2bf7943dcecbe871783e05b9a81f890c5f59eb18",
+        gameplay: "38d9261ee312b640b55e6b2cae2704dc8ae8d4a317b32bf2aed905ca4e243314",
+    },
     Pin {
         card: SPRITE,
         profile: Profile::Sprite,
@@ -157,9 +167,13 @@ pub(super) fn verify_sprite_template(
 
 pub(super) fn verified_mentions(slot: &LegacySlot, gameplay: &Value) -> &'static [&'static str] {
     match verified(slot, gameplay) {
-        Ok(Some(Profile::Sprite)) | Ok(None) | Err(_) => &[],
+        Ok(Some(Profile::Sprite | Profile::Fountain)) | Ok(None) | Err(_) => &[],
         Ok(Some(_)) => &[TEMPORARY],
     }
+}
+
+pub(super) fn verifies_intrinsic(slot: &LegacySlot, gameplay: &Value, name: &str) -> bool {
+    name == "Deathknell" && matches!(verified(slot, gameplay), Ok(Some(Profile::Fountain)))
 }
 
 pub(super) fn lower(
@@ -174,6 +188,43 @@ pub(super) fn lower(
     require_token_template(templates, SPRITE)?;
     match profile {
         Profile::Sprite => card.effects.push(expiration("rules-0")),
+        Profile::Fountain => {
+            card.effects.push(permanent_expiration(
+                "rules-temporary-expiry",
+                FilterExpr::CardType {
+                    card_type: "gear".into(),
+                },
+            ));
+            let play = EventFilter {
+                completed_play: Some(CompletedPlayFilter {
+                    card_type: Some("gear".into()),
+                    ..CompletedPlayFilter::default()
+                }),
+                ..source_event("completed_play_before_observers")
+            };
+            let to_base = TokenDestination::Fixed {
+                zone: actor_zone("base"),
+            };
+            card.effects.push(trigger(
+                "rules-play-sprite",
+                play,
+                board_zones(),
+                None,
+                play_sprites(1, to_base.clone()),
+            ));
+            let mut deathknell = trigger(
+                "rules-death-sprite",
+                source_event("gear_dies"),
+                board_zones(),
+                Some("Deathknell"),
+                play_sprites(1, to_base),
+            );
+            let Effect::Triggered { capture, .. } = &mut deathknell else {
+                unreachable!("Gear Deathknell")
+            };
+            *capture = TriggerCapture::SourceLastKnown;
+            card.effects.push(deathknell);
+        }
         Profile::Mother => card.effects.push(trigger(
             "rules-0",
             source_event("play_card"),
@@ -239,8 +290,12 @@ pub(super) fn lower(
 }
 
 pub(super) fn expiration(id: &str) -> Effect {
+    permanent_expiration(id, unit())
+}
+
+fn permanent_expiration(id: &str, kind: FilterExpr) -> Effect {
     let capture = FilterExpr::All {
-        filters: vec![board(), unit(), friendly(), temporary()],
+        filters: vec![board(), kind, friendly(), temporary()],
     };
     let destroy = emit(Intent::Destroy {
         cards: EntitySetExpr::Entities {
@@ -475,7 +530,7 @@ mod tests {
 
     #[test]
     fn sprite_requires_the_exact_keyword_and_token_template() {
-        let pin = &PINS[0];
+        let pin = PINS.iter().find(|pin| pin.card == SPRITE).unwrap();
         let mut slot = LegacySlot {
             card_id: SPRITE.into(),
             revision_id: pin.revision.into(),

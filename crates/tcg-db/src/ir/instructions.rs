@@ -96,16 +96,22 @@ pub struct DirectedDamage {
 pub enum PrefixSelection {
     RevealThenAutomatic {},
     LookThenOptionalRevealOne {},
+    /// Offer up to one matching card as a private draw, without revealing it.
+    LookThenOptionalDrawOne {},
     /// After private-look reactions, take exactly one surviving card as a draw.
     LookThenChooseOne {},
     /// Place the chosen card in the selected zone without recording a draw.
     LookThenTakeOne {},
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PrefixRemainder {
     RandomizedBottom {},
+    /// Put the remaining inspected cards into this zone in original order.
+    ToZone {
+        zone: ZoneExpr,
+    },
 }
 
 /// 只匹配恰有一种印刷类型，且该类型属于列举范围的牌定义。

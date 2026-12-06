@@ -145,7 +145,8 @@ effects:
         amount:
           kind: constant
           value: 2
-        source: null
+        source:
+          kind: self
       bind: null
     else: []
   - op: branch
@@ -171,7 +172,8 @@ effects:
         amount:
           kind: constant
           value: 2
-        source: null
+        source:
+          kind: self
       bind: null
     else: []
   - op: branch
@@ -197,7 +199,8 @@ effects:
         amount:
           kind: constant
           value: 2
-        source: null
+        source:
+          kind: self
       bind: null
     else: []
   - op: branch
@@ -223,7 +226,8 @@ effects:
         amount:
           kind: constant
           value: 2
-        source: null
+        source:
+          kind: self
       bind: null
     else: []
   - op: branch
@@ -249,7 +253,8 @@ effects:
         amount:
           kind: constant
           value: 2
-        source: null
+        source:
+          kind: self
       bind: null
     else: []
   - op: branch
@@ -275,6 +280,7 @@ effects:
         amount:
           kind: constant
           value: 2
-        source: null
+        source:
+          kind: self
       bind: null
     else: []

@@ -1,0 +1,104 @@
+card: riftbound:lightning-rush
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes:
+  - id: from_trash
+    origin_zones:
+    - trash
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: alternative
+      cost:
+        stages:
+        - payments:
+          - kind: resource
+            payer: null
+            resource: energy
+            amount:
+              kind: constant
+              value: 2
+          - kind: resource
+            payer: null
+            resource: power_wild
+            amount:
+              kind: constant
+              value: 1
+    condition:
+      kind: zone_equals
+      left:
+        kind: entity_zone
+        entity:
+          kind: self
+      right:
+        kind: owned
+        zone: trash
+        owner:
+          kind: actor
+    exit_replacement:
+      kind: owned
+      zone: banish
+      owner:
+        kind: owner
+        entity:
+          kind: self
+    duration:
+      kind: static
+  additional_cost: null
+  repeat_costs: []
+  targets: []
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: inspect_prefix
+      player:
+        kind: actor
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+      max_count: 3
+      selection:
+        kind: look_then_optional_draw_one
+      filter:
+        card_types:
+        - unit
+        - gear
+        - spell
+        exclude_tokens: false
+        stat_bounds: []
+      selected_to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      remainder:
+        kind: to_zone
+        zone:
+          kind: owned
+          zone: trash
+          owner:
+            kind: actor
+    bind: null

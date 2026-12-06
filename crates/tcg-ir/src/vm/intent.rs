@@ -680,10 +680,18 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             }
             tag if tag == symbol_tag("look_then_choose_one") => PrefixSelection::LookThenChooseOne,
             tag if tag == symbol_tag("look_then_take_one") => PrefixSelection::LookThenTakeOne,
+            tag if tag == symbol_tag("look_then_optional_draw_one") => {
+                PrefixSelection::LookThenOptionalDrawOne
+            }
             _ => return Err(VmError::Malformed("invalid inspection selection policy")),
         };
-        let remainder = match self.tag(args.node_id("remainder")?)? {
+        let remainder_node = args.node_id("remainder")?;
+        let remainder = match self.tag(remainder_node)? {
             tag if tag == symbol_tag("randomized_bottom") => PrefixRemainder::RandomizedBottom,
+            tag if tag == symbol_tag("to_zone") => {
+                let placement = Fields::node(self.program, remainder_node)?;
+                PrefixRemainder::ToZone(self.context.zone(placement.node_id("zone")?)?)
+            }
             _ => return Err(VmError::Malformed("invalid inspection remainder policy")),
         };
         let filter = Fields::node(self.program, args.node_id("filter")?)?;

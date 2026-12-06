@@ -1,0 +1,54 @@
+card: riftbound:raving-witness
+effects:
+- kind: triggered
+  id: rules-reveal
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: move
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: inspect_prefix
+      player:
+        kind: actor
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+      max_count: 1
+      selection:
+        kind: reveal_then_automatic
+      filter:
+        card_types:
+        - unit
+        exclude_tokens: false
+        stat_bounds:
+        - stat: might
+          min: 5
+          max: null
+          missing: null
+      selected_to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      remainder:
+        kind: randomized_bottom
+    bind: null

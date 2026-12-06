@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 519,
-  "exported_slots": 519,
-  "exported_executable_slots": 487,
+  "lowered_slots": 522,
+  "exported_slots": 522,
+  "exported_executable_slots": 490,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 796,
-  "exported_cards": 497,
+  "archived_candidate_slots": 802,
+  "exported_cards": 500,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 481,
+  "exported_executable_cards": 484,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -340,7 +340,6 @@
     "metadata.battlefield_target_filter": 1,
     "metadata.beginning_conditional_death": 1,
     "metadata.beginning_death_watch": 1,
-    "metadata.beginning_gear_death": 1,
     "metadata.beginning_step_battlefield": 2,
     "metadata.beginning_step_observer": 1,
     "metadata.board_cost_runtime_version": 5,
@@ -382,7 +381,7 @@
     "metadata.counter_spell_target": 2,
     "metadata.death_deck_placement_version": 1,
     "metadata.deathknell_amplification_version": 2,
-    "metadata.deck_observation_profile": 3,
+    "metadata.deck_observation_profile": 2,
     "metadata.deck_play": 8,
     "metadata.deck_reveal_effect_profile": 2,
     "metadata.delegated_choice_profile": 4,
@@ -472,7 +471,7 @@
     "metadata.repeat_cost": 3,
     "metadata.resource_alternate_unit_cost": 1,
     "metadata.resource_spend_reader": 1,
-    "metadata.reviewed_effect_requirements": 11,
+    "metadata.reviewed_effect_requirements": 10,
     "metadata.rulings_completion_version": 19,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -7131,12 +7130,12 @@
       "slot": "rules",
       "revision": "af0315dbf68b505932d351ef32ecf05085f6e8c10f3cbbeb6f191c1b935bee64",
       "source_program_sha256": "30d26042ee41641cdb353cdfe2619fccb4ca5835ec3c344a16253c0a2c83170d",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.deck_observation_profile",
-        "detail": "deck_observation_profile, deck_observation_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:lillia-fae-fawn",
@@ -9447,12 +9446,11 @@
       "slot": "rules",
       "revision": "55b9dd0379c8aa3f24a6bc30d897108deba0e16b14a42d023ae28f0004e9f78a",
       "source_program_sha256": "549000f5d9595eff0b50d853071d7b26fd2462828f1f0815d57ff4280ce0ca75",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-reveal"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:realm-of-death",
@@ -11539,12 +11537,13 @@
       "slot": "rules",
       "revision": "2b4c5a04f7b587f8d016c6625c9d4459d6cfcc4b7759b2261b3058100a160c2f",
       "source_program_sha256": "a1e3fafe3fe1db9b9fe3c1b32e913597ee9eea18c76bde9b171d69704b735111",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.beginning_gear_death",
-        "detail": "beginning_gear_death, temporary_printed, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-death-sprite",
+        "effect:rules-play-sprite",
+        "effect:rules-temporary-expiry"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:sprite-mother",

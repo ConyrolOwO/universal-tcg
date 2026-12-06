@@ -14,17 +14,26 @@ pub enum PrefixSelection {
     LookThenOptionalRevealOne,
     LookThenChooseOne,
     LookThenTakeOne,
+    LookThenOptionalDrawOne,
 }
 
 impl PrefixSelection {
     pub(super) fn mandatory_private_pick(self) -> bool {
         matches!(self, Self::LookThenChooseOne | Self::LookThenTakeOne)
     }
+
+    fn optional_private_pick(self) -> bool {
+        matches!(
+            self,
+            Self::LookThenOptionalDrawOne | Self::LookThenOptionalRevealOne
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrefixRemainder {
     RandomizedBottom,
+    ToZone(ZoneId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,18 +55,37 @@ impl PrintedCardFilter {
     /// Match immutable card definitions. Numeric values that are absent or
     /// lack an integer representation use the bound's declared fallback.
     pub fn matches(&self, pack: &ArchivedGamePack, definition: CardDefId) -> Result<bool, VmError> {
+        self.matches_printed_types(pack, definition, true)
+    }
+
+    /// Match when at least one printed type is accepted, including on a dual-type card.
+    pub fn matches_including_multiple_types(
+        &self,
+        pack: &ArchivedGamePack,
+        definition: CardDefId,
+    ) -> Result<bool, VmError> {
+        self.matches_printed_types(pack, definition, false)
+    }
+
+    fn matches_printed_types(
+        &self,
+        pack: &ArchivedGamePack,
+        definition: CardDefId,
+        require_single_type: bool,
+    ) -> Result<bool, VmError> {
         let card = pack
             .cards
             .get(definition.0 as usize)
             .ok_or(VmError::Malformed(
                 "inspection definition is outside the archived card table",
             ))?;
-        if card
-            .card_type_mask
-            .iter()
-            .map(|word| word.to_native().count_ones())
-            .sum::<u32>()
-            != 1
+        if (require_single_type
+            && card
+                .card_type_mask
+                .iter()
+                .map(|word| word.to_native().count_ones())
+                .sum::<u32>()
+                != 1)
             || !self.card_types.iter().any(|&kind| {
                 card.card_type_mask
                     .get(kind as usize / 64)
@@ -109,7 +137,7 @@ pub struct PrefixResolution {
     pub selected: Option<EntityRef>,
     /// Only the selected object becomes public, before it moves.
     pub reveal_selected: bool,
-    /// Transfer the selected live card privately and publish a draw fact.
+    /// Draw the selected card without revealing it or erasing prior knowledge.
     pub draw_selected: bool,
     /// Original prefix order without the selected entity. Use this order for
     /// unshuffled receipts, and the shuffled copy for physical placement.
@@ -152,7 +180,13 @@ impl PrefixInspection {
             let state = world.entity(entity).ok_or_else(|| {
                 VmError::HostFailure("ordered inspection object is unavailable".into())
             })?;
-            if selection.mandatory_private_pick() || filter.matches(pack, state.definition)? {
+            if selection.mandatory_private_pick()
+                || filter.matches_printed_types(
+                    pack,
+                    state.definition,
+                    selection != PrefixSelection::LookThenOptionalDrawOne,
+                )?
+            {
                 eligible |= 1 << index;
             }
             cards.push(EntityRef {
@@ -197,7 +231,7 @@ impl PrefixInspection {
 
     pub fn request(&self) -> Option<ChoiceRequest> {
         let kind = match self.selection {
-            PrefixSelection::LookThenOptionalRevealOne if self.eligible != 0 => {
+            selection if selection.optional_private_pick() && self.eligible != 0 => {
                 ChoiceKind::Entities {
                     candidates: self.eligible_cards().collect(),
                     min: 0,
@@ -229,6 +263,7 @@ impl PrefixInspection {
             PrefixSelection::LookThenOptionalRevealOne => 1,
             PrefixSelection::LookThenChooseOne => 2,
             PrefixSelection::LookThenTakeOne => 3,
+            PrefixSelection::LookThenOptionalDrawOne => 4,
         };
         bytes[7] = self.cards.len() as u8;
         bytes[8] = self.eligible;
@@ -251,6 +286,7 @@ impl PrefixInspection {
             1 => PrefixSelection::LookThenOptionalRevealOne,
             2 => PrefixSelection::LookThenChooseOne,
             3 => PrefixSelection::LookThenTakeOne,
+            4 => PrefixSelection::LookThenOptionalDrawOne,
             _ => return None,
         };
         let (count, eligible) = (bytes[7], bytes[8]);
@@ -313,9 +349,9 @@ impl PrefixInspection {
         }
         let selected = match (self.selection, answer) {
             (PrefixSelection::RevealThenAutomatic, None) => self.eligible_cards().next(),
-            (PrefixSelection::LookThenOptionalRevealOne, None) if self.eligible == 0 => None,
-            (PrefixSelection::LookThenOptionalRevealOne, Some(ChoiceAnswer::Entities(items)))
-                if self.eligible != 0 =>
+            (selection, None) if selection.optional_private_pick() && self.eligible == 0 => None,
+            (selection, Some(ChoiceAnswer::Entities(items)))
+                if selection.optional_private_pick() && self.eligible != 0 =>
             {
                 match items.as_slice() {
                     [] => None,
@@ -341,7 +377,10 @@ impl PrefixInspection {
             reveal_selected: selected.is_some()
                 && self.selection == PrefixSelection::LookThenOptionalRevealOne,
             draw_selected: selected.is_some()
-                && self.selection == PrefixSelection::LookThenChooseOne,
+                && matches!(
+                    self.selection,
+                    PrefixSelection::LookThenChooseOne | PrefixSelection::LookThenOptionalDrawOne
+                ),
             remainder: self
                 .cards
                 .iter()
@@ -539,6 +578,97 @@ mod tests {
             )
             .unwrap();
         assert!(forced.after_private_inspection(&world).unwrap().is_none());
+    }
+
+    #[test]
+    fn optional_private_draw_preserves_dual_types_and_decline_after_restore() {
+        let bytes = encode_pack(
+            &PackIdentity {
+                game_id: "fixture".into(),
+                snapshot_id: "optional-private-draw".into(),
+                ir_abi_version: 1,
+                dialect_abi_version: 1,
+            },
+            &GamePack {
+                strings: vec!["fixture".into()],
+                cards: vec![definition(0b11, None, false)],
+                ..GamePack::default()
+            },
+        )
+        .unwrap();
+        let pack = read_pack(&bytes).unwrap().body;
+        let player = SeatId::default();
+        let mut world = WorldState::new(2).unwrap();
+        let deck = world
+            .add_zone(ZoneSpec {
+                owner: Some(player),
+                ..ZoneSpec::default()
+            })
+            .unwrap();
+        let id = world
+            .add_entity(
+                EntityState::default(),
+                Location {
+                    zone: deck,
+                    slot: 0,
+                },
+            )
+            .unwrap();
+        let actual = world.bind_entity(id).unwrap();
+        let filter = PrintedCardFilter {
+            card_types: vec![0, 1],
+            exclude_tokens: false,
+            stat_bounds: Vec::new(),
+        };
+        assert!(!filter.matches(pack, CardDefId(0)).unwrap());
+        assert!(
+            filter
+                .matches_including_multiple_types(pack, CardDefId(0))
+                .unwrap()
+        );
+        let prefix = PrefixInspection::capture(
+            &world,
+            pack,
+            player,
+            deck,
+            3,
+            PrefixSelection::LookThenOptionalDrawOne,
+            &filter,
+        )
+        .unwrap()
+        .unwrap();
+        let restored = PrefixInspection::from_payload(prefix.payload()).unwrap();
+        assert_eq!(
+            restored.request().unwrap().kind,
+            ChoiceKind::Entities {
+                candidates: vec![actual],
+                min: 0,
+                max: 1,
+                visibility: SelectionVisibility::PrivateSearch,
+            },
+        );
+        assert_eq!(
+            restored
+                .resolve(&world, Some(&ChoiceAnswer::Entities(vec![])))
+                .unwrap(),
+            PrefixResolution {
+                selected: None,
+                reveal_selected: false,
+                draw_selected: false,
+                remainder: vec![actual],
+            },
+        );
+        assert_eq!(
+            restored
+                .resolve(&world, Some(&ChoiceAnswer::Entities(vec![actual])))
+                .unwrap(),
+            PrefixResolution {
+                selected: Some(actual),
+                reveal_selected: false,
+                draw_selected: true,
+                remainder: vec![],
+            },
+        );
     }
 
     #[test]

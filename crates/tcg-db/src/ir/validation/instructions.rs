@@ -5,8 +5,8 @@ use crate::ir::{
     expr::EntityExpr,
     instructions::{
         BindingRef, ChainItemExpr, DamageTarget, ImmediateArg, Instruction, Intent, Operand,
-        PrefixSelection, PrintedCardFilter, RegisterType, RevealAudience, TokenDestination,
-        TriggerDuration,
+        PrefixRemainder, PrefixSelection, PrintedCardFilter, RegisterType, RevealAudience,
+        TokenDestination, TriggerDuration,
     },
 };
 
@@ -280,7 +280,7 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             selection,
             filter,
             selected_to,
-            ..
+            remainder,
         } => {
             if !(1..=4).contains(max_count)
                 || (matches!(selection, PrefixSelection::RevealThenAutomatic {}) && *max_count != 1)
@@ -292,6 +292,9 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_player(ctx, scope, player)?;
             check_zone(ctx, scope, zone)?;
             check_zone(ctx, scope, selected_to)?;
+            if let PrefixRemainder::ToZone { zone } = remainder {
+                check_zone(ctx, scope, zone)?;
+            }
             if matches!(
                 selection,
                 PrefixSelection::LookThenChooseOne {} | PrefixSelection::LookThenTakeOne {}

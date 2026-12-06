@@ -63,6 +63,7 @@ mod reviewed_deploy_gear;
 mod reviewed_legend_resources;
 mod reviewed_local_quote;
 mod reviewed_play_phase;
+mod reviewed_prefix_observations;
 mod reviewed_score_and_entry;
 mod reviewed_strikes_and_runes;
 mod reviewed_trigger_composition;
@@ -691,6 +692,7 @@ fn lower_slot(
     if reviewed_control::lower(slot, gameplay, card)?
         || reviewed_legend_resources::lower(slot, gameplay, card)?
         || reviewed_local_quote::lower(slot, gameplay, card)?
+        || reviewed_prefix_observations::lower(slot, gameplay, card)?
         || reviewed_strikes_and_runes::lower(slot, gameplay, card)?
     {
         return Ok(SlotState::GenericIr);

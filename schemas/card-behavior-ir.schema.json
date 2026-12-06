@@ -5476,6 +5476,24 @@
           "required": [
             "kind"
           ]
+        },
+        {
+          "description": "Put the remaining inspected cards into this zone in original order.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "to_zone"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone"
+          ]
         }
       ]
     },
@@ -5501,6 +5519,20 @@
             "kind": {
               "type": "string",
               "const": "look_then_optional_reveal_one"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Offer up to one matching card as a private draw, without revealing it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "look_then_optional_draw_one"
             }
           },
           "additionalProperties": false,

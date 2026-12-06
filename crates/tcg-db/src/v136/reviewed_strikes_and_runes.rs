@@ -119,7 +119,7 @@ fn strikes(
             vec![emit(Intent::DealGroupDamage {
                 targets: cards,
                 amount: integer(amount),
-                source: None,
+                source: Some(EntityExpr::SelfEntity {}),
             })],
         ));
     }

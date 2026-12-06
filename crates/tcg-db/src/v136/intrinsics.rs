@@ -76,6 +76,7 @@ pub(super) fn check(
                     || super::reviewed_score_and_entry::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_control::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_legend_resources::verifies_intrinsic(slot, payload, name)
+                    || super::temporary_tokens::verifies_intrinsic(slot, payload, name)
             });
         let scoped_reference = slots.iter().any(|slot| {
             super::battlefield_static::verified_mentions(slot, payload).contains(&name)
@@ -98,6 +99,7 @@ pub(super) fn check(
                 || super::reviewed_burn::mentions(slot, payload).contains(&name)
                 || super::reviewed_deploy_gear::mentions(slot, payload).contains(&name)
                 || super::reviewed_play_phase::mentions(slot, payload).contains(&name)
+                || super::reviewed_prefix_observations::mentions(slot, payload).contains(&name)
                 || super::reviewed_score_and_entry::mentions(slot, payload).contains(&name)
         });
         let excluded = projection
