@@ -20,7 +20,6 @@ use crate::{
     },
     mcts::{SearchBudget, aggregate_cross_world_votes, mix_belief_with_floor},
     riftbound::adapter::RiftboundEnvPoolCore,
-    tactical_bot::DeckPlan,
 };
 
 /// Python-facing Rayon parallel Riftbound environment pool (`Send + Sync` via outer `Mutex`).
@@ -85,11 +84,20 @@ impl PyRiftboundEnvPool {
         Ok(self.lock_core()?.deck_ids())
     }
 
-    fn load_deck_plan_yaml(&self, yaml_text: &str) -> PyResult<String> {
-        let plan = DeckPlan::from_yaml(yaml_text).map_err(PyValueError::new_err)?;
-        let id = plan.deck_id.clone();
-        self.lock_core()?.deck_plans.insert(id.clone(), plan);
-        Ok(id)
+    fn persona_names(&self) -> PyResult<Vec<String>> {
+        Ok(self.lock_core()?.persona_names())
+    }
+
+    fn load_personas_yaml(&self, yaml_text: &str) -> PyResult<Vec<String>> {
+        self.lock_core()?
+            .load_personas_yaml(yaml_text)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn set_slot_personas(&self, assignments: Vec<(usize, usize)>) -> PyResult<()> {
+        self.lock_core()?
+            .set_slot_personas(&assignments)
+            .map_err(PyValueError::new_err)
     }
 
     /// Reset all slots in parallel (releases Python GIL during Rayon execution).
@@ -100,6 +108,22 @@ impl PyRiftboundEnvPool {
                 .lock()
                 .map_err(|_| "EnvPool mutex poisoned".to_owned())?;
             guard.reset_all(&matchups)
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Reset only specified slots `(slot_id, deck_a, deck_b, seed, p0, p1)` in parallel.
+    fn reset_slots(
+        &self,
+        py: Python<'_>,
+        updates: Vec<(usize, usize, usize, u64, usize, usize)>,
+    ) -> PyResult<()> {
+        py.allow_threads(|| {
+            let mut guard = self
+                .core
+                .lock()
+                .map_err(|_| "EnvPool mutex poisoned".to_owned())?;
+            guard.reset_slots(&updates)
         })
         .map_err(PyRuntimeError::new_err)
     }
@@ -368,15 +392,21 @@ impl PyRiftboundEnvPool {
         Ok(dict)
     }
 
-    /// Ask the Rust Stage 1 1-ply tactical bot for actions across all active slots.
-    fn select_tactical_actions(&self, py: Python<'_>) -> PyResult<Vec<(String, PyObject)>> {
+    /// Ask the universal Rust Stage 1 tactical engine for actions across all active slots.
+    #[pyo3(signature = (temperature=0.0, epsilon=0.0))]
+    fn select_tactical_actions(
+        &self,
+        py: Python<'_>,
+        temperature: f32,
+        epsilon: f32,
+    ) -> PyResult<Vec<(String, PyObject)>> {
         let acts = py
             .allow_threads(|| {
                 let mut guard = self
                     .core
                     .lock()
                     .map_err(|_| "EnvPool mutex poisoned".to_owned())?;
-                Ok::<_, String>(guard.select_tactical_actions())
+                Ok::<_, String>(guard.select_tactical_actions(temperature, epsilon))
             })
             .map_err(PyRuntimeError::new_err)?;
         let mut out = Vec::with_capacity(acts.len());

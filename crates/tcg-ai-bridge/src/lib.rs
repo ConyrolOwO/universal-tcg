@@ -37,7 +37,7 @@ mod tests {
             adapter::{RiftboundEnvPoolCore, encode_public},
             pack_store::load_pack_and_decks,
         },
-        tactical_bot::DeckPlan,
+        tactical_bot::PersonaSuite,
     };
 
     fn real_pack_and_decks() -> Option<(PathBuf, PathBuf)> {
@@ -50,27 +50,22 @@ mod tests {
     }
 
     #[test]
-    fn deck_plan_yaml_round_trip() {
+    fn stage1_personas_yaml_round_trip() {
         let yaml = r#"
-deck_id: budapest-04
-archetype: tempo_control
-mulligan:
-  must_keep: [defy]
-  keep_cost_curve_le: 3
-  min_units_in_opener: 1
-reserve_mana:
-  keep_energy_for_reaction: 2
-  reaction_cards: [defy, hard-bargain]
-priority_threats:
-  remove_first: [draven-showboat]
-  protect_first: [kaisa-daughter-of-the-void]
-combo_pairs:
-  - [card-a, card-b]
+personas:
+  - name: tempo_aggro
+    unit_weight: 1.45
+    move_weight: 1.55
+    use_clone_lookahead: false
+  - name: balanced_lookahead
+    use_clone_lookahead: true
+    lookahead_weight: 1.2
+    mulligan_max_cost: 3
 "#;
-        let plan = DeckPlan::from_yaml(yaml).expect("valid deck plan YAML");
-        assert_eq!(plan.deck_id, "budapest-04");
-        assert_eq!(plan.reserve_mana.keep_energy_for_reaction, 2);
-        assert_eq!(plan.combo_pairs.len(), 1);
+        let suite = PersonaSuite::from_yaml(yaml).expect("valid personas YAML");
+        assert_eq!(suite.personas.len(), 2);
+        assert_eq!(suite.personas[0].name, "tempo_aggro");
+        assert!(suite.personas[1].use_clone_lookahead);
     }
 
     #[test]
@@ -187,9 +182,11 @@ combo_pairs:
                 .any(|m| !m.done && m.candidate_count > 0)
         );
 
-        // Step 10 parallel turns with the generic Rust tactical bot.
+        // Step 10 parallel turns with the universal Rust tactical engine (stochastic & lookahead).
+        let assigns: Vec<_> = (0..8).map(|i| (i % 4, (i + 1) % 4)).collect();
+        pool.set_slot_personas(&assigns).expect("set personas");
         for _ in 0..10 {
-            let acts = pool.select_tactical_actions();
+            let acts = pool.select_tactical_actions(0.85, 0.10);
             assert_eq!(acts.len(), 8);
             let _ = pool.step_all(&acts).expect("step");
         }

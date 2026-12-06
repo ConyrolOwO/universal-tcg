@@ -45,7 +45,9 @@ use crate::{
         pack_store::{LoadedDeck, LoadedPack, load_pack_and_decks},
         privileged::encode_privileged,
     },
-    tactical_bot::{DeckPlan, select_tactical_action},
+    tactical_bot::{
+        PersonaSuite, TacticalPersona, select_mulligan_handles, select_tactical_action,
+    },
 };
 
 /// One compact public history event recorded on the environment slot.
@@ -531,7 +533,9 @@ fn to_session_input<R: RngSource + Clone>(
 pub struct RiftboundEnvSlot {
     pub slot_id: usize,
     pub deck_indices: [usize; 2],
+    pub seat_personas: [usize; 2],
     pub seed: u64,
+    pub bot_rng: Xoshiro256PlusPlus,
     pub session: Option<RiftboundSession<'static, Xoshiro256PlusPlus>>,
     pub pending: Option<SessionRequest>,
     pub done: bool,
@@ -549,7 +553,9 @@ impl RiftboundEnvSlot {
         Self {
             slot_id,
             deck_indices: [0, 0],
+            seat_personas: [0, 0],
             seed: 0,
+            bot_rng: Xoshiro256PlusPlus::from_seed(slot_id as u64 + 1),
             session: None,
             pending: None,
             done: true,
@@ -568,7 +574,7 @@ impl RiftboundEnvSlot {
 pub struct RiftboundEnvPoolCore {
     pub pack: &'static LoadedPack,
     pub decks: Vec<LoadedDeck>,
-    pub deck_plans: HashMap<String, DeckPlan>,
+    pub personas: Vec<TacticalPersona>,
     pub folding: FoldingConfig,
     pub enable_privileged: bool,
     pub max_decisions_per_game: u32,
@@ -585,10 +591,11 @@ impl RiftboundEnvPoolCore {
     ) -> Result<Self, String> {
         let (pack, decks) = load_pack_and_decks(pack_path, decks_dir)?;
         let slots = (0..num_envs).map(RiftboundEnvSlot::new_empty).collect();
+        let personas = PersonaSuite::default_suite().personas;
         Ok(Self {
             pack,
             decks,
-            deck_plans: HashMap::new(),
+            personas,
             folding,
             enable_privileged,
             max_decisions_per_game: 1024,
@@ -604,6 +611,32 @@ impl RiftboundEnvPoolCore {
         self.decks.iter().map(|d| d.deck_id.clone()).collect()
     }
 
+    pub fn persona_names(&self) -> Vec<String> {
+        self.personas.iter().map(|p| p.name.clone()).collect()
+    }
+
+    pub fn load_personas_yaml(&mut self, yaml_text: &str) -> Result<Vec<String>, String> {
+        let suite = PersonaSuite::from_yaml(yaml_text)?;
+        let names = suite.personas.iter().map(|p| p.name.clone()).collect();
+        self.personas = suite.personas;
+        Ok(names)
+    }
+
+    pub fn set_slot_personas(&mut self, assignments: &[(usize, usize)]) -> Result<(), String> {
+        if assignments.len() != self.slots.len() {
+            return Err(format!(
+                "expected {} persona assignments, got {}",
+                self.slots.len(),
+                assignments.len()
+            ));
+        }
+        let n_personas = self.personas.len().max(1);
+        for (slot, &(p0, p1)) in self.slots.iter_mut().zip(assignments.iter()) {
+            slot.seat_personas = [p0 % n_personas, p1 % n_personas];
+        }
+        Ok(())
+    }
+
     /// Reset all environment slots in parallel using deterministic `(deck_a, deck_b, seed)` specs.
     pub fn reset_all(&mut self, matchups: &[(usize, usize, u64)]) -> Result<(), String> {
         if matchups.len() != self.slots.len() {
@@ -615,6 +648,7 @@ impl RiftboundEnvPoolCore {
         }
         let pack = self.pack;
         let decks = &self.decks;
+        let personas = &self.personas;
         let folding = self.folding;
         let enable_priv = self.enable_privileged;
         let max_dec = self.max_decisions_per_game;
@@ -629,6 +663,7 @@ impl RiftboundEnvPoolCore {
                     slot,
                     pack,
                     decks,
+                    personas,
                     da,
                     db,
                     seed,
@@ -637,6 +672,62 @@ impl RiftboundEnvPoolCore {
                     max_dec,
                 );
             });
+        Ok(())
+    }
+
+    /// Reset a subset of finished slots `(slot_id, deck_a, deck_b, seed, p0, p1)` for steady-state collection.
+    pub fn reset_slots(
+        &mut self,
+        updates: &[(usize, usize, usize, u64, usize, usize)],
+    ) -> Result<(), String> {
+        let n_slots = self.slots.len();
+        let n_decks = self.decks.len();
+        let n_personas = self.personas.len().max(1);
+        for &(slot_id, ..) in updates {
+            if slot_id >= n_slots {
+                return Err(format!(
+                    "slot_id {slot_id} out of range (num_envs={n_slots})"
+                ));
+            }
+        }
+        let mut by_slot: HashMap<usize, (usize, usize, u64, usize, usize)> =
+            HashMap::with_capacity(updates.len());
+        for &(slot_id, da, db, seed, p0, p1) in updates {
+            by_slot.insert(
+                slot_id,
+                (
+                    da % n_decks,
+                    db % n_decks,
+                    seed,
+                    p0 % n_personas,
+                    p1 % n_personas,
+                ),
+            );
+        }
+        let pack = self.pack;
+        let decks = &self.decks;
+        let personas = &self.personas;
+        let folding = self.folding;
+        let enable_priv = self.enable_privileged;
+        let max_dec = self.max_decisions_per_game;
+
+        self.slots.par_iter_mut().for_each(|slot| {
+            if let Some(&(da, db, seed, p0, p1)) = by_slot.get(&slot.slot_id) {
+                slot.seat_personas = [p0, p1];
+                reset_single_slot(
+                    slot,
+                    pack,
+                    decks,
+                    personas,
+                    da,
+                    db,
+                    seed,
+                    folding,
+                    enable_priv,
+                    max_dec,
+                );
+            }
+        });
         Ok(())
     }
 
@@ -685,19 +776,29 @@ impl RiftboundEnvPoolCore {
         Ok(PrivilegedObsBatch::from_frames(&frames))
     }
 
-    /// Pick actions for all active slots in parallel using the Stage 1 Rust 1-ply tactical bot.
-    pub fn select_tactical_actions(&mut self) -> Vec<BridgeAction> {
-        let plans = &self.deck_plans;
-        let decks = &self.decks;
+    /// Pick actions for all active slots in parallel using the universal Rust tactical engine.
+    pub fn select_tactical_actions(&mut self, temperature: f32, epsilon: f32) -> Vec<BridgeAction> {
+        let pack = self.pack;
+        let personas = &self.personas;
+        let fallback = TacticalPersona::default();
         self.slots
             .par_iter_mut()
             .map(|slot| {
                 let (Some(session), Some(req)) = (&slot.session, slot.pending) else {
                     return BridgeAction::Option(0);
                 };
-                let deck_idx = slot.deck_indices[usize::from(req.actor.index()).min(1)];
-                let plan = plans.get(&decks[deck_idx].deck_id);
-                select_tactical_action(session, req, plan)
+                let seat_idx = usize::from(req.actor.index()).min(1);
+                let p_idx = slot.seat_personas[seat_idx];
+                let persona = personas.get(p_idx).unwrap_or(&fallback);
+                select_tactical_action(
+                    session,
+                    pack,
+                    req,
+                    persona,
+                    temperature,
+                    epsilon,
+                    &mut slot.bot_rng,
+                )
             })
             .collect()
     }
@@ -708,6 +809,7 @@ fn reset_single_slot(
     slot: &mut RiftboundEnvSlot,
     pack: &'static LoadedPack,
     decks: &[LoadedDeck],
+    personas: &[TacticalPersona],
     da: usize,
     db: usize,
     seed: u64,
@@ -717,6 +819,7 @@ fn reset_single_slot(
 ) {
     slot.deck_indices = [da, db];
     slot.seed = seed;
+    slot.bot_rng = Xoshiro256PlusPlus::from_seed(seed ^ 0x9E37_79B9_7F4A_7C15);
     slot.history.clear();
     slot.trace.clear();
     slot.total_decisions = 0;
@@ -732,12 +835,25 @@ fn reset_single_slot(
         let mut opening = prepared
             .start(None, Xoshiro256PlusPlus::from_seed(seed))
             .map_err(|e| format!("opening start: {e}"))?;
-        // Standard opening mulligan resolution (keep all by default during smoke/reset)
+        let zones = opening.zones();
+        // Universal curve mulligan using each seat's assigned persona max-cost threshold.
         for _ in 0..2 {
             match opening.advance() {
                 OpeningProgress::Mulligan { actor, request_id } => {
+                    let seat_idx = usize::from(actor.index()).min(1);
+                    let max_cost = personas
+                        .get(slot.seat_personas[seat_idx])
+                        .map_or(3, |p| p.mulligan_max_cost);
+                    let handles = zones
+                        .owned(actor, SeatZone::Hand)
+                        .and_then(|hz| {
+                            opening
+                                .observe(actor)
+                                .map(|v| select_mulligan_handles(&v, pack, hz, max_cost))
+                        })
+                        .unwrap_or_default();
                     opening
-                        .submit_mulligan(actor, request_id, &[])
+                        .submit_mulligan(actor, request_id, &handles)
                         .map_err(|e| format!("mulligan: {e}"))?;
                 }
                 _ => break,
