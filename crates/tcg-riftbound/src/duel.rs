@@ -2,6 +2,7 @@
 
 mod board_resolution;
 mod completed_play;
+mod prediction;
 #[cfg(test)]
 mod priority_tests;
 mod showdown;
@@ -19,7 +20,10 @@ use tcg_core::{
     CardDefId, EntityRef, IncarnationChange, Location, SeatId, WorldError, WorldState, ZoneId,
     choice::ChoiceSchema,
     events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
-    observation::{Ballot as ProjectionBallot, CandidateAction, ObservationView, ObservedCard},
+    observation::{
+        Ballot as ProjectionBallot, CandidateAction, ObservationCache, ObservationView,
+        ObservedCard,
+    },
     play::{FizzlePolicy, PaymentReceipt, ResourceId, ResourcePools},
     random::RngSource,
     usage::{UsageAttempt, UsageClock, UsageTracker},
@@ -31,8 +35,8 @@ use tcg_ir::{
         completed_play::{CompletedPlay, CompletedPlayKind},
     },
     vm::{
-        ChoiceAnswer, HostStep, MoveReason, Origin, OutcomeStatus, Progress, ResumePayload, Vm,
-        VmError, VmIntent, VmOutcome,
+        ChoiceAnswer, HostStep, MoveReason, Origin, OutcomeStatus, Progress, ResumePayload,
+        TopInspection, Vm, VmError, VmIntent, VmOutcome,
     },
 };
 use tcg_pack::{ArchivedGamePack, PackView};
@@ -59,6 +63,7 @@ use crate::{
     },
     pack_symbol,
     points::{BattlefieldAward, BattlefieldOutcome, BattlefieldScore, PointOutcome, ScorePolicy},
+    predict::{KnownDeckPosition, Predict, PredictEvent},
     priority::{ChainId, Window},
     resources::{RuneAction, RuneRules},
     scoring::UnitScoringKind,
@@ -183,6 +188,7 @@ pub enum PriorityPrompt {
     DeploymentPayment { request: NonZeroU32, actor: SeatId },
     SpellTarget { request: NonZeroU32, actor: SeatId },
     DeathReplacement { request: NonZeroU32, actor: SeatId },
+    Predict { request: NonZeroU32, actor: SeatId },
 }
 
 /// Completion or the next trusted continuation for a submitted priority option.
@@ -224,6 +230,10 @@ pub struct DuelObservation<'a> {
     deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
     spell_target: Option<NonZeroU32>,
     death_replacement: Option<(NonZeroU32, &'a [DeathChoice])>,
+    prediction: Option<NonZeroU32>,
+    predict: &'a Predict,
+    world: &'a WorldState,
+    observer: &'a ObservationCache,
     pub turn: u32,
     pub phase: TurnPhase,
     pub active: SeatId,
@@ -263,6 +273,15 @@ impl<'a> DuelObservation<'a> {
     pub fn death_replacement(&self) -> Option<(NonZeroU32, &'a [DeathChoice])> {
         self.death_replacement
     }
+    pub fn predict_request(&self) -> Option<NonZeroU32> {
+        self.prediction
+    }
+    pub fn known_deck_positions(&self) -> Vec<KnownDeckPosition> {
+        self.predict.known_positions(self.world, self.observer)
+    }
+    pub fn predict_events(&self) -> impl Iterator<Item = &PredictEvent> {
+        self.predict.events_for(self.board.viewer)
+    }
 }
 
 /// Holds one frozen pack and the real physical and random state from opening.
@@ -282,6 +301,8 @@ pub struct Duel<'p, R> {
     combat: CombatApplication<'p>,
     battlefield_effects: BattlefieldEffects<'p>,
     board_resolution: board_resolution::Resolution,
+    predict: Predict,
+    prediction_request: Option<prediction::PredictionRequest>,
     showdown_members: ShowdownMemberRules<'p>,
     showdown_ledger: Option<ShowdownMembers>,
     triggers: Triggers<'p>,
@@ -330,6 +351,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             combat: CombatApplication::from_archive(pack.body, zones)?,
             battlefield_effects: BattlefieldEffects::from_archive(pack.body, zones)?,
             board_resolution: board_resolution::Resolution::default(),
+            predict: Predict::new(zones),
+            prediction_request: None,
             showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
             showdown_ledger: None,
             triggers: Triggers::from_archive(pack.body)?,
@@ -497,6 +520,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if self.deployment_payment().is_some()
             || self.spell_target().is_some()
             || self.board_resolution.has_pending()
+            || self.predict.pending_player().is_some()
         {
             return Err(BallotError::StaleRequest.into());
         }
@@ -516,6 +540,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         deferred: &[DeferredAction],
     ) -> Result<PriorityPrompt> {
+        if let Some(pending) = self.prediction_request {
+            return Ok(PriorityPrompt::Predict {
+                request: pending.request,
+                actor: pending.actor,
+            });
+        }
         if let Some((request, pending)) = self.death_prompt() {
             return Ok(PriorityPrompt::DeathReplacement {
                 request,
@@ -647,8 +677,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .spell_target()
             .filter(|ballot| ballot.option().actor == seat)
             .map(SpellTargetBallot::request);
+        let prediction = self
+            .prediction_request
+            .filter(|pending| pending.actor == seat)
+            .map(|pending| pending.request);
         let candidates = (ballot.is_some()
             || spell_target.is_some()
+            || prediction.is_some()
             || matches!(self.projected_choice, ProjectedChoice::External))
         .then_some(board.candidates)
         .flatten();
@@ -657,6 +692,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ballot,
             candidates,
             spell_target,
+            prediction,
+            predict: &self.predict,
+            world: &self.entry.world,
+            observer: cache,
             death_replacement: self
                 .death_prompt()
                 .filter(|(_, pending)| pending.chooser() == seat)
@@ -879,6 +918,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.threshold,
             self.point_prevention[usize::from(receiver)],
         )?;
+        self.update_deck_knowledge(&outcome)?;
         self.deck_actions.push(outcome);
         Ok(self.deck_actions.last().expect("action recorded"))
     }
@@ -1302,11 +1342,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(ChainProgress::Finished(winner));
         }
         match progress {
-            Ok(Progress::Complete(_)) => self.finish_spell(id),
+            Ok(Progress::Complete(_)) => {
+                self.clear_predict_request()?;
+                self.finish_spell(id)
+            }
             outcome => {
                 self.resolving = Some((id, vm));
                 let progress = outcome?;
                 self.sync_vm_death_prompt(&progress)?;
+                self.sync_predict_request(&progress)?;
                 Ok(ChainProgress::Effect(progress))
             }
         }
@@ -1383,7 +1427,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     fn rebuild_observers(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
         let mut observers = self.entry.observers.clone();
         for cache in &mut observers {
-            cache.rebuild(&self.entry.world, ballot, |_, _, _, _| None)?;
+            cache.rebuild(&self.entry.world, ballot, |seat, entity, location, zone| {
+                self.predict.visibility(seat, entity, location, zone)
+            })?;
         }
         self.entry.observers = observers;
         Ok(())
@@ -1522,6 +1568,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         );
         let result = applied(outcome.count as i32, zone);
         self.terminal_after_effect = outcome.winner.or(self.terminal_after_effect);
+        self.update_deck_knowledge(&outcome)?;
         self.deck_actions.push(outcome);
         Ok(result)
     }
@@ -1681,6 +1728,12 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         origin: Origin,
         intent: VmIntent,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        if let VmIntent::InspectTop { player, zone } = intent {
+            return self
+                .predict
+                .begin(&self.entry.world, origin, player, zone)
+                .map_err(|error| VmError::HostFailure(error.to_string()));
+        }
         if BattlefieldEffects::handles(&intent)
             || matches!(intent, VmIntent::RegisterTurnReplacement(_))
         {
@@ -1780,10 +1833,16 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
 
     fn resume_intent(
         &mut self,
-        _origin: Origin,
+        origin: Origin,
         payload: ResumePayload,
         answer: &ChoiceAnswer,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        if TopInspection::from_payload(payload).is_some() {
+            return self
+                .predict
+                .resume(&mut self.entry.world, origin, payload, answer)
+                .map_err(|error| VmError::HostFailure(error.to_string()));
+        }
         self.resume_board_intent(payload, answer)
     }
 }

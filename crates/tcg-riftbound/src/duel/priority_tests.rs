@@ -363,6 +363,164 @@ fn v136_clockwork_private_fee_and_native_completion_in_seed_2() {
 }
 
 #[test]
+#[ignore = "requires an actual V136 candidate translating Forecaster at TCG_RIFTBOUND_V136_PACK"]
+fn v136_forecaster_predicts_one_private_physical_card_in_seed_2() {
+    use crate::predict::{PredictActionKind, PredictDecision, PredictEventKind};
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let tape = tape(OPENING_2);
+    for recycle in [false, true] {
+        let mut duel = open_bashful(&pack, &tape, None, [(B, &[3, 1]), (A, &[])]);
+        let priority_request = request(&mut duel, B);
+        assert_eq!(
+            options(&duel, B)[0],
+            (PriorityActionKind::PlayUnit as u16, 65, 2)
+        );
+        let PrioritySubmission::Deployment(_) = duel
+            .submit_priority(
+                B,
+                PriorityResponse {
+                    request: priority_request,
+                    option: 0,
+                },
+                ordinary_route,
+            )
+            .unwrap()
+        else {
+            panic!("the original Forecaster must be deployable");
+        };
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(duel.pending_triggers().len(), 1);
+        assert_eq!(duel.pending_triggers()[0].origin.source.entity.0 + 1, 65);
+        duel.begin_trigger_placement().unwrap();
+        let vision = duel
+            .place_trigger(
+                B,
+                0,
+                Announcement {
+                    accepted: true,
+                    targets: Default::default(),
+                    payment: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            duel.finish_trigger_placement().unwrap(),
+            Window::SpellPriority(B)
+        );
+        for seat in [B, A] {
+            let pass_request = request(&mut duel, seat);
+            let option = options(&duel, seat)
+                .iter()
+                .position(|&(kind, _, _)| kind == PriorityActionKind::Pass as u16)
+                .unwrap() as u16;
+            duel.submit_priority(
+                seat,
+                PriorityResponse {
+                    request: pass_request,
+                    option,
+                },
+                ordinary_route,
+            )
+            .unwrap();
+        }
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert!(matches!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::Effect(Progress::NeedChoice(_))
+        ));
+        let PriorityPrompt::Predict { request, actor } =
+            duel.open_priority(ordinary_route, &[]).unwrap()
+        else {
+            panic!("the grant requires a private Predict choice");
+        };
+        assert_eq!(actor, B);
+        let zone = duel.zones().owned(B, SeatZone::Deck).unwrap();
+        let observer = duel.observe(B).unwrap();
+        assert_eq!(observer.predict_request(), Some(request));
+        let options = observer.candidates().unwrap();
+        assert_eq!(
+            options
+                .iter()
+                .map(|candidate| candidate.kind)
+                .collect::<Vec<_>>(),
+            [
+                PredictActionKind::Keep as u16,
+                PredictActionKind::Recycle as u16
+            ]
+        );
+        assert_eq!(observer.choice_schema(), Some(ChoiceSchema::Option));
+        let handle = options[0].subject.unwrap();
+        assert_eq!(options[1].subject, Some(handle));
+        let viewed = duel.entry.observers[1]
+            .resolve_handle(duel.world(), handle)
+            .unwrap();
+        assert_eq!(viewed.entity.0 + 1, 63);
+        assert_eq!(observer.known_deck_positions()[0].slot, 0);
+        let unknown = duel.observe(A).unwrap();
+        assert!(unknown.predict_request().is_none());
+        assert!(unknown.predict_events().next().is_none());
+        assert!(unknown.candidates().is_none());
+        assert!(unknown.cards_in(zone).unwrap().is_empty());
+        assert!(unknown.known_deck_positions().is_empty());
+        let total = unknown.zone_total(zone);
+        let hidden_order = members(&duel, B, SeatZone::Deck);
+        assert_eq!(hidden_order[0], 63);
+        let answer = PriorityResponse {
+            request,
+            option: u16::from(recycle),
+        };
+        assert!(duel.submit_predict(A, answer).is_err());
+        assert_eq!(members(&duel, B, SeatZone::Deck), hidden_order);
+        let mut progress = duel.submit_predict(B, answer).unwrap();
+        assert!(duel.submit_predict(B, answer).is_err());
+        if progress == ChainProgress::Effect(Progress::Running) {
+            progress = duel.advance_effect(32).unwrap();
+        }
+        assert_eq!(
+            progress,
+            ChainProgress::CleaningUp {
+                id: vision,
+                entered: None
+            }
+        );
+        assert_eq!(duel.finish_chain_cleanup(vision).unwrap(), Window::Main(B));
+        let known = duel.observe(B).unwrap();
+        let positions = known.known_deck_positions();
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].slot, if recycle { 33 } else { 0 });
+        assert_eq!(positions[0].handle, handle);
+        let actor_events: Vec<_> = known.predict_events().map(|event| event.kind).collect();
+        if recycle {
+            assert_eq!(
+                actor_events,
+                [
+                    PredictEventKind::Looked,
+                    PredictEventKind::Resolved(PredictDecision::Recycle),
+                    PredictEventKind::Recycled,
+                ],
+            );
+        } else {
+            assert_eq!(
+                actor_events,
+                [
+                    PredictEventKind::Looked,
+                    PredictEventKind::Resolved(PredictDecision::Keep)
+                ],
+            );
+        }
+        let unknown = duel.observe(A).unwrap();
+        assert_eq!(unknown.zone_total(zone), total);
+        assert!(unknown.cards_in(zone).unwrap().is_empty());
+        assert!(unknown.predict_events().next().is_none());
+    }
+}
+
+#[test]
 #[ignore = "requires the real V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
 fn v136_native_duel_replays_bashful_seed_1_priority_actions() {
     let bytes = archive();
