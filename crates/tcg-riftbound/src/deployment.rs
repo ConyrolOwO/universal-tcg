@@ -746,7 +746,10 @@ impl<'p> Deployments<'p> {
             .cards
             .get(id.0 as usize)
             .ok_or(DeploymentError::Unsupported(id))?;
-        if !self.printed_types.matches(self.pack, id)? {
+        if !self
+            .printed_types
+            .matches_including_multiple_types(self.pack, id)?
+        {
             return Err(DeploymentError::Unsupported(id));
         }
         let kind = if has_type(archived, self.unit_type) {
