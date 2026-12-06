@@ -20,7 +20,7 @@ use crate::{
     movement::{BattlefieldControl, MoveCommand, MoveError, MoveRoute, Movement, RouteRule},
     priority::{Timing, Window},
     resources::{RuneAction, RuneActionKind},
-    spells::SpellOption,
+    spells::{SpellOption, SpellOrigin},
     turn::{TurnFlow, TurnPhase},
 };
 
@@ -39,6 +39,7 @@ pub enum PriorityActionKind {
 
 pub const ACCELERATE: u16 = 1;
 pub const GEAR_REACTION: u16 = 1;
+pub const SPELL_FLOW: u16 = 1 << 2;
 pub const NO_ZONE: u16 = u16::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -234,12 +235,12 @@ impl PriorityAction {
             Self::Spell(option) => ActionSpec {
                 kind: PriorityActionKind::PlaySpell as u16,
                 subject: Some(option.source),
-                flags: match option.timing {
+                flags: (match option.timing {
                     Timing::Main => 0,
                     Timing::Action => 1,
                     Timing::Reaction => 2,
                     Timing::Resource => 3,
-                },
+                }) | (u16::from(option.origin == SpellOrigin::Trash) * SPELL_FLOW),
                 ..ActionSpec::default()
             },
             Self::Move(command) => ActionSpec {

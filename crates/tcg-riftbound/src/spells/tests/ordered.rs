@@ -3,6 +3,11 @@ use tcg_core::play::PaymentFact;
 
 use super::*;
 
+const IMPLICIT_DAMAGE_SOURCE_502: [u8; 32] = [
+    0x2f, 0x4c, 0x1f, 0x63, 0x2e, 0xdc, 0xa7, 0x6d, 0x87, 0x9c, 0xae, 0x25, 0x8e, 0x23, 0xa3, 0xae,
+    0xbb, 0x0f, 0x1e, 0x42, 0xc5, 0xd4, 0xf0, 0x43, 0xb6, 0xf7, 0x8c, 0xd7, 0x7c, 0x6b, 0x11, 0x57,
+];
+
 fn first_strike(
     spells: &Spells<'_>,
     context: &SpellContext<'_, impl SpellState>,
@@ -275,10 +280,7 @@ fn v136_falling_star_reserves_printed_fury_before_each_deflect_and_can_strike_tw
             )
             .unwrap()
             .unwrap();
-        let mut damage = DamageLog {
-            origin: item.paid.source,
-            hits: Vec::new(),
-        };
+        let mut damage = DamageLog::for_pack(&pack, item.paid.source);
         assert!(matches!(
             vm.advance(&mut damage, 128).unwrap(),
             Progress::Complete(_)
@@ -411,10 +413,7 @@ fn v136_icathian_rain_revalidates_each_signed_role_after_a_response() {
         )
         .unwrap()
         .unwrap();
-    let mut damage = DamageLog {
-        origin: item.paid.source,
-        hits: Vec::new(),
-    };
+    let mut damage = DamageLog::for_pack(&pack, item.paid.source);
     assert!(matches!(
         vm.advance(&mut damage, 256).unwrap(),
         Progress::Complete(_)
@@ -424,7 +423,18 @@ fn v136_icathian_rain_revalidates_each_signed_role_after_a_response() {
 
 struct DamageLog {
     origin: EntityRef,
+    source: Option<EntityRef>,
     hits: Vec<(EntityRef, i32)>,
+}
+
+impl DamageLog {
+    fn for_pack(pack: &tcg_pack::PackView<'_>, origin: EntityRef) -> Self {
+        Self {
+            origin,
+            source: (pack.header.content_sha256 != IMPLICIT_DAMAGE_SOURCE_502).then_some(origin),
+            hits: Vec::new(),
+        }
+    }
 }
 
 impl ExprHost for DamageLog {
@@ -439,7 +449,7 @@ impl VmHost for DamageLog {
             panic!("expected archived group damage, got {intent:?}");
         };
         assert_eq!(origin.source, self.origin);
-        assert_eq!(source, None);
+        assert_eq!(source, self.source);
         assert_eq!(allocation.len(), 1);
         self.hits.extend(allocation);
         Ok(HostStep::Complete(VmOutcome {

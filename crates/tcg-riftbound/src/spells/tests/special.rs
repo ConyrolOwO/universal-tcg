@@ -142,6 +142,7 @@ fn v136_flash_and_bellows_match_tournament_declaration_windows() {
         let option = SpellOption {
             actor,
             source: option_source,
+            origin: SpellOrigin::Hand,
             timing,
             energy: base_energy,
             power: base_power,

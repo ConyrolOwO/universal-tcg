@@ -1,5 +1,6 @@
 //! Archived default-route spells and their Chain entry receipts.
 
+mod alternate_origin;
 mod ordered_strikes;
 mod repeat_choice;
 mod resource_choice;
@@ -37,7 +38,8 @@ use tcg_ir::{
     activation_spec::{ActivationSpecError, ActivationSpecRef, read_activation_spec},
     eval::{EvalContext, ExprHost},
     play_spec::{
-        CostOverrideRef, GrantDurationRef, PaymentRef, PlaySpecError, PlaySpecRef, TimingRef,
+        CostOverrideRef, GrantDurationRef, PaymentRef, PlayGrantRef, PlaySpecError, PlaySpecRef,
+        TimingRef,
         chain_target::{ChainEntryKind, ChainResolution, ChainTargetChoice, FinalizedChainItem},
         read_play_spec,
     },
@@ -118,9 +120,16 @@ pub struct SpellChoice<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpellOrigin {
+    Hand,
+    Trash,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpellOption {
     pub actor: SeatId,
     pub source: EntityRef,
+    pub origin: SpellOrigin,
     pub timing: Timing,
     pub energy: u32,
     pub power: u32,
@@ -290,6 +299,8 @@ impl SpellTargetBallot {
 pub struct CastSpell {
     pub definition: CardDefId,
     pub paid: PaidPlay,
+    origin: SpellOrigin,
+    exit_replacement: Option<ZoneId>,
     resolve_slot: u32,
     chain_target: Option<ChainTargetChoice>,
     execution_count: u16,
@@ -297,6 +308,10 @@ pub struct CastSpell {
 }
 
 impl CastSpell {
+    pub const fn origin(&self) -> SpellOrigin {
+        self.origin
+    }
+
     pub const fn execution_count(&self) -> u16 {
         self.execution_count
     }
@@ -313,6 +328,11 @@ pub trait SpellChainItem: From<CastSpell> {
 
     /// The physical object of a Card entry. Activated and triggered entries have no exit.
     fn physical_card(&self) -> Option<EntityRef>;
+
+    /// Physical exit retained from the paid route, including on a counter.
+    fn exit_replacement(&self) -> Option<ZoneId> {
+        None
+    }
 }
 
 impl SpellChainItem for CastSpell {
@@ -328,6 +348,10 @@ impl SpellChainItem for CastSpell {
 
     fn physical_card(&self) -> Option<EntityRef> {
         Some(self.paid.source)
+    }
+
+    fn exit_replacement(&self) -> Option<ZoneId> {
+        self.exit_replacement
     }
 }
 
@@ -438,6 +462,7 @@ pub struct Spells<'p> {
     zones: Zones,
     spell_type: u32,
     hand_kind: u8,
+    trash_kind: u8,
     timing_id: [u16; 3],
     action_keyword: u8,
     reaction_keyword: u8,
@@ -463,6 +488,7 @@ impl<'p> Spells<'p> {
             zones,
             spell_type: symbol("card_type", "spell")?,
             hand_kind: narrow("zone", "hand")?,
+            trash_kind: narrow("zone", "trash")?,
             timing_id: [main?, action?, reaction?],
             action_keyword: narrow("keyword", "Action")?,
             reaction_keyword: narrow("keyword", "Reaction")?,
@@ -473,7 +499,8 @@ impl<'p> Spells<'p> {
         })
     }
 
-    /// Quote eligible default-route spells in the acting hand's physical order.
+    /// Quote the acting Hand, followed by authorized alternate Trash routes,
+    /// preserving the physical order within each zone.
     pub fn discover(
         &self,
         context: &SpellContext<'_, impl SpellState>,
@@ -484,38 +511,41 @@ impl<'p> Spells<'p> {
         if priority.window().seat() != Some(actor) {
             return Ok(discovery);
         }
-        let hand = self
-            .zones
-            .owned(actor, SeatZone::Hand)
-            .ok_or(SpellError::InvalidSource)?;
         let world = &*context.world;
-        let members = world.members(hand).ok_or(WorldError::NoZone(hand))?;
-        for &id in members {
-            let entity = world.entity(id).ok_or(WorldError::NoEntity(id))?;
-            let definition = self
-                .pack
-                .cards
-                .get(entity.definition.0 as usize)
+        for origin in [SeatZone::Hand, SeatZone::Trash] {
+            let zone = self
+                .zones
+                .owned(actor, origin)
                 .ok_or(SpellError::InvalidSource)?;
-            if entity.controller != actor || !has_type(definition, self.spell_type) {
-                continue;
-            }
-            let source = world.bind_entity(id).ok_or(SpellError::InvalidSource)?;
-            match self.preview_spell(context, priority, actor, source) {
-                Ok(preview) => discovery.options.push(preview.option),
-                Err(
-                    SpellError::WrongTargetShape
-                    | SpellError::Unaffordable
-                    | SpellError::Priority(PriorityError::IllegalTiming(_)),
-                ) => (),
-                Err(SpellError::Unsupported(_)) => discovery.gaps.push(SpellGap {
-                    source,
-                    reason: SpellGapReason::Declaration,
-                }),
-                Err(SpellError::NeedsRule(reason)) => {
-                    discovery.gaps.push(SpellGap { source, reason })
+            let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
+            for &id in members {
+                let entity = world.entity(id).ok_or(WorldError::NoEntity(id))?;
+                let definition = self
+                    .pack
+                    .cards
+                    .get(entity.definition.0 as usize)
+                    .ok_or(SpellError::InvalidSource)?;
+                if entity.controller != actor || !has_type(definition, self.spell_type) {
+                    continue;
                 }
-                Err(error) => return Err(error),
+                let source = world.bind_entity(id).ok_or(SpellError::InvalidSource)?;
+                match self.preview_spell(context, priority, actor, source) {
+                    Ok(preview) => discovery.options.push(preview.option),
+                    Err(
+                        SpellError::WrongTargetShape
+                        | SpellError::Unaffordable
+                        | SpellError::Priority(PriorityError::IllegalTiming(_)),
+                    ) => (),
+                    Err(SpellError::InvalidSource) if origin == SeatZone::Trash => (),
+                    Err(SpellError::Unsupported(_)) => discovery.gaps.push(SpellGap {
+                        source,
+                        reason: SpellGapReason::Declaration,
+                    }),
+                    Err(SpellError::NeedsRule(reason)) => {
+                        discovery.gaps.push(SpellGap { source, reason })
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(discovery)
@@ -584,13 +614,13 @@ impl<'p> Spells<'p> {
         actor: SeatId,
         source: EntityRef,
     ) -> Result<SpellPreview, SpellError> {
-        let DefaultSpell { spec, timing, .. } =
-            self.default_spell(context, priority, actor, source)?;
-        let route = spec.default.as_ref().expect("validated default route");
-        let ordered = ordered_strikes::is_ordered_strike(&spec);
+        let selected = self.select_spell(context, priority, actor, source)?;
+        let spec = &selected.spec;
+        let route = selected.grant();
+        let ordered = ordered_strikes::is_ordered_strike(spec);
         let target = match (&spec.targets[..], &route.cost_override) {
             ([], _) => None,
-            ([target], CostOverrideRef::Base)
+            ([target], CostOverrideRef::Base | CostOverrideRef::Alternative(_))
                 if matches!(target.count, [1, 1] | [0, 2] | [0, 3]) =>
             {
                 Some(target)
@@ -622,12 +652,13 @@ impl<'p> Spells<'p> {
         let option = SpellOption {
             actor,
             source,
-            timing,
+            origin: selected.origin,
+            timing: selected.timing,
             energy: cost.energy,
             power: power_amount(&cost.power),
         };
         if ordered {
-            return self.preview_ordered_strikes(context, priority, &spec, &eval, option, &cost);
+            return self.preview_ordered_strikes(context, priority, spec, &eval, option, &cost);
         }
         let power_decision = has_target || power_amount(&cost.power) > 0;
         let payment =
@@ -934,6 +965,8 @@ impl<'p> Spells<'p> {
         let paid = play::play(context.world, context.pools, &policy, &plan.request)?;
         let item = CastSpell {
             definition: plan.spec.card,
+            origin: plan.origin,
+            exit_replacement: plan.exit_replacement,
             declared_objects: paid
                 .targets
                 .iter()
@@ -1051,7 +1084,7 @@ impl<'p> Spells<'p> {
         Ok(Some(vm))
     }
 
-    /// Move a still-present spell from the Chain to its owner's Trash.
+    /// Move a still-present spell from the Chain to its paid exit or owner's Trash.
     pub fn discard_resolved(
         &self,
         world: &mut WorldState,
@@ -1071,14 +1104,20 @@ impl<'p> Spells<'p> {
         {
             return Ok(None);
         }
-        let trash = self
-            .zones
-            .owned(entity.owner, SeatZone::Trash)
+        let destination = item
+            .exit_replacement()
+            .or_else(|| self.zones.owned(entity.owner, SeatZone::Trash))
             .ok_or(SpellError::InvalidSource)?;
-        let slot = world.members(trash).ok_or(WorldError::NoZone(trash))?.len() as u16;
+        let slot = world
+            .members(destination)
+            .ok_or(WorldError::NoZone(destination))?
+            .len() as u16;
         world.move_entity(
             source.entity,
-            Location { zone: trash, slot },
+            Location {
+                zone: destination,
+                slot,
+            },
             IncarnationChange::Advance,
         )?;
         Ok(world.bind_entity(source.entity))
@@ -1125,11 +1164,14 @@ impl<'p> Spells<'p> {
             {
                 return Err(SpellError::InvalidSource);
             }
-            let destination = (0..world.zone_count())
-                .map(ZoneId)
-                .find(|&id| {
-                    world.zone(id).is_some_and(|spec| {
-                        spec.owner == Some(owner) && u32::from(spec.kind) == owner_zone
+            let destination = entry
+                .payload
+                .exit_replacement()
+                .or_else(|| {
+                    (0..world.zone_count()).map(ZoneId).find(|&id| {
+                        world.zone(id).is_some_and(|spec| {
+                            spec.owner == Some(owner) && u32::from(spec.kind) == owner_zone
+                        })
                     })
                 })
                 .ok_or(SpellError::InvalidSource)?;
@@ -1177,20 +1219,15 @@ impl<'p> Spells<'p> {
         choice: SpellChoice<'_>,
         ordered_costs: Option<CostBundle>,
     ) -> Result<SpellPlan<'p>, SpellError> {
-        let DefaultSpell {
-            spec,
-            timing,
-            timing_id,
-            resolve_slot,
-            chain,
-        } = self.default_spell(context, priority, choice.actor, choice.source)?;
-        if ordered_strikes::is_ordered_strike(&spec) != ordered_costs.is_some() {
+        let selected = self.select_spell(context, priority, choice.actor, choice.source)?;
+        let spec = &selected.spec;
+        if ordered_strikes::is_ordered_strike(spec) != ordered_costs.is_some() {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
         }
         let world = &context.world;
         let actor = choice.actor;
         let source = choice.source;
-        let route = spec.default.as_ref().expect("validated default route");
+        let route = selected.grant();
         if choice.targets.len() != spec.targets.len() {
             return Err(SpellError::WrongTargetShape);
         }
@@ -1203,7 +1240,7 @@ impl<'p> Spells<'p> {
                 objects: objects.clone(),
             })
             .collect::<Vec<_>>();
-        let announced = announced_bindings(&spec, &targets);
+        let announced = announced_bindings(spec, &targets);
         let view = context.board.expressions(world);
         let empty = Bindings::new();
         let eval = EvalContext {
@@ -1246,42 +1283,54 @@ impl<'p> Spells<'p> {
             actor,
             source,
             grant: PlayGrant {
-                origin_kinds: vec![self.hand_kind],
-                timing: timing_id,
-                delivery: Delivery::Queued { zone: chain },
+                origin_kinds: vec![selected.origin_kind],
+                timing: selected.timing_id,
+                delivery: Delivery::Queued {
+                    zone: selected.chain,
+                },
             },
             modes: Vec::new(),
             targets,
             costs,
         };
         Ok(SpellPlan {
-            spec,
-            timing,
-            timing_id,
-            resolve_slot,
+            spec: selected.spec,
+            timing: selected.timing,
+            timing_id: selected.timing_id,
+            resolve_slot: selected.resolve_slot,
+            origin: selected.origin,
+            exit_replacement: selected.exit_replacement,
             request,
             announced,
             chain_target,
         })
     }
 
-    fn default_spell(
+    fn select_spell(
         &self,
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
         actor: SeatId,
         source: EntityRef,
-    ) -> Result<DefaultSpell<'p>, SpellError> {
+    ) -> Result<SelectedSpell<'p>, SpellError> {
         let world = &context.world;
         let entity = world
             .resolve_entity(source)
             .ok_or(SpellError::InvalidSource)?;
-        if entity.controller != actor
-            || self.zones.owned(actor, SeatZone::Hand)
-                != world.locate(source.entity).map(|location| location.zone)
-        {
+        if entity.controller != actor {
             return Err(SpellError::InvalidSource);
         }
+        let origin = world
+            .locate(source.entity)
+            .ok_or(SpellError::InvalidSource)?
+            .zone;
+        let (origin, origin_kind) = if self.zones.owned(actor, SeatZone::Hand) == Some(origin) {
+            (SpellOrigin::Hand, self.hand_kind)
+        } else if self.zones.owned(actor, SeatZone::Trash) == Some(origin) {
+            (SpellOrigin::Trash, self.trash_kind)
+        } else {
+            return Err(SpellError::InvalidSource);
+        };
         let card = entity.definition;
         let definition = self
             .pack
@@ -1291,20 +1340,40 @@ impl<'p> Spells<'p> {
         if !has_type(definition, self.spell_type) {
             return Err(SpellError::Unsupported(card));
         }
-        let spec = read_play_spec(self.pack, card)?.ok_or(SpellError::Unsupported(card))?;
-        let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
+        let spec = read_play_spec(self.pack, card)?.ok_or(match origin {
+            SpellOrigin::Hand => SpellError::Unsupported(card),
+            SpellOrigin::Trash => SpellError::InvalidSource,
+        })?;
+        let (alt_index, route, exit_replacement) = match origin {
+            SpellOrigin::Hand => {
+                let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
+                if route.condition.is_some()
+                    || route.exit_replacement.is_some()
+                    || !matches!(
+                        route.cost_override,
+                        CostOverrideRef::Base | CostOverrideRef::Discount(_)
+                    )
+                {
+                    return Err(SpellError::Unsupported(card));
+                }
+                (None, route, None)
+            }
+            SpellOrigin::Trash => {
+                let (index, route, exit) =
+                    self.trash_grant(context, &spec, actor, source, entity.owner)?;
+                (Some(index), route, Some(exit))
+            }
+        };
         if spec.additional_cost.is_some()
             || spec.declared_zone.is_some()
             || spec.modes.is_some()
             || spec.ordered_pair.is_some()
             || route.target_filter.is_some()
-            || route.condition.is_some()
-            || route.exit_replacement.is_some()
             || !matches!(route.duration, GrantDurationRef::Static)
             || !route
                 .origin_zones
                 .iter()
-                .any(|zone| zone.id == u32::from(self.hand_kind))
+                .any(|zone| zone.id == u32::from(origin_kind))
             || spec
                 .targets
                 .iter()
@@ -1353,12 +1422,16 @@ impl<'p> Spells<'p> {
                     .checked_add(definition.slots.len.to_native())
                     .ok_or(SpellError::Unsupported(card))?,
         )?;
-        Ok(DefaultSpell {
+        Ok(SelectedSpell {
             spec,
             timing,
             timing_id,
             resolve_slot,
             chain,
+            origin,
+            origin_kind,
+            alt_index,
+            exit_replacement,
         })
     }
 
@@ -1369,12 +1442,15 @@ impl<'p> Spells<'p> {
         card: CardDefId,
         cost_override: &CostOverrideRef<'_>,
     ) -> Result<BoxCost, SpellError> {
-        let mut cost = printed_box(self.pack, card)?;
+        let mut cost = match cost_override {
+            CostOverrideRef::Alternative(cost) => self.alternate_box(context, eval, card, cost)?,
+            _ => printed_box(self.pack, card)?,
+        };
         context
             .board
             .adjust_printed_box(context.world, eval.actor, eval.source, &mut cost);
         match cost_override {
-            CostOverrideRef::Base => (),
+            CostOverrideRef::Base | CostOverrideRef::Alternative(_) => (),
             CostOverrideRef::Discount(discounts)
                 if discounts
                     .iter()
@@ -1431,12 +1507,25 @@ pub struct SpellContext<'a, B> {
     pub board: &'a B,
 }
 
-struct DefaultSpell<'p> {
+struct SelectedSpell<'p> {
     spec: PlaySpecRef<'p>,
     timing: Timing,
     timing_id: u16,
     resolve_slot: u32,
     chain: ZoneId,
+    origin: SpellOrigin,
+    origin_kind: u8,
+    alt_index: Option<usize>,
+    exit_replacement: Option<ZoneId>,
+}
+
+impl<'p> SelectedSpell<'p> {
+    fn grant(&self) -> &PlayGrantRef<'p> {
+        match self.alt_index {
+            Some(index) => &self.spec.alt_routes[index],
+            None => self.spec.default.as_ref().expect("validated default route"),
+        }
+    }
 }
 
 struct SpellPreview {
@@ -1530,6 +1619,8 @@ struct SpellPlan<'p> {
     timing: Timing,
     timing_id: u16,
     resolve_slot: u32,
+    origin: SpellOrigin,
+    exit_replacement: Option<ZoneId>,
     request: PlayRequest,
     announced: TargetBindings,
     chain_target: Option<ChainTargetChoice>,

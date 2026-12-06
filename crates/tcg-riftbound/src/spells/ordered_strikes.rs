@@ -409,12 +409,15 @@ impl<'p> Spells<'p> {
         priority: &Priority<impl SpellChainItem>,
         option: SpellOption,
     ) -> Result<(StrikeRoles<'p>, BoxCost), SpellError> {
-        let DefaultSpell { spec, timing, .. } =
-            self.default_spell(context, priority, option.actor, option.source)?;
-        if !is_ordered_strike(&spec) || timing != option.timing {
+        let selected = self.select_spell(context, priority, option.actor, option.source)?;
+        if !is_ordered_strike(&selected.spec)
+            || selected.timing != option.timing
+            || selected.origin != option.origin
+        {
             return Err(SpellError::StaleDeclaration);
         }
-        let route = spec.default.as_ref().expect("validated default route");
+        let route = selected.grant();
+        let spec = &selected.spec;
         if !matches!(route.cost_override, CostOverrideRef::Base) {
             return Err(SpellError::StaleDeclaration);
         }
@@ -434,7 +437,7 @@ impl<'p> Spells<'p> {
         if cost.energy != option.energy || power_amount(&cost.power) != option.power {
             return Err(SpellError::StaleDeclaration);
         }
-        Ok((self.strike_roles(context, &spec, &eval)?, cost))
+        Ok((self.strike_roles(context, spec, &eval)?, cost))
     }
 
     fn strike_roles(

@@ -1189,6 +1189,137 @@ fn choose_visible_spell(
 }
 
 #[test]
+#[ignore = "requires the signed V136 522+ candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_duel_flow_lightning_rush_goes_to_banish_on_resolution_or_counter() {
+    use crate::{ballots::SPELL_FLOW, resources::RuneDomain};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    for countered in [false, true] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let a_trash = zones.owned(a, SeatZone::Trash).unwrap();
+        let a_banish = zones.owned(a, SeatZone::Banish).unwrap();
+        let a_chain = zones.owned(a, SeatZone::Chain).unwrap();
+        let a_deck = zones.owned(a, SeatZone::Deck).unwrap();
+        let source = place(&mut duel, "riftbound:lightning-rush", a, a_trash);
+        let defy = place(
+            &mut duel,
+            "riftbound:defy",
+            b,
+            zones.owned(b, SeatZone::Hand).unwrap(),
+        );
+        let original_deck = duel.world().members(a_deck).unwrap().to_vec();
+        let energy = duel.runes.energy();
+        let body = duel.runes.power(RuneDomain::Body);
+        duel.resources.set(a, energy, 2).unwrap();
+        duel.resources.set(a, body, 1).unwrap();
+        duel.resources.set(b, energy, 4).unwrap();
+        duel.resources
+            .set(b, duel.runes.power(RuneDomain::Calm), 4)
+            .unwrap();
+
+        let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+        let PriorityPrompt::Choice { request, actor } = duel.open_priority(routes, &[]).unwrap()
+        else {
+            panic!("expected an affordable Flow ballot");
+        };
+        assert_eq!(actor, a);
+        assert!(duel.observe(b).unwrap().candidates().is_none());
+        let view = duel.observe(a).unwrap();
+        let (index, option) = view
+            .candidates()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .find(|(_, action)| {
+                action.kind == PriorityActionKind::PlaySpell as u16
+                    && action.subject.and_then(|handle| {
+                        duel.entry.observers[0].resolve_handle(duel.world(), handle)
+                    }) == Some(source)
+            })
+            .unwrap();
+        assert_eq!(option.flags, SPELL_FLOW);
+        let cost = view.priority_cost(option.cost_ref).unwrap();
+        assert_eq!((cost.energy, cost.power), (2, 1));
+        let choice = PriorityResponse {
+            request,
+            option: u16::try_from(index).unwrap(),
+        };
+        assert!(duel.submit_priority(b, choice, routes).is_err());
+        let PrioritySubmission::Spell(lower) = duel.submit_priority(a, choice, routes).unwrap()
+        else {
+            panic!("Lightning Rush is finalized without a target");
+        };
+        assert_eq!(duel.resources.amount(a, energy), Some(0));
+        assert_eq!(duel.resources.amount(a, body), Some(0));
+        assert_eq!(duel.world().members(a_chain).unwrap(), &[source.entity]);
+        assert_eq!(submit_pass(&mut duel, a), Window::SpellPriority(b));
+
+        let resolved = if countered {
+            let upper = duel
+                .cast(SpellChoice {
+                    actor: b,
+                    source: defy,
+                    targets: &[],
+                    chain_target: Some(lower),
+                })
+                .unwrap();
+            submit_pass(&mut duel, b);
+            assert_eq!(submit_pass(&mut duel, a), Window::ReadyToResolve(upper));
+            upper
+        } else {
+            assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(lower));
+            lower
+        };
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        if !countered {
+            assert!(matches!(
+                duel.advance_effect(32).unwrap(),
+                ChainProgress::Effect(Progress::NeedChoice(_))
+            ));
+            let request = duel.observe(a).unwrap().deck_inspection_request().unwrap();
+            duel.submit_deck_inspection(
+                a,
+                DeckInspectionResponse {
+                    request,
+                    options: &[],
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp {
+                id: resolved,
+                entered: None
+            }
+        );
+        assert_eq!(
+            duel.finish_chain_cleanup(resolved).unwrap(),
+            Window::Main(a)
+        );
+        assert_eq!(duel.world().members(a_banish).unwrap(), &[source.entity]);
+        assert!(duel.world().members(a_chain).unwrap().is_empty());
+        assert!(duel.turn.priority().chain().is_empty());
+        assert!(duel.observe(a).unwrap().deck_inspection_request().is_none());
+        let (trash, deck) = if countered {
+            (&[][..], &original_deck[..])
+        } else {
+            original_deck.split_at(3)
+        };
+        assert_eq!(duel.world().members(a_trash).unwrap(), trash);
+        assert_eq!(duel.world().members(a_deck).unwrap(), deck);
+    }
+}
+
+#[test]
 #[ignore = "requires the real V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
 fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
     use crate::{resources::RuneDomain, spells::SpellTargetResponse};

@@ -398,7 +398,7 @@ impl<'p> Spells<'p> {
         priority: &Priority<impl SpellChainItem>,
         option: SpellOption,
     ) -> Result<SpellTargetGroup, SpellError> {
-        let default = self.default_spell(context, priority, option.actor, option.source)?;
+        let default = self.select_spell(context, priority, option.actor, option.source)?;
         let [target] = &default.spec.targets[..] else {
             return Err(SpellError::WrongTargetShape);
         };

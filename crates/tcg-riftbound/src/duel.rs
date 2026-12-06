@@ -156,6 +156,13 @@ impl SpellChainItem for Item {
             Self::Trigger { .. } | Self::Token(_) => None,
         }
     }
+
+    fn exit_replacement(&self) -> Option<ZoneId> {
+        match self {
+            Self::Spell(spell) => spell.exit_replacement(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
