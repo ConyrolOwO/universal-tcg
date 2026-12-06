@@ -1,0 +1,84 @@
+card: riftbound:resource-extractor
+effects:
+- kind: triggered
+  id: rules-opponent-hold
+  active_zones:
+  - battlefield
+  event:
+    event: local_battlefield_hold
+    player:
+      kind: opponent
+      player:
+        kind: actor
+    subject: null
+    from: null
+    to:
+      kind: entity_zone
+      entity:
+        kind: self
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: filtered
+        entities:
+          kind: entities
+          entities:
+          - kind: self
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: gear
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+    bind: null
+- kind: triggered
+  id: rules-ending
+  active_zones:
+  - battlefield
+  event:
+    event: local_battlefield_ending_step
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to:
+      kind: entity_zone
+      entity:
+        kind: self
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: queue_token_plays
+      player:
+        kind: actor
+      token_card: riftbound:gold
+      count:
+        kind: constant
+        value: 1
+      destination:
+        kind: owned
+        zone: base
+        owner:
+          kind: actor
+    bind: null

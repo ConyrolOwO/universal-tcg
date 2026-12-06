@@ -1,0 +1,181 @@
+card: riftbound:the-good-stuff
+effects:
+- kind: triggered
+  id: rules-opponent-hold
+  active_zones:
+  - battlefield
+  event:
+    event: local_battlefield_hold
+    player:
+      kind: opponent
+      player:
+        kind: actor
+    subject: null
+    from: null
+    to:
+      kind: entity_zone
+      entity:
+        kind: self
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: filtered
+        entities:
+          kind: entities
+          entities:
+          - kind: self
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: gear
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+    bind: null
+- kind: triggered
+  id: rules-entry
+  active_zones:
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: gear
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater_or_equal
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: in_zone
+            zone:
+              kind: owned
+              zone: hand
+              owner:
+                kind: actor
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: select_cards
+      player:
+        kind: actor
+      filter:
+        kind: in_zone
+        zone:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      count:
+      - 1
+      - 1
+      group_constraint: null
+      visibility: private_search
+      bind: discarded_card
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: register
+          name: discarded_card
+        to:
+          kind: owned
+          zone: trash
+          owner:
+            kind: actor
+        position: bottom
+        reason: discard
+        preserve_orientation: true
+      bind: null
+    else: []
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 3
+    bind: null
+- kind: triggered
+  id: rules-own-hold
+  active_zones:
+  - battlefield
+  event:
+    event: local_battlefield_hold
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to:
+      kind: entity_zone
+      entity:
+        kind: self
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: return_to_owner
+      cards:
+        kind: filtered
+        entities:
+          kind: entities
+          entities:
+          - kind: self
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: gear
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+      zone: hand
+    bind: null

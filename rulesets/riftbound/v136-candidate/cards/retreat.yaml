@@ -1,0 +1,118 @@
+card: riftbound:retreat
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: named
+      timing: reaction
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: unit
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+    group_constraint: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: unit
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: bind
+      bind: unit_owner
+      value:
+        kind: player
+        value:
+          kind: owner
+          entity:
+            kind: target
+            bind: unit
+    - op: emit_intent
+      intent:
+        kind: return_to_owner
+        cards:
+          kind: target
+          bind: unit
+        zone: hand
+      bind: returned
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: outcome_actual_count
+          outcome: returned
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player:
+            kind: register
+            name: unit_owner
+          from:
+            kind: owned
+            zone: rune_deck
+            owner:
+              kind: register
+              name: unit_owner
+          to:
+            kind: owned
+            zone: runes
+            owner:
+              kind: register
+              name: unit_owner
+          count:
+            kind: constant
+            value: 1
+          orientation: exhausted
+        bind: null
+      else: []
+    else: []

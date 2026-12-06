@@ -41,7 +41,7 @@ traits: [Mech, champion, Dragon, Poro]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # Completion passes share the same play receipt and ordering ballot.
-events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers]
+events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers, local_battlefield_conquer, local_battlefield_hold, local_battlefield_combat_win, local_battlefield_ending_step]
 intents: [destroy]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
@@ -62,6 +62,34 @@ pack_projection:
     payload_pointer: /keywords
     item_pointer: /name
     exclude:
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:banner-of-conquest']
+        names: [Assault]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:pillaged-armory']
+        names: [Buff]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:portable-portal']
+        names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [gear]
+        card_ids: ['riftbound:resource-extractor']
+        names: [Reaction, Add]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [spell]
         card_ids: ['riftbound:for-demacia']

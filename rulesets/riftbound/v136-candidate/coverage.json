@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 491,
-  "exported_slots": 491,
-  "exported_executable_slots": 459,
+  "lowered_slots": 502,
+  "exported_slots": 502,
+  "exported_executable_slots": 470,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 746,
-  "exported_cards": 469,
+  "archived_candidate_slots": 771,
+  "exported_cards": 480,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 453,
+  "exported_executable_cards": 464,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -311,7 +311,6 @@
     "ability/attack": 5,
     "ability/battlefield_score": 3,
     "ability/cards_discarded": 3,
-    "ability/hold": 4,
     "ability/move": 1,
     "ability/play_card": 6,
     "ability/riftbound.activated": 1,
@@ -389,14 +388,13 @@
     "metadata.deck_reveal_effect_profile": 2,
     "metadata.delegated_choice_profile": 4,
     "metadata.deploy": 1,
-    "metadata.deploy_runtime_version": 1,
     "metadata.disempower_then_kill": 1,
     "metadata.donor_revival_profile": 2,
     "metadata.dragon_roost_version": 1,
     "metadata.dynamic_accelerate_profile": 1,
     "metadata.dynamic_board_version": 7,
     "metadata.dynamic_repeat_profile": 3,
-    "metadata.ending_step_observer": 2,
+    "metadata.ending_step_observer": 1,
     "metadata.ending_step_schedule": 1,
     "metadata.entry_effect_version": 3,
     "metadata.entry_policy_profile": 3,
@@ -450,7 +448,7 @@
     "metadata.optional_resource_rebate_profile": 1,
     "metadata.optional_xp_effect_cost": 2,
     "metadata.ordered_move": 8,
-    "metadata.ordered_spell": 3,
+    "metadata.ordered_spell": 1,
     "metadata.ordered_spell_mode_version": 1,
     "metadata.orientation_choice_version": 1,
     "metadata.orientation_observer": 4,
@@ -477,7 +475,7 @@
     "metadata.resource_alternate_unit_cost": 1,
     "metadata.resource_spend_reader": 1,
     "metadata.restriction_effect_version": 3,
-    "metadata.reviewed_effect_requirements": 12,
+    "metadata.reviewed_effect_requirements": 11,
     "metadata.rulings_completion_version": 19,
     "metadata.rune_outcome_version": 1,
     "metadata.scoped_damage_version": 3,
@@ -492,7 +490,6 @@
     "metadata.source_move": 4,
     "metadata.split_damage": 2,
     "metadata.stacked_empower_profile": 2,
-    "metadata.status_transition_deploy": 1,
     "metadata.status_transition_orientation": 2,
     "metadata.stun_transition_observer": 3,
     "metadata.target_choice_observer": 3,
@@ -531,7 +528,6 @@
     "riftbound.reflexive_damage": 1,
     "riftbound.register_damage_kill": 2,
     "riftbound.register_damage_prevention": 1,
-    "riftbound.return_unit_and_channel_owner": 1,
     "riftbound.return_units_to_owner_hand": 1,
     "riftbound.score": 1,
     "riftbound.snapshot_double_target_might": 1,
@@ -1363,12 +1359,12 @@
       "slot": "rules",
       "revision": "e5b8e16649d5b697fa74ba277e02e5390145bf95656f8acb8914235429095e0a",
       "source_program_sha256": "c7b4f067d4e7fcb5d984cd758953d7a97a683e094a6c4c8c45b11a11a2373e33",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/hold",
-        "detail": "unsupported self trigger for card kind \"gear\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-opponent-hold",
+        "static:rules-aura"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:bard-mercurial",
@@ -1856,12 +1852,12 @@
       "slot": "rules",
       "revision": "dc0f104c9839a2275ad9ee0cd7c6c9c1ac0b4ae45ad90e02dc01a3a80559464e",
       "source_program_sha256": "3474eb4687c92b285b18ccf359d11346939374ac79eabb4445f8453b9b5d6a3f",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/hold",
-        "detail": "unsupported self trigger for card kind \"gear\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-opponent-hold",
+        "effect:rules-win"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:blue-sentinel",
@@ -2656,12 +2652,13 @@
       "slot": "rules",
       "revision": "e87a415710538eb192637a4dadc4b4939299e0bbeba567acf01c0894119e3827",
       "source_program_sha256": "009f8a7c43fd1215c9075c8d160d37a1c16e59d75f9d987439a3b1d55e588e5b",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.deploy_runtime_version",
-        "detail": "deploy_runtime_version, unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-conquer",
+        "effect:rules-entry",
+        "effect:rules-opponent-hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:confront",
@@ -4443,12 +4440,12 @@
       "slot": "rules",
       "revision": "00b55ba851a528d4bbc088f1160e995a700d4d997c4e208eb54d83b7b38a1936",
       "source_program_sha256": "4b352a5c9bb676410c654b5428e495ab91225a266870c9231dc72658f03a5d84",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.ordered_spell",
-        "detail": "ordered_spell, ordered_spell_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:fanfare",
@@ -6044,12 +6041,12 @@
       "slot": "rules",
       "revision": "84ae18e1552d6cb89843faa1eb6cfe1efd7feb579b8dd00e7f5b3b802b2a0e9d",
       "source_program_sha256": "9b8f47031c4e6bb0dacb6deba3a7dbf10a18ba7c89465090b2a8a05029ef9557",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.ordered_spell",
-        "detail": "ordered_spell, ordered_spell_runtime_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:icevale-archer",
@@ -8765,12 +8762,13 @@
       "slot": "rules",
       "revision": "0329230517d5e3ac8a650d15b121e8052e40050d732dc1737e143b0079337076",
       "source_program_sha256": "e85cd08f65f87209a8a2d30cb154cdb7cb6d789d7c274f0a5e1a49872730fd12",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/hold",
-        "detail": "unsupported self trigger for card kind \"gear\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-conquer",
+        "effect:rules-entry",
+        "effect:rules-opponent-hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:piltovan-forge",
@@ -8951,12 +8949,13 @@
       "slot": "rules",
       "revision": "3bfd26d71db48c16039535471a1ebc4a070c00d888b0fee2c3cc607c97a99bd6",
       "source_program_sha256": "28133712979cd5bc5671e73a34e4b5e2fe7c9bd65d2038264c22b87a97253fec",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.status_transition_deploy",
-        "detail": "status_transition_deploy"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-entry",
+        "effect:rules-opponent-hold",
+        "static:rules-aura"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:portal-rescue",
@@ -9828,12 +9827,12 @@
       "slot": "rules",
       "revision": "4446629bff68b02b0c3394f673687df3eed41bba9d3042c9e4b7beed9cf30c7b",
       "source_program_sha256": "217cb6f0711ee8ad83856d9360581dbffcba61c34ba23fb2dbb51fa49eb8b74e",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.ending_step_observer",
-        "detail": "ending_step_observer, gear_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-ending",
+        "effect:rules-opponent-hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:resplendent-rostrum",
@@ -9852,12 +9851,12 @@
       "slot": "rules",
       "revision": "b85dda357a10039227919bbe90a627ec681adb37626ca1e0a4f24bb94eaafc43",
       "source_program_sha256": "5c4681e4716e47244edc1cdb842f1178caedf57a5acc7574b1affaa65c367ac6",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "riftbound.return_unit_and_channel_owner",
-        "detail": "no verified typed resolution for these legacy rules"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:revna-the-lorekeeper",
@@ -12300,12 +12299,13 @@
       "slot": "rules",
       "revision": "fec771b5eb862c8abfef72e758933265a88b5c8b3822972548ccaee2b4a659f4",
       "source_program_sha256": "d75573416143f75dc563309a0a31d0c2bd251bd2d91b9cfc2e00c14c46c0389a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/hold",
-        "detail": "unsupported self trigger for card kind \"gear\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-entry",
+        "effect:rules-opponent-hold",
+        "effect:rules-own-hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:the-grand-plaza",
@@ -12348,12 +12348,11 @@
       "slot": "rules",
       "revision": "76986593c4bee2c58f382b85133419c49e2caa8ca54f777a3bf8c3f8e3eab9b1",
       "source_program_sha256": "1f9fe7eb0364d0e2025be5a586e92bc945bbabcd04322ba8ae04153426d81c44",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.reviewed_effect_requirements",
-        "detail": "reviewed_effect_requirements"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-hold"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:the-ruination",

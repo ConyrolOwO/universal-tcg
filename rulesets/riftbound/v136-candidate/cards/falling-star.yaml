@@ -1,0 +1,112 @@
+card: riftbound:falling-star
+play:
+  default:
+    id: null
+    origin_zones:
+    - hand
+    target_filter: null
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    condition: null
+    exit_replacement: null
+    duration:
+      kind: static
+  alt_routes: []
+  additional_cost: null
+  repeat_costs: []
+  targets:
+  - bind: strike_1
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  - bind: strike_2
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    group_constraint: null
+  modes: null
+effects:
+- kind: resolve
+  id: rules
+  active_zones: []
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: strike_1
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: emit_intent
+      intent:
+        kind: deal_group_damage
+        targets:
+          kind: target
+          bind: strike_1
+        amount:
+          kind: constant
+          value: 3
+        source: null
+      bind: null
+    else: []
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: strike_2
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: emit_intent
+      intent:
+        kind: deal_group_damage
+        targets:
+          kind: target
+          bind: strike_2
+        amount:
+          kind: constant
+          value: 3
+        source: null
+      bind: null
+    else: []

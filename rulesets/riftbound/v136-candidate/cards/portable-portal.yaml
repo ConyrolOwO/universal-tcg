@@ -1,0 +1,147 @@
+card: riftbound:portable-portal
+static_abilities:
+- id: rules-aura
+  active_zones:
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: controlled_by
+      player:
+        kind: actor
+    - kind: in_zone
+      zone:
+        kind: entity_zone
+        entity:
+          kind: self
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Ganking
+    argument: null
+effects:
+- kind: triggered
+  id: rules-opponent-hold
+  active_zones:
+  - battlefield
+  event:
+    event: local_battlefield_hold
+    player:
+      kind: opponent
+      player:
+        kind: actor
+    subject: null
+    from: null
+    to:
+      kind: entity_zone
+      entity:
+        kind: self
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: filtered
+        entities:
+          kind: entities
+          entities:
+          - kind: self
+        filter:
+          kind: all
+          filters:
+          - kind: card_type
+            card_type: gear
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
+    bind: null
+- kind: triggered
+  id: rules-entry
+  active_zones:
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: gear
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: resource
+        payer: null
+        resource: power_body
+        amount:
+          kind: constant
+          value: 1
+  targets:
+  - bind: unit
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: zone_kind
+        zone: battlefield
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: entity_zone
+              entity:
+                kind: root_candidate
+            filter:
+              kind: entity
+              entity:
+                kind: self
+        right:
+          kind: constant
+          value: 0
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: set_group_orientation
+      targets:
+        kind: target
+        bind: unit
+      orientation: ready
+    bind: null
