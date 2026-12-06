@@ -92,77 +92,129 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
-    /// Relocation to the controller's Base retains the same board object.
+    /// Apply all returns to Base before movement observers inspect the Board.
     pub(super) fn relocate_to_controller_base(
         &mut self,
         actor: SeatId,
         cards: &[EntityRef],
         destination: ZoneId,
     ) -> Result<VmOutcome> {
-        let [unit] = cards else {
-            return Err(VmError::HostFailure("relocation expects one board Unit".into()).into());
-        };
-        let Some(controller) = self.controller(*unit) else {
-            return Ok(applied(0, None));
-        };
-        let Some(location) = self.entry.world.locate(unit.entity) else {
-            return Ok(applied(0, None));
-        };
-        let from = location.zone;
-        if !self.zones().fields.contains(&from)
-            || self.zones().owned(controller, SeatZone::Base) != Some(destination)
-        {
-            return Err(VmError::HostFailure(
-                "relocation requires its battlefield route rules".into(),
-            )
-            .into());
-        }
+        let zones = self.zones();
         let unit_type =
             pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
-        if self.has_card_type(*unit, unit_type) != Some(true) {
-            return Ok(applied(0, None));
-        }
-        let snapshot = LkiSnapshot {
-            entity: *unit,
-            state: *self
+        let mut snapshots = Vec::<LkiSnapshot>::with_capacity(cards.len());
+        for &unit in cards {
+            let Some(state) = self.entry.world.resolve_entity(unit).copied() else {
+                continue;
+            };
+            let location = self
                 .entry
                 .world
-                .resolve_entity(*unit)
-                .ok_or(WorldError::NoEntity(unit.entity))?,
-            location,
-            derived: self.view().effective(*unit),
-        };
+                .locate(unit.entity)
+                .ok_or(WorldError::NoEntity(unit.entity))?;
+            if self.has_card_type(unit, unit_type) != Some(true)
+                || location.zone == destination
+                || snapshots.iter().any(|before| before.entity == unit)
+            {
+                continue;
+            }
+            let derived = self.view().effective(unit);
+            let controller = derived.map_or(state.controller, |value| value.controller);
+            if !zones.fields.contains(&location.zone)
+                || zones.owned(controller, SeatZone::Base) != Some(destination)
+            {
+                return Err(VmError::HostFailure(
+                    "relocation requires its battlefield route rules".into(),
+                )
+                .into());
+            }
+            snapshots.push(LkiSnapshot {
+                entity: unit,
+                state,
+                location,
+                derived,
+            });
+        }
+        if snapshots.is_empty() {
+            return Ok(applied(0, None));
+        }
+
         let place = self
             .entry
             .world
             .members(destination)
             .ok_or(WorldError::NoZone(destination))?
-            .len() as u16;
-        self.entry.world.move_entity(
-            unit.entity,
-            Location {
-                zone: destination,
-                slot: place,
-            },
-            IncarnationChange::Preserve,
-        )?;
-        self.observe_showdown_move(from, destination)?;
-        if let Some(kind) = self.event_kind("unit_moved") {
-            let event = Event {
-                payload: Committed {
-                    subject: Some(TriggerSubject {
-                        object: *unit,
-                        controller,
-                    }),
-                    from: Some(from),
-                    to: Some(destination),
-                    completed: None,
-                },
-                lki: vec![snapshot],
-                ..board_event(kind, actor, None)
-            };
-            self.capture_event(&event, |_, _| 0)?;
+            .len();
+        let world = &mut self.entry.world;
+        let mark = world.begin()?;
+        for (offset, before) in snapshots.iter().enumerate() {
+            let moved = u16::try_from(place + offset)
+                .map_err(|_| WorldError::ZoneCapacity)
+                .and_then(|slot| {
+                    world.move_entity(
+                        before.entity.entity,
+                        Location {
+                            zone: destination,
+                            slot,
+                        },
+                        IncarnationChange::Preserve,
+                    )
+                });
+            if let Err(error) = moved {
+                world.rollback(mark)?;
+                return Err(error.into());
+            }
         }
-        Ok(applied(1, Some(destination)))
+        world.commit(mark)?;
+
+        for before in &snapshots {
+            self.observe_board_departure(before.location.zone, destination, Some(before.entity))?;
+        }
+        for (index, field) in self.fields.into_iter().enumerate() {
+            if field.controller.is_some()
+                && snapshots
+                    .iter()
+                    .any(|before| before.location.zone == field.site)
+                && !self
+                    .entry
+                    .world
+                    .members(field.site)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|&id| {
+                        self.entry
+                            .world
+                            .bind_entity(id)
+                            .is_some_and(|unit| self.has_card_type(unit, unit_type) == Some(true))
+                    })
+            {
+                self.fields[index].controller = None;
+            }
+        }
+        self.sync_site_controllers();
+        self.refresh_witness_layers()?;
+        self.board_resolution.affects_lethality(actor);
+
+        if let Some(kind) = self.event_kind("unit_moved") {
+            for before in &snapshots {
+                let event = Event {
+                    payload: Committed {
+                        subject: Some(TriggerSubject {
+                            object: before.entity,
+                            controller: before
+                                .derived
+                                .map_or(before.state.controller, |state| state.controller),
+                        }),
+                        from: Some(before.location.zone),
+                        to: Some(destination),
+                        completed: None,
+                    },
+                    lki: vec![*before],
+                    ..board_event(kind, actor, None)
+                };
+                self.capture_event(&event, |_, _| 0)?;
+            }
+        }
+        Ok(applied(snapshots.len() as i32, Some(destination)))
     }
 }

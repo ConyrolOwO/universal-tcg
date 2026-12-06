@@ -1187,3 +1187,139 @@ fn choose_visible_spell(
     )
     .unwrap()
 }
+
+#[test]
+#[ignore = "requires the real V136 Constructed candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
+    use crate::{resources::RuneDomain, spells::SpellTargetResponse};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let hand = zones.owned(a, SeatZone::Hand).unwrap();
+    let deck = zones.owned(a, SeatZone::Deck).unwrap();
+    let base = zones.owned(b, SeatZone::Base).unwrap();
+    let void_seeker = place(&mut duel, "riftbound:void-seeker", a, hand);
+    let flash = place(
+        &mut duel,
+        "riftbound:flash",
+        b,
+        zones.owned(b, SeatZone::Hand).unwrap(),
+    );
+    let defender = place(&mut duel, "riftbound:watchful-sentry", b, zones.fields[0]);
+    let reserve = place(
+        &mut duel,
+        "riftbound:laurent-bladekeeper",
+        b,
+        zones.fields[1],
+    );
+    duel.entry
+        .world
+        .set_orientation(defender.entity, crate::turn::EXHAUSTED)
+        .unwrap();
+    let defender_pose = duel.world().resolve_entity(defender).unwrap().orientation;
+    let reserve_pose = duel.world().resolve_entity(reserve).unwrap().orientation;
+    for field in &mut duel.fields {
+        field.controller = Some(b);
+    }
+    duel.sync_site_controllers();
+    let expected_draw = duel.world().members(deck).unwrap()[0];
+    let energy = duel.runes.energy();
+    duel.resources.set(a, energy, 3).unwrap();
+    duel.resources
+        .set(a, duel.runes.power(RuneDomain::Fury), 1)
+        .unwrap();
+    duel.resources.set(b, energy, 2).unwrap();
+    let lower = duel
+        .cast(SpellChoice {
+            actor: a,
+            source: void_seeker,
+            targets: &[vec![defender]],
+            chain_target: None,
+        })
+        .unwrap();
+    assert_eq!(submit_pass(&mut duel, a), Window::SpellPriority(b));
+    let PrioritySubmission::SpellTarget(request) = choose_visible_spell(&mut duel, b, flash) else {
+        panic!("Flash declares a set of up to two objects");
+    };
+    let view = duel.observe(b).unwrap();
+    assert_eq!(
+        view.choice_schema(),
+        Some(ChoiceSchema::Set { min: 0, max: 2 })
+    );
+    assert!(duel.observe(a).unwrap().candidates().is_none());
+    let targets: Vec<_> = view
+        .candidates()
+        .unwrap()
+        .iter()
+        .map(|candidate| {
+            duel.entry.observers[1]
+                .resolve_handle(duel.world(), candidate.subject.unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(targets, [defender, reserve]);
+
+    let upper = duel
+        .submit_spell_target(
+            b,
+            SpellTargetResponse {
+                request,
+                options: &[0, 1],
+            },
+        )
+        .unwrap();
+    assert_eq!(submit_pass(&mut duel, b), Window::SpellPriority(a));
+    assert_eq!(submit_pass(&mut duel, a), Window::ReadyToResolve(upper));
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    assert_eq!(
+        duel.advance_effect(128).unwrap(),
+        ChainProgress::CleaningUp {
+            id: upper,
+            entered: None
+        }
+    );
+    assert_eq!(
+        duel.world().members(base).unwrap(),
+        &[defender.entity, reserve.entity]
+    );
+    assert_eq!(
+        duel.world().resolve_entity(defender).unwrap().orientation,
+        defender_pose
+    );
+    assert_eq!(
+        duel.world().resolve_entity(reserve).unwrap().orientation,
+        reserve_pose
+    );
+    assert!(duel.fields.iter().all(|field| field.controller.is_none()));
+    assert_eq!(
+        duel.finish_chain_cleanup(upper).unwrap(),
+        Window::SpellPriority(a)
+    );
+
+    submit_pass(&mut duel, a);
+    assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(lower));
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    assert_eq!(
+        duel.advance_effect(128).unwrap(),
+        ChainProgress::CleaningUp {
+            id: lower,
+            entered: None
+        }
+    );
+    assert_eq!(duel.finish_chain_cleanup(lower).unwrap(), Window::Main(a));
+    assert_eq!(
+        duel.world().members(hand).unwrap().last(),
+        Some(&expected_draw)
+    );
+    let damage = pack_symbol(pack.body, "counter", "damage").unwrap();
+    assert_eq!(duel.counter(defender, damage), Some(0));
+}
