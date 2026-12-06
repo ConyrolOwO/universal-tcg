@@ -1189,6 +1189,126 @@ fn choose_visible_spell(
 }
 
 #[test]
+#[ignore = "requires the signed V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_emperors_divide_binds_optional_group_to_one_battlefield() {
+    use crate::spells::SpellTargetResponse;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    for selecting in [false, true] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let base = zones.owned(a, SeatZone::Base).unwrap();
+        let spell = place(
+            &mut duel,
+            "riftbound:emperor-s-divide",
+            a,
+            zones.owned(a, SeatZone::Hand).unwrap(),
+        );
+        let local = [
+            "watchful-sentry",
+            "laurent-bladekeeper",
+            "navori-scout",
+            "veteran-poro",
+        ]
+        .map(|slug| place(&mut duel, &format!("riftbound:{slug}"), a, zones.fields[0]));
+        let away = place(&mut duel, "riftbound:veteran-poro", a, zones.fields[1]);
+        duel.entry
+            .world
+            .set_orientation(local[1].entity, crate::turn::EXHAUSTED)
+            .unwrap();
+        let orientation = local.map(|unit| duel.world().resolve_entity(unit).unwrap().orientation);
+        for field in &mut duel.fields {
+            field.controller = Some(a);
+        }
+        duel.sync_site_controllers();
+        let energy = duel.runes.energy();
+        duel.resources.set(a, energy, 2).unwrap();
+        let PrioritySubmission::SpellTarget(request) = choose_visible_spell(&mut duel, a, spell)
+        else {
+            panic!("the face-up Divide declares its group");
+        };
+        let view = duel.observe(a).unwrap();
+        assert_eq!(
+            view.choice_schema(),
+            Some(ChoiceSchema::Set { min: 0, max: 5 })
+        );
+        let candidates: Vec<_> = view
+            .candidates()
+            .unwrap()
+            .iter()
+            .map(|candidate| {
+                duel.entry.observers[0]
+                    .resolve_handle(duel.world(), candidate.subject.unwrap())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(candidates, [local[0], local[1], local[2], local[3], away]);
+        assert!(duel.observe(b).unwrap().candidates().is_none());
+        assert!(
+            duel.submit_spell_target(
+                b,
+                SpellTargetResponse {
+                    request,
+                    options: &[0]
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            duel.submit_spell_target(
+                a,
+                SpellTargetResponse {
+                    request,
+                    options: &[0, 4]
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(duel.resources.amount(a, energy), Some(2));
+        assert!(duel.turn.priority().chain().is_empty());
+        let id = duel
+            .submit_spell_target(
+                a,
+                SpellTargetResponse {
+                    request,
+                    options: if selecting { &[0, 1, 2, 3] } else { &[] },
+                },
+            )
+            .unwrap();
+        assert_eq!(duel.resources.amount(a, energy), Some(0));
+        submit_pass(&mut duel, a);
+        assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(id));
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(
+            duel.advance_effect(32).unwrap(),
+            ChainProgress::CleaningUp { id, entered: None }
+        );
+        assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
+        for (unit, original) in local.into_iter().zip(orientation) {
+            assert_eq!(
+                duel.world().locate(unit.entity).unwrap().zone,
+                if selecting { base } else { zones.fields[0] }
+            );
+            assert_eq!(
+                duel.world().resolve_entity(unit).unwrap().orientation,
+                original
+            );
+        }
+        assert_eq!(
+            duel.world().locate(away.entity).unwrap().zone,
+            zones.fields[1]
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires the signed V136 522+ candidate at TCG_RIFTBOUND_V136_PACK"]
 fn v136_duel_flow_lightning_rush_goes_to_banish_on_resolution_or_counter() {
     use crate::{ballots::SPELL_FLOW, resources::RuneDomain};

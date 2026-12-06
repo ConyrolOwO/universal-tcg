@@ -621,7 +621,7 @@ impl<'p> Spells<'p> {
         let target = match (&spec.targets[..], &route.cost_override) {
             ([], _) => None,
             ([target], CostOverrideRef::Base | CostOverrideRef::Alternative(_))
-                if matches!(target.count, [1, 1] | [0, 2] | [0, 3]) =>
+                if matches!(target.count, [1, 1] | [0, 2] | [0, 3] | [0, u16::MAX]) =>
             {
                 Some(target)
             }
