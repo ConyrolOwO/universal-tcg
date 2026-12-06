@@ -37,7 +37,7 @@ keywords:
   - Unique
   - Vision
   - Weaponmaster
-traits: [Mech, champion, Dragon, Poro, Bird, Cat, Dog, Recruit]
+traits: [Mech, champion, Dragon, Poro, Bird, Cat, Dog, Recruit, Ivern]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # Completion passes share the same play receipt and ordering ballot.
@@ -58,6 +58,10 @@ metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_playe
 histories: [turn_finalized_physical_plays]
 play_facts: [another_card_played_this_turn, during_showdown]
 relations: [attached, site]
+dialect_ops:
+  battlefield_source_exchange:
+    id: 0
+    args: [bool, card]
 pack_projection:
   keyword_mask:
     payload_pointer: /keywords

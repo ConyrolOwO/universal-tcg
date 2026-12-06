@@ -1,0 +1,86 @@
+card: riftbound:brush
+static_abilities:
+- id: rules-site-might
+  active_zones:
+  - battlefields
+  filter:
+    kind: all
+    filters:
+    - kind: card_type
+      card_type: unit
+    - kind: in_zone
+      zone:
+        kind: associated
+        entity:
+          kind: self
+        relation: site
+    - kind: any_of
+      filters:
+      - kind: trait
+        trait_name: Bird
+      - kind: trait
+        trait_name: Cat
+      - kind: trait
+        trait_name: Dog
+      - kind: trait
+        trait_name: Poro
+      - kind: trait
+        trait_name: Ivern
+  layer: add_might
+  modifiers:
+  - kind: stat
+    stat: might
+    operation:
+      kind: add
+    amount:
+      kind: constant
+      value: 1
+effects:
+- kind: triggered
+  id: rules-conquer
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_conquer
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+  capture: event_destination
+  optional: true
+  chooser:
+    kind: actor
+  body:
+  - op: dialect_op
+    op_id: battlefield_source_exchange
+    imm_args:
+    - kind: bool
+      value: true
+    - kind: card
+      id: riftbound:brush
+- kind: triggered
+  id: rules-hold
+  active_zones:
+  - battlefields
+  event:
+    event: battlefield_hold
+    player:
+      kind: actor
+    subject:
+      kind: entity
+      entity:
+        kind: self
+  capture: event_destination
+  optional: true
+  chooser:
+    kind: actor
+  body:
+  - op: dialect_op
+    op_id: battlefield_source_exchange
+    imm_args:
+    - kind: bool
+      value: true
+    - kind: card
+      id: riftbound:brush

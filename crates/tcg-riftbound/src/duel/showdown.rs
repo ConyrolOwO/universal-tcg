@@ -71,14 +71,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             result?;
         }
         let zones = self.zones();
-        if self.rules.gear_activations.has_auras()
-            && [from, to].into_iter().any(|zone| {
-                zones.fields.contains(&zone)
-                    || (0..self.entry.world.seat_count()).any(|seat| {
-                        SeatId::new(seat).and_then(|seat| zones.owned(seat, SeatZone::Base))
-                            == Some(zone)
-                    })
-            })
+        let field_aura_changed = self.battlefield_exchange.has_exchanged()
+            && [from, to].iter().any(|zone| zones.fields.contains(zone));
+        if field_aura_changed
+            || self.rules.gear_activations.has_auras()
+                && [from, to].into_iter().any(|zone| {
+                    zones.fields.contains(&zone)
+                        || (0..self.entry.world.seat_count()).any(|seat| {
+                            SeatId::new(seat).and_then(|seat| zones.owned(seat, SeatZone::Base))
+                                == Some(zone)
+                        })
+                })
         {
             self.refresh_witness_layers()?;
         }

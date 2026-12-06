@@ -142,6 +142,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .showdown_members
             .witness_might_layers(&self.view())?;
         rules.extend(self.rules.gear_activations.aura_layers(&self.view())?);
+        rules.extend(self.exchange_might_layers()?);
         rules.extend(runtime);
         Ok(self.board.replace_rules(rules)?)
     }

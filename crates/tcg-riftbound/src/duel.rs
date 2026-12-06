@@ -1,5 +1,6 @@
 //! Authoritative match state and native Chain resolution.
 
+mod battlefield_exchange;
 mod board_resolution;
 mod completed_play;
 mod controlled_unit_choice;
@@ -66,6 +67,11 @@ use tcg_ir::{
 };
 use tcg_pack::{ArchivedGamePack, PackView};
 
+use battlefield_exchange::BattlefieldExchange;
+pub use battlefield_exchange::{
+    ACCEPT_BATTLEFIELD_EXCHANGE, BattlefieldExchangeEvent, BattlefieldExchangeKind,
+    DECLINE_BATTLEFIELD_EXCHANGE, RESTORE_BATTLEFIELD_SOURCE,
+};
 use deck_inspection::DeckInspection;
 pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
 pub use gear_activations::ActivatedGear;
@@ -265,6 +271,8 @@ pub enum PriorityPrompt {
     RevealedHand { request: NonZeroU32, actor: SeatId },
     SpellObject { request: NonZeroU32, actor: SeatId },
     SpellCostReplacement { request: NonZeroU32, actor: SeatId },
+    BattlefieldExchangeElection { request: NonZeroU32, actor: SeatId },
+    BattlefieldExchangeRestore { request: NonZeroU32, actor: SeatId },
     TriggerTarget(TriggerTargetPrompt),
     TriggerOpponent { request: NonZeroU32, actor: SeatId },
     TriggerZone(ZoneTriggerPrompt),
@@ -314,6 +322,8 @@ pub enum SpellRepeatSubmission {
 enum ProjectedChoice {
     None,
     External,
+    ExchangeElection(battlefield_exchange::ExchangeElection),
+    ExchangeRestore(battlefield_exchange::RestoreBallot),
     TriggerTarget(TriggerTargetBallot),
     TriggerOpponent(crate::triggers::opponent_ballot::OpponentBallot),
     TriggerZone(Box<zone_trigger_actions::ZoneTriggerChoice>),
@@ -363,6 +373,8 @@ pub struct DuelObservation<'a> {
     information_events: &'a [InformationEvent],
     declared_chain_players: Vec<(ChainId, SeatId)>,
     chain: &'a [crate::priority::ChainEntry<Item>],
+    exchange_election_request: Option<NonZeroU32>,
+    exchange_restore_request: Option<NonZeroU32>,
     opponent_request: Option<NonZeroU32>,
     zone_trigger: Option<ZoneTriggerPrompt>,
     spell_opponent_request: Option<NonZeroU32>,
@@ -396,6 +408,14 @@ pub struct DuelObservation<'a> {
     pub points: [u32; 2],
 }
 impl<'a> DuelObservation<'a> {
+    pub fn battlefield_exchange_election_request(&self) -> Option<NonZeroU32> {
+        self.exchange_election_request
+    }
+
+    pub fn battlefield_exchange_restore_request(&self) -> Option<NonZeroU32> {
+        self.exchange_restore_request
+    }
+
     pub fn cards_in(&self, zone: ZoneId) -> Option<&'a [ObservedCard]> {
         (zone != self.hidden_reserve).then(|| self.board.cards_in(zone))?
     }
@@ -480,6 +500,7 @@ pub struct DuelRules<'p> {
     zones: Zones,
     board_catalog: Arc<BoardCatalog<'p>>,
     site_relation: u32,
+    battlefield_exchange_op: Option<u16>,
     gear_activations: GearActivations<'p>,
     move_restriction: u128,
     movement: Movement<'p>,
@@ -501,6 +522,13 @@ impl<'p> DuelRules<'p> {
             zones,
             board_catalog: BoardCatalog::from_archive(pack.body)?,
             site_relation,
+            battlefield_exchange_op: pack_symbol(
+                pack.body,
+                "dialect_op",
+                battlefield_exchange::OPERATION,
+            )
+            .map(u16::try_from)
+            .transpose()?,
             gear_activations: GearActivations::read(pack.body)?,
             move_restriction: pack_symbol(pack.body, "action", "move")
                 .and_then(|action| 1u128.checked_shl(action))
@@ -536,6 +564,7 @@ pub struct Duel<'p, R> {
     facts: BoardFacts,
     fields: [BattlefieldControl; 2],
     board_resolution: board_resolution::Resolution,
+    battlefield_exchange: BattlefieldExchange,
     token_plays: TokenPlays,
     predict: Predict,
     prediction_request: Option<prediction::PredictionRequest>,
@@ -609,6 +638,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             facts,
             fields,
             board_resolution: board_resolution::Resolution::default(),
+            battlefield_exchange: BattlefieldExchange::default(),
             token_plays: TokenPlays::default(),
             predict: Predict::new(zones),
             prediction_request: None,
@@ -808,6 +838,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Err(MatchError::InvalidTriggerChoice.into());
         }
         let captured = self.pending_triggers[index].clone();
+        if let Some(op) = self.rules.battlefield_exchange_op
+            && battlefield_exchange::is_exchange_trigger(
+                op,
+                self.rules.triggers.declaration(&captured)?,
+            )?
+        {
+            return Err(BallotError::StaleRequest.into());
+        }
         let prepared = self.rules.triggers.prepare_with_player(
             captured,
             &self.view(),
@@ -875,7 +913,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
-        if self.deployment_payment().is_some()
+        if self.exchange_election().is_some()
+            || self.exchange_restore().is_some()
+            || self.deployment_payment().is_some()
             || self.deployment_resources().is_some()
             || self.deployment_object().is_some()
             || self.spell_resources().is_some()
@@ -913,6 +953,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         deferred: &[DeferredAction],
     ) -> Result<PriorityPrompt> {
+        if let Some(ballot) = self.exchange_restore() {
+            return Ok(ballot.prompt());
+        }
+        if let Some(ballot) = self.exchange_election() {
+            return Ok(ballot.prompt());
+        }
         if let Some((request, actor)) = self.revealed_hand_prompt() {
             return Ok(PriorityPrompt::RevealedHand { request, actor });
         }
@@ -1031,6 +1077,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         self.open_queued_move_contest()?;
         if self.turn.priority().window() == Window::PlacingTriggers {
+            if let Some(prompt) = self.open_sole_exchange_trigger()? {
+                return Ok(prompt);
+            }
             if let Some(prompt) = self.open_sole_zone_trigger()? {
                 return Ok(prompt);
             }
@@ -1177,6 +1226,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 ballot.request().chooser == seat && cache.is_current(&self.entry.world)
             })
             .map(|ballot| (ballot.request().request, ballot.stage()));
+        let exchange_election_request = self
+            .exchange_election()
+            .and_then(|ballot| ballot.visible_request(seat, cache, &self.entry.world));
+        let exchange_restore_request = self
+            .exchange_restore()
+            .and_then(|ballot| ballot.visible_request(seat, cache, &self.entry.world));
         let opponent_request = self
             .opponent_trigger()
             .filter(|ballot| {
@@ -1238,6 +1293,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || spell_target.is_some()
             || spell_object.is_some()
             || trigger_target.is_some()
+            || exchange_election_request.is_some()
+            || exchange_restore_request.is_some()
             || opponent_request.is_some()
             || zone_trigger.is_some()
             || spell_opponent_request.is_some()
@@ -1256,6 +1313,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             board,
             information: self.information_view(),
             information_events: &self.information_events,
+            exchange_election_request,
+            exchange_restore_request,
             opponent_request,
             zone_trigger,
             spell_opponent_request,
@@ -1470,7 +1529,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 .iter()
                 .find(|site| site.site == score.site)
         {
-            let event = board_event(kind, score.actor, Some(site.card));
+            let mut event = board_event(kind, score.actor, Some(site.card));
+            event.payload.to = Some(score.site);
             let source = site.card;
             let captured = self.rules.triggers.capture_filtered(
                 &self.entry.world,
@@ -2008,7 +2068,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         actor: SeatId,
         answer: &ChoiceAnswer,
     ) -> Result<ChainProgress> {
-        if self.revealed_hand_choice.is_some() || self.controlled_unit_choice().is_some() {
+        if self.revealed_hand_choice.is_some()
+            || self.controlled_unit_choice().is_some()
+            || self.exchange_restore().is_some()
+        {
             return Err(BallotError::StaleRequest.into());
         }
         self.run_effect(|vm, host| vm.resume(host, ticket, actor, answer))
@@ -2086,6 +2149,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.turn.finish(winner);
             self.clear_zone_return()?;
             self.clear_controlled_unit_choice()?;
+            self.clear_exchange_restore()?;
             self.clear_finished_information()?;
             self.repeat_execution = None;
             return Ok(ChainProgress::Finished(winner));
@@ -2095,6 +2159,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.clear_predict_request()?;
                 self.clear_zone_return()?;
                 self.clear_controlled_unit_choice()?;
+                self.clear_exchange_restore()?;
                 match self.start_repeated_execution(id) {
                     Ok(Some(next)) => {
                         self.resolving = Some((id, next));
@@ -2116,6 +2181,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.sync_zone_return(&progress)?;
                 self.sync_revealed_hand_choice(id, &progress)?;
                 self.sync_controlled_unit_choice(&progress)?;
+                self.sync_exchange_restore(&progress)?;
                 Ok(ChainProgress::Effect(progress))
             }
         }
@@ -2581,6 +2647,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 }
 
 impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
+    fn start_dialect(
+        &mut self,
+        origin: Origin,
+        op: u16,
+        arguments: &[tcg_ir::vm::Immediate],
+    ) -> std::result::Result<HostStep<()>, VmError> {
+        self.start_battlefield_exchange(origin, op, arguments)
+    }
+
+    fn resume_dialect(
+        &mut self,
+        origin: Origin,
+        op: u16,
+        payload: ResumePayload,
+        answer: &ChoiceAnswer,
+    ) -> std::result::Result<HostStep<()>, VmError> {
+        self.resume_battlefield_exchange(origin, op, payload, answer)
+    }
+
     fn emit(
         &mut self,
         origin: Origin,

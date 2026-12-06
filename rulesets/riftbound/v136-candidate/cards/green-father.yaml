@@ -1,0 +1,120 @@
+card: riftbound:green-father
+effects:
+- kind: triggered
+  id: rules-conquer
+  active_zones:
+  - legend
+  event:
+    event: local_battlefield_conquer
+    player:
+      kind: actor
+  capture: event_destination
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: legend
+              owner:
+                kind: actor
+          - kind: card_type
+            card_type: legend
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: in_zone
+      zone:
+        kind: owned
+        zone: legend
+        owner:
+          kind: actor
+  body:
+  - op: dialect_op
+    op_id: battlefield_source_exchange
+    imm_args:
+    - kind: bool
+      value: false
+    - kind: card
+      id: riftbound:brush
+- kind: triggered
+  id: rules-hold
+  active_zones:
+  - legend
+  event:
+    event: local_battlefield_hold
+    player:
+      kind: actor
+  capture: event_destination
+  optional: true
+  chooser:
+    kind: actor
+  finalization_cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: exhaust
+        candidates:
+          kind: all
+          filters:
+          - kind: entity
+            entity:
+              kind: self
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: legend
+              owner:
+                kind: actor
+          - kind: card_type
+            card_type: legend
+          - kind: controlled_by
+            player:
+              kind: actor
+          - kind: orientation
+            orientation: ready
+        count:
+        - 1
+        - 1
+  condition:
+    kind: matches
+    entity:
+      kind: self
+    filter:
+      kind: in_zone
+      zone:
+        kind: owned
+        zone: legend
+        owner:
+          kind: actor
+  body:
+  - op: dialect_op
+    op_id: battlefield_source_exchange
+    imm_args:
+    - kind: bool
+      value: false
+    - kind: card
+      id: riftbound:brush
