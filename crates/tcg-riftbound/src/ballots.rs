@@ -35,6 +35,7 @@ pub enum PriorityActionKind {
     Deferred,
     PlaySpell,
     Hide,
+    ActivateGear,
 }
 
 pub const ACCELERATE: u16 = 1;
@@ -73,9 +74,19 @@ pub enum PriorityAction {
     LegendResource(LegendResourceAction),
     Hide(HideOption),
     RevealUnit(HiddenUnitOption),
+    ActivateGear(GearActivationOption),
     EndTurn,
     Pass,
     Unsupported(DeferredAction),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GearActivationOption {
+    pub actor: SeatId,
+    pub source: EntityRef,
+    pub slot: u16,
+    pub energy: u32,
+    pub power: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,6 +135,7 @@ impl PriorityBallot {
             PriorityAction::Spell(spell) => Some((spell.energy, spell.power)),
             PriorityAction::Hide(hide) => Some((0, hide.power)),
             PriorityAction::RevealUnit(unit) => Some((unit.energy, unit.power)),
+            PriorityAction::ActivateGear(activation) => Some((activation.energy, activation.power)),
             _ => None,
         };
         if let Some((energy, power)) = priced {
@@ -270,6 +282,12 @@ impl PriorityAction {
                 flags: REVEALED_UNIT,
                 ..ActionSpec::default()
             },
+            Self::ActivateGear(option) => ActionSpec {
+                kind: PriorityActionKind::ActivateGear as u16,
+                subject: Some(option.source),
+                aux: option.slot,
+                ..ActionSpec::default()
+            },
             Self::EndTurn => ActionSpec {
                 kind: PriorityActionKind::EndTurn as u16,
                 ..ActionSpec::default()
@@ -352,6 +370,7 @@ pub struct PriorityChoices<'a, 'p> {
 #[derive(Clone, Copy, Default)]
 pub struct PriorityPrivateOptions<'a> {
     pub spells: &'a [SpellOption],
+    pub gear_activations: &'a [GearActivationOption],
     pub hides: &'a [HideOption],
     pub revealed_units: &'a [HiddenUnitOption],
 }
@@ -472,6 +491,12 @@ impl PriorityChoices<'_, '_> {
         }
         if main {
             push_spells(&mut ballot, private.spells)?;
+            for &option in private.gear_activations {
+                if option.actor != actor {
+                    return Err(BallotError::WrongSeat);
+                }
+                ballot.push(PriorityAction::ActivateGear(option))?;
+            }
             ballot.push(PriorityAction::EndTurn)?;
         } else {
             ballot.push(PriorityAction::Pass)?;

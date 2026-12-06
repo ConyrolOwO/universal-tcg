@@ -138,6 +138,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     fn install_board_layers(&self, runtime: impl Iterator<Item = LayerRule>) -> Result<()> {
         let mut rules = self.showdown_members.witness_might_layers(&self.view())?;
+        rules.extend(self.gear_activations.aura_layers(&self.view())?);
         rules.extend(runtime);
         Ok(self.board.replace_rules(rules)?)
     }

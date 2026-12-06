@@ -12,6 +12,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         counter: u32,
         amount: u16,
     ) -> Result<VmOutcome> {
+        if counter == self.showdown_members.empowered_counter()
+            && amount == 1
+            && (targets.is_empty() || targets == [origin.source])
+            && self.turn.priority().chain().last().is_some_and(|entry| {
+                origin.chain_item == Some(entry.id.get())
+                    && matches!(&entry.payload, Item::Activation(ability) if ability.paid.source == origin.source)
+            })
+        {
+            return if targets.is_empty() {
+                Ok(applied(0, None))
+            } else {
+                self.set_board_counter(origin.actor, origin.source, counter, 1)
+            };
+        }
         if Some(counter) != pack_symbol(self.pack, "counter", "buff") {
             return Err(
                 VmError::HostFailure(format!("unsupported board counter {counter}")).into(),

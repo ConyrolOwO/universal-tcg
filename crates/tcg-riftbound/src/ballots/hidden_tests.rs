@@ -434,6 +434,7 @@ fn revealed_unit_options_keep_old_window_order_and_only_the_owners_face_handle()
             spells: &spell_options,
             hides: &hides,
             revealed_units: &reveals,
+            ..PriorityPrivateOptions::default()
         };
         let build = |private| {
             choices.build_with_private_options(

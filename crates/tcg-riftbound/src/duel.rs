@@ -7,6 +7,7 @@ mod deck_inspection;
 #[cfg(test)]
 mod deploy_gear_tests;
 mod deployment_cost;
+mod gear_activations;
 mod hidden_actions;
 mod layers;
 mod legend_actions;
@@ -62,6 +63,8 @@ use tcg_pack::{ArchivedGamePack, PackView};
 
 use deck_inspection::DeckInspection;
 pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
+pub use gear_activations::ActivatedGear;
+use gear_activations::GearActivations;
 pub use legend_actions::CONTINUE_DEPLOYMENT_PAYMENT;
 use legend_actions::DeploymentResourceBallot;
 pub use player_information::InformationEvent;
@@ -72,8 +75,9 @@ pub use zone_trigger_actions::{ZoneTriggerPrompt, ZoneTriggerStep};
 
 use crate::{
     ballots::{
-        ActionCost, BallotError, DeferredAction, PriorityAction, PriorityBallot,
-        PriorityBallotState, PriorityChoices, PriorityPrivateOptions, PriorityResponse,
+        ActionCost, BallotError, DeferredAction, GearActivationOption, PriorityAction,
+        PriorityBallot, PriorityBallotState, PriorityChoices, PriorityPrivateOptions,
+        PriorityResponse,
     },
     battlefield_effects::{BattlefieldEffects, DeathChoice},
     board_view::{BoardFacts, BoardModel, BoardServices, BoardView},
@@ -121,6 +125,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub enum Item {
     Spell(CastSpell),
     Deployment(AnnouncedDeployment),
+    Activation(ActivatedGear),
     Token(QueuedTokenPlay),
     Trigger {
         prepared: PreparedTrigger,
@@ -158,6 +163,13 @@ impl SpellChainItem for Item {
                 kind: ChainEntryKind::Triggered,
                 declared_objects: declared,
             }),
+            Self::Activation(activation) => Some(FinalizedChainItem {
+                id: id.get(),
+                controller,
+                card: activation.definition,
+                kind: ChainEntryKind::Activated,
+                declared_objects: &[],
+            }),
             Self::Token(_) => None,
         }
     }
@@ -166,7 +178,7 @@ impl SpellChainItem for Item {
         match self {
             Self::Spell(spell) => spell.physical_card(),
             Self::Deployment(placement) => Some(placement.paid.source),
-            Self::Trigger { .. } | Self::Token(_) => None,
+            Self::Trigger { .. } | Self::Token(_) | Self::Activation(_) => None,
         }
     }
 
@@ -255,6 +267,7 @@ pub enum PriorityPrompt {
 /// Completion or the next trusted continuation for a submitted priority option.
 pub enum PrioritySubmission {
     Deployment(ChainId),
+    Activation(ChainId),
     DeploymentResources(NonZeroU32),
     DeploymentPayment(NonZeroU32),
     DeploymentObject(NonZeroU32),
@@ -450,6 +463,7 @@ pub struct Duel<'p, R> {
     board: BoardModel<'p>,
     hidden: HiddenCards<'p>,
     runtime_layers: Vec<LayerRule>,
+    gear_activations: GearActivations<'p>,
     layer_sequence: u64,
     move_restriction: u128,
     move_contests: VecDeque<(SeatId, ZoneId)>,
@@ -517,6 +531,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             board: BoardModel::from_archive(pack.body)?,
             hidden: HiddenCards::from_pack(pack.body, zones)?,
             runtime_layers: Vec::new(),
+            gear_activations: GearActivations::read(pack.body)?,
             layer_sequence: 0,
             move_restriction: pack_symbol(pack.body, "action", "move")
                 .and_then(|action| 1u128.checked_shl(action))
@@ -894,6 +909,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.require_no_pending_triggers()?;
         let request = self.next_priority_request()?;
         let spells = self.discover_spells(actor)?;
+        let gear_activations = self.discover_gear_activations(actor)?;
         let hides = self.discover_hide_placements(actor);
         let revealed_units = self.discover_revealed_units(actor);
         let board = DeploymentBoard {
@@ -922,6 +938,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             layers::move_rules(&self.board, self.move_restriction, routes),
             PriorityPrivateOptions {
                 spells: &spells.options,
+                gear_activations: &gear_activations,
                 hides: &hides,
                 revealed_units: &revealed_units,
             },
@@ -964,6 +981,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )?;
         let result = match action {
             PriorityAction::Deploy(option) => return self.select_deployment(option.choice),
+            PriorityAction::ActivateGear(option) => {
+                PrioritySubmission::Activation(self.activate_gear(option)?)
+            }
             PriorityAction::Move(command) => {
                 PrioritySubmission::Move(self.prepare_move(command, routes)?)
             }
@@ -1692,6 +1712,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .clone();
         match payload {
             Item::Token(token) => self.resolve_fixed_token_entry(id, token),
+            Item::Activation(activation) => {
+                let vm = activation.start(self.pack, id)?;
+                self.turn.priority_mut().begin_resolution(id)?;
+                self.resolving = Some((id, vm));
+                Ok(ChainProgress::Effect(Progress::Running))
+            }
             Item::Spell(spell) => {
                 let (history, priority) = self.turn.history_and_priority();
                 let board = self.board.spells(BoardServices {
@@ -1964,7 +1990,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 deployment.completed_play(ordinal),
                 Some(deployment.destination),
             ),
-            Item::Trigger { .. } | Item::Token(_) => {
+            Item::Trigger { .. } | Item::Token(_) | Item::Activation(_) => {
                 unreachable!("only cards use the paid announcement path")
             }
         };

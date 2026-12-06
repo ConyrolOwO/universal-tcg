@@ -34,6 +34,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.showdown_ledger = Some(ledger);
             result?;
         }
+        let zones = self.zones();
+        if self.gear_activations.has_auras()
+            && [from, to].into_iter().any(|zone| {
+                zones.fields.contains(&zone)
+                    || (0..self.entry.world.seat_count()).any(|seat| {
+                        SeatId::new(seat).and_then(|seat| zones.owned(seat, SeatZone::Base))
+                            == Some(zone)
+                    })
+            })
+        {
+            self.refresh_witness_layers()?;
+        }
         Ok(())
     }
 
