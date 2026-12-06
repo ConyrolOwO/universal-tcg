@@ -148,8 +148,9 @@ pub fn determinize<E>(
             }
         }
         shuffle(&mut cards, rng).map_err(SamplingError::Random)?;
+        let storage = fork.storage_mut();
         for (id, card) in unknown.into_iter().zip(cards) {
-            let slot = &mut fork.storage.entities[usize::from(id.0)];
+            let slot = &mut storage.entities[usize::from(id.0)];
             slot.definition = card.definition;
             slot.keywords = card.keywords;
             slot.owner = card.owner;

@@ -16,6 +16,7 @@ pub struct ZoneFirstRef<'a> {
     pub actor_object_type: Option<SymbolRef<'a>>,
     pub use_locked_zone: bool,
     pub target_in_selected_zone: bool,
+    pub allow_target_in_any_zone: bool,
     pub(crate) play_slot: u32,
 }
 
@@ -28,8 +29,9 @@ pub struct ZoneFirstChoice {
 
 impl ZoneFirstRef<'_> {
     pub fn allows_target(self, host: &impl ExprHost, selected: ZoneId, target: EntityRef) -> bool {
-        host.entity_zone(target)
-            .is_some_and(|zone| (zone == selected) == self.target_in_selected_zone)
+        host.entity_zone(target).is_some_and(|zone| {
+            self.allow_target_in_any_zone || (zone == selected) == self.target_in_selected_zone
+        })
     }
 
     /// Bind the physical zone after the game's destination and payment checks.
@@ -64,6 +66,7 @@ pub(super) fn read_zone_first<'a>(
             "actor_object_type",
             "use_locked_zone",
             "target_in_selected_zone",
+            "allow_target_in_any_zone",
         ])?;
     Ok(ZoneFirstRef {
         target: fields.text("target")?,
@@ -81,6 +84,11 @@ pub(super) fn read_zone_first<'a>(
         target_in_selected_zone: fields
             .optional_extension("target_in_selected_zone", |_| {
                 fields.boolean("target_in_selected_zone")
+            })?
+            .unwrap_or(false),
+        allow_target_in_any_zone: fields
+            .optional_extension("allow_target_in_any_zone", |_| {
+                fields.boolean("allow_target_in_any_zone")
             })?
             .unwrap_or(false),
         play_slot,

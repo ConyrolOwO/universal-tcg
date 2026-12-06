@@ -1,6 +1,6 @@
 //! Seat-local projections shared by the numeric view and the display DTO.
 
-use std::{fmt, num::NonZeroU32};
+use std::{fmt, num::NonZeroU32, sync::Arc};
 
 use sha2::{Digest, Sha256};
 use tcg_pack::game_pack::ArchivedGamePack;
@@ -250,17 +250,33 @@ struct Tracked {
 
 /// One cache per seat and session. Rebuild at each committed visibility
 /// transition, including transitions that occur between client requests.
-#[derive(Clone)]
 pub struct ObservationCache {
     viewer: SeatId,
     last_handle: u32,
+    projection: Arc<ProjectedObservation>,
+    visible_members: Vec<EntityId>,
+    choice_schema: Option<ChoiceSchema>,
+    world_key: Option<(u64, u64)>,
+}
+
+struct ProjectedObservation {
     tracked: [Option<Tracked>; ENTITY_CAPACITY],
     zones: Vec<ObservedZone>,
     cards: Vec<ObservedCard>,
-    visible_members: Vec<EntityId>,
     candidates: Vec<CandidateAction>,
-    choice_schema: Option<ChoiceSchema>,
-    world_key: Option<(u64, u64)>,
+}
+
+impl Clone for ObservationCache {
+    fn clone(&self) -> Self {
+        Self {
+            viewer: self.viewer,
+            last_handle: self.last_handle,
+            projection: Arc::clone(&self.projection),
+            visible_members: Vec::new(),
+            choice_schema: self.choice_schema,
+            world_key: self.world_key,
+        }
+    }
 }
 
 impl ObservationCache {
@@ -268,11 +284,13 @@ impl ObservationCache {
         Self {
             viewer,
             last_handle: 0,
-            tracked: [None; ENTITY_CAPACITY],
-            zones: Vec::new(),
-            cards: Vec::new(),
+            projection: Arc::new(ProjectedObservation {
+                tracked: [None; ENTITY_CAPACITY],
+                zones: Vec::new(),
+                cards: Vec::new(),
+                candidates: Vec::new(),
+            }),
             visible_members: Vec::new(),
-            candidates: Vec::new(),
             choice_schema: None,
             world_key: None,
         }
@@ -287,9 +305,19 @@ impl ObservationCache {
         if world.has_savepoint() {
             return Err(ObservationError::UncommittedWorld);
         }
-        self.zones.clear();
-        self.cards.clear();
-        self.candidates.clear();
+        if Arc::get_mut(&mut self.projection).is_none() {
+            let prior = &self.projection;
+            self.projection = Arc::new(ProjectedObservation {
+                tracked: prior.tracked,
+                zones: Vec::with_capacity(prior.zones.len()),
+                cards: Vec::with_capacity(prior.cards.len()),
+                candidates: Vec::with_capacity(prior.candidates.len()),
+            });
+        }
+        let projection = Arc::get_mut(&mut self.projection).expect("rebuild owns its projection");
+        projection.zones.clear();
+        projection.cards.clear();
+        projection.candidates.clear();
         self.choice_schema = None;
         self.world_key = None;
         for seat in [Some(self.viewer), ballot.map(|ballot| ballot.active)]
@@ -297,7 +325,7 @@ impl ObservationCache {
             .flatten()
         {
             if seat.index() >= world.seat_count() {
-                self.tracked.fill(None);
+                projection.tracked.fill(None);
                 return Err(ObservationError::UnavailableSeat(seat));
             }
         }
@@ -308,10 +336,14 @@ impl ObservationCache {
                 entity: id,
                 incarnation: state.incarnation,
             };
-            visible[usize::from(id.0)] =
-                entity_visible_to(world, self.viewer, reference, &mut visibility);
+            visible[usize::from(id.0)] = world.locate(id).is_some_and(|location| {
+                world.zone(location.zone).is_some_and(|zone| {
+                    visibility(self.viewer, reference, location, zone)
+                        .unwrap_or_else(|| zone.visible_to.contains(self.viewer))
+                })
+            });
         }
-        for (tracked, visible) in self.tracked.iter_mut().zip(visible) {
+        for (tracked, visible) in projection.tracked.iter_mut().zip(visible) {
             if !visible {
                 *tracked = None;
             }
@@ -335,7 +367,7 @@ impl ObservationCache {
                 // positions never decide the order or newly allocated handles.
                 self.visible_members.sort_unstable_by_key(|id| {
                     let state = world.entity(*id).expect("member is in the world");
-                    let tracked = self.tracked[usize::from(id.0)]
+                    let tracked = projection.tracked[usize::from(id.0)]
                         .filter(|tracked| tracked.reference.incarnation == state.incarnation);
                     (
                         tracked.is_none(),
@@ -350,7 +382,7 @@ impl ObservationCache {
                 });
             }
 
-            let start = self.cards.len() as u16;
+            let start = projection.cards.len() as u16;
             for position in 0..self.visible_members.len() {
                 let entity = self.visible_members[position];
                 let state = world.entity(entity).expect("member is in the world");
@@ -358,16 +390,17 @@ impl ObservationCache {
                     entity,
                     incarnation: state.incarnation,
                 };
-                let handle = match self.track(reference) {
-                    Ok(handle) => handle,
-                    Err(error) => {
-                        self.cards.clear();
-                        self.zones.clear();
-                        self.tracked.fill(None);
-                        return Err(error);
-                    }
-                };
-                self.cards.push(ObservedCard {
+                let handle =
+                    match Self::track(&mut projection.tracked, &mut self.last_handle, reference) {
+                        Ok(handle) => handle,
+                        Err(error) => {
+                            projection.cards.clear();
+                            projection.zones.clear();
+                            projection.tracked.fill(None);
+                            return Err(error);
+                        }
+                    };
+                projection.cards.push(ObservedCard {
                     handle,
                     definition: state.definition,
                     anchor: SpatialAnchor {
@@ -380,7 +413,7 @@ impl ObservationCache {
                     keywords: state.keywords,
                 });
             }
-            self.zones.push(ObservedZone {
+            projection.zones.push(ObservedZone {
                 zone,
                 kind: spec.kind,
                 owner: spec.owner,
@@ -393,10 +426,10 @@ impl ObservationCache {
 
         if let Some(ballot) = ballot.filter(|ballot| ballot.active == self.viewer) {
             for (index, action) in ballot.actions.iter().enumerate() {
-                match self.project_action(world, action, index) {
-                    Ok(candidate) => self.candidates.push(candidate),
+                match Self::project_action(&projection.tracked, world, action, index) {
+                    Ok(candidate) => projection.candidates.push(candidate),
                     Err(error) => {
-                        self.candidates.clear();
+                        projection.candidates.clear();
                         return Err(error);
                     }
                 }
@@ -409,9 +442,11 @@ impl ObservationCache {
     pub fn observe_view(&self) -> ObservationView<'_> {
         ObservationView {
             viewer: self.viewer,
-            zones: &self.zones,
-            cards: &self.cards,
-            candidates: self.choice_schema.map(|_| self.candidates.as_slice()),
+            zones: &self.projection.zones,
+            cards: &self.projection.cards,
+            candidates: self
+                .choice_schema
+                .map(|_| self.projection.candidates.as_slice()),
             choice_schema: self.choice_schema,
         }
     }
@@ -454,7 +489,8 @@ impl ObservationCache {
         if !self.is_current(world) {
             return None;
         }
-        self.tracked
+        self.projection
+            .tracked
             .iter()
             .flatten()
             .find(|tracked| tracked.handle == handle)
@@ -470,15 +506,16 @@ impl ObservationCache {
         if self.world_key != Some(world.cache_key()) {
             return Err(ObservationError::StaleCache);
         }
-        let mut bytes =
-            Vec::with_capacity(ALIAS_HEADER_BYTES + self.cards.len() * ALIAS_RECORD_BYTES);
+        let mut bytes = Vec::with_capacity(
+            ALIAS_HEADER_BYTES + self.projection.cards.len() * ALIAS_RECORD_BYTES,
+        );
         bytes.extend(ALIAS_MAGIC);
         bytes.extend(ALIAS_VERSION.to_le_bytes());
         bytes.extend([self.viewer.index(), 0]);
         bytes.extend(self.last_handle.to_le_bytes());
-        bytes.extend((self.cards.len() as u16).to_le_bytes());
+        bytes.extend((self.projection.cards.len() as u16).to_le_bytes());
         bytes.extend(self.alias_digest(world.seat_count()));
-        for tracked in self.tracked.iter().flatten() {
+        for tracked in self.projection.tracked.iter().flatten() {
             bytes.extend(tracked.encode());
         }
         Ok(bytes)
@@ -518,6 +555,9 @@ impl ObservationCache {
 
         let mut cache = Self::new(viewer);
         cache.last_handle = last;
+        let tracked = &mut Arc::get_mut(&mut cache.projection)
+            .expect("a new cache owns its projection")
+            .tracked;
         let mut handles = Vec::with_capacity(count);
         let mut previous = None;
         for record in records.as_chunks::<ALIAS_RECORD_BYTES>().0 {
@@ -529,7 +569,7 @@ impl ObservationCache {
             if world.resolve_entity(record.reference).is_none() {
                 return Err(ObservationError::AliasWorldMismatch);
             }
-            cache.tracked[usize::from(entity.0)] = Some(record);
+            tracked[usize::from(entity.0)] = Some(record);
             handles.push(record.handle);
             previous = Some(entity);
         }
@@ -539,7 +579,7 @@ impl ObservationCache {
         }
         cache.rebuild(world, ballot, visibility)?;
         if cache.last_handle != last
-            || cache.cards.len() != count
+            || cache.projection.cards.len() != count
             || cache.alias_digest(world.seat_count()) != header[18..]
         {
             return Err(ObservationError::AliasWorldMismatch);
@@ -553,9 +593,9 @@ impl ObservationCache {
         digest.update(ALIAS_VERSION.to_le_bytes());
         digest.update([self.viewer.index(), seats]);
         digest.update(self.last_handle.to_le_bytes());
-        digest.update((self.zones.len() as u16).to_le_bytes());
-        digest.update((self.cards.len() as u16).to_le_bytes());
-        for zone in &self.zones {
+        digest.update((self.projection.zones.len() as u16).to_le_bytes());
+        digest.update((self.projection.cards.len() as u16).to_le_bytes());
+        for zone in &self.projection.zones {
             digest.update([
                 zone.zone.0,
                 zone.kind,
@@ -564,7 +604,7 @@ impl ObservationCache {
             digest.update(zone.total.to_le_bytes());
             digest.update(zone.visible.to_le_bytes());
         }
-        for card in &self.cards {
+        for card in &self.projection.cards {
             digest.update(card.handle.get().to_le_bytes());
             digest.update(card.definition.0.to_le_bytes());
             digest.update([
@@ -578,29 +618,32 @@ impl ObservationCache {
                 digest.update(word.to_le_bytes());
             }
         }
-        for tracked in self.tracked.iter().flatten() {
+        for tracked in self.projection.tracked.iter().flatten() {
             digest.update(tracked.encode());
         }
         digest.finalize().into()
     }
 
-    fn track(&mut self, reference: EntityRef) -> Result<OpaqueHandle, ObservationError> {
-        let slot = &mut self.tracked[usize::from(reference.entity.0)];
+    fn track(
+        tracked: &mut [Option<Tracked>; ENTITY_CAPACITY],
+        last_handle: &mut u32,
+        reference: EntityRef,
+    ) -> Result<OpaqueHandle, ObservationError> {
+        let slot = &mut tracked[usize::from(reference.entity.0)];
         if let Some(tracked) = slot.filter(|tracked| tracked.reference == reference) {
             return Ok(tracked.handle);
         }
-        let handle = self
-            .last_handle
+        let handle = last_handle
             .checked_add(1)
             .and_then(OpaqueHandle::new)
             .ok_or(ObservationError::HandleExhausted)?;
-        self.last_handle = handle.get();
+        *last_handle = handle.get();
         *slot = Some(Tracked { reference, handle });
         Ok(handle)
     }
 
     fn project_action(
-        &self,
+        tracked: &[Option<Tracked>; ENTITY_CAPACITY],
         world: &WorldState,
         action: &ActionSpec,
         index: usize,
@@ -609,7 +652,7 @@ impl ObservationCache {
             world
                 .resolve_entity(entity)
                 .ok_or(ObservationError::StaleCandidate(index))?;
-            self.tracked[usize::from(entity.entity.0)]
+            tracked[usize::from(entity.entity.0)]
                 .filter(|tracked| tracked.reference == entity)
                 .map(|tracked| tracked.handle)
                 .ok_or(ObservationError::HiddenCandidate(index))
@@ -1085,15 +1128,19 @@ mod tests {
         let mut current = stale.clone();
         rebuild_fixture(&mut current, &world, named);
         let expected = view_bytes(current.observe_view());
-        let (mut fork, [copied_stale, copied_current]) =
+        let (mut fork, [copied_stale, mut copied_current]) =
             ObservationCache::clone_with_world(&world, &[stale, current]);
         assert_eq!(view_bytes(copied_current.observe_view()), expected);
         assert_eq!(copied_current.resolve_handle(&fork, handle), Some(board));
         assert_eq!(copied_current.resolve_handle(&world, handle), None);
         assert_eq!(copied_stale.resolve_handle(&fork, handle), None);
 
+        let shared_projection = copied_current.clone();
         fork.set_orientation(board.entity, 8).unwrap();
         assert_eq!(copied_current.resolve_handle(&fork, handle), None);
+        rebuild_fixture(&mut copied_current, &fork, named);
+        assert_ne!(view_bytes(copied_current.observe_view()), expected);
+        assert_eq!(view_bytes(shared_projection.observe_view()), expected);
         assert_eq!(world.resolve_entity(board).unwrap().orientation, 7);
     }
 

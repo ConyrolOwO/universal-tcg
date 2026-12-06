@@ -190,11 +190,11 @@ impl WorldState {
         let mut world = Self::new(seats)?;
         let mut live = [false; ENTITY_CAPACITY];
         let mut count = 0;
-        for (index, ((entity, start), live)) in world
-            .storage
+        let storage = world.storage_mut();
+        for (index, ((entity, start), live)) in storage
             .entities
             .iter_mut()
-            .zip(&mut world.storage.allocation_starts)
+            .zip(&mut storage.allocation_starts)
             .zip(&mut live)
             .take(usize::from(bound))
             .enumerate()
@@ -243,7 +243,7 @@ impl WorldState {
                 if std::mem::replace(&mut seen[usize::from(index)], true) {
                     return Err(SnapshotError::DuplicateEntity(id));
                 }
-                world.storage.insert(id, Location { zone, slot });
+                world.storage_mut().insert(id, Location { zone, slot });
             }
         }
         if !input.0.is_empty() {
@@ -252,8 +252,9 @@ impl WorldState {
         if seen != live {
             return Err(SnapshotError::MissingEntity);
         }
-        world.storage.entity_count = count;
-        world.storage.entity_bound = bound;
+        let storage = world.storage_mut();
+        storage.entity_count = count;
+        storage.entity_bound = bound;
         Ok(world)
     }
 }

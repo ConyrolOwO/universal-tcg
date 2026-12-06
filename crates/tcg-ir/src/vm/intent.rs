@@ -98,6 +98,8 @@ pub enum VmModifier {
     SetTypes(Vec<u32>),
     SetController(SeatId),
     Restriction(DeclarationRef),
+    /// Restrict targeting by the opponent of the affected object's live controller.
+    RestrictOpponentTargeting,
     GrantPlay(DeclarationRef),
     PlayCostDiscount {
         resource: u32,
@@ -594,12 +596,15 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 duration: self.duration(args.node_id("duration")?)?,
             },
             t if t == symbol_tag("grant_keywords") => self.grant_keywords(args)?,
-            t if t == symbol_tag("add_modifier") => VmIntent::AddModifier {
-                target: self.context.entity(args.node_id("target")?)?,
-                layer: self.symbol(args, "layer", "layer")?,
-                modifier: self.modifier(args.node_id("modifier")?)?,
-                duration: self.duration(args.node_id("duration")?)?,
-            },
+            t if t == symbol_tag("add_modifier") => {
+                let target = self.context.entity(args.node_id("target")?)?;
+                VmIntent::AddModifier {
+                    target,
+                    layer: self.symbol(args, "layer", "layer")?,
+                    modifier: self.applied_modifier(args.node_id("modifier")?, target)?,
+                    duration: self.duration(args.node_id("duration")?)?,
+                }
+            }
             t if t == symbol_tag("add_group_modifier") => VmIntent::AddGroupModifier {
                 targets: self.context.set(args.node_id("targets")?)?,
                 layer: self.symbol(args, "layer", "layer")?,
@@ -912,6 +917,32 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
 
     fn modifier(&self, node: u32) -> Result<VmModifier, VmError> {
         self.modifier_at(node, None)
+    }
+
+    fn applied_modifier(&self, node: u32, target: EntityRef) -> Result<VmModifier, VmError> {
+        let modifier = self.modifier(node)?;
+        let VmModifier::Restriction(restriction) = modifier else {
+            return Ok(modifier);
+        };
+        if self.tag(restriction.node)? != symbol_tag("target") {
+            return Ok(modifier);
+        }
+        let fields = Fields::node(self.program, restriction.node)?;
+        let Some(by) = fields.optional_node("by")? else {
+            return Ok(modifier);
+        };
+        if fields.optional_node("source")?.is_some() || self.tag(by)? != symbol_tag("opponent") {
+            return Ok(modifier);
+        }
+        let player = Fields::node(self.program, by)?.node_id("player")?;
+        if self.tag(player)? != symbol_tag("controller") {
+            return Ok(modifier);
+        }
+        let entity = Fields::node(self.program, player)?.node_id("entity")?;
+        if self.context.entity(entity)? == target {
+            return Ok(VmModifier::RestrictOpponentTargeting);
+        }
+        Ok(modifier)
     }
 
     pub(super) fn modifier_at(

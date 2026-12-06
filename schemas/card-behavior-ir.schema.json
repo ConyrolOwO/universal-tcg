@@ -6946,6 +6946,31 @@
           ]
         },
         {
+          "description": "Reserve the ability's use for this physical entity when the event is captured.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "per_entity_on_capture"
+            },
+            "reset": {
+              "$ref": "#/$defs/UsageReset"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "reset"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "count": {
@@ -7217,6 +7242,9 @@
             "string",
             "null"
           ]
+        },
+        "allow_target_in_any_zone": {
+          "type": "boolean"
         },
         "bind": {
           "type": "string"

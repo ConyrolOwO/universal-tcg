@@ -1,7 +1,7 @@
 //! Checked continuous declaration and its candidate-scoped modifiers.
 
 use tcg_core::{EntityRef, SeatId};
-use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId};
+use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, CardDefId, symbol_tag};
 
 use super::{ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TextRef, invalid};
 use crate::{
@@ -50,7 +50,55 @@ pub struct StaticSpecRef<'a> {
     program: RuleProgram<'a>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StaticTargetZone {
+    Source,
+    Associated(u32),
+}
+
 impl<'p> StaticSpecRef<'p> {
+    /// The source-relative zone required by the selection filter, if one can be inferred.
+    pub fn target_zone_scope(&self) -> Result<Option<StaticTargetZone>, PlaySpecError> {
+        let reader = Reader {
+            pack: self.pack,
+            program: self.program,
+        };
+        let filter = reader.fields(self.program.node(self.filter.index)?)?;
+        let local = |filter: super::Fields<'p>| {
+            let (entity, scope) = match filter.tag {
+                tag if tag == symbol_tag("entity") => (
+                    filter.expr("entity", ExprKind::Entity)?,
+                    StaticTargetZone::Source,
+                ),
+                tag if tag == symbol_tag("in_zone") => {
+                    let zone = filter.expr("zone", ExprKind::Zone)?;
+                    let zone = reader.fields(self.program.node(zone.index)?)?;
+                    let scope = match zone.tag {
+                        tag if tag == symbol_tag("entity_zone") => StaticTargetZone::Source,
+                        tag if tag == symbol_tag("associated") => {
+                            StaticTargetZone::Associated(zone.symbol("relation", "relation")?.id)
+                        }
+                        _ => return Ok(None),
+                    };
+                    (zone.expr("entity", ExprKind::Entity)?, scope)
+                }
+                _ => return Ok(None),
+            };
+            Ok(
+                (self.program.node(entity.index)?.tag.to_native() == symbol_tag("self"))
+                    .then_some(scope),
+            )
+        };
+        if filter.tag == symbol_tag("all") {
+            return Ok(filter
+                .list("filters", |value| local(reader.node(value, "filters")?))?
+                .into_iter()
+                .flatten()
+                .next());
+        }
+        local(filter)
+    }
+
     /// Read the live actor and source predicates of a static target restriction.
     pub fn prohibits_target(
         &self,

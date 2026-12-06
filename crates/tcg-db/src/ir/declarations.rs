@@ -122,6 +122,8 @@ pub struct ZoneFirstSelection {
     pub use_locked_zone: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub target_in_selected_zone: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_target_in_any_zone: bool,
 }
 
 /// Select a physical zone before choosing the associated required target.
@@ -765,6 +767,11 @@ pub enum UsageLimit {
         reset: UsageReset,
     },
     PerEntity {
+        count: u16,
+        reset: UsageReset,
+    },
+    /// Reserve the ability's use for this physical entity when the event is captured.
+    PerEntityOnCapture {
         count: u16,
         reset: UsageReset,
     },

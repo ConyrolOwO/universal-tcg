@@ -7,7 +7,10 @@ mod undo;
 
 use std::{
     fmt,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::{CardDefId, EntityId, EntityRef, Incarnation, SeatId, SeatMask, ZoneId};
@@ -164,7 +167,7 @@ impl std::error::Error for WorldError {}
 
 /// 区位、实体和有序成员位于一个连续数据块内。
 pub struct WorldState {
-    storage: Box<Storage>,
+    storage: Arc<Storage>,
     trail: UndoTrail,
     seats: u8,
     identity: u64,
@@ -172,10 +175,10 @@ pub struct WorldState {
 }
 
 impl Clone for WorldState {
-    /// 分叉当前事实至独立内存。源会话的试算保存点仍属于源会话。
+    /// 为当前事实创建独立分支，首次写入时复制存储。源会话的试算保存点仍属于源会话。
     fn clone(&self) -> Self {
         Self {
-            storage: self.storage.clone(),
+            storage: Arc::clone(&self.storage),
             trail: UndoTrail::default(),
             seats: self.seats,
             identity: world_identity(),
@@ -190,7 +193,7 @@ impl WorldState {
             return Err(WorldError::SeatCount(seats));
         }
         Ok(Self {
-            storage: Box::default(),
+            storage: Arc::default(),
             trail: UndoTrail::default(),
             seats,
             identity: world_identity(),
@@ -282,7 +285,7 @@ impl WorldState {
         if u16::from(zone.visible_to.bits()) & !all_seats != 0 {
             return Err(WorldError::VisibilityOutsideSession(zone.visible_to));
         }
-        let id = self.storage.add_zone(zone);
+        let id = self.storage_mut().add_zone(zone);
         self.trail.record(UndoEntry::AddZone);
         self.changed();
         Ok(id)
@@ -304,16 +307,17 @@ impl WorldState {
             .available_entity()
             .ok_or(WorldError::EntityCapacity)?;
         let index = usize::from(id.0);
-        let prior_start = self.storage.allocation_starts[index];
+        let storage = self.storage_mut();
+        let prior_start = storage.allocation_starts[index];
         if let Some(vacant) = vacant_incarnation {
             entity.incarnation = entity.incarnation.max(Incarnation(vacant.0 + 1));
-            self.storage.allocation_starts[index] = entity.incarnation;
+            storage.allocation_starts[index] = entity.incarnation;
         } else {
-            self.storage.entity_bound += 1;
+            storage.entity_bound += 1;
         }
-        self.storage.entities[index] = entity;
-        self.storage.insert(id, to);
-        self.storage.entity_count += 1;
+        storage.entities[index] = entity;
+        storage.insert(id, to);
+        storage.entity_count += 1;
         self.trail.record(UndoEntry::AddEntity {
             entity: id,
             vacant_incarnation,
@@ -331,10 +335,11 @@ impl WorldState {
             .copied()
             .ok_or(WorldError::StaleEntity(reference))?;
         let entity = reference.entity;
-        let location = self.storage.locations[usize::from(entity.0)];
-        self.storage.remove(entity);
-        self.storage.entity_count -= 1;
-        self.storage.entities[usize::from(entity.0)] = EntityState {
+        let storage = self.storage_mut();
+        let location = storage.locations[usize::from(entity.0)];
+        storage.remove(entity);
+        storage.entity_count -= 1;
+        storage.entities[usize::from(entity.0)] = EntityState {
             incarnation: prior.incarnation,
             ..EntityState::default()
         };
@@ -375,8 +380,9 @@ impl WorldState {
         } else {
             prior
         };
-        self.storage.move_to(entity, to);
-        self.storage.entities[index].incarnation = next;
+        let storage = self.storage_mut();
+        storage.move_to(entity, to);
+        storage.entities[index].incarnation = next;
         self.trail.record(UndoEntry::Move {
             entity,
             location: from,
@@ -397,7 +403,7 @@ impl WorldState {
             .ok_or(WorldError::NoEntity(entity))?
             .controller;
         if controller != prior {
-            self.storage.entities[usize::from(entity.0)].controller = controller;
+            self.storage_mut().entities[usize::from(entity.0)].controller = controller;
             self.trail.record(UndoEntry::Controller { entity, prior });
             self.changed();
         }
@@ -415,7 +421,7 @@ impl WorldState {
             .ok_or(WorldError::NoEntity(entity))?
             .definition;
         if definition != prior {
-            self.storage.entities[usize::from(entity.0)].definition = definition;
+            self.storage_mut().entities[usize::from(entity.0)].definition = definition;
             self.trail.record(UndoEntry::Definition { entity, prior });
             self.changed();
         }
@@ -432,7 +438,7 @@ impl WorldState {
             .ok_or(WorldError::NoEntity(entity))?
             .keywords;
         if keywords != prior {
-            self.storage.entities[usize::from(entity.0)].keywords = keywords;
+            self.storage_mut().entities[usize::from(entity.0)].keywords = keywords;
             self.trail.record(UndoEntry::Keywords { entity, prior });
             self.changed();
         }
@@ -445,7 +451,7 @@ impl WorldState {
             .ok_or(WorldError::NoEntity(entity))?
             .orientation;
         if orientation != prior {
-            self.storage.entities[usize::from(entity.0)].orientation = orientation;
+            self.storage_mut().entities[usize::from(entity.0)].orientation = orientation;
             self.trail.record(UndoEntry::Orientation { entity, prior });
             self.changed();
         }
@@ -466,28 +472,30 @@ impl WorldState {
     }
 
     pub fn rollback(&mut self, mark: Savepoint) -> Result<(), WorldError> {
-        let entries = self
+        let mut entries = self
             .trail
             .rollback_entries(mark)
             .ok_or(WorldError::InvalidSavepoint)?;
-        let mut changed = false;
-        for entry in entries {
-            changed = true;
+        let Some(first) = entries.next() else {
+            return Ok(());
+        };
+        let storage = Arc::make_mut(&mut self.storage);
+        for entry in std::iter::once(first).chain(entries) {
             match entry {
-                UndoEntry::AddZone => self.storage.remove_last_zone(),
+                UndoEntry::AddZone => storage.remove_last_zone(),
                 UndoEntry::AddEntity {
                     entity,
                     vacant_incarnation,
                     prior_start,
                 } => {
-                    self.storage.remove(entity);
-                    self.storage.entity_count -= 1;
+                    storage.remove(entity);
+                    storage.entity_count -= 1;
                     if vacant_incarnation.is_none() {
-                        self.storage.entity_bound -= 1;
+                        storage.entity_bound -= 1;
                     }
                     let index = usize::from(entity.0);
-                    self.storage.allocation_starts[index] = prior_start;
-                    self.storage.entities[index] = EntityState {
+                    storage.allocation_starts[index] = prior_start;
+                    storage.entities[index] = EntityState {
                         incarnation: vacant_incarnation.unwrap_or_default(),
                         ..EntityState::default()
                     };
@@ -497,36 +505,38 @@ impl WorldState {
                     location,
                     prior,
                 } => {
-                    self.storage.entities[usize::from(entity.0)] = prior;
-                    self.storage.insert(entity, location);
-                    self.storage.entity_count += 1;
+                    storage.entities[usize::from(entity.0)] = prior;
+                    storage.insert(entity, location);
+                    storage.entity_count += 1;
                 }
                 UndoEntry::Move {
                     entity,
                     location,
                     incarnation,
                 } => {
-                    self.storage.move_to(entity, location);
-                    self.storage.entities[usize::from(entity.0)].incarnation = incarnation;
+                    storage.move_to(entity, location);
+                    storage.entities[usize::from(entity.0)].incarnation = incarnation;
                 }
                 UndoEntry::Controller { entity, prior } => {
-                    self.storage.entities[usize::from(entity.0)].controller = prior;
+                    storage.entities[usize::from(entity.0)].controller = prior;
                 }
                 UndoEntry::Definition { entity, prior } => {
-                    self.storage.entities[usize::from(entity.0)].definition = prior;
+                    storage.entities[usize::from(entity.0)].definition = prior;
                 }
                 UndoEntry::Keywords { entity, prior } => {
-                    self.storage.entities[usize::from(entity.0)].keywords = prior;
+                    storage.entities[usize::from(entity.0)].keywords = prior;
                 }
                 UndoEntry::Orientation { entity, prior } => {
-                    self.storage.entities[usize::from(entity.0)].orientation = prior;
+                    storage.entities[usize::from(entity.0)].orientation = prior;
                 }
             }
         }
-        if changed {
-            self.changed();
-        }
+        self.changed();
         Ok(())
+    }
+
+    fn storage_mut(&mut self) -> &mut Storage {
+        Arc::make_mut(&mut self.storage)
     }
 
     fn changed(&mut self) {

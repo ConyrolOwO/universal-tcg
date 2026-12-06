@@ -134,6 +134,7 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
             || play.additional_cost.is_some()
             || !play.repeat_costs.is_empty()
             || zone.use_locked_zone && play.concealed.is_none()
+            || zone.target_in_selected_zone && zone.allow_target_in_any_zone
         {
             return Err(invalid("a preselected zone needs one ordinary target role"));
         }
@@ -927,6 +928,7 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
         if matches!(
             limit,
             UsageLimit::PerIncarnationOnCapture { .. }
+                | UsageLimit::PerEntityOnCapture { .. }
                 | UsageLimit::PerEntityPerPlayerOnCapture { .. }
         ) && !matches!(
             effect,
@@ -970,6 +972,7 @@ fn check_usage_limit(ctx: &Context<'_>, limit: &UsageLimit) -> Check {
         UsageLimit::PerIncarnation { count, reset }
         | UsageLimit::PerIncarnationOnCapture { count, reset }
         | UsageLimit::PerEntity { count, reset }
+        | UsageLimit::PerEntityOnCapture { count, reset }
         | UsageLimit::PerCardDefPerPlayer { count, reset }
         | UsageLimit::PerEntityPerPlayerOnCapture { count, reset } => (count, reset),
     };

@@ -117,13 +117,14 @@ fn a_fork_owns_its_state_and_cannot_use_a_source_savepoint() {
     source.set_controller(original, highest).unwrap();
 
     let mut branch = source.clone();
-    assert!(!std::ptr::eq(&*source.storage, &*branch.storage));
+    assert!(Arc::ptr_eq(&source.storage, &branch.storage));
     assert_eq!(branch.entity(original).unwrap().controller, highest);
     let branch_mark = branch.begin().unwrap();
     assert_eq!(branch.rollback(mark), Err(WorldError::InvalidSavepoint));
     branch
         .set_keywords(original, KeywordBitset::default().with(65, true).unwrap())
         .unwrap();
+    assert!(!Arc::ptr_eq(&source.storage, &branch.storage));
     branch.commit(branch_mark).unwrap();
     source.rollback(mark).unwrap();
 
