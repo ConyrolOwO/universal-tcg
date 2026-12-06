@@ -15,6 +15,7 @@ mod completed_play;
 mod continuous;
 mod counter_targets;
 mod counters;
+mod cull;
 mod death_replacements;
 mod delayed_observers;
 mod delayed_subject_observers;
@@ -628,6 +629,7 @@ fn lower_slot(
     }
     if temporary_tokens::lower(slot, gameplay, token_templates, card)?
         || budget_spells::lower(slot, gameplay, card)?
+        || cull::lower(slot, gameplay, card)?
         || accelerate_composition::lower(slot, gameplay, token_templates, card)?
     {
         return Ok(SlotState::GenericIr);

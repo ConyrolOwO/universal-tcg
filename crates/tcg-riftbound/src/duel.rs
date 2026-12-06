@@ -2,6 +2,7 @@
 
 mod board_resolution;
 mod completed_play;
+mod controlled_unit_choice;
 mod counters;
 mod deck_inspection;
 #[cfg(test)]
@@ -260,6 +261,7 @@ pub enum PriorityPrompt {
     TriggerTarget(TriggerTargetPrompt),
     TriggerOpponent { request: NonZeroU32, actor: SeatId },
     TriggerZone(ZoneTriggerPrompt),
+    ControlledUnit { request: NonZeroU32, actor: SeatId },
     TokenDestination { request: NonZeroU32, actor: SeatId },
     OrderedStrike { request: NonZeroU32, actor: SeatId },
     SpellRepeat { request: NonZeroU32, actor: SeatId },
@@ -308,6 +310,7 @@ enum ProjectedChoice {
     TriggerOpponent(crate::triggers::opponent_ballot::OpponentBallot),
     TriggerZone(Box<zone_trigger_actions::ZoneTriggerChoice>),
     SpellOpponent(crate::spells::SpellOpponentBallot),
+    ControlledUnit(controlled_unit_choice::ControlledUnitBallot),
     TokenDestination(TokenDestinationBallot),
     Priority {
         turn: u32,
@@ -356,6 +359,7 @@ pub struct DuelObservation<'a> {
     zone_trigger: Option<ZoneTriggerPrompt>,
     spell_opponent_request: Option<NonZeroU32>,
     revealed_hand_request: Option<NonZeroU32>,
+    controlled_unit_request: Option<NonZeroU32>,
     token_destination: Option<(NonZeroU32, &'a [ZoneId])>,
     hidden_reserve: ZoneId,
     candidates: Option<&'a [CandidateAction]>,
@@ -824,6 +828,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || self.zone_trigger_choice().is_some()
             || self.spell_opponent().is_some()
             || self.revealed_hand_choice.is_some()
+            || self.controlled_unit_choice().is_some()
             || self.token_destination().is_some()
             || self.ordered_strike().is_some()
             || self.spell_repeat().is_some()
@@ -902,6 +907,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         if let Some(choice) = self.zone_trigger_choice() {
             return Ok(PriorityPrompt::TriggerZone(choice.prompt()));
+        }
+        if let Some(choice) = self.controlled_unit_choice() {
+            return Ok(choice.prompt());
         }
         if let Some(ballot) = self.token_destination() {
             return Ok(PriorityPrompt::TokenDestination {
@@ -1129,6 +1137,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .revealed_hand_prompt()
             .filter(|(_, actor)| *actor == seat && cache.is_current(&self.entry.world))
             .map(|(request, _)| request);
+        let controlled_unit_request = self
+            .controlled_unit_choice()
+            .and_then(|choice| choice.visible_request(seat, cache, &self.entry.world));
         let token_destination = self
             .token_destination()
             .filter(|ballot| ballot.actor() == seat && cache.is_current(&self.entry.world))
@@ -1173,6 +1184,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || zone_trigger.is_some()
             || spell_opponent_request.is_some()
             || revealed_hand_request.is_some()
+            || controlled_unit_request.is_some()
             || token_destination.is_some()
             || ordered_strike.is_some()
             || spell_repeat.is_some()
@@ -1190,6 +1202,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             zone_trigger,
             spell_opponent_request,
             revealed_hand_request,
+            controlled_unit_request,
             token_destination,
             declared_chain_players: self
                 .turn
@@ -1923,7 +1936,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         actor: SeatId,
         answer: &ChoiceAnswer,
     ) -> Result<ChainProgress> {
-        if self.revealed_hand_choice.is_some() {
+        if self.revealed_hand_choice.is_some() || self.controlled_unit_choice().is_some() {
             return Err(BallotError::StaleRequest.into());
         }
         self.run_effect(|vm, host| vm.resume(host, ticket, actor, answer))
@@ -1996,6 +2009,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if let Some(winner) = self.terminal_after_effect.take() {
             self.turn.finish(winner);
             self.clear_zone_return()?;
+            self.clear_controlled_unit_choice()?;
             self.clear_finished_information()?;
             self.repeat_execution = None;
             return Ok(ChainProgress::Finished(winner));
@@ -2004,6 +2018,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             Ok(Progress::Complete(_)) => {
                 self.clear_predict_request()?;
                 self.clear_zone_return()?;
+                self.clear_controlled_unit_choice()?;
                 match self.start_repeated_execution(id) {
                     Ok(Some(next)) => {
                         self.resolving = Some((id, next));
@@ -2024,6 +2039,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.sync_deck_inspection(&progress)?;
                 self.sync_zone_return(&progress)?;
                 self.sync_revealed_hand_choice(id, &progress)?;
+                self.sync_controlled_unit_choice(&progress)?;
                 Ok(ChainProgress::Effect(progress))
             }
         }
