@@ -361,7 +361,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             host,
             placement: TriggerPlacementWindow {
                 pending: &self.pending_triggers,
-                active: self.turn.active(),
+                active: self.trigger_placement_first(),
                 window: self.turn.priority().window(),
             },
             zones: self.zones(),

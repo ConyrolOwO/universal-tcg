@@ -1,5 +1,7 @@
 use std::fs;
 
+#[path = "combat_role_receipts_tests.rs"]
+mod combat_role_receipts_tests;
 #[path = "controlled_unit_tests.rs"]
 mod controlled_unit_tests;
 #[path = "death_site_tests.rs"]

@@ -771,10 +771,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn trigger_placement_options(&self) -> impl Iterator<Item = usize> + '_ {
-        placement_options(
-            &self.pending_triggers,
-            self.combat_role_order.unwrap_or_else(|| self.turn.active()),
-        )
+        placement_options(&self.pending_triggers, self.trigger_placement_first())
+    }
+
+    fn trigger_placement_first(&self) -> SeatId {
+        self.combat_role_order.unwrap_or_else(|| self.turn.active())
     }
 
     /// The caller submits a finalized and paid announcement. An optional

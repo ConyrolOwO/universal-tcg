@@ -30,26 +30,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn capture_showdown_role_gains(&mut self) -> Result<bool> {
-        let Some(kind) = self.event_kind("combat_role_alone") else {
-            return Ok(false);
-        };
         let Some(mut ledger) = self.showdown_ledger.take() else {
             return Ok(false);
         };
         let field = ledger.field();
         let attacker = ledger.attacker();
         let opening = !ledger.has_role_designations();
-        let subjects = self
+        let gains = self
             .rules
             .showdown_members
             .capture_role_gains(&mut ledger, &self.view());
         self.showdown_ledger = Some(ledger);
         let was_empty = self.pending_triggers.is_empty();
         let mut count = 0;
-        for subject in subjects?.into_iter().flatten() {
-            let mut event = board_event(kind, subject.controller, Some(subject.object));
-            event.payload.to = Some(field);
-            count += self.capture_event(&event, |_, _| 0)?;
+        for gain in gains? {
+            let role = if gain.attacking { "attack" } else { "defend" };
+            let events = [Some(role), gain.alone.then_some("combat_role_alone")];
+            for name in events.into_iter().flatten() {
+                if let Some(kind) = self.event_kind(name) {
+                    let subject = gain.subject;
+                    let mut event = board_event(kind, subject.controller, Some(subject.object));
+                    event.payload.to = Some(field);
+                    count += self.capture_event(&event, |_, _| 0)?;
+                }
+            }
         }
         if opening && was_empty && count != 0 {
             self.combat_role_order = Some(attacker);
