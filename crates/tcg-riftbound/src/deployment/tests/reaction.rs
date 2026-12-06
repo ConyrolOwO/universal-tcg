@@ -163,7 +163,12 @@ fn v136_reaction_gear_matches_tournament_seeds_83_and_340() {
         let deployment = Deployments::from_pack(pack.body, zones).unwrap();
         let mut pools = ResourcePools::default();
         let model = BoardModel::from_archive(pack.body).unwrap();
-        let facts = BoardFacts::default();
+        let mut facts = BoardFacts::default();
+        let relation = pack_symbol(pack.body, "relation", "site").unwrap();
+        for field in entry.battlefields {
+            facts.set_associated_zone(field.card, relation, Some(field.site));
+            facts.set_site_controller(field.card, None);
+        }
         let history = TurnHistory::from_pack(pack.body, 2).unwrap();
         let board = ReactionBoard {
             model: &model,

@@ -143,6 +143,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         choice: DeploymentChoice,
     ) -> Result<PrioritySubmission> {
+        if let Some(request) = self.offer_deployment_object(choice)? {
+            return Ok(PrioritySubmission::DeploymentObject(request));
+        }
         if let Some(request) = self.prepare_deployment_resources(choice)? {
             return Ok(PrioritySubmission::DeploymentResources(request));
         }

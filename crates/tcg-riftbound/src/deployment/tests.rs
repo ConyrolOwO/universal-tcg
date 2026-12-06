@@ -21,6 +21,8 @@ use crate::{
 mod dual_permanents;
 #[path = "tests/normal_deploy_gear.rs"]
 mod normal_deploy_gear;
+#[path = "tests/object_cost.rs"]
+mod object_cost;
 #[path = "tests/reaction.rs"]
 mod reaction;
 

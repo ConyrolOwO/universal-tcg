@@ -1,0 +1,130 @@
+//! Match-owned object costs for a permanently locked placement.
+
+use crate::{
+    battlefield_effects::DeathReceipt,
+    deployment::{DeploymentObjectBallot, DeploymentObjectResponse, PendingDeploymentDestroy},
+};
+
+use super::{board_resolution::PaidCardDestroy, *};
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn deployment_object(&self) -> Option<&DeploymentObjectBallot> {
+        match &self.projected_choice {
+            ProjectedChoice::DeploymentObject(ballot)
+                if ballot.window() == self.turn.priority().window()
+                    && self.pending_triggers.is_empty() =>
+            {
+                Some(ballot)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn offer_deployment_object(
+        &mut self,
+        choice: DeploymentChoice,
+    ) -> Result<Option<NonZeroU32>> {
+        let request = self.next_priority_request()?;
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields,
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let Some(ballot) = self.deployment.object_payment(
+            &DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.runes,
+                board: &board,
+            },
+            self.turn.priority(),
+            choice,
+            request,
+        )?
+        else {
+            return Ok(None);
+        };
+        self.rebuild_observers(Some(ballot.projection()))?;
+        self.projected_choice = ProjectedChoice::DeploymentObject(ballot);
+        self.priority_sequence = request.get();
+        Ok(Some(request))
+    }
+
+    pub fn submit_deployment_object(
+        &mut self,
+        actor: SeatId,
+        answer: DeploymentObjectResponse,
+    ) -> Result<PrioritySubmission> {
+        self.require_no_pending_triggers()?;
+        let ProjectedChoice::DeploymentObject(ballot) = &self.projected_choice else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        let cache = self
+            .entry
+            .observers
+            .get(usize::from(actor.index()))
+            .ok_or(BallotError::WrongSeat)?;
+        self.next_priority_request()?;
+        self.next_ordinal(actor)?;
+        let pools_before = self.resources.clone();
+        let priority = self.turn.priority();
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields,
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let mut context = DeploymentContext {
+            world: &mut self.entry.world,
+            pools: &mut self.resources,
+            runes: &self.runes,
+            board: &board,
+        };
+        let prepared = self
+            .deployment
+            .declare_deployment_object(&context, priority, ballot, cache, answer)?;
+        let paid = self
+            .deployment
+            .commit_deployment_object(&mut context, priority, prepared)?;
+        self.begin_card_cost_death(PaidCardDestroy::Deployment(paid), pools_before)
+    }
+
+    pub(super) fn announce_paid_deployment_destroy(
+        &mut self,
+        paid: &PendingDeploymentDestroy,
+        receipt: &DeathReceipt,
+    ) -> Result<ChainId> {
+        let actor = paid.choice().actor;
+        let ordinal = self.next_ordinal(actor)?;
+        let (history, priority) = self.turn.history_and_priority();
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields,
+            services: BoardServices {
+                history,
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let id = self.deployment.complete_deployment_destroy(
+            &mut DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.runes,
+                board: &board,
+            },
+            priority,
+            paid,
+            receipt,
+        )?;
+        self.record_announced(actor, id, ordinal)?;
+        Ok(id)
+    }
+}

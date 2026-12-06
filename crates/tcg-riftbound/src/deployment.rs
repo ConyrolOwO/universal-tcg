@@ -35,9 +35,15 @@ use crate::{
     turn::EXHAUSTED,
 };
 
+mod object_cost;
 #[cfg(test)]
 #[path = "deployment/tests.rs"]
 mod tests;
+
+pub use object_cost::{
+    DEPLOYMENT_OBJECT_COST_ACTION, DeploymentObjectBallot, DeploymentObjectResponse,
+    PendingDeploymentDestroy, PreparedDeploymentObject,
+};
 
 const CLOCKWORK_KEEPER: &str = "riftbound:clockwork-keeper";
 const OPTIONAL_CALM: &str = "optional_calm";
@@ -186,6 +192,7 @@ pub struct AnnouncedDeployment {
     pub placement: ReceiptPlacement,
     /// The elected remaining fee, including a paid fee reduced to zero.
     pub optional_calm_paid: Option<u32>,
+    paid_object: Option<EntityRef>,
     orientation: u8,
 }
 
@@ -203,8 +210,14 @@ impl AnnouncedDeployment {
             destination,
             placement,
             optional_calm_paid: None,
+            paid_object: None,
             orientation: EXHAUSTED,
         }
+    }
+
+    /// The elected object is an additional payment, not a target of the Unit.
+    pub const fn object_cost(&self) -> Option<EntityRef> {
+        self.paid_object
     }
 
     /// The ordinary card play is recorded after payment and ahead of entry.
@@ -243,6 +256,8 @@ pub enum DeploymentError {
     OptionalPaymentRequired,
     InvalidOptionalPayment,
     InvalidResourcePayment,
+    ObjectPaymentRequired,
+    InvalidObjectPayment,
     Unaffordable,
     Spec(PlaySpecError),
     Priority(PriorityError),
@@ -276,6 +291,12 @@ impl fmt::Display for DeploymentError {
             }
             Self::InvalidResourcePayment => {
                 f.write_str("the deployment resource payment is unavailable")
+            }
+            Self::ObjectPaymentRequired => {
+                f.write_str("deployment awaits its mandatory object cost")
+            }
+            Self::InvalidObjectPayment => {
+                f.write_str("the deployment object payment is unavailable")
             }
             Self::Unaffordable => f.write_str("insufficient resources for deployment"),
             Self::Spec(error) => error.fmt(f),
@@ -458,6 +479,9 @@ impl<'p> Deployments<'p> {
         choice: DeploymentChoice,
     ) -> Result<PaymentReceipt, DeploymentError> {
         let plan = self.prepare(context, priority, choice, false)?;
+        if plan.object_cost.is_some() {
+            return Err(DeploymentError::ObjectPaymentRequired);
+        }
         let payment = DeploymentPayment {
             runes: context.runes,
             timing: plan.request.grant.timing,
@@ -480,7 +504,7 @@ impl<'p> Deployments<'p> {
         if plan.optional_calm.is_some() {
             return Err(DeploymentError::OptionalPaymentRequired);
         }
-        self.commit(context, priority, choice, plan)
+        self.commit(context, priority, choice, plan, None)
     }
 
     /// Reuse the base price and priority rules while previewing ready scoped
@@ -492,6 +516,9 @@ impl<'p> Deployments<'p> {
         choice: DeploymentChoice,
     ) -> Result<Option<PendingDeploymentResources>, DeploymentError> {
         let plan = self.prepare_scoped(context, priority, choice, false, ScopedQuote::Preview)?;
+        if plan.object_cost.is_some() {
+            return Err(DeploymentError::ObjectPaymentRequired);
+        }
         Ok(plan.scoped_payment.then_some(PendingDeploymentResources {
             choice,
             definition: plan.definition,
@@ -625,7 +652,7 @@ impl<'p> Deployments<'p> {
         if plan.definition != pending.definition || plan.optional_calm != Some(pending.fee) {
             return Err(DeploymentError::InvalidOptionalPayment);
         }
-        self.commit(context, priority, pending.choice, plan)
+        self.commit(context, priority, pending.choice, plan, None)
     }
 
     fn commit<T: From<AnnouncedDeployment>>(
@@ -633,13 +660,27 @@ impl<'p> Deployments<'p> {
         context: &mut DeploymentContext<'_, impl DeploymentState>,
         priority: &mut Priority<T>,
         choice: DeploymentChoice,
-        plan: DeploymentPlan,
+        mut plan: DeploymentPlan,
+        paid_object: Option<(EntityRef, PaymentReceipt)>,
     ) -> Result<ChainId, DeploymentError> {
+        if plan.object_cost.is_some() != paid_object.is_some() {
+            return Err(DeploymentError::ObjectPaymentRequired);
+        }
+        if paid_object.is_some() {
+            plan.request.costs = CostBundle::default();
+        }
         let payment = DeploymentPayment {
             runes: context.runes,
             timing: plan.request.grant.timing,
         };
-        let paid = play::play(context.world, context.pools, &payment, &plan.request)?;
+        let mut paid = play::play(context.world, context.pools, &payment, &plan.request)?;
+        let object = paid_object.map(|(object, mut resources)| {
+            resources
+                .stages
+                .push(vec![object_cost::destroy_fact(object)]);
+            paid.receipt = resources;
+            object
+        });
         let item = AnnouncedDeployment {
             paid,
             definition: plan.definition,
@@ -650,6 +691,7 @@ impl<'p> Deployments<'p> {
                 turn_player: priority.active(),
             },
             optional_calm_paid: plan.optional_calm_paid,
+            paid_object: object,
             orientation: plan.orientation,
         };
         // Preparation checked the exact window, actor and remaining Chain ID.
@@ -819,6 +861,7 @@ impl<'p> Deployments<'p> {
         let mut timing = Timing::Main;
         let mut acceleration = None;
         let mut optional_calm = None;
+        let mut object_cost = None;
         if let Some(spec) = &spec {
             let host = context.board.expressions(world);
             let bindings = Bindings::new();
@@ -834,6 +877,17 @@ impl<'p> Deployments<'p> {
                 source,
             };
             timing = validate_default(spec, kind, origin_kind, &eval)?;
+            if spec.additional_cost.is_some() {
+                if kind != DeploymentKind::Unit
+                    || accelerate
+                    || elect_optional
+                    || Some(origin) != self.zones.owned(actor, SeatZone::Hand)
+                    || !spec.repeat_costs.is_empty()
+                {
+                    return Err(DeploymentError::Unsupported(id));
+                }
+                object_cost = Some(self.destroy_cost_options(world, spec, &eval)?);
+            }
             let printed = self
                 .pack
                 .strings
@@ -955,6 +1009,7 @@ impl<'p> Deployments<'p> {
             optional_calm_paid: optional_calm
                 .filter(|_| elect_optional)
                 .map(|fee| fee.remaining),
+            object_cost,
         })
     }
 
@@ -1044,6 +1099,7 @@ impl<'p> Deployments<'p> {
     }
 }
 
+#[derive(Clone)]
 struct DeploymentPlan {
     request: PlayRequest,
     origin: ZoneId,
@@ -1057,6 +1113,7 @@ struct DeploymentPlan {
     scoped_payment: bool,
     optional_calm: Option<OptionalCalm>,
     optional_calm_paid: Option<u32>,
+    object_cost: Option<Vec<EntityRef>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1081,8 +1138,7 @@ fn validate_default(
 ) -> Result<Timing, DeploymentError> {
     let unsupported = || DeploymentError::Unsupported(spec.card);
     let grant = spec.default.as_ref().ok_or_else(unsupported)?;
-    if spec.additional_cost.is_some()
-        || !spec.targets.is_empty()
+    if !spec.targets.is_empty()
         || spec.modes.is_some()
         || spec.chain_target.is_some()
         || spec.ordered_pair.is_some()

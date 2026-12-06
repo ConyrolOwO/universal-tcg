@@ -5,7 +5,7 @@ use crate::spells::{
     SpellResourceSelection, SpellTargetResponse,
 };
 
-use super::*;
+use super::{board_resolution::PaidCardDestroy, *};
 
 #[derive(Clone, Copy)]
 pub(super) struct SpellExecution {
@@ -297,8 +297,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.record_announced(actor, id, ordinal)?;
                 Ok(PrioritySubmission::Spell(id))
             }
-            SpellObjectPayment::Destroy(paid) => self.begin_spell_cost_death(
-                paid,
+            SpellObjectPayment::Destroy(paid) => self.begin_card_cost_death(
+                PaidCardDestroy::Spell(paid),
                 pools_before.expect("Destroy can restore the prior pools"),
             ),
         }

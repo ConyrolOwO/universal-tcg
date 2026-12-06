@@ -5,6 +5,7 @@ mod completed_play;
 mod deck_inspection;
 #[cfg(test)]
 mod deploy_gear_tests;
+mod deployment_cost;
 mod hidden_actions;
 mod layers;
 mod legend_actions;
@@ -221,6 +222,8 @@ pub enum PriorityPrompt {
     Choice { request: NonZeroU32, actor: SeatId },
     DeploymentResources { request: NonZeroU32, actor: SeatId },
     DeploymentPayment { request: NonZeroU32, actor: SeatId },
+    DeploymentObject { request: NonZeroU32, actor: SeatId },
+    DeploymentCostReplacement { request: NonZeroU32, actor: SeatId },
     SpellResources { request: NonZeroU32, actor: SeatId },
     SpellTarget { request: NonZeroU32, actor: SeatId },
     SpellObject { request: NonZeroU32, actor: SeatId },
@@ -238,6 +241,8 @@ pub enum PrioritySubmission {
     Deployment(ChainId),
     DeploymentResources(NonZeroU32),
     DeploymentPayment(NonZeroU32),
+    DeploymentObject(NonZeroU32),
+    DeploymentCostReplacement(NonZeroU32),
     Spell(ChainId),
     SpellResources(NonZeroU32),
     SpellTarget(NonZeroU32),
@@ -274,6 +279,7 @@ enum ProjectedChoice {
         pending: PendingDeploymentPayment,
     },
     DeploymentResources(DeploymentResourceBallot),
+    DeploymentObject(crate::deployment::DeploymentObjectBallot),
     SpellResources {
         window: Window,
         ballot: SpellResourceBallot,
@@ -307,6 +313,7 @@ pub struct DuelObservation<'a> {
     ballot: Option<&'a PriorityBallot>,
     deployment_resources: Option<NonZeroU32>,
     deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
+    deployment_object: Option<NonZeroU32>,
     spell_resources: Option<NonZeroU32>,
     spell_target: Option<NonZeroU32>,
     spell_object: Option<NonZeroU32>,
@@ -358,6 +365,9 @@ impl<'a> DuelObservation<'a> {
     }
     pub fn spell_resources_request(&self) -> Option<NonZeroU32> {
         self.spell_resources
+    }
+    pub fn deployment_object_request(&self) -> Option<NonZeroU32> {
+        self.deployment_object
     }
     pub fn spell_target_request(&self) -> Option<NonZeroU32> {
         self.spell_target
@@ -660,6 +670,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
         if self.deployment_payment().is_some()
             || self.deployment_resources().is_some()
+            || self.deployment_object().is_some()
             || self.spell_resources().is_some()
             || self.spell_target().is_some()
             || self.spell_object().is_some()
@@ -702,6 +713,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             });
         }
         if let Some((request, pending)) = self.death_prompt() {
+            if self.board_resolution.waiting_deployment_cost() {
+                return Ok(PriorityPrompt::DeploymentCostReplacement {
+                    request,
+                    actor: pending.chooser(),
+                });
+            }
             if self.board_resolution.waiting_spell_cost() {
                 return Ok(PriorityPrompt::SpellCostReplacement {
                     request,
@@ -723,6 +740,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(PriorityPrompt::DeploymentPayment {
                 request,
                 actor: pending.actor(),
+            });
+        }
+        if let Some(ballot) = self.deployment_object() {
+            return Ok(PriorityPrompt::DeploymentObject {
+                request: ballot.request(),
+                actor: ballot.choice().actor,
             });
         }
         if let Some(ballot) = self.spell_resources() {
@@ -902,6 +925,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .deployment_resources()
             .filter(|ballot| ballot.actor() == seat)
             .map(DeploymentResourceBallot::request);
+        let deployment_object = self
+            .deployment_object()
+            .filter(|ballot| ballot.choice().actor == seat)
+            .map(crate::deployment::DeploymentObjectBallot::request);
         let prediction = self
             .prediction_request
             .filter(|pending| pending.actor == seat)
@@ -914,6 +941,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .map(|(request, _)| request);
         let candidates = (ballot.is_some()
             || deployment_resources.is_some()
+            || deployment_object.is_some()
             || spell_resources.is_some()
             || spell_target.is_some()
             || spell_object.is_some()
@@ -930,6 +958,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ballot,
             candidates,
             deployment_resources,
+            deployment_object,
             spell_resources,
             spell_target,
             spell_object,
@@ -1872,6 +1901,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ProjectedChoice::Priority { .. }
                 | ProjectedChoice::DeploymentPayment { .. }
                 | ProjectedChoice::DeploymentResources(_)
+                | ProjectedChoice::DeploymentObject(_)
                 | ProjectedChoice::SpellResources { .. }
                 | ProjectedChoice::SpellTarget { .. }
                 | ProjectedChoice::SpellObject { .. }
@@ -1884,7 +1914,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     fn require_no_pending_triggers(&self) -> Result<()> {
-        if self.board_resolution.waiting_spell_cost() {
+        if self.board_resolution.waiting_card_cost() {
             return Err(MatchError::PendingDeathReplacement.into());
         }
         if self.pending_triggers.is_empty() {
