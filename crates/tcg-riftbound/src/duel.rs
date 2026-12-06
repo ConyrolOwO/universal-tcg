@@ -19,6 +19,7 @@ mod tests;
 mod token_play;
 
 use std::{
+    collections::VecDeque,
     error::Error,
     fmt,
     num::{NonZeroU16, NonZeroU32},
@@ -45,7 +46,8 @@ use tcg_ir::{
     },
     vm::{
         ChoiceAnswer, HostStep, MoveReason, Origin, OutcomeStatus, PrefixRemainder,
-        PrefixSelection, Progress, ResumePayload, TopInspection, Vm, VmError, VmIntent, VmOutcome,
+        PrefixSelection, Progress, ResumePayload, TopInspection, Vm, VmError, VmIntent,
+        VmMoveRoute, VmOutcome,
     },
 };
 use tcg_pack::{ArchivedGamePack, PackView};
@@ -77,7 +79,7 @@ use crate::{
     main_deck::{self, DeckAction, DeckOutcome, DeckRequest},
     movement::{
         BattlefieldControl, MoveCommand, MoveCommit, MoveReceipt, MoveRoute, MoveState, Movement,
-        PreparedMove, RouteRule,
+        PreparedMove, RouteRule, ShowdownStart,
     },
     pack_symbol,
     points::{BattlefieldAward, BattlefieldOutcome, BattlefieldScore, PointOutcome, ScorePolicy},
@@ -388,6 +390,8 @@ pub struct Duel<'p, R> {
     hidden: HiddenCards<'p>,
     runtime_layers: Vec<LayerRule>,
     layer_sequence: u64,
+    move_restriction: u128,
+    move_contests: VecDeque<(SeatId, ZoneId)>,
     facts: BoardFacts,
     fields: [BattlefieldControl; 2],
     movement: Movement<'p>,
@@ -446,6 +450,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             hidden: HiddenCards::from_pack(pack.body, zones)?,
             runtime_layers: Vec::new(),
             layer_sequence: 0,
+            move_restriction: pack_symbol(pack.body, "action", "move")
+                .and_then(|action| 1u128.checked_shl(action))
+                .unwrap_or_default(),
+            move_contests: VecDeque::new(),
             facts,
             fields,
             movement: Movement::from_archive(pack.body, zones)?,
@@ -624,7 +632,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     pub fn finish_trigger_placement(&mut self) -> Result<Window> {
         self.require_no_pending_triggers()?;
-        Ok(self.turn.priority_mut().finish_trigger_placement()?)
+        self.turn.priority_mut().finish_trigger_placement()?;
+        self.open_queued_move_contest()?;
+        Ok(self.turn.priority().window())
     }
 
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
@@ -718,6 +728,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 actor: pending.option().actor,
             });
         }
+        self.open_queued_move_contest()?;
         let window = self.turn.priority().window();
         let Some(actor) = window.seat() else {
             self.project(None)?;
@@ -750,7 +761,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             },
             &self.turn,
             request,
-            routes,
+            layers::move_rules(&self.board, self.move_restriction, routes),
             PriorityPrivateOptions {
                 spells: &spells.options,
                 hides: &hides,
@@ -1150,6 +1161,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         command: MoveCommand,
         rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
     ) -> Result<PreparedMove> {
+        let rules = layers::move_rules(&self.board, self.move_restriction, rules);
         Ok(self
             .movement
             .prepare(&self.entry.world, &self.turn, &self.fields, command, rules)?)
@@ -1161,6 +1173,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         picks: &[u16],
         rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
     ) -> Result<MoveCommit<'m>> {
+        let rules = layers::move_rules(&self.board, self.move_restriction, rules);
         let mut state = MoveState {
             world: &mut self.entry.world,
             turn: &mut self.turn,
@@ -1182,6 +1195,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let Some(showdown) = moved.showdown(&self.movement, &self.entry.world, &self.fields) else {
             return Ok(false);
         };
+        self.open_showdown_members(showdown, has_pending_attack)?;
+        Ok(true)
+    }
+
+    fn open_showdown_members(
+        &mut self,
+        showdown: ShowdownStart,
+        has_pending_attack: bool,
+    ) -> Result<()> {
         let ledger = self.showdown_members.open(&self.view(), showdown)?;
         self.turn.priority_mut().open_showdown(
             showdown.battlefield,
@@ -1190,7 +1212,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )?;
         self.showdown_ledger = Some(ledger);
         self.combat_victory_dispatched = false;
-        Ok(true)
+        Ok(())
     }
 
     /// Apply finalized assignments after both Focus passes. Death events
@@ -1302,7 +1324,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(());
         }
         self.turn.priority_mut().finish_showdown()?;
-        self.capture_ending_combat_members()
+        self.capture_ending_combat_members()?;
+        self.open_queued_move_contest()
     }
 
     pub fn cast(&mut self, choice: SpellChoice<'_>) -> Result<ChainId> {
@@ -1576,32 +1599,37 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if let Some(window) = self.promote_token_after_cleanup(id)? {
             return Ok(window);
         }
-        self.drop_unannouncable_trigger()?;
+        self.drop_unannouncable_triggers()?;
         self.require_no_pending_triggers()?;
         if let Some(winner) = self.turn.scores().winner(self.threshold) {
             self.turn.finish(winner);
             return Ok(Window::Ended);
         }
-        Ok(self.turn.priority_mut().finish_cleanup(id)?)
+        self.turn.priority_mut().finish_cleanup(id)?;
+        self.open_queued_move_contest()?;
+        Ok(self.turn.priority().window())
     }
 
-    fn drop_unannouncable_trigger(&mut self) -> Result<()> {
+    fn drop_unannouncable_triggers(&mut self) -> Result<()> {
         use tcg_ir::{trigger_spec::read_trigger_spec, vm::TargetBindings};
 
-        let [pending] = self.pending_triggers.as_slice() else {
-            return Ok(());
-        };
-        let spec = read_trigger_spec(self.pack, pending.donor_definition, pending.slot)?;
-        if pending.optional || spec.is_none_or(|spec| spec.targets.len() != 1) {
-            return Ok(());
+        let mut unavailable = Vec::new();
+        for (index, pending) in self.pending_triggers.iter().enumerate() {
+            let spec = read_trigger_spec(self.pack, pending.donor_definition, pending.slot)?;
+            if spec.is_none_or(|spec| spec.targets.len() != 1) {
+                continue;
+            }
+            let offers =
+                self.triggers
+                    .target_offers(pending, &self.view(), &TargetBindings::new())?;
+            if let [target] = offers.as_slice()
+                && target.candidates.len() < usize::from(target.count[0])
+            {
+                unavailable.push(index);
+            }
         }
-        let offers = self
-            .triggers
-            .target_offers(pending, &self.view(), &TargetBindings::new())?;
-        if let [target] = offers.as_slice()
-            && target.candidates.len() < usize::from(target.count[0])
-        {
-            self.pending_triggers.clear();
+        for index in unavailable.into_iter().rev() {
+            self.pending_triggers.remove(index);
         }
         Ok(())
     }
@@ -2114,7 +2142,18 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 position: None,
                 reason: Some(MoveReason::Relocate),
                 preserve_orientation: true,
-            } => self.relocate_to_controller_base(origin.actor, &cards, to),
+            } => self.relocate_units(
+                origin.actor,
+                cards.into_iter().map(|entity| VmMoveRoute {
+                    entity,
+                    destination: to,
+                }),
+            ),
+            VmIntent::MoveAlongRoutes {
+                routes,
+                reason: MoveReason::Relocate,
+                preserve_orientation: true,
+            } => self.relocate_units(origin.actor, routes),
             VmIntent::MovePrefix {
                 player,
                 from,

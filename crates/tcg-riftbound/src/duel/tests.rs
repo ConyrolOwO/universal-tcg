@@ -1730,3 +1730,126 @@ fn v136_hide_placement_preserves_own_identity_and_only_projects_an_opponents_bac
     assert_eq!(backs[0].site, zones.fields[0]);
     assert!(matches!(backs[0].handle, HiddenBackHandle::Placed(_)));
 }
+
+#[test]
+#[ignore = "requires signed V136 Tideturner at TCG_RIFTBOUND_V136_PACK"]
+fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
+    use crate::resources::RuneDomain;
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    for blocked in [false, true] {
+        let mut duel = setup_duel(
+            &pack,
+            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        );
+        let zones = duel.zones();
+        let hand = zones.owned(a, SeatZone::Hand).unwrap();
+        let base = zones.owned(a, SeatZone::Base).unwrap();
+        let site = zones.fields[0];
+        let turner = place(&mut duel, "riftbound:tideturner", a, hand);
+        let ally = place(&mut duel, "riftbound:veteran-poro", a, base);
+        let hunker = blocked.then(|| place(&mut duel, "riftbound:hunker-down", a, hand));
+        duel.fields[0].controller = Some(a);
+        duel.sync_site_controllers();
+        duel.resources.set(a, duel.runes.energy(), 8).unwrap();
+        for domain in RuneDomain::ALL {
+            duel.resources.set(a, duel.runes.power(domain), 2).unwrap();
+        }
+        let id = duel
+            .deploy(DeploymentChoice {
+                actor: a,
+                source: turner,
+                destination: site,
+                accelerate: false,
+            })
+            .unwrap();
+        let ChainProgress::CleaningUp {
+            id: deployed,
+            entered: Some(entry),
+        } = duel
+            .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap()
+        else {
+            panic!("Tideturner enters the occupied friendly site");
+        };
+        assert_eq!(deployed, id);
+        let [capture] = duel.pending_triggers() else {
+            panic!("one actual entry effect");
+        };
+        let offers = duel
+            .triggers
+            .target_offers(capture, &duel.view(), &TargetBindings::new())
+            .unwrap();
+        assert_eq!(offers[0].candidates, [ally]);
+        let mut targets = TargetBindings::new();
+        targets.insert(offers[0].bind, vec![ally]);
+        duel.begin_trigger_placement().unwrap();
+        let effect = duel
+            .place_trigger(
+                a,
+                0,
+                Announcement {
+                    accepted: true,
+                    targets,
+                    payment: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            duel.finish_trigger_placement().unwrap(),
+            Window::SpellPriority(a)
+        );
+        if let Some(hunker) = hunker {
+            let reaction = duel
+                .cast(SpellChoice {
+                    actor: a,
+                    source: hunker,
+                    targets: &[vec![ally]],
+                    chain_target: None,
+                })
+                .unwrap();
+            submit_pass(&mut duel, a);
+            assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(reaction));
+            duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                .unwrap();
+            assert_eq!(
+                duel.advance_effect(128).unwrap(),
+                ChainProgress::CleaningUp {
+                    id: reaction,
+                    entered: None
+                }
+            );
+            assert_eq!(
+                duel.finish_chain_cleanup(reaction).unwrap(),
+                Window::SpellPriority(a)
+            );
+            assert_ne!(
+                duel.view().effective(ally).unwrap().restrictions & duel.move_restriction,
+                0
+            );
+        }
+        submit_pass(&mut duel, a);
+        assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(effect));
+        duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+            .unwrap();
+        assert_eq!(
+            duel.advance_effect(128).unwrap(),
+            ChainProgress::CleaningUp {
+                id: effect,
+                entered: None
+            }
+        );
+        assert!(duel.world().resolve_entity(entry.object).is_some());
+        assert_eq!(duel.world().locate(turner.entity).unwrap().zone, base);
+        assert_eq!(
+            duel.world().locate(ally.entity).unwrap().zone,
+            if blocked { base } else { site }
+        );
+        assert_eq!(duel.fields[0].controller, (!blocked).then_some(a));
+        assert_eq!(duel.finish_chain_cleanup(effect).unwrap(), Window::Main(a));
+    }
+}

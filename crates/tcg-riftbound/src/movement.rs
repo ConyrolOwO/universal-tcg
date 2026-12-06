@@ -118,13 +118,23 @@ impl MoveReceipt {
         if !self.check_showdown {
             return None;
         }
-        let actor = self.command.actor;
-        let battlefield = self.command.destination;
+        movement.showdown_at(world, fields, self.command.actor, self.command.destination)
+    }
+}
+
+impl Movement<'_> {
+    pub(crate) fn showdown_at(
+        &self,
+        world: &WorldState,
+        fields: &[BattlefieldControl],
+        actor: SeatId,
+        battlefield: ZoneId,
+    ) -> Option<ShowdownStart> {
         let previous_controller = fields
             .iter()
             .find(|field| field.site == battlefield)?
             .controller;
-        let mut units = movement.units(world, battlefield);
+        let mut units = self.units(world, battlefield);
         let hostile = units.clone().any(|(_, state)| state.controller != actor);
         (previous_controller != Some(actor) && units.any(|(_, state)| state.controller == actor))
             .then_some(ShowdownStart {

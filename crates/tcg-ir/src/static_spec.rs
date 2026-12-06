@@ -7,11 +7,34 @@ use super::{ExprKind, ExprRef, PlaySpecError, Reader, SymbolRef, TextRef, invali
 use crate::{
     ArchivedGamePack, RuleProgram,
     eval::{EvalContext, EvalError, ExprHost},
-    vm::{Bindings, TargetBindings, VmError, VmModifier, evaluate_modifier},
+    vm::{Bindings, DeclarationRef, TargetBindings, VmError, VmModifier, evaluate_modifier},
 };
 
 static EMPTY_BINDINGS: Bindings = Bindings::new();
 static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
+
+/// Decode restrictions that prohibit a named action for every actor.
+pub fn unconditional_action_restriction(
+    pack: &ArchivedGamePack,
+    declaration: DeclarationRef,
+) -> Result<Option<SymbolRef<'_>>, PlaySpecError> {
+    let program = RuleProgram::new(pack, declaration.slot)?;
+    let reader = Reader { pack, program };
+    let fields = reader.fields(program.node(declaration.node)?)?;
+    let tag = fields.variant("restriction", &["action", "target"])?;
+    if tag != "action" {
+        return Ok(None);
+    }
+    let fields = fields.shape(&["action", "by", "condition"])?;
+    if fields.optional_expr("by", ExprKind::Player)?.is_some()
+        || fields
+            .optional_expr("condition", ExprKind::Boolean)?
+            .is_some()
+    {
+        return Ok(None);
+    }
+    fields.symbol("action", "action").map(Some)
+}
 
 pub struct StaticSpecRef<'a> {
     pub card: CardDefId,

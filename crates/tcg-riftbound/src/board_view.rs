@@ -263,7 +263,11 @@ impl<'p> BoardModel<'p> {
         self.printed.get(card.0 as usize)
     }
 
-    fn derived(&self, world: &WorldState, reference: EntityRef) -> Option<DerivedEntity> {
+    pub(crate) fn derived(
+        &self,
+        world: &WorldState,
+        reference: EntityRef,
+    ) -> Option<DerivedEntity> {
         let current = world.resolve_entity(reference)?;
         self.card(current.definition)?;
         if let Some(entry) = self.derived.borrow().entity(world, reference.entity) {

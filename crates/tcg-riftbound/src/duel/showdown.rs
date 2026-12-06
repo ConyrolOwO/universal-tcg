@@ -1,4 +1,6 @@
-use crate::movement::ShowdownStart;
+use tcg_ir::vm::VmMoveRoute;
+
+use crate::movement::{ShowdownStart, UnitMove};
 
 use super::*;
 
@@ -92,18 +94,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
-    /// Apply all returns to Base before movement observers inspect the Board.
-    pub(super) fn relocate_to_controller_base(
+    /// Apply instructed moves as a group before movement observers inspect the Board.
+    pub(super) fn relocate_units(
         &mut self,
         actor: SeatId,
-        cards: &[EntityRef],
-        destination: ZoneId,
+        routes: impl IntoIterator<Item = VmMoveRoute>,
     ) -> Result<VmOutcome> {
         let zones = self.zones();
         let unit_type =
             pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
-        let mut snapshots = Vec::<LkiSnapshot>::with_capacity(cards.len());
-        for &unit in cards {
+        let mut moves = Vec::<UnitMove>::new();
+        for VmMoveRoute {
+            entity: unit,
+            destination,
+        } in routes
+        {
             let Some(state) = self.entry.world.resolve_entity(unit).copied() else {
                 continue;
             };
@@ -114,45 +119,48 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .ok_or(WorldError::NoEntity(unit.entity))?;
             if self.has_card_type(unit, unit_type) != Some(true)
                 || location.zone == destination
-                || snapshots.iter().any(|before| before.entity == unit)
+                || moves.iter().any(|route| route.before.entity == unit)
             {
                 continue;
             }
             let derived = self.view().effective(unit);
             let controller = derived.map_or(state.controller, |value| value.controller);
-            if !zones.fields.contains(&location.zone)
-                || zones.owned(controller, SeatZone::Base) != Some(destination)
+            let base = zones.owned(controller, SeatZone::Base);
+            let origin_field = self.fields.iter().find(|site| site.site == location.zone);
+            if (origin_field.is_none() && base != Some(location.zone))
+                || (!zones.fields.contains(&destination) && base != Some(destination))
+                || derived.is_some_and(|stats| stats.restrictions & self.move_restriction != 0)
             {
-                return Err(VmError::HostFailure(
-                    "relocation requires its battlefield route rules".into(),
-                )
-                .into());
+                continue;
             }
-            snapshots.push(LkiSnapshot {
-                entity: unit,
-                state,
-                location,
-                derived,
+            moves.push(UnitMove {
+                before: LkiSnapshot {
+                    entity: unit,
+                    state,
+                    location,
+                    derived,
+                },
+                destination,
+                origin_controller: origin_field.and_then(|site| site.controller),
             });
         }
-        if snapshots.is_empty() {
+        if moves.is_empty() {
             return Ok(applied(0, None));
         }
 
-        let place = self
-            .entry
-            .world
-            .members(destination)
-            .ok_or(WorldError::NoZone(destination))?
-            .len();
         let world = &mut self.entry.world;
         let mark = world.begin()?;
-        for (offset, before) in snapshots.iter().enumerate() {
-            let moved = u16::try_from(place + offset)
-                .map_err(|_| WorldError::ZoneCapacity)
+        for route in &moves {
+            let destination = route.destination;
+            let moved = world
+                .members(destination)
+                .ok_or(WorldError::NoZone(destination))
+                .and_then(|members| {
+                    u16::try_from(members.len()).map_err(|_| WorldError::ZoneCapacity)
+                })
                 .and_then(|slot| {
                     world.move_entity(
-                        before.entity.entity,
+                        route.before.entity.entity,
                         Location {
                             zone: destination,
                             slot,
@@ -167,14 +175,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         world.commit(mark)?;
 
-        for before in &snapshots {
-            self.observe_board_departure(before.location.zone, destination, Some(before.entity))?;
+        for route in &moves {
+            self.observe_board_departure(
+                route.before.location.zone,
+                route.destination,
+                Some(route.before.entity),
+            )?;
         }
         for (index, field) in self.fields.into_iter().enumerate() {
             if field.controller.is_some()
-                && snapshots
+                && moves
                     .iter()
-                    .any(|before| before.location.zone == field.site)
+                    .any(|route| route.before.location.zone == field.site)
                 && !self
                     .entry
                     .world
@@ -195,18 +207,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.refresh_witness_layers()?;
         self.board_resolution.affects_lethality(actor);
 
-        if let Some(kind) = self.event_kind("unit_moved") {
-            for before in &snapshots {
+        if let Some(kind) = self.event_kind("move") {
+            for route in &moves {
+                let before = &route.before;
+                let controller = before
+                    .derived
+                    .map_or(before.state.controller, |state| state.controller);
+                self.queue_move_contest(controller, route.destination);
                 let event = Event {
                     payload: Committed {
                         subject: Some(TriggerSubject {
                             object: before.entity,
-                            controller: before
-                                .derived
-                                .map_or(before.state.controller, |state| state.controller),
+                            controller,
                         }),
                         from: Some(before.location.zone),
-                        to: Some(destination),
+                        to: Some(route.destination),
                         completed: None,
                     },
                     lki: vec![*before],
@@ -215,6 +230,50 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.capture_event(&event, |_, _| 0)?;
             }
         }
-        Ok(applied(snapshots.len() as i32, Some(destination)))
+        let destination = moves
+            .first()
+            .map(|route| route.destination)
+            .filter(|&site| moves.iter().all(|route| route.destination == site));
+        Ok(applied(i32::try_from(moves.len())?, destination))
+    }
+
+    fn queue_move_contest(&mut self, actor: SeatId, site: ZoneId) {
+        if self
+            .turn
+            .priority()
+            .showdown()
+            .is_some_and(|active| active.battlefield == site)
+        {
+            return;
+        }
+        let candidate = (actor, site);
+        if !self.move_contests.contains(&candidate)
+            && self
+                .movement
+                .showdown_at(&self.entry.world, &self.fields, actor, site)
+                .is_some()
+        {
+            self.move_contests.push_back(candidate);
+        }
+    }
+
+    pub(super) fn open_queued_move_contest(&mut self) -> Result<()> {
+        if !matches!(self.turn.priority().window(), Window::Main(_))
+            || !self.pending_triggers.is_empty()
+        {
+            return Ok(());
+        }
+        while let Some((actor, site)) = self.move_contests.front().copied() {
+            if let Some(showdown) =
+                self.movement
+                    .showdown_at(&self.entry.world, &self.fields, actor, site)
+            {
+                self.open_showdown_members(showdown, false)?;
+                self.move_contests.pop_front();
+                break;
+            }
+            self.move_contests.pop_front();
+        }
+        Ok(())
     }
 }

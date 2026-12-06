@@ -3,7 +3,22 @@ use tcg_ir::vm::{Duration, VmModifier};
 
 use super::*;
 
-fn layer_operation(modifier: VmModifier) -> Result<LayerOp> {
+pub(super) fn move_rules<'a>(
+    model: &'a BoardModel<'_>,
+    restriction: u128,
+    route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule + 'a,
+) -> impl Fn(&WorldState, MoveRoute) -> RouteRule + 'a {
+    move |world, route| {
+        let mut decision = route_rules(world, route);
+        decision.forbidden |= restriction != 0
+            && model
+                .derived(world, route.candidate.unit)
+                .is_some_and(|card| card.restrictions & restriction != 0);
+        decision
+    }
+}
+
+fn layer_operation(pack: &ArchivedGamePack, modifier: VmModifier) -> Result<LayerOp> {
     Ok(match modifier {
         VmModifier::SetStat { stat, amount } => LayerOp::SetStat {
             index: u8::try_from(stat)?,
@@ -32,6 +47,18 @@ fn layer_operation(modifier: VmModifier) -> Result<LayerOp> {
             keyword: u8::try_from(keyword)?,
             present: false,
         },
+        VmModifier::Restriction(reference) => {
+            let action = tcg_ir::static_spec::unconditional_action_restriction(pack, reference)?
+                .filter(|action| action.name == "move")
+                .and_then(|action| 1u128.checked_shl(action.id))
+                .ok_or_else(|| {
+                    VmError::HostFailure("unsupported active action restriction".into())
+                })?;
+            LayerOp::Restrictions {
+                add: action,
+                remove: 0,
+            }
+        }
         other => {
             return Err(
                 VmError::HostFailure(format!("unhandled Riftbound modifier {other:?}")).into(),
@@ -49,7 +76,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         duration: Duration,
     ) -> Result<VmOutcome> {
         let layer = u8::try_from(layer)?;
-        let operation = layer_operation(modifier)?;
+        let operation = layer_operation(self.pack, modifier)?;
         let duration = match duration {
             Duration::Static => LayerDuration::Ongoing,
             Duration::UntilEndOfTurn => LayerDuration::Until(u64::from(self.turn.turn()) + 1),
