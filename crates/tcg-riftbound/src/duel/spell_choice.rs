@@ -1,6 +1,7 @@
 use crate::spells::{
     PreparedRepeatedSpell, SpellDeclaration, SpellDiscovery, SpellOption, SpellRepeatProgress,
-    SpellRepeatResponse, SpellRepeatStep, SpellTargetResponse,
+    SpellRepeatResponse, SpellRepeatStep, SpellResourceResponse, SpellResourceSelection,
+    SpellTargetResponse,
 };
 
 use super::*;
@@ -64,6 +65,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
     }
 
+    pub(super) fn spell_resources(&self) -> Option<&SpellResourceBallot> {
+        match &self.projected_choice {
+            ProjectedChoice::SpellResources { window, ballot }
+                if *window == self.turn.priority().window() && self.pending_triggers.is_empty() =>
+            {
+                Some(ballot)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn spell_repeat_target(&self) -> Option<&SpellRepeatTargets> {
         match &self.projected_choice {
             ProjectedChoice::SpellRepeatTargets { window, pending }
@@ -94,15 +106,29 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             request,
         )?;
         drop(board);
+        self.publish_spell_declaration(declaration)
+    }
+
+    fn publish_spell_declaration(
+        &mut self,
+        declaration: SpellDeclaration,
+    ) -> Result<PrioritySubmission> {
         match declaration {
             SpellDeclaration::Ready(prepared) => {
                 Ok(PrioritySubmission::Spell(self.cast(prepared.choice())?))
             }
+            SpellDeclaration::Resources(ballot) => {
+                let request = ballot.request();
+                self.publish_spell_resources(ballot)?;
+                Ok(PrioritySubmission::SpellResources(request))
+            }
             SpellDeclaration::Target(ballot) => {
+                let request = ballot.request();
                 self.publish_spell_target(ballot)?;
                 Ok(PrioritySubmission::SpellTarget(request))
             }
             SpellDeclaration::Repeat(ballot) => {
+                let request = ballot.request();
                 self.rebuild_observers(Some(ballot.projection()))?;
                 self.priority_sequence = request.get();
                 self.projected_choice = ProjectedChoice::SpellRepeat {
@@ -110,6 +136,69 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     ballot,
                 };
                 Ok(PrioritySubmission::SpellRepeat(request))
+            }
+        }
+    }
+
+    fn publish_spell_resources(&mut self, ballot: SpellResourceBallot) -> Result<()> {
+        self.rebuild_observers(Some(ballot.projection()))?;
+        self.priority_sequence = ballot.request().get();
+        self.projected_choice = ProjectedChoice::SpellResources {
+            window: self.turn.priority().window(),
+            ballot,
+        };
+        Ok(())
+    }
+
+    pub fn submit_spell_resources(
+        &mut self,
+        actor: SeatId,
+        response: SpellResourceResponse,
+    ) -> Result<PrioritySubmission> {
+        self.require_no_pending_triggers()?;
+        let ProjectedChoice::SpellResources { window, ballot } = &self.projected_choice else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        if *window != self.turn.priority().window() {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let cache = self
+            .entry
+            .observers
+            .get(usize::from(actor.index()))
+            .ok_or(BallotError::WrongSeat)?;
+        let request = self.next_priority_request()?;
+        let (history, priority) = self.turn.history_and_priority();
+        let board = self.board.spells(BoardServices {
+            history,
+            resources: None,
+            facts: &self.facts,
+        });
+        let mut context = SpellContext {
+            world: &mut self.entry.world,
+            pools: &mut self.resources,
+            rune_rules: &self.runes,
+            board: &board,
+        };
+        match self
+            .spells
+            .submit_spell_resource_choice(&context, priority, ballot, cache, response, request)?
+        {
+            SpellResourceSelection::Continue(declaration) => {
+                drop(board);
+                self.publish_spell_declaration(declaration)
+            }
+            SpellResourceSelection::Activate(action) => {
+                let added =
+                    self.spells
+                        .commit_spell_resource(&mut context, priority, ballot, action)?;
+                let next = self
+                    .spells
+                    .refresh_spell_resources(&context, priority, ballot, request)?;
+                drop(board);
+                self.capture_legend_orientation(actor, action.source)?;
+                self.publish_spell_resources(next)?;
+                Ok(PrioritySubmission::LegendResource(added))
             }
         }
     }

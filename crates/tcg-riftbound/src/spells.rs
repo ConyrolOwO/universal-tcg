@@ -1,6 +1,7 @@
 //! Archived default-route spells and their Chain entry receipts.
 
 mod repeat_choice;
+mod resource_choice;
 #[cfg(test)]
 mod tests;
 
@@ -8,6 +9,10 @@ pub use repeat_choice::{
     PreparedRepeatedSpell, RepeatDecision, SPELL_REPEAT_PAY_ACTION, SPELL_REPEAT_SKIP_ACTION,
     SpellRepeatBallot, SpellRepeatProgress, SpellRepeatResponse, SpellRepeatStep,
     SpellRepeatTargets,
+};
+pub use resource_choice::{
+    CONTINUE_SPELL_PAYMENT, SpellResourceBallot, SpellResourceOption, SpellResourceResponse,
+    SpellResourceSelection,
 };
 
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, ops::Range};
@@ -36,7 +41,11 @@ use tcg_ir::{
 use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus, symbol_tag};
 
 use crate::{
-    has_type, pack_symbol,
+    has_type,
+    legend_resources::{
+        LegendResourceError, LegendResources, SpendContext, SpendPurpose, SpendingScope,
+    },
+    pack_symbol,
     priority::{ChainEntry, ChainId, Priority, PriorityError, Timing, Window},
     resources::{BoxCost, PowerRequirement, ResourceError, RuneRules, printed_box},
     setup::{SeatZone, Zones},
@@ -120,6 +129,7 @@ pub enum SpellDeclaration {
     Ready(PreparedSpell),
     Target(SpellTargetBallot),
     Repeat(SpellRepeatBallot),
+    Resources(SpellResourceBallot),
 }
 
 /// A finalized ordinary declaration ready for the native commit and Chain.
@@ -321,6 +331,7 @@ pub enum SpellError {
     Unaffordable,
     Spec(PlaySpecError),
     Activation(ActivationSpecError),
+    LegendResource(LegendResourceError),
     Payment(PlayError),
     Priority(PriorityError),
     Resource(ResourceError),
@@ -347,6 +358,7 @@ impl fmt::Display for SpellError {
             Self::Unaffordable => f.write_str("insufficient resources for this spell"),
             Self::Spec(error) => error.fmt(f),
             Self::Activation(error) => error.fmt(f),
+            Self::LegendResource(error) => error.fmt(f),
             Self::Payment(error) => error.fmt(f),
             Self::Priority(error) => error.fmt(f),
             Self::Resource(error) => error.fmt(f),
@@ -365,6 +377,11 @@ impl From<PlaySpecError> for SpellError {
 impl From<ActivationSpecError> for SpellError {
     fn from(error: ActivationSpecError) -> Self {
         Self::Activation(error)
+    }
+}
+impl From<LegendResourceError> for SpellError {
+    fn from(error: LegendResourceError) -> Self {
+        Self::LegendResource(error)
     }
 }
 impl From<PlayError> for SpellError {
@@ -404,6 +421,7 @@ pub struct Spells<'p> {
     deflect_keyword: u8,
     energy: u32,
     payment_sources: BTreeMap<CardDefId, Vec<ActivationSpecRef<'p>>>,
+    legends: LegendResources<'p>,
 }
 
 impl<'p> Spells<'p> {
@@ -428,6 +446,7 @@ impl<'p> Spells<'p> {
             deflect_keyword: narrow("keyword", "Deflect")?,
             energy: symbol("resource", "energy")?,
             payment_sources: signed_payment_sources(pack)?,
+            legends: LegendResources::from_archive(pack, zones)?,
         })
     }
 
@@ -491,19 +510,15 @@ impl<'p> Spells<'p> {
         if preview.option != option {
             return Err(SpellError::StaleDeclaration);
         }
-        let window = priority.window();
-        Ok(match preview.step {
-            PreviewStep::Ready => SpellDeclaration::Ready(PreparedSpell {
+        if preview.payment.relevant {
+            return Ok(SpellDeclaration::Resources(SpellResourceBallot::new(
+                request,
                 option,
-                targets: Vec::new(),
-            }),
-            PreviewStep::Target(group) => {
-                SpellDeclaration::Target(SpellTargetBallot::new(request, option, window, group))
-            }
-            PreviewStep::Repeat(quote) => {
-                SpellDeclaration::Repeat(SpellRepeatBallot::new(request, option, window, quote))
-            }
-        })
+                priority.window(),
+                preview.payment,
+            )));
+        }
+        preview.into_declaration(request, priority.window())
     }
 
     /// Bind one projected target group and re-quote against the live board.
@@ -522,7 +537,7 @@ impl<'p> Spells<'p> {
         let targets = ballot.bind(context.world, cache, seat, response)?;
         let option = ballot.option;
         let preview = self.preview_spell(context, priority, option.actor, option.source)?;
-        if preview.option != option {
+        if preview.option != option || !preview.payment.can_continue() {
             return Err(SpellError::StaleDeclaration);
         }
         let group = match preview.step {
@@ -581,18 +596,14 @@ impl<'p> Spells<'p> {
         {
             return Err(SpellError::NeedsRule(SpellGapReason::PaymentChoice));
         }
-        if context
-            .rune_rules
-            .quote_box(world, context.pools, actor, &cost)
-            .is_none()
-        {
-            return Err(SpellError::Unaffordable);
-        }
+        let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
+        let power_decision = target.is_some() || power_amount(&cost.power) > 0;
+        let payment = self.preview_payment(context, priority, actor, &cost, power_decision)?;
         let step = match (&spec.repeat_costs[..], target) {
             ([], None) => PreviewStep::Ready,
             ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
             ([repeat], Some(rule)) if rule.count == [0, 3] => {
-                PreviewStep::Repeat(self.repeat_fee(context, &eval, &cost, repeat)?)
+                PreviewStep::Repeat(self.repeat_fee(context, &eval, &cost, repeat, spending)?)
             }
             _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
@@ -605,6 +616,7 @@ impl<'p> Spells<'p> {
                 power: power_amount(&cost.power),
             },
             step,
+            payment,
         })
     }
 
@@ -756,7 +768,16 @@ impl<'p> Spells<'p> {
                 } else {
                     uses_power && resource.name.starts_with("power_")
                 };
-                contributes && !candidate.int(amount.index).is_ok_and(|amount| amount <= 0)
+                let scoped = [
+                    SpendingScope::Spell,
+                    SpendingScope::Gear,
+                    SpendingScope::Showdown,
+                ]
+                .iter()
+                .any(|scope| scope.resource() == resource.name);
+                !scoped
+                    && contributes
+                    && !candidate.int(amount.index).is_ok_and(|amount| amount <= 0)
             })
     }
 
@@ -1132,9 +1153,16 @@ impl<'p> Spells<'p> {
             _ => return Err(SpellError::WrongTargetShape),
         };
         let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
-        let costs = context
-            .rune_rules
-            .quote_box(world, context.pools, actor, &cost)
+        let costs = self
+            .legends
+            .quote_box(
+                context.rune_rules,
+                world,
+                context.pools,
+                actor,
+                &cost,
+                SpendContext::from_priority(SpendPurpose::Spell, priority),
+            )
             .ok_or(SpellError::Unaffordable)?;
         let request = PlayRequest {
             actor,
@@ -1336,6 +1364,32 @@ struct DefaultSpell<'p> {
 struct SpellPreview {
     option: SpellOption,
     step: PreviewStep,
+    payment: resource_choice::SpellPaymentPreview,
+}
+
+impl SpellPreview {
+    fn into_declaration(
+        self,
+        request: NonZeroU32,
+        window: Window,
+    ) -> Result<SpellDeclaration, SpellError> {
+        if !self.payment.can_continue() {
+            return Err(SpellError::Unaffordable);
+        }
+        let option = self.option;
+        Ok(match self.step {
+            PreviewStep::Ready => SpellDeclaration::Ready(PreparedSpell {
+                option,
+                targets: Vec::new(),
+            }),
+            PreviewStep::Target(group) => {
+                SpellDeclaration::Target(SpellTargetBallot::new(request, option, window, group))
+            }
+            PreviewStep::Repeat(quote) => {
+                SpellDeclaration::Repeat(SpellRepeatBallot::new(request, option, window, quote))
+            }
+        })
+    }
 }
 
 struct SpellTargetGroup {

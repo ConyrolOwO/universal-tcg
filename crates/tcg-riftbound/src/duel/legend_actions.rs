@@ -105,10 +105,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             action,
             &board,
         )?;
-        if let Some(kind) = self.event_kind("orientation_changed") {
-            self.capture_event(&board_event(kind, actor, Some(action.source)), |_, _| 0)?;
-        }
+        self.capture_legend_orientation(actor, action.source)?;
         Ok(added)
+    }
+
+    pub(super) fn capture_legend_orientation(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<()> {
+        if let Some(kind) = self.event_kind("orientation_changed") {
+            self.capture_event(&board_event(kind, actor, Some(source)), |_, _| 0)?;
+        }
+        Ok(())
     }
 
     pub(super) fn clear_legend_resources(&mut self) -> Result<()> {

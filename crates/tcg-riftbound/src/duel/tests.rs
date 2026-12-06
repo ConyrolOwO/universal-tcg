@@ -1047,3 +1047,143 @@ fn v136_paid_bellows_uses_two_target_requests_and_one_chain_item() {
         zones.owned(b, SeatZone::Trash).unwrap()
     );
 }
+
+#[test]
+#[ignore = "requires the signed V136 502+ candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_daughter_activates_before_flash_targets_without_reopening_the_chain() {
+    use crate::{
+        legend_resources::{LEGEND_RESOURCE_ACTION, SpendingScope},
+        resources::RuneDomain,
+        spells::{CONTINUE_SPELL_PAYMENT, SpellResourceResponse, SpellTargetResponse},
+    };
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-08.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let progress = place(
+        &mut duel,
+        "riftbound:progress-day",
+        a,
+        zones.owned(a, SeatZone::Hand).unwrap(),
+    );
+    let flash = place(
+        &mut duel,
+        "riftbound:flash",
+        b,
+        zones.owned(b, SeatZone::Hand).unwrap(),
+    );
+    let energy = duel.runes.energy();
+    duel.resources.set(a, energy, 6).unwrap();
+    duel.resources
+        .set(a, duel.runes.power(RuneDomain::Mind), 1)
+        .unwrap();
+    duel.resources.set(b, energy, 2).unwrap();
+    let lower = duel
+        .cast(SpellChoice {
+            actor: a,
+            source: progress,
+            targets: &[],
+            chain_target: None,
+        })
+        .unwrap();
+    assert_eq!(submit_pass(&mut duel, a), Window::SpellPriority(b));
+
+    let PrioritySubmission::SpellResources(request) = choose_visible_spell(&mut duel, b, flash)
+    else {
+        panic!("Daughter may add scoped Power before Flash's targets");
+    };
+    let view = duel.observe(b).unwrap();
+    assert_eq!(view.spell_resources_request(), Some(request));
+    assert_eq!(
+        view.candidates()
+            .unwrap()
+            .iter()
+            .map(|action| action.kind)
+            .collect::<Vec<_>>(),
+        [LEGEND_RESOURCE_ACTION, CONTINUE_SPELL_PAYMENT]
+    );
+    assert!(duel.observe(a).unwrap().candidates().is_none());
+    let add = SpellResourceResponse { request, option: 0 };
+    assert!(duel.submit_spell_resources(a, add).is_err());
+    let PrioritySubmission::LegendResource(credit) = duel.submit_spell_resources(b, add).unwrap()
+    else {
+        panic!("the Add activates immediately");
+    };
+    assert_eq!(credit.scope, SpendingScope::Spell);
+    assert_eq!(duel.resources.amount(b, credit.resource), Some(1));
+    assert_eq!(duel.turn.priority().window(), Window::SpellPriority(b));
+    assert_eq!(duel.turn.priority().chain().len(), 1);
+    assert!(duel.submit_spell_resources(b, add).is_err());
+
+    let continued = duel.observe(b).unwrap().spell_resources_request().unwrap();
+    let PrioritySubmission::SpellTarget(targets) = duel
+        .submit_spell_resources(
+            b,
+            SpellResourceResponse {
+                request: continued,
+                option: 0,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("Continue publishes Flash's distinct target request");
+    };
+    assert_eq!(
+        duel.observe(b).unwrap().choice_schema(),
+        Some(ChoiceSchema::Set { min: 0, max: 0 })
+    );
+    let upper = duel
+        .submit_spell_target(
+            b,
+            SpellTargetResponse {
+                request: targets,
+                options: &[],
+            },
+        )
+        .unwrap();
+    assert_eq!(duel.resources.amount(b, credit.resource), Some(1));
+    assert_eq!(duel.turn.priority().chain()[0].id, lower);
+    assert_eq!(submit_pass(&mut duel, b), Window::SpellPriority(a));
+    assert_eq!(submit_pass(&mut duel, a), Window::ReadyToResolve(upper));
+}
+
+fn choose_visible_spell(
+    duel: &mut Duel<'_, Xoshiro256PlusPlus>,
+    seat: SeatId,
+    source: EntityRef,
+) -> PrioritySubmission {
+    let route = |_: &WorldState, _: MoveRoute| RouteRule::default();
+    let PriorityPrompt::Choice { request, actor } = duel.open_priority(route, &[]).unwrap() else {
+        panic!("expected a priority ballot");
+    };
+    assert_eq!(actor, seat);
+    let view = duel.observe(seat).unwrap();
+    let option = view
+        .candidates()
+        .unwrap()
+        .iter()
+        .position(|action| {
+            let cache = &duel.entry.observers[usize::from(seat.index())];
+            action.kind == PriorityActionKind::PlaySpell as u16
+                && action
+                    .subject
+                    .and_then(|handle| cache.resolve_handle(duel.world(), handle))
+                    == Some(source)
+        })
+        .unwrap();
+    duel.submit_priority(
+        seat,
+        PriorityResponse {
+            request,
+            option: u16::try_from(option).unwrap(),
+        },
+        route,
+    )
+    .unwrap()
+}

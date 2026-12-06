@@ -80,7 +80,8 @@ use crate::{
     showdown_members::{ShowdownMemberRules, ShowdownMembers},
     spells::{
         CastSpell, CounterResult, RepeatDecision, SpellChainItem, SpellChoice, SpellContext,
-        SpellGap, SpellRepeatBallot, SpellRepeatTargets, SpellTargetBallot, Spells,
+        SpellGap, SpellRepeatBallot, SpellRepeatTargets, SpellResourceBallot, SpellTargetBallot,
+        Spells,
     },
     triggers::{
         Announcement, CapturedTrigger, Committed, PreparedTrigger, TriggerSubject, Triggers,
@@ -196,6 +197,7 @@ pub enum PriorityPrompt {
     Choice { request: NonZeroU32, actor: SeatId },
     DeploymentResources { request: NonZeroU32, actor: SeatId },
     DeploymentPayment { request: NonZeroU32, actor: SeatId },
+    SpellResources { request: NonZeroU32, actor: SeatId },
     SpellTarget { request: NonZeroU32, actor: SeatId },
     SpellRepeat { request: NonZeroU32, actor: SeatId },
     SpellRepeatTarget { request: NonZeroU32, actor: SeatId },
@@ -209,6 +211,7 @@ pub enum PrioritySubmission {
     DeploymentResources(NonZeroU32),
     DeploymentPayment(NonZeroU32),
     Spell(ChainId),
+    SpellResources(NonZeroU32),
     SpellTarget(NonZeroU32),
     SpellRepeat(NonZeroU32),
     Move(PreparedMove),
@@ -238,6 +241,10 @@ enum ProjectedChoice {
         pending: PendingDeploymentPayment,
     },
     DeploymentResources(DeploymentResourceBallot),
+    SpellResources {
+        window: Window,
+        ballot: SpellResourceBallot,
+    },
     SpellTarget {
         window: Window,
         ballot: SpellTargetBallot,
@@ -259,6 +266,7 @@ pub struct DuelObservation<'a> {
     ballot: Option<&'a PriorityBallot>,
     deployment_resources: Option<NonZeroU32>,
     deployment_payment: Option<(NonZeroU32, &'a [OptionalDeploymentOption])>,
+    spell_resources: Option<NonZeroU32>,
     spell_target: Option<NonZeroU32>,
     spell_repeat: Option<(NonZeroU32, &'a [RepeatDecision])>,
     spell_repeat_target: Option<NonZeroU32>,
@@ -299,6 +307,9 @@ impl<'a> DuelObservation<'a> {
     }
     pub fn deployment_payment(&self) -> Option<(NonZeroU32, &'a [OptionalDeploymentOption])> {
         self.deployment_payment
+    }
+    pub fn spell_resources_request(&self) -> Option<NonZeroU32> {
+        self.spell_resources
     }
     pub fn spell_target_request(&self) -> Option<NonZeroU32> {
         self.spell_target
@@ -570,6 +581,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn project(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
         if self.deployment_payment().is_some()
             || self.deployment_resources().is_some()
+            || self.spell_resources().is_some()
             || self.spell_target().is_some()
             || self.spell_repeat().is_some()
             || self.spell_repeat_target().is_some()
@@ -616,6 +628,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(PriorityPrompt::DeploymentPayment {
                 request,
                 actor: pending.actor(),
+            });
+        }
+        if let Some(ballot) = self.spell_resources() {
+            return Ok(PriorityPrompt::SpellResources {
+                request: ballot.request(),
+                actor: ballot.option().actor,
             });
         }
         if let Some(ballot) = self.spell_target() {
@@ -743,6 +761,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .spell_target()
             .filter(|ballot| ballot.option().actor == seat)
             .map(SpellTargetBallot::request);
+        let spell_resources = self
+            .spell_resources()
+            .filter(|ballot| ballot.option().actor == seat)
+            .map(SpellResourceBallot::request);
         let spell_repeat = self
             .spell_repeat()
             .filter(|ballot| ballot.option().actor == seat)
@@ -761,6 +783,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .map(|pending| pending.request);
         let candidates = (ballot.is_some()
             || deployment_resources.is_some()
+            || spell_resources.is_some()
             || spell_target.is_some()
             || spell_repeat.is_some()
             || spell_repeat_target.is_some()
@@ -773,6 +796,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ballot,
             candidates,
             deployment_resources,
+            spell_resources,
             spell_target,
             spell_repeat,
             spell_repeat_target,
@@ -1655,6 +1679,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             ProjectedChoice::Priority { .. }
                 | ProjectedChoice::DeploymentPayment { .. }
                 | ProjectedChoice::DeploymentResources(_)
+                | ProjectedChoice::SpellResources { .. }
                 | ProjectedChoice::SpellTarget { .. }
                 | ProjectedChoice::SpellRepeat { .. }
                 | ProjectedChoice::SpellRepeatTargets { .. }

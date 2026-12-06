@@ -9,6 +9,7 @@ use tcg_ir::vm::{HostStep, OutcomeStatus, Progress, VmHost, VmIntent, VmOutcome}
 use tcg_pack::{DeckSpec, read_pack};
 
 use super::*;
+mod scoped;
 mod special;
 use crate::{
     board_view::{BoardFacts, BoardModel, BoardServices},

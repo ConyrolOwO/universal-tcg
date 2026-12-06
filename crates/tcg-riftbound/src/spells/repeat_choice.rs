@@ -338,9 +338,17 @@ impl<'p> Spells<'p> {
                 chain_target: None,
             },
         )?;
-        plan.request.costs = context
-            .rune_rules
-            .quote_box(context.world, context.pools, option.actor, &combined)
+        let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
+        plan.request.costs = self
+            .legends
+            .quote_box(
+                context.rune_rules,
+                context.world,
+                context.pools,
+                option.actor,
+                &combined,
+                spending,
+            )
             .ok_or(SpellError::Unaffordable)?;
         let [repeat] = &plan.spec.repeat_costs[..] else {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
@@ -350,6 +358,7 @@ impl<'p> Spells<'p> {
             repeat.id.index,
             repeated.quote,
             context.rune_rules,
+            &self.legends,
         )?;
         let [target] = &plan.spec.targets[..] else {
             return Err(SpellError::WrongTargetShape);
@@ -374,6 +383,7 @@ impl<'p> Spells<'p> {
         }
         let preview = self.preview_spell(context, priority, option.actor, option.source)?;
         if preview.option == option
+            && preview.payment.can_continue()
             && matches!(preview.step, PreviewStep::Repeat(quote) if quote == expected)
         {
             Ok(())
@@ -417,6 +427,7 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         base: &BoxCost,
         repeat: &RepeatCostRef<'_>,
+        spending: SpendContext,
     ) -> Result<RepeatQuote, SpellError> {
         let unsupported = || SpellError::NeedsRule(SpellGapReason::Declaration);
         if repeat.max_repetitions != 1
@@ -473,9 +484,16 @@ impl<'p> Spells<'p> {
                 domains: vec![domain],
             },
         };
-        let payable = context
-            .rune_rules
-            .quote_box(context.world, context.pools, eval.actor, &combined)
+        let payable = self
+            .legends
+            .quote_box(
+                context.rune_rules,
+                context.world,
+                context.pools,
+                eval.actor,
+                &combined,
+                spending,
+            )
             .is_some();
         Ok(RepeatQuote {
             energy,
@@ -491,6 +509,7 @@ fn mark_repeat_payment(
     id: u32,
     quote: RepeatQuote,
     runes: &RuneRules,
+    legends: &LegendResources<'_>,
 ) -> Result<(), SpellError> {
     let [stage] = costs.stages.as_mut_slice() else {
         return Err(SpellError::NeedsRule(SpellGapReason::PaymentChoice));
@@ -520,9 +539,14 @@ fn mark_repeat_payment(
                 *amount -= paid;
             }
         };
-        if *resource == runes.energy() {
+        if *resource == runes.energy()
+            || legends.resource_id(SpendingScope::Showdown) == Some(*resource)
+        {
             pick(&mut remaining_energy, *resource);
-        } else if *resource == power || *resource == runes.wild() {
+        } else if *resource == power
+            || *resource == runes.wild()
+            || legends.resource_id(SpendingScope::Spell) == Some(*resource)
+        {
             pick(&mut remaining_power, *resource);
         }
     }
