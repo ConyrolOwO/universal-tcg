@@ -24,6 +24,8 @@ mod player_information_tests;
 mod ravenbloom_tests;
 #[path = "rule_receipt_tests.rs"]
 mod rule_receipt_tests;
+#[path = "spell_modal_tests.rs"]
+mod spell_modal_tests;
 #[path = "stage_two_witnesses.rs"]
 mod stage_two_witnesses;
 #[path = "time_warp_tests.rs"]

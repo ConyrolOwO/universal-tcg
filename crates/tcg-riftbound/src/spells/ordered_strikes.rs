@@ -584,7 +584,7 @@ impl OrderedCost<'_, '_> {
         Some(base)
     }
 
-    fn deflect(
+    pub(super) fn deflect(
         &self,
         pools: &ResourcePools,
         base: &CostBundle,

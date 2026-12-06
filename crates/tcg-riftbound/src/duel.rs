@@ -24,6 +24,7 @@ mod priority_tests;
 mod rule_receipts;
 mod showdown;
 mod spell_choice;
+mod spell_modal;
 #[cfg(test)]
 mod tests;
 mod token_play;
@@ -260,30 +261,101 @@ pub enum ChainProgress {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PriorityPrompt {
     Wait(Window),
-    Choice { request: NonZeroU32, actor: SeatId },
-    DeploymentResources { request: NonZeroU32, actor: SeatId },
-    DeploymentPayment { request: NonZeroU32, actor: SeatId },
-    DeploymentObject { request: NonZeroU32, actor: SeatId },
-    DeploymentCostReplacement { request: NonZeroU32, actor: SeatId },
-    SpellResources { request: NonZeroU32, actor: SeatId },
-    SpellTarget { request: NonZeroU32, actor: SeatId },
-    SpellOpponent { request: NonZeroU32, actor: SeatId },
-    RevealedHand { request: NonZeroU32, actor: SeatId },
-    SpellObject { request: NonZeroU32, actor: SeatId },
-    SpellCostReplacement { request: NonZeroU32, actor: SeatId },
-    BattlefieldExchangeElection { request: NonZeroU32, actor: SeatId },
-    BattlefieldExchangeRestore { request: NonZeroU32, actor: SeatId },
+    Choice {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    DeploymentResources {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    DeploymentPayment {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    DeploymentObject {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    DeploymentCostReplacement {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    SpellResources {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    SpellTarget {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    SpellModal {
+        request: NonZeroU32,
+        actor: SeatId,
+        stage: crate::spells::SpellModalStage,
+    },
+    SpellOpponent {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    RevealedHand {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    SpellObject {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    SpellCostReplacement {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    BattlefieldExchangeElection {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    BattlefieldExchangeRestore {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
     TriggerTarget(TriggerTargetPrompt),
-    TriggerOpponent { request: NonZeroU32, actor: SeatId },
+    TriggerOpponent {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
     TriggerZone(ZoneTriggerPrompt),
-    ControlledUnit { request: NonZeroU32, actor: SeatId },
-    TokenDestination { request: NonZeroU32, actor: SeatId },
-    OrderedStrike { request: NonZeroU32, actor: SeatId },
-    SpellRepeat { request: NonZeroU32, actor: SeatId },
-    SpellRepeatTarget { request: NonZeroU32, actor: SeatId },
-    DeathReplacement { request: NonZeroU32, actor: SeatId },
-    DeckInspection { request: NonZeroU32, actor: SeatId },
-    Predict { request: NonZeroU32, actor: SeatId },
+    ControlledUnit {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    TokenDestination {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    OrderedStrike {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    SpellRepeat {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    SpellRepeatTarget {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    DeathReplacement {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    DeckInspection {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    Predict {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
 }
 
 /// Completion or the next trusted continuation for a submitted priority option.
@@ -297,6 +369,7 @@ pub enum PrioritySubmission {
     Spell(ChainId),
     SpellResources(NonZeroU32),
     SpellTarget(NonZeroU32),
+    SpellModal(NonZeroU32),
     SpellOpponent(NonZeroU32),
     SpellObject(NonZeroU32),
     SpellCostReplacement(NonZeroU32),
@@ -349,6 +422,7 @@ enum ProjectedChoice {
         window: Window,
         ballot: SpellTargetBallot,
     },
+    SpellModal(Box<crate::spells::SpellModalBallot>),
     SpellObject {
         window: Window,
         ballot: crate::spells::SpellObjectBallot,
@@ -389,6 +463,7 @@ pub struct DuelObservation<'a> {
     deployment_object: Option<NonZeroU32>,
     spell_resources: Option<NonZeroU32>,
     spell_target: Option<NonZeroU32>,
+    spell_modal: Option<&'a crate::spells::SpellModalBallot>,
     spell_object: Option<NonZeroU32>,
     trigger_target: Option<(NonZeroU32, TriggerTargetStage)>,
     ordered_strike: Option<&'a OrderedStrikeBallot>,
@@ -453,6 +528,12 @@ impl<'a> DuelObservation<'a> {
     }
     pub fn spell_target_request(&self) -> Option<NonZeroU32> {
         self.spell_target
+    }
+    pub fn spell_modal(
+        &self,
+    ) -> Option<(NonZeroU32, crate::spells::SpellModalStage, &'a [String])> {
+        self.spell_modal
+            .map(|ballot| (ballot.request(), ballot.stage(), ballot.mode_names()))
     }
     pub fn spell_object_request(&self) -> Option<NonZeroU32> {
         self.spell_object
@@ -920,6 +1001,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || self.deployment_object().is_some()
             || self.spell_resources().is_some()
             || self.spell_target().is_some()
+            || self.spell_modal().is_some()
             || self.spell_object().is_some()
             || self.targeted_trigger().is_some()
             || self.opponent_trigger().is_some()
@@ -1049,6 +1131,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(PriorityPrompt::SpellTarget {
                 request: ballot.request(),
                 actor: ballot.option().actor,
+            });
+        }
+        if let Some(ballot) = self.spell_modal() {
+            return Ok(PriorityPrompt::SpellModal {
+                request: ballot.request(),
+                actor: ballot.actor(),
+                stage: ballot.stage(),
             });
         }
         if let Some(ballot) = self.spell_object() {
@@ -1208,6 +1297,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                         .is_some()
                 })
         });
+        let spell_modal = self.spell_modal().filter(|ballot| ballot.actor() == seat);
         let spell_target = self
             .spell_target()
             .filter(|ballot| ballot.option().actor == seat)
@@ -1291,6 +1381,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             || deployment_object.is_some()
             || spell_resources.is_some()
             || spell_target.is_some()
+            || spell_modal.is_some()
             || spell_object.is_some()
             || trigger_target.is_some()
             || exchange_election_request.is_some()
@@ -1341,6 +1432,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             deployment_object,
             spell_resources,
             spell_target,
+            spell_modal,
             spell_object,
             trigger_target,
             ordered_strike,
@@ -1400,6 +1492,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn pass(&mut self, actor: SeatId) -> Result<Window> {
+        if self.spell_modal().is_some() {
+            return Err(BallotError::StaleRequest.into());
+        }
         self.require_no_pending_triggers()?;
         let window = self.turn.priority_mut().pass(actor)?;
         self.invalidate_priority_ballot();
@@ -2353,6 +2448,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 | ProjectedChoice::DeploymentObject(_)
                 | ProjectedChoice::SpellResources { .. }
                 | ProjectedChoice::SpellTarget { .. }
+                | ProjectedChoice::SpellModal(_)
                 | ProjectedChoice::SpellObject { .. }
                 | ProjectedChoice::TriggerTarget(_)
                 | ProjectedChoice::TriggerOpponent(_)

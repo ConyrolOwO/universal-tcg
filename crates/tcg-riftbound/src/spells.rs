@@ -1,6 +1,8 @@
 //! Archived default-route spells and their Chain entry receipts.
 
 mod alternate_origin;
+mod modal;
+mod modal_cost;
 mod object_cost;
 mod opponent;
 mod ordered_strikes;
@@ -11,6 +13,10 @@ mod target_origin;
 #[cfg(test)]
 mod tests;
 
+pub use modal::{
+    PreparedModalSpell, SPELL_MODE_ACTION, SPELL_MODE_FEE_ACTION, SPELL_MODE_TARGET_ACTION,
+    SpellModalBallot, SpellModalProgress, SpellModalResponse, SpellModalStage,
+};
 pub use object_cost::{
     PaidSpellObject, PendingSpellDestroy, PreparedObjectSpell, SPELL_OBJECT_COST_ACTION,
     SpellObjectAction, SpellObjectBallot, SpellObjectPayment, SpellObjectResponse,
@@ -169,6 +175,7 @@ pub struct SpellDiscovery {
 pub enum SpellDeclaration {
     Ready(PreparedSpell),
     Opponent(SpellOpponentBallot),
+    Modal(SpellModalBallot),
     Target(SpellTargetBallot),
     Repeat(SpellRepeatBallot),
     Resources(SpellResourceBallot),
@@ -649,6 +656,7 @@ impl<'p> Spells<'p> {
             PreviewStep::Repeat(_) => self.repeat_target_group(context, priority, option)?,
             PreviewStep::Ready
             | PreviewStep::Opponent(_)
+            | PreviewStep::Modal(_)
             | PreviewStep::Ordered(_)
             | PreviewStep::Object(_) => {
                 return Err(SpellError::StaleDeclaration);
@@ -705,7 +713,7 @@ impl<'p> Spells<'p> {
             source,
         };
         let cost = self.box_cost(context, &eval, spec.card, &route.cost_override)?;
-        let has_target = target.is_some() || ordered || selected.opponent;
+        let has_target = target.is_some() || ordered || selected.opponent || spec.modes.is_some();
         self.check_payment_source(context, &eval, &cost, has_target)?;
         let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
         let option = SpellOption {
@@ -716,6 +724,9 @@ impl<'p> Spells<'p> {
             energy: cost.energy,
             power: power_amount(&cost.power),
         };
+        if spec.modes.is_some() {
+            return self.preview_modal(context, priority, spec, &eval, option, &cost);
+        }
         if ordered {
             return self.preview_ordered_strikes(context, priority, spec, &eval, option, &cost);
         }
@@ -1110,6 +1121,9 @@ impl<'p> Spells<'p> {
         }
         let spec = read_play_spec(self.pack, item.definition)?
             .ok_or(SpellError::Unsupported(item.definition))?;
+        if spec.modes.is_some() {
+            return self.start_modal_execution(context, id, item, &spec, index);
+        }
         let targets = spec
             .resolution_targets(&item.paid.receipt, &item.paid.targets)?
             .nth(usize::from(index))
@@ -1329,6 +1343,9 @@ impl<'p> Spells<'p> {
     ) -> Result<SpellPlan<'p>, SpellError> {
         let selected = self.select_spell(context, priority, choice.actor, choice.source)?;
         let spec = &selected.spec;
+        if spec.modes.is_some() {
+            return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+        }
         let declared_player = match additional {
             object_cost::AdditionalChoice::Opponent(seat)
                 if selected.opponent
@@ -1523,8 +1540,16 @@ impl<'p> Spells<'p> {
                 (Some(index), route, Some(SpellExit::LeavesChain(exit)))
             }
         };
+        let modal = spec.modes.is_some();
         if spec.declared_zone.is_some()
-            || spec.modes.is_some()
+            || (modal
+                && (origin != SpellOrigin::Hand
+                    || !spec.targets.is_empty()
+                    || !spec.alt_routes.is_empty()
+                    || spec.additional_cost.is_some()
+                    || spec.chain_target.is_some()
+                    || spec.ordered_pair.is_some()
+                    || !matches!(route.cost_override, CostOverrideRef::Base)))
             || (spec.ordered_pair.is_some()
                 && (!ordered_strikes::has_ordered_targets(&spec)
                     || !matches!(route.cost_override, CostOverrideRef::Base)))
@@ -1573,21 +1598,25 @@ impl<'p> Spells<'p> {
             .zones
             .owned(actor, SeatZone::Chain)
             .ok_or(SpellError::InvalidSource)?;
-        let resolve_slot = self.effect_slot(
-            card,
-            definition.slots.start.to_native()
-                ..definition
-                    .slots
-                    .start
-                    .to_native()
-                    .checked_add(definition.slots.len.to_native())
-                    .ok_or(SpellError::Unsupported(card))?,
-        )?;
-        let opponent = tcg_ir::trigger_spec::read_player_target(
-            self.pack,
-            RuleProgram::new(self.pack, resolve_slot).map_err(VmError::from)?,
-        )?
-        .is_some();
+        let (resolve_slot, opponent) = if modal {
+            let slot = definition
+                .play_slot
+                .as_ref()
+                .ok_or(SpellError::Unsupported(card))?;
+            (slot.to_native(), false)
+        } else {
+            let start = definition.slots.start.to_native();
+            let end = start
+                .checked_add(definition.slots.len.to_native())
+                .ok_or(SpellError::Unsupported(card))?;
+            let slot = self.effect_slot(card, start..end)?;
+            let opponent = tcg_ir::trigger_spec::read_player_target(
+                self.pack,
+                RuleProgram::new(self.pack, slot).map_err(VmError::from)?,
+            )?
+            .is_some();
+            (slot, opponent)
+        };
         if opponent
             && (origin != SpellOrigin::Hand
                 || !spec.targets.is_empty()
@@ -1730,6 +1759,7 @@ impl SpellPreview {
             PreviewStep::Opponent(seat) => {
                 SpellDeclaration::Opponent(SpellOpponentBallot::new(request, option, window, seat))
             }
+            PreviewStep::Modal(ballot) => SpellDeclaration::Modal(ballot.with_request(request)),
             PreviewStep::Target(group) => {
                 SpellDeclaration::Target(SpellTargetBallot::new(request, option, window, group))
             }
@@ -1768,6 +1798,7 @@ impl SpellTargetGroup {
 enum PreviewStep {
     Ready,
     Opponent(SeatId),
+    Modal(SpellModalBallot),
     Target(SpellTargetGroup),
     Repeat(repeat_choice::RepeatQuote),
     Ordered(ordered_strikes::OrderedStep),
@@ -1866,7 +1897,13 @@ impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
     }
 
     fn modes_allow(&self, _: &WorldState, _: SeatId, _: EntityRef, modes: &[u16]) -> bool {
-        modes.is_empty()
+        let Some(selection) = &self.spec.modes else {
+            return modes.is_empty();
+        };
+        !modes.is_empty()
+            && modes.iter().enumerate().all(|(index, mode)| {
+                usize::from(*mode) < selection.options.len() && !modes[..index].contains(mode)
+            })
     }
 
     fn matches_target(
