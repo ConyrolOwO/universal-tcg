@@ -1,0 +1,29 @@
+card: riftbound:bilgewater-bully
+static_abilities:
+- id: rules-static
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: all
+    filters:
+    - kind: entity
+      entity:
+        kind: self
+    - kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: counter
+        entity:
+          kind: current_target
+        counter: buff
+      right:
+        kind: constant
+        value: 0
+  condition: null
+  layer: keywords
+  modifiers:
+  - kind: add_keyword
+    keyword: Ganking
+    argument: null

@@ -1,0 +1,33 @@
+card: riftbound:ahri-alluring
+effects:
+- kind: triggered
+  id: rules-hold
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: hold
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: award_points
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 1
+    bind: null

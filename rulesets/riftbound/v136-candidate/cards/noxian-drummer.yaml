@@ -1,0 +1,43 @@
+card: riftbound:noxian-drummer
+effects:
+- kind: triggered
+  id: rules-move
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: move
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  capture: event_destination
+  optional: false
+  chooser: null
+  targets: []
+  condition:
+    kind: zone_has_kind
+    zone:
+      kind: input
+      name: event_destination
+    zone_kind: battlefield
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: queue_token_plays
+      player:
+        kind: actor
+      token_card: riftbound:recruit
+      count:
+        kind: constant
+        value: 1
+      destination:
+        kind: input
+        name: event_destination
+    bind: null

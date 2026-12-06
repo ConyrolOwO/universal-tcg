@@ -1,0 +1,66 @@
+card: riftbound:lulu-whimsical
+effects:
+- kind: triggered
+  id: rules-move
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: move
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: not
+        filter:
+          kind: entity
+          entity:
+            kind: self
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: add_group_modifier
+      targets:
+        kind: target
+        bind: target
+      layer: set_might
+      modifier:
+        kind: stat
+        stat: might
+        operation:
+          kind: set
+        amount:
+          kind: constant
+          value: 4
+      duration:
+        kind: until_end_of_turn
+    bind: null

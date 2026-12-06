@@ -1,0 +1,153 @@
+card: riftbound:beast-below
+effects:
+- kind: triggered
+  id: rules-completed_play_before_observers
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets:
+  - bind: first
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: not
+        filter:
+          kind: entity
+          entity:
+            kind: self
+    group_constraint: null
+  - bind: second
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+      - kind: not
+        filter:
+          kind: controlled_by
+          player:
+            kind: actor
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: target
+          bind: first
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: target
+            bind: second
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: return_to_owner
+          cards:
+            kind: entities
+            entities:
+            - kind: target
+              bind: first
+            - kind: target
+              bind: second
+          zone: hand
+        bind: null
+      else:
+      - op: emit_intent
+        intent:
+          kind: return_to_owner
+          cards:
+            kind: target
+            bind: first
+          zone: hand
+        bind: null
+    else:
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: target
+            bind: second
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: emit_intent
+        intent:
+          kind: return_to_owner
+          cards:
+            kind: target
+            bind: second
+          zone: hand
+        bind: null
+      else: []

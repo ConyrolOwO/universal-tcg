@@ -54,6 +54,7 @@ mod repeat_extra;
 mod resource_gear;
 mod resource_permanents;
 mod reviewed_bashful;
+mod reviewed_board_abilities;
 mod reviewed_board_effects;
 mod reviewed_board_operations;
 mod reviewed_burn;
@@ -690,6 +691,12 @@ fn lower_slot(
         || reviewed_legend_resources::lower(slot, gameplay, card)?
         || reviewed_strikes_and_runes::lower(slot, gameplay, card)?
     {
+        return Ok(SlotState::GenericIr);
+    }
+    if reviewed_board_abilities::lower(slot, gameplay, card)? {
+        if slot.card_id == "riftbound:noxian-drummer" {
+            require_token_template(token_templates, tokens::RECRUIT)?;
+        }
         return Ok(SlotState::GenericIr);
     }
     if reviewed_deploy_gear::lower(slot, gameplay, card)? {

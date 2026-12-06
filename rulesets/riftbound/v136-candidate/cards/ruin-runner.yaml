@@ -1,0 +1,23 @@
+card: riftbound:ruin-runner
+static_abilities:
+- id: rules-static
+  active_zones:
+  - base
+  - battlefield
+  filter:
+    kind: entity
+    entity:
+      kind: self
+  condition: null
+  layer: restrictions
+  modifiers:
+  - kind: restrict
+    restriction:
+      kind: target
+      by:
+        kind: opponent
+        player:
+          kind: controller
+          entity:
+            kind: self
+      source: null

@@ -1,0 +1,62 @@
+card: riftbound:angler-beast
+effects:
+- kind: triggered
+  id: rules-completed_play_before_observers
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: completed_play_before_observers
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+    completed_play:
+      card_type: unit
+      card_only: false
+      exclude_source: false
+      minimum_printed: []
+      minimum_paid: []
+      ordinal: null
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: return_to_owner
+      cards:
+        kind: matching
+        filter:
+          kind: all
+          filters:
+          - kind: all
+            filters:
+            - kind: card_type
+              card_type: unit
+            - kind: any_of
+              filters:
+              - kind: zone_kind
+                zone: base
+              - kind: zone_kind
+                zone: battlefield
+          - kind: compare
+            comparison:
+              kind: less_or_equal
+            left:
+              kind: derived_stat
+              entity:
+                kind: current_target
+              stat: might
+            right:
+              kind: constant
+              value: 2
+      zone: hand
+    bind: null

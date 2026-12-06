@@ -43,6 +43,7 @@ timings: [action, own_main_priority, reaction, resource_ability]
 # Completion passes share the same play receipt and ordering ballot.
 events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers, local_battlefield_conquer, local_battlefield_hold, local_battlefield_combat_win, local_battlefield_ending_step]
 intents: [destroy]
+actions: [move]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
 resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order, power_wild, power_spell, power_gear, energy_showdown]
@@ -51,7 +52,7 @@ stats:
   power: {payload_pointer: /cost/power}
   might: {payload_pointer: /stats/might}
   might_bonus: {payload_pointer: /stats/might_bonus}
-layers: [set_might, add_might, keywords, traits]
+layers: [set_might, add_might, keywords, traits, restrictions]
 counters: [buff, damage, empowered]
 metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash, turn_hold_points, turn_finalized_non_token_spells]
 histories: [turn_finalized_physical_plays]
@@ -62,6 +63,20 @@ pack_projection:
     payload_pointer: /keywords
     item_pointer: /name
     exclude:
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:bilgewater-bully']
+        names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:guttural-roar']
+        names: [Empowered]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [gear]
         card_ids: ['riftbound:banner-of-conquest']

@@ -1,0 +1,56 @@
+card: riftbound:guardian-of-the-passage
+effects:
+- kind: triggered
+  id: rules-hold
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: hold
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: true
+  chooser:
+    kind: actor
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: trash
+          owner:
+            kind: actor
+      - kind: owned_by
+        player:
+          kind: actor
+      - kind: any_of
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: card_type
+          card_type: gear
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: move_to_owner
+      cards:
+        kind: target
+        bind: target
+      zone: hand
+    bind: null
