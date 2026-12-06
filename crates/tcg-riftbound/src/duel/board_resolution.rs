@@ -504,7 +504,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 },
                 lki: event.lki,
             };
-            self.capture_event(&captured, |_, _| 0)?;
+            self.capture_death_event(&captured, before)?;
         }
         Ok(())
     }

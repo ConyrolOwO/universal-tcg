@@ -1,0 +1,52 @@
+card: riftbound:viktor-leader
+effects:
+- kind: triggered
+  id: rules-other-non-recruit-died
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: unit_dies
+    player: null
+    subject:
+      kind: all
+      filters:
+      - kind: not
+        filter:
+          kind: entity
+          entity:
+            kind: self
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: not
+        filter:
+          kind: trait
+          trait_name: Recruit
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: play_unit_tokens
+      player:
+        kind: actor
+      token_card: riftbound:recruit
+      count:
+        kind: constant
+        value: 1
+      destination:
+        kind: fixed
+        zone:
+          kind: owned
+          zone: base
+          owner:
+            kind: actor
+    bind: null

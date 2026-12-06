@@ -10,6 +10,8 @@ pub mod opponent_ballot;
 
 use std::{collections::VecDeque, fmt};
 
+use crate::combat_apply::UnitBeforeCombatEvent;
+
 use tcg_core::{
     CardDefId, EntityRef, SeatId, WorldState, ZoneId,
     events::{Event, EventKind, LkiSnapshot, TimingFlag},
@@ -335,14 +337,50 @@ impl<'p> Triggers<'p> {
         extra: impl Fn(u32, &LkiSnapshot) -> u16,
         observes: impl Fn(EntityRef) -> bool,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        let view = SnapshotView {
+            host,
+            data: &[],
+            subject_traits: None,
+        };
+        self.capture_in_view(world, &view, event, active, extra, observes)
+    }
+
+    pub(crate) fn capture_death(
+        &self,
+        world: &WorldState,
+        host: &impl ExprHost,
+        event: &Event<Committed<'_>>,
+        before: UnitBeforeCombatEvent,
+        active: SeatId,
+    ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        let view = SnapshotView {
+            host,
+            data: &event.lki,
+            subject_traits: Some((before.lki.entity, before.traits)),
+        };
+        self.capture_in_view(world, &view, event, active, |_, _| 0, |_| true)
+    }
+
+    fn capture_in_view(
+        &self,
+        world: &WorldState,
+        view: &SnapshotView<'_, impl ExprHost>,
+        event: &Event<Committed<'_>>,
+        active: SeatId,
+        extra: impl Fn(u32, &LkiSnapshot) -> u16,
+        observes: impl Fn(EntityRef) -> bool,
+    ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        let host = view.host;
         let mut collected = Vec::new();
         for donor in host.entities().into_iter().filter(|&donor| observes(donor)) {
             let Some(card) = host.card_definition(donor) else {
                 continue;
             };
-            for spec in self.specs(card).iter().filter(|spec| {
-                spec.capture != TriggerCapture::SourceLastKnown && dispatches(spec, event)
-            }) {
+            for spec in self
+                .specs(card)
+                .iter()
+                .filter(|spec| !spec.capture.uses_last_known() && dispatches(spec, event))
+            {
                 if !host.is_live(donor) || !active_source(host, spec, donor) {
                     continue;
                 }
@@ -360,7 +398,7 @@ impl<'p> Triggers<'p> {
                     source: donor,
                     chain_item: None,
                 };
-                self.capture_current(world, spec, host, event, origin, &mut collected)?;
+                self.capture_current(world, spec, view, event, origin, &mut collected)?;
             }
         }
         // Death events carry neighbouring snapshots for predicates. Only the
@@ -379,9 +417,11 @@ impl<'p> Triggers<'p> {
         for snapshot in event.lki.iter().filter(|snapshot| {
             observes(snapshot.entity) && dead_source.is_none_or(|source| source == snapshot.entity)
         }) {
-            for spec in self.specs(snapshot.state.definition).iter().filter(|spec| {
-                spec.capture == TriggerCapture::SourceLastKnown && dispatches(spec, event)
-            }) {
+            for spec in self
+                .specs(snapshot.state.definition)
+                .iter()
+                .filter(|spec| spec.capture.uses_last_known() && dispatches(spec, event))
+            {
                 let Some(captured) = spec.capture_last_known(
                     snapshot.entity,
                     event,
@@ -394,6 +434,7 @@ impl<'p> Triggers<'p> {
                 let view = SnapshotView {
                     host,
                     data: &event.lki,
+                    subject_traits: view.subject_traits,
                 };
                 let prior = snapshot
                     .derived
@@ -403,7 +444,13 @@ impl<'p> Triggers<'p> {
                     source: snapshot.entity,
                     chain_item: None,
                 };
-                let inputs = Bindings::default();
+                let mut inputs = Bindings::default();
+                let mut arguments = Vec::new();
+                if let Some(bind) = spec.zone_binding() {
+                    let zone = VmValue::Zone(snapshot.location.zone);
+                    inputs.insert(bind, zone.clone());
+                    arguments.push(zone);
+                }
                 let context = context(self.pack, spec, &view, origin, &inputs);
                 if !self.event_matches(world, spec, &context, event)?
                     || !condition_matches(spec, &context)?
@@ -420,7 +467,7 @@ impl<'p> Triggers<'p> {
                         snapshot.entity,
                         origin,
                         chooser,
-                        Vec::new(),
+                        arguments.clone(),
                         Some(*snapshot),
                     )
                 }));
@@ -650,6 +697,7 @@ impl<'p> Triggers<'p> {
         let view = SnapshotView {
             host,
             data: captured.lki(),
+            subject_traits: None,
         };
         let context = EvalContext {
             targets: &announcement.targets,
@@ -723,6 +771,7 @@ impl<'p> Triggers<'p> {
         let view = SnapshotView {
             host,
             data: capture.lki(),
+            subject_traits: None,
         };
         let context = context(self.pack, spec, &view, capture.origin, &inputs);
         let mut candidates = Vec::new();
@@ -803,6 +852,7 @@ impl<'p> Triggers<'p> {
         let view = SnapshotView {
             host,
             data: capture.lki(),
+            subject_traits: None,
         };
         let context = EvalContext {
             targets: selected,
@@ -843,6 +893,7 @@ impl<'p> Triggers<'p> {
         let view = SnapshotView {
             host,
             data: capture.lki(),
+            subject_traits: None,
         };
         let context = EvalContext {
             targets: &prepared.targets,
@@ -1003,6 +1054,7 @@ fn condition_matches(
 struct SnapshotView<'a, H> {
     host: &'a H,
     data: &'a [LkiSnapshot],
+    subject_traits: Option<(EntityRef, u128)>,
 }
 
 impl<H> SnapshotView<'_, H> {
@@ -1154,7 +1206,12 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
     }
 
     fn has_trait(&self, entity: EntityRef, trait_id: u32) -> Option<bool> {
-        self.host.has_trait(entity, trait_id)
+        match self.subject_traits {
+            Some((subject, traits)) if entity == subject => {
+                Some(traits & (1_u128.checked_shl(trait_id)?) != 0)
+            }
+            _ => self.host.has_trait(entity, trait_id),
+        }
     }
 
     fn has_keyword(&self, entity: EntityRef, keyword: u32) -> Option<bool> {

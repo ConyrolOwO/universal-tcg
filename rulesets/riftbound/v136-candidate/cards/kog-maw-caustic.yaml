@@ -1,0 +1,52 @@
+card: riftbound:kog-maw-caustic
+effects:
+- kind: triggered
+  id: rules-last-site-damage
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: unit_dies
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  capture: source_last_known_origin
+  keyword: Deathknell
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: zone_has_kind
+      zone:
+        kind: input
+        name: source_last_known_origin
+      zone_kind: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: deal_group_damage
+        targets:
+          kind: zone_members
+          zone:
+            kind: input
+            name: source_last_known_origin
+          filter:
+            kind: card_type
+            card_type: unit
+        amount:
+          kind: constant
+          value: 4
+        source:
+          kind: self
+      bind: null
+    else: []

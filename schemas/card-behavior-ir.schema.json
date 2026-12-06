@@ -6481,6 +6481,11 @@
           ]
         },
         {
+          "description": "Use the original source snapshot and bind its last occupied zone.",
+          "type": "string",
+          "const": "source_last_known_origin"
+        },
+        {
           "description": "Capture the committed event's origin zone as the `event_origin` input.",
           "type": "string",
           "const": "event_origin"
@@ -6614,6 +6619,31 @@
             "kind": {
               "type": "string",
               "const": "per_incarnation"
+            },
+            "reset": {
+              "$ref": "#/$defs/UsageReset"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "reset"
+          ]
+        },
+        {
+          "description": "Reserve a live trigger's use when its event is captured.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "per_incarnation_on_capture"
             },
             "reset": {
               "$ref": "#/$defs/UsageReset"

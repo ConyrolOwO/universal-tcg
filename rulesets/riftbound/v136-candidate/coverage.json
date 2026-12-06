@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 553,
-  "exported_slots": 553,
-  "exported_executable_slots": 521,
+  "lowered_slots": 557,
+  "exported_slots": 557,
+  "exported_executable_slots": 525,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 856,
-  "exported_cards": 531,
+  "archived_candidate_slots": 860,
+  "exported_cards": 535,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 515,
+  "exported_executable_cards": 519,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -315,7 +315,7 @@
     "ability/play_card": 5,
     "ability/riftbound.activated": 1,
     "ability/unit_buffed": 1,
-    "ability/unit_dies": 8,
+    "ability/unit_dies": 7,
     "archive_lowering": 1,
     "interceptor/riftbound.continuous_query": 6,
     "interceptor/riftbound.damage_query": 1,
@@ -479,7 +479,7 @@
     "metadata.self_play_cost_modifiers": 1,
     "metadata.show_off": 3,
     "metadata.source_lifecycle_deck_prefix": 1,
-    "metadata.source_lifecycle_version": 3,
+    "metadata.source_lifecycle_version": 1,
     "metadata.source_move": 3,
     "metadata.split_damage": 2,
     "metadata.stacked_empower_profile": 2,
@@ -497,7 +497,7 @@
     "metadata.unique_turn_mode_plans": 2,
     "metadata.unit_deployment": 1,
     "metadata.unit_play_cost": 2,
-    "metadata.unit_token_templates": 9,
+    "metadata.unit_token_templates": 8,
     "metadata.weaponmaster_damage_profile": 2,
     "mixed_registration_and_resolution": 20,
     "play_permission.ambush": 2,
@@ -6851,12 +6851,11 @@
       "slot": "rules",
       "revision": "ad19956505be09a4ee44363ee003eb0b806d063ee6aece2e481e778a09773df1",
       "source_program_sha256": "ac4ff134036596c02750ae53acf9fd5c93123c83fd932aa4af2f303816d4c2b5",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.source_lifecycle_version",
-        "detail": "source_lifecycle_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-last-site-damage"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:kraken-hunter",
@@ -7981,12 +7980,11 @@
       "slot": "rules",
       "revision": "d15797b7b14ffc1bdeca2031c2a0228e1786336ee5ff03b64c2809b4d3d85923",
       "source_program_sha256": "5b5596c996a95b15a344811024b7f28f7194ed9f9def921fa2a1e4c8283fd1bb",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.source_lifecycle_version",
-        "detail": "source_lifecycle_version"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-last-site-kill"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:mournful-witness",
@@ -8098,12 +8096,11 @@
       "slot": "rules",
       "revision": "fbcdf81f4879f9dc334b752fb6c06bf169ca45245fbe7e8f118771dc7f3f59e9",
       "source_program_sha256": "a0c2abcfceecada48d16c35e519c19876585de03a63675173930d9bb9fe5324a",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "ability/unit_dies",
-        "detail": "unsupported field \"death_watch\""
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-enemy-death-here"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:navori-fighting-pit",
@@ -13206,12 +13203,11 @@
       "slot": "rules",
       "revision": "f8d635984c17873cbfe428d55ae9e790da097a9346adc1b4d89a92bb589c73d5",
       "source_program_sha256": "3ecbca7ab3da3ac1ac2044b7492dd70224ef591ca2b93f8b1dfaff55bcfb6a85",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "metadata.unit_token_templates",
-        "detail": "unit_token_templates"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-other-non-recruit-died"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:vilemaw",

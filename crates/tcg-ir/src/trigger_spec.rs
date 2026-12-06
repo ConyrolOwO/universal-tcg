@@ -16,7 +16,7 @@ use super::{
 use crate::{
     ArchivedGamePack, RuleProgram,
     eval::{EvalContext, EvalError, ExprHost},
-    usage_spec::{UsageSpecError, read_usage_limit},
+    usage_spec::{UsageSpecError, read_usage_rule},
     vm::{Origin, VmValue},
 };
 
@@ -75,6 +75,7 @@ impl std::error::Error for TriggerSpecError {
 pub enum TriggerCapture {
     Current,
     SourceLastKnown,
+    SourceLastKnownOrigin,
     EventOrigin,
     EventDestination,
     SubjectAsSource,
@@ -118,6 +119,7 @@ pub struct TriggerSpecRef<'a> {
     pub targets: Vec<TargetSpecRef<'a>>,
     pub condition: Option<ExprRef>,
     pub usage_limit: Option<UsageLimit>,
+    pub usage_on_capture: bool,
     pub body: Vec<u32>,
     zone_binding: Option<u32>,
     program: RuleProgram<'a>,
@@ -132,6 +134,12 @@ impl fmt::Debug for TriggerSpecRef<'_> {
             .field("capture", &self.capture)
             .field("keyword", &self.keyword)
             .finish_non_exhaustive()
+    }
+}
+
+impl TriggerCapture {
+    pub const fn uses_last_known(self) -> bool {
+        matches!(self, Self::SourceLastKnown | Self::SourceLastKnownOrigin)
     }
 }
 
@@ -234,7 +242,7 @@ impl<'a> TriggerSpecRef<'a> {
         zone_kind: impl FnOnce(ZoneId) -> Option<u32>,
         additional_instances: impl FnOnce(SymbolRef<'a>, &LkiSnapshot) -> u16,
     ) -> Result<Option<LastKnownTrigger>, TriggerSpecError> {
-        if self.capture != TriggerCapture::SourceLastKnown || !self.matches_dispatch(event) {
+        if !self.capture.uses_last_known() || !self.matches_dispatch(event) {
             return Ok(None);
         }
         let mut matches = event.lki.iter().filter(|entry| entry.entity == source);
@@ -350,6 +358,9 @@ pub fn read_trigger_spec(
     ])?;
     let (capture, zone_binding) = match fields.text("capture") {
         Ok(value) if value.value == "source_last_known" => (TriggerCapture::SourceLastKnown, None),
+        Ok(value) if value.value == "source_last_known_origin" => {
+            (TriggerCapture::SourceLastKnownOrigin, Some(value.index))
+        }
         Ok(value) if value.value == "event_origin" => {
             (TriggerCapture::EventOrigin, Some(value.index))
         }
@@ -392,6 +403,12 @@ pub fn read_trigger_spec(
     }) {
         return Err(PlaySpecError::InvalidField("zone_target").into());
     }
+    let usage = read_usage_rule(pack, slot_index)?;
+    let usage_on_capture = usage.as_ref().is_some_and(|rule| rule.on_capture);
+    if usage_on_capture && (capture.uses_last_known() || capture == TriggerCapture::SubjectAsSource)
+    {
+        return Err(PlaySpecError::InvalidField("usage_limit").into());
+    }
     Ok(Some(TriggerSpecRef {
         card,
         slot_index,
@@ -410,7 +427,8 @@ pub fn read_trigger_spec(
         zone_target,
         targets,
         condition: fields.optional_expr("condition", ExprKind::Boolean)?,
-        usage_limit: read_usage_limit(pack, slot_index)?,
+        usage_limit: usage.map(|rule| rule.limit),
+        usage_on_capture,
         body: fields.body()?,
         program,
     }))

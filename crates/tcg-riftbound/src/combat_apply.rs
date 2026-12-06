@@ -65,6 +65,7 @@ pub struct CombatInput<'a> {
 pub struct UnitBeforeCombatEvent {
     pub lki: LkiSnapshot,
     pub marked: u32,
+    pub(crate) traits: u128,
 }
 
 impl UnitBeforeCombatEvent {
@@ -730,6 +731,9 @@ impl<'p> CombatApplication<'p> {
                 derived: Some(derived),
             },
             marked,
+            traits: view
+                .active_traits(unit)
+                .ok_or(CombatApplyError::StaleRoster)?,
         })
     }
 

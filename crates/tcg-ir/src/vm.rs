@@ -1655,7 +1655,7 @@ fn trigger_zone_input(
     let name = string_id(pack, name)?;
     Ok(matches!(
         pack.strings[name as usize].as_str(),
-        "event_origin" | "event_destination"
+        "event_origin" | "event_destination" | "source_last_known_origin"
     )
     .then_some(name))
 }

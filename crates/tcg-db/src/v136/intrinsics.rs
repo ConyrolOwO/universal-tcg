@@ -75,6 +75,7 @@ pub(super) fn check(
                     || super::reviewed_board_effects::verifies_vision(slot, payload, name)
                     || super::reviewed_score_and_entry::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_control::verifies_intrinsic(slot, payload, name)
+                    || super::reviewed_death_sites::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_gear_receipts::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_hand_visibility::verifies_intrinsic(slot, payload, name)
                     || super::reviewed_legend_resources::verifies_intrinsic(slot, payload, name)

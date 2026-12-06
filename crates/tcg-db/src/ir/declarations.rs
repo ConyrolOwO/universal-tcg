@@ -577,6 +577,8 @@ pub enum TriggerCapture {
     #[default]
     Current,
     SourceLastKnown,
+    /// Use the original source snapshot and bind its last occupied zone.
+    SourceLastKnownOrigin,
     /// Capture the committed event's origin zone as the `event_origin` input.
     EventOrigin,
     /// Capture the committed event's selected destination as `event_destination`.
@@ -667,9 +669,23 @@ pub enum Effect {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UsageLimit {
-    PerIncarnation { count: u16, reset: UsageReset },
-    PerEntity { count: u16, reset: UsageReset },
-    PerCardDefPerPlayer { count: u16, reset: UsageReset },
+    PerIncarnation {
+        count: u16,
+        reset: UsageReset,
+    },
+    /// Reserve a live trigger's use when its event is captured.
+    PerIncarnationOnCapture {
+        count: u16,
+        reset: UsageReset,
+    },
+    PerEntity {
+        count: u16,
+        reset: UsageReset,
+    },
+    PerCardDefPerPlayer {
+        count: u16,
+        reset: UsageReset,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

@@ -607,8 +607,60 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.turn.active(),
             additional_instances,
         )?;
-        let count = captures.len();
-        self.pending_triggers.extend(captures);
+        self.append_trigger_captures(captures)
+    }
+
+    fn capture_death_event(
+        &mut self,
+        event: &Event<Committed<'_>>,
+        before: crate::combat_apply::UnitBeforeCombatEvent,
+    ) -> Result<usize> {
+        let captures = self.triggers.capture_death(
+            &self.entry.world,
+            &self.view(),
+            event,
+            before,
+            self.turn.active(),
+        )?;
+        self.append_trigger_captures(captures)
+    }
+
+    fn append_trigger_captures(&mut self, captures: Vec<CapturedTrigger>) -> Result<usize> {
+        if captures.iter().all(|capture| capture.usage.is_none()) {
+            let count = captures.len();
+            self.pending_triggers.extend(captures);
+            return Ok(count);
+        }
+        let mut queued = Vec::with_capacity(captures.len());
+        let mut updated_usage = None;
+        for mut capture in captures {
+            if let Some(limit) = capture.usage
+                && self.triggers.declaration(&capture)?.usage_on_capture
+            {
+                let turn = u64::from(self.turn.turn());
+                let attempt = UsageAttempt {
+                    actor: capture.origin.actor,
+                    source: capture.origin.source,
+                    ability: capture.slot,
+                    clock: UsageClock {
+                        turn,
+                        round: turn.div_ceil(2),
+                    },
+                };
+                let usage = updated_usage.get_or_insert_with(|| self.usage.clone());
+                if usage.remaining(&self.entry.world, limit, attempt)? == 0 {
+                    continue;
+                }
+                usage.record(&self.entry.world, limit, attempt)?;
+                capture.usage = None;
+            }
+            queued.push(capture);
+        }
+        if let Some(usage) = updated_usage {
+            self.usage = usage;
+        }
+        let count = queued.len();
+        self.pending_triggers.extend(queued);
         Ok(count)
     }
 
@@ -1503,7 +1555,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 },
                 lki: event.lki,
             };
-            self.capture_event(&captured, |_, _| 0)?;
+            self.capture_death_event(&captured, death.before)?;
         }
         Ok(())
     }

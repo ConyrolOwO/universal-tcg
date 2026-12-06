@@ -310,6 +310,21 @@ pub struct BoardView<'a, 'p> {
 }
 
 impl<'p> BoardView<'_, 'p> {
+    pub(crate) fn active_traits(&self, entity: EntityRef) -> Option<u128> {
+        let mut traits = self.model.card(self.card_definition(entity)?)?.traits;
+        for &trait_id in &self.model.traits {
+            if let Some(&active) = self.services.facts.traits.get(&(entity, trait_id)) {
+                let bit = 1_u128.checked_shl(trait_id)?;
+                if active {
+                    traits |= bit;
+                } else {
+                    traits &= !bit;
+                }
+            }
+        }
+        Some(traits)
+    }
+
     pub fn printed_domains(&self, entity: EntityRef) -> Option<&[&'p str]> {
         self.model
             .card(self.card_definition(entity)?)

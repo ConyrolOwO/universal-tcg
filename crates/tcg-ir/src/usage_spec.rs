@@ -53,6 +53,7 @@ const RESOLVE: u32 = symbol_tag("resolve");
 const TRIGGERED: u32 = symbol_tag("triggered");
 const ACTIVATED: u32 = symbol_tag("activated");
 const PER_INCARNATION: u32 = symbol_tag("per_incarnation");
+const PER_INCARNATION_ON_CAPTURE: u32 = symbol_tag("per_incarnation_on_capture");
 const PER_ENTITY: u32 = symbol_tag("per_entity");
 const PER_CARD_DEF_PER_PLAYER: u32 = symbol_tag("per_card_def_per_player");
 const NEVER: u32 = symbol_tag("never");
@@ -95,6 +96,18 @@ pub fn read_usage_limit(
     pack: &ArchivedGamePack,
     slot: u32,
 ) -> Result<Option<UsageLimit>, UsageSpecError> {
+    Ok(read_usage_rule(pack, slot)?.map(|rule| rule.limit))
+}
+
+pub(crate) struct UsageRule {
+    pub limit: UsageLimit,
+    pub on_capture: bool,
+}
+
+pub(crate) fn read_usage_rule(
+    pack: &ArchivedGamePack,
+    slot: u32,
+) -> Result<Option<UsageRule>, UsageSpecError> {
     let program = RuleProgram::new(pack, slot)?;
     let declaration = program.slot();
     if !matches!(declaration.kind, ArchivedSlotKind::Effect)
@@ -141,6 +154,9 @@ pub fn read_usage_limit(
     let tag = program.node(index)?.tag.to_native();
     let scope = match tag {
         PER_INCARNATION => UsageScope::PerIncarnation,
+        PER_INCARNATION_ON_CAPTURE if root.tag.to_native() == TRIGGERED => {
+            UsageScope::PerIncarnation
+        }
         PER_ENTITY => UsageScope::PerEntity,
         PER_CARD_DEF_PER_PLAYER => UsageScope::PerCardDefPerPlayer,
         _ => {
@@ -160,10 +176,13 @@ pub fn read_usage_limit(
         .filter(|&value| value > 0)
         .ok_or(UsageSpecError::InvalidField("count"))?;
     let reset = read_reset(pack, program, field(fields, "reset")?)?;
-    Ok(Some(UsageLimit {
-        scope,
-        count,
-        reset,
+    Ok(Some(UsageRule {
+        limit: UsageLimit {
+            scope,
+            count,
+            reset,
+        },
+        on_capture: tag == PER_INCARNATION_ON_CAPTURE,
     }))
 }
 

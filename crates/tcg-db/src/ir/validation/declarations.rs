@@ -676,6 +676,7 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
                 ));
             }
             let captured_zone = match capture {
+                TriggerCapture::SourceLastKnownOrigin => Some("source_last_known_origin"),
                 TriggerCapture::EventOrigin => Some("event_origin"),
                 TriggerCapture::EventDestination => Some("event_destination"),
                 _ => None,
@@ -769,6 +770,19 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
     check_targets(ctx, &mut scope, targets)?;
     check_condition(ctx, &scope, condition.as_ref())?;
     if let Some(limit) = usage_limit {
+        if matches!(limit, UsageLimit::PerIncarnationOnCapture { .. })
+            && !matches!(
+                effect,
+                Effect::Triggered {
+                    capture: TriggerCapture::Current
+                        | TriggerCapture::EventOrigin
+                        | TriggerCapture::EventDestination,
+                    ..
+                }
+            )
+        {
+            return Err(invalid("capture usage requires a live triggered ability"));
+        }
         check_usage_limit(ctx, limit)?;
     }
     if let Some(cost) = cost {
@@ -793,6 +807,7 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
 fn check_usage_limit(ctx: &Context<'_>, limit: &UsageLimit) -> Check {
     let (count, reset) = match limit {
         UsageLimit::PerIncarnation { count, reset }
+        | UsageLimit::PerIncarnationOnCapture { count, reset }
         | UsageLimit::PerEntity { count, reset }
         | UsageLimit::PerCardDefPerPlayer { count, reset } => (count, reset),
     };

@@ -1,0 +1,51 @@
+card: riftbound:mournful-spirit
+effects:
+- kind: triggered
+  id: rules-last-site-kill
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: unit_dies
+    player: null
+    subject:
+      kind: entity
+      entity:
+        kind: self
+    from: null
+    to: null
+    condition: null
+    require_last_timing: false
+  capture: source_last_known_origin
+  keyword: Deathknell
+  optional: true
+  chooser: null
+  targets:
+  - bind: target
+    count:
+    - 1
+    - 1
+    item_filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: card_type
+          card_type: unit
+        - kind: card_type
+          card_type: gear
+      - kind: in_zone
+        zone:
+          kind: input
+          name: source_last_known_origin
+    group_constraint: null
+  condition: null
+  usage_limit: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: destroy
+      cards:
+        kind: target
+        bind: target
+    bind: null
