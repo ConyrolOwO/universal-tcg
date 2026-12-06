@@ -557,7 +557,7 @@ impl<'p> Printed<'p> {
     }
 }
 
-fn printed_list<'p>(
+pub(crate) fn printed_list<'p>(
     pack: &'p ArchivedGamePack,
     card: &'p ArchivedCardDef,
     field: &str,

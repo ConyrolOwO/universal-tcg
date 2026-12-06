@@ -1,4 +1,4 @@
-use tcg_ir::play_spec::completed_play::PlayFacts;
+use tcg_ir::play_spec::completed_play::{PlayFacts, ReceiptPlacement};
 
 use super::*;
 use crate::triggers::Completed;
@@ -19,6 +19,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             object: entered.object,
             ..announced.completed_play(ordinal)
         };
+        self.capture_completed_board_play(play, entered, Some(announced.placement))?;
+        self.completed_ordinals[index] = ordinal.get();
+        Ok(())
+    }
+
+    pub(super) fn capture_completed_board_play(
+        &mut self,
+        play: CompletedPlay<'_>,
+        entered: EnteredDeployment,
+        placement: Option<ReceiptPlacement>,
+    ) -> Result<()> {
+        let actor = entered.actor;
         let mut facts = PlayFacts::default();
         if self.turn.priority().showdown().is_some()
             && let Some(symbol) = pack_symbol(self.pack, "play_fact", "during_showdown")
@@ -43,11 +55,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let event = Event {
                 payload: Committed {
                     subject: Some(subject),
-                    from: Some(announced.placement.origin),
+                    from: Some(placement.map_or(entered.from, |original| original.origin)),
                     to: Some(entered.destination),
                     completed: Some(Completed {
                         play,
-                        placement: Some(announced.placement),
+                        placement,
                         facts,
                     }),
                 },
@@ -61,7 +73,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 |_, _| 0,
             )?);
         }
-        self.completed_ordinals[index] = ordinal.get();
         self.pending_triggers.extend(captured);
         Ok(())
     }

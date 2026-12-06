@@ -1553,3 +1553,113 @@ fn v136_lightning_rush_keeps_the_inspected_prefix_private_and_trashes_the_remain
         assert_eq!(duel.finish_chain_cleanup(id).unwrap(), Window::Main(a));
     }
 }
+
+#[test]
+#[ignore = "requires the signed V136 522+ candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_sprite_fountain_resolves_its_queued_token_without_priority() {
+    use crate::resources::{PowerRequirement, printed_box};
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(
+        &pack,
+        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+    );
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let zones = duel.zones();
+    let chain = zones.owned(a, SeatZone::Chain).unwrap();
+    let base = zones.owned(a, SeatZone::Base).unwrap();
+    let fountain = place(
+        &mut duel,
+        "riftbound:sprite-fountain",
+        a,
+        zones.owned(a, SeatZone::Hand).unwrap(),
+    );
+    let printed = printed_box(
+        pack.body,
+        duel.world().resolve_entity(fountain).unwrap().definition,
+    )
+    .unwrap();
+    duel.resources
+        .set(a, duel.runes.energy(), printed.energy)
+        .unwrap();
+    if let PowerRequirement::OneOf { amount, domains } = printed.power {
+        duel.resources
+            .set(a, duel.runes.power(domains[0]), amount)
+            .unwrap();
+    }
+    let deployment = duel
+        .deploy(DeploymentChoice {
+            actor: a,
+            source: fountain,
+            destination: base,
+            accelerate: false,
+        })
+        .unwrap();
+    assert_eq!(
+        duel.turn.priority().window(),
+        Window::ReadyToResolve(deployment)
+    );
+    assert!(
+        matches!(duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects).unwrap(), ChainProgress::CleaningUp { id, entered: Some(_) } if id == deployment)
+    );
+    assert_eq!(duel.pending_triggers().len(), 1);
+    duel.begin_trigger_placement().unwrap();
+    let producer = duel
+        .place_trigger(
+            a,
+            0,
+            Announcement {
+                accepted: true,
+                targets: TargetBindings::new(),
+                payment: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        duel.finish_trigger_placement().unwrap(),
+        Window::SpellPriority(a)
+    );
+    submit_pass(&mut duel, a);
+    assert_eq!(submit_pass(&mut duel, b), Window::ReadyToResolve(producer));
+    duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap();
+    assert_eq!(
+        duel.advance_effect(32).unwrap(),
+        ChainProgress::CleaningUp {
+            id: producer,
+            entered: None
+        }
+    );
+    let [sprite] = duel.world().members(chain).unwrap() else {
+        panic!("the Sprite waits in Chain for its producer");
+    };
+    let sprite = *sprite;
+    assert_eq!(
+        duel.world().entity(sprite).unwrap().orientation,
+        crate::turn::EXHAUSTED
+    );
+    let Window::ReadyToResolve(child) = duel.finish_chain_cleanup(producer).unwrap() else {
+        panic!("the queued token opens no response window");
+    };
+    assert!(duel.pass(b).is_err());
+    let ChainProgress::CleaningUp {
+        id,
+        entered: Some(entered),
+    } = duel
+        .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap()
+    else {
+        panic!("the original token now enters");
+    };
+    assert_eq!(id, child);
+    assert_eq!(entered.object.entity, sprite);
+    assert_eq!(entered.orientation, READY);
+    assert_eq!(duel.world().locate(sprite).unwrap().zone, base);
+    let might = pack_symbol(pack.body, "stat", "might").unwrap();
+    assert_eq!(duel.derived_stat(entered.object, might), Some(3));
+    assert_eq!(duel.completed_ordinals[0], 1);
+    assert_eq!(duel.finish_chain_cleanup(child).unwrap(), Window::Main(a));
+}

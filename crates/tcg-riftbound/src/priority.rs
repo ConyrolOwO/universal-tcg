@@ -315,6 +315,21 @@ impl<T> Priority<T> {
         Ok(self.return_priority())
     }
 
+    /// Start a rule-queued child after the current item's cleanup.
+    /// The original Chain and its return window stay suspended below it.
+    pub fn resolve_queued_after_cleanup(
+        &mut self,
+        origin: ChainId,
+        controller: SeatId,
+        child: T,
+    ) -> Result<ChainId, PriorityError> {
+        self.check_resolution(Window::CleaningUp(origin), origin)?;
+        check_seat(controller)?;
+        let id = self.push(controller, child)?;
+        self.open(Window::ReadyToResolve(id));
+        Ok(id)
+    }
+
     /// Freeze priority while the host orders, targets and pays for captured
     /// triggers. A standalone trigger Chain saves its exact return window.
     pub fn begin_trigger_placement(&mut self) -> Result<(), PriorityError> {
@@ -555,6 +570,47 @@ mod tests {
         assert_eq!(state.finish_cleanup(lower), Ok(Window::ShowdownFocus(b)));
         assert_eq!(state.showdown().unwrap().focus, Some(b));
         assert_eq!(state.consecutive_passes(), 0);
+    }
+
+    #[test]
+    fn queued_children_resolve_in_cleanup_before_lower_chain_priority() {
+        let [a, b] = seats();
+        let mut state = Priority::new(a).unwrap();
+        let lower = state.announce(a, Timing::Main, "lower").unwrap();
+        assert_eq!(state.pass(a), Ok(Window::SpellPriority(b)));
+        let producer = state.announce(b, Timing::Reaction, "producer").unwrap();
+        assert_eq!(state.pass(b), Ok(Window::SpellPriority(a)));
+        assert_eq!(state.pass(a), Ok(Window::ReadyToResolve(producer)));
+        state.begin_resolution(producer).unwrap();
+        assert!(
+            state
+                .resolve_queued_after_cleanup(producer, b, "early")
+                .is_err()
+        );
+        state.finish_resolution(producer).unwrap();
+
+        let first = state
+            .resolve_queued_after_cleanup(producer, b, "first")
+            .unwrap();
+        assert_eq!(state.window(), Window::ReadyToResolve(first));
+        assert_eq!(
+            state.pass(a),
+            Err(PriorityError::WrongWindow(Window::ReadyToResolve(first)))
+        );
+        assert_eq!(state.begin_resolution(first).unwrap().payload, "first");
+        state.finish_resolution(first).unwrap();
+        assert_eq!(
+            state.resolve_queued_after_cleanup(producer, b, "stale"),
+            Err(PriorityError::WrongItem(producer))
+        );
+        let second = state
+            .resolve_queued_after_cleanup(first, b, "second")
+            .unwrap();
+        assert_eq!(state.begin_resolution(second).unwrap().payload, "second");
+        state.finish_resolution(second).unwrap();
+        assert_eq!(state.finish_cleanup(second), Ok(Window::SpellPriority(a)));
+        assert_eq!(state.chain().len(), 1);
+        assert_eq!(state.chain()[0].id, lower);
     }
 
     #[test]

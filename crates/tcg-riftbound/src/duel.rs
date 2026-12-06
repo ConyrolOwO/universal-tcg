@@ -15,6 +15,7 @@ mod showdown;
 mod spell_choice;
 #[cfg(test)]
 mod tests;
+mod token_play;
 
 use std::{
     error::Error,
@@ -52,6 +53,7 @@ use deck_inspection::DeckInspection;
 pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
 pub use legend_actions::CONTINUE_DEPLOYMENT_PAYMENT;
 use legend_actions::DeploymentResourceBallot;
+use token_play::{QueuedTokenPlay, TokenPlays, TokenRequest};
 
 use crate::{
     ballots::{
@@ -102,6 +104,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub enum Item {
     Spell(CastSpell),
     Deployment(AnnouncedDeployment),
+    Token(QueuedTokenPlay),
     Trigger {
         prepared: PreparedTrigger,
         declared: Vec<EntityRef>,
@@ -138,6 +141,7 @@ impl SpellChainItem for Item {
                 kind: ChainEntryKind::Triggered,
                 declared_objects: declared,
             }),
+            Self::Token(_) => None,
         }
     }
 
@@ -145,7 +149,7 @@ impl SpellChainItem for Item {
         match self {
             Self::Spell(spell) => spell.physical_card(),
             Self::Deployment(placement) => Some(placement.paid.source),
-            Self::Trigger { .. } => None,
+            Self::Trigger { .. } | Self::Token(_) => None,
         }
     }
 }
@@ -161,6 +165,7 @@ enum MatchError {
     InvalidTriggerChoice,
     PrioritySequenceExhausted,
     PendingDeathReplacement,
+    PendingTokenPlay,
 }
 
 impl fmt::Display for MatchError {
@@ -179,6 +184,9 @@ impl fmt::Display for MatchError {
             }
             Self::PrioritySequenceExhausted => f.write_str("priority request IDs exhausted"),
             Self::PendingDeathReplacement => f.write_str("death replacement requires a choice"),
+            Self::PendingTokenPlay => {
+                f.write_str("queued token plays must finish before trigger placement")
+            }
         }
     }
 }
@@ -381,6 +389,7 @@ pub struct Duel<'p, R> {
     combat: CombatApplication<'p>,
     battlefield_effects: BattlefieldEffects<'p>,
     board_resolution: board_resolution::Resolution,
+    token_plays: TokenPlays,
     predict: Predict,
     prediction_request: Option<prediction::PredictionRequest>,
     deck_inspection: Option<DeckInspection>,
@@ -437,6 +446,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             combat: CombatApplication::from_archive(pack.body, zones)?,
             battlefield_effects: BattlefieldEffects::from_archive(pack.body, zones)?,
             board_resolution: board_resolution::Resolution::default(),
+            token_plays: TokenPlays::default(),
             predict: Predict::new(zones),
             prediction_request: None,
             deck_inspection: None,
@@ -532,6 +542,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn begin_trigger_placement(&mut self) -> Result<()> {
         if self.board_resolution.has_pending() {
             return Err(MatchError::PendingDeathReplacement.into());
+        }
+        if self.token_plays.has_pending() {
+            return Err(MatchError::PendingTokenPlay.into());
         }
         if self.pending_triggers.is_empty() {
             return Err(MatchError::InvalidTriggerChoice.into());
@@ -1419,6 +1432,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .payload
             .clone();
         match payload {
+            Item::Token(token) => self.resolve_fixed_token_entry(id, token),
             Item::Spell(spell) => {
                 let (history, priority) = self.turn.history_and_priority();
                 let board = self.board.spells(BoardServices {
@@ -1544,6 +1558,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if !self.sweep_board_lethal()? {
             return Ok(Window::CleaningUp(id));
         }
+        if let Some(window) = self.promote_token_after_cleanup(id)? {
+            return Ok(window);
+        }
         self.drop_unannouncable_trigger()?;
         self.require_no_pending_triggers()?;
         if let Some(winner) = self.turn.scores().winner(self.threshold) {
@@ -1662,7 +1679,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 deployment.completed_play(ordinal),
                 Some(deployment.destination),
             ),
-            Item::Trigger { .. } => unreachable!("trigger placement does not record a card play"),
+            Item::Trigger { .. } | Item::Token(_) => {
+                unreachable!("only cards use the paid announcement path")
+            }
         };
         if let Some(destination) = destination {
             let board = self.board.view(
@@ -2061,6 +2080,11 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             return self.resolve_board_intent(origin, &intent);
         }
         let outcome = (|| match intent {
+            VmIntent::PlayUnitTokens { .. } | VmIntent::QueueTokenPlays { .. } => {
+                let request = TokenRequest::from_intent(&intent, None)?;
+                self.validate_fixed_token_route(request)?;
+                self.emit_fixed_token_play(origin, &intent, None, false)
+            }
             VmIntent::Draw { player, count } => {
                 self.take_cards(player, DeckAction::Draw, u32::try_from(count)?)
             }
