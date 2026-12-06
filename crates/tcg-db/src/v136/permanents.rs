@@ -180,6 +180,7 @@ pub(super) fn lower_battlefield(
     };
     Ok(Effect::Triggered {
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         id,
         active_zones: vec![FIELD_ZONE.into()],

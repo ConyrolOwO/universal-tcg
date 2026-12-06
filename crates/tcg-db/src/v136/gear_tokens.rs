@@ -197,6 +197,7 @@ impl Producer {
         };
         Effect::Triggered {
             player_target: None,
+            zone_target: None,
             finalization_cost: None,
             id: "rules-0".into(),
             active_zones,

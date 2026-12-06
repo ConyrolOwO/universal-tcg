@@ -1602,7 +1602,7 @@ fn trigger_inputs(
     slot: u32,
     arguments: Vec<VmValue>,
 ) -> Result<Bindings, VmError> {
-    use crate::trigger_spec::{PlayerTargetSpecRef, read_player_target};
+    use crate::trigger_spec::{PlayerTargetSpecRef, read_player_target, read_trigger_zone_target};
 
     let mut inputs = Bindings::new();
     let mut arguments = arguments.into_iter();
@@ -1611,6 +1611,16 @@ fn trigger_inputs(
             return Err(VmError::InvalidArguments(slot));
         };
         inputs.insert(name, value);
+    }
+    if let Some(selection) = read_trigger_zone_target(pack, program)
+        .map_err(|_| VmError::Malformed("invalid trigger zone declaration"))?
+    {
+        let Some(value @ VmValue::Zone(_)) = arguments.next() else {
+            return Err(VmError::InvalidArguments(slot));
+        };
+        if inputs.insert(selection.bind.index, value).is_some() {
+            return Err(VmError::InvalidArguments(slot));
+        }
     }
     if let Some(PlayerTargetSpecRef::Opponent { bind }) = read_player_target(pack, program)
         .map_err(|_| VmError::Malformed("invalid trigger player declaration"))?

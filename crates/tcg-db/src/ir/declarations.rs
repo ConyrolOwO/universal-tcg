@@ -48,6 +48,28 @@ pub struct DeclaredZoneSelection {
     pub exclude_current: bool,
 }
 
+/// Select a physical zone before choosing the associated required target.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerZoneTargetSpec {
+    pub bind: String,
+    pub zone_kind: String,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_play_lock: Option<CompletedPlayZoneLock>,
+}
+
+/// If the original play began in this kind of zone, constrain the declared
+/// zone to the witnessed landing. A live-source requirement follows that play.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompletedPlayZoneLock {
+    pub origin_kind: String,
+    pub require_live_source: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_card_type: Option<String>,
+}
+
 /// Two distinct objects with required roles selected in order before quoting.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -592,6 +614,8 @@ pub enum Effect {
         finalization_cost: Option<CostBundle>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         player_target: Option<PlayerTargetSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_target: Option<TriggerZoneTargetSpec>,
         #[serde(default)]
         targets: Vec<TargetSpec>,
         #[serde(default)]

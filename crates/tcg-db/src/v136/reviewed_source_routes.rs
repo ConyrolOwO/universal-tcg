@@ -164,6 +164,7 @@ fn entry_movement(profile: Profile) -> Effect {
         optional: true,
         chooser: Some(PlayerExpr::Actor {}),
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         targets: vec![TargetSpec {
             bind: TARGET.into(),

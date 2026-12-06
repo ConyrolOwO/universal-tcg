@@ -323,6 +323,7 @@ pub(super) fn lower_fixed_deathknell(
         token.card_id,
         Effect::Triggered {
             player_target: None,
+            zone_target: None,
             finalization_cost: None,
             id,
             active_zones: vec!["base".into(), "battlefield".into()],

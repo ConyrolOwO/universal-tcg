@@ -747,6 +747,29 @@
       },
       "additionalProperties": false
     },
+    "CompletedPlayZoneLock": {
+      "description": "If the original play began in this kind of zone, constrain the declared\nzone to the witnessed landing. A live-source requirement follows that play.",
+      "type": "object",
+      "properties": {
+        "origin_kind": {
+          "type": "string"
+        },
+        "require_live_source": {
+          "type": "boolean"
+        },
+        "source_card_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin_kind",
+        "require_live_source"
+      ]
+    },
     "ConcealedPlaySpec": {
       "description": "A private placement in an eligible zone, followed by a play on a later turn.",
       "type": "object",
@@ -1302,6 +1325,16 @@
                 }
               ],
               "default": null
+            },
+            "zone_target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TriggerZoneTargetSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false,
@@ -6476,6 +6509,37 @@
             "event"
           ]
         }
+      ]
+    },
+    "TriggerZoneTargetSpec": {
+      "description": "Select a physical zone before choosing the associated required target.",
+      "type": "object",
+      "properties": {
+        "bind": {
+          "type": "string"
+        },
+        "completed_play_lock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompletedPlayZoneLock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "zone_kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bind",
+        "zone_kind",
+        "target"
       ]
     },
     "UsageLimit": {

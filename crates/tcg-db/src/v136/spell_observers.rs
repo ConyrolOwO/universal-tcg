@@ -345,6 +345,7 @@ impl Observer {
         };
         Ok(Effect::Triggered {
             player_target: None,
+            zone_target: None,
             finalization_cost: None,
             id: if matches!(self, Self::Ward) {
                 "rules-1"

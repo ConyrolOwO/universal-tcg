@@ -332,6 +332,7 @@ fn trigger(
         optional: false,
         chooser: None,
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         targets,
         condition: None,

@@ -85,6 +85,21 @@ pub enum PlayerTargetSpecRef<'a> {
     Opponent { bind: TextRef<'a> },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompletedPlayZoneLockRef<'a> {
+    pub origin_kind: SymbolRef<'a>,
+    pub require_live_source: bool,
+    pub source_card_type: Option<SymbolRef<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TriggerZoneTargetSpecRef<'a> {
+    pub bind: TextRef<'a>,
+    pub zone_kind: SymbolRef<'a>,
+    pub target: TextRef<'a>,
+    pub completed_play_lock: Option<CompletedPlayZoneLockRef<'a>>,
+}
+
 pub struct TriggerSpecRef<'a> {
     pub card: CardDefId,
     pub slot_index: u32,
@@ -99,6 +114,7 @@ pub struct TriggerSpecRef<'a> {
     /// before the trigger enters the queue. Passing priority cannot occur between them.
     pub finalization_cost: Option<CostBundleRef<'a>>,
     pub player_target: Option<PlayerTargetSpecRef<'a>>,
+    pub zone_target: Option<TriggerZoneTargetSpecRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub condition: Option<ExprRef>,
     pub usage_limit: Option<UsageLimit>,
@@ -326,6 +342,7 @@ pub fn read_trigger_spec(
         "chooser",
         "finalization_cost",
         "player_target",
+        "zone_target",
         "targets",
         "condition",
         "usage_limit",
@@ -360,6 +377,21 @@ pub fn read_trigger_spec(
     {
         return Err(PlaySpecError::InvalidField("player_target.bind").into());
     }
+    let zone_target = read_trigger_zone_target(pack, program)?;
+    let targets = fields.targets()?;
+    if zone_target.is_some_and(|selection| {
+        Some(selection.bind.index) == zone_binding
+            || player_target.is_some_and(|PlayerTargetSpecRef::Opponent { bind }| {
+                selection.bind.index == bind.index
+            })
+            || targets.iter().any(|target| target.bind == selection.bind)
+            || !targets
+                .iter()
+                .any(|target| target.bind == selection.target && target.count == [1, 1])
+            || (selection.completed_play_lock.is_some() && event.completed_play.is_none())
+    }) {
+        return Err(PlaySpecError::InvalidField("zone_target").into());
+    }
     Ok(Some(TriggerSpecRef {
         card,
         slot_index,
@@ -375,7 +407,8 @@ pub fn read_trigger_spec(
             reader.cost(value, "finalization_cost")
         })?,
         player_target,
-        targets: fields.targets()?,
+        zone_target,
+        targets,
         condition: fields.optional_expr("condition", ExprKind::Boolean)?,
         usage_limit: read_usage_limit(pack, slot_index)?,
         body: fields.body()?,
@@ -403,6 +436,55 @@ pub(crate) fn read_player_target<'a>(
                 .shape(&["bind"])?;
             Ok(PlayerTargetSpecRef::Opponent {
                 bind: fields.text("bind")?,
+            })
+        })
+}
+
+pub(crate) fn read_trigger_zone_target<'a>(
+    pack: &'a ArchivedGamePack,
+    program: RuleProgram<'a>,
+) -> Result<Option<TriggerZoneTargetSpecRef<'a>>, PlaySpecError> {
+    let Some(root) = program
+        .root()
+        .filter(|root| root.tag.to_native() == symbol_tag("triggered"))
+    else {
+        return Ok(None);
+    };
+    let reader = Reader { pack, program };
+    reader
+        .fields(root)?
+        .optional_extension("zone_target", |value| {
+            let fields = reader.node(value, "zone_target")?.shape(&[
+                "bind",
+                "zone_kind",
+                "target",
+                "completed_play_lock",
+            ])?;
+            let completed_play_lock =
+                fields.optional_extension("completed_play_lock", |value| {
+                    let lock = reader.node(value, "completed_play_lock")?.shape(&[
+                        "origin_kind",
+                        "require_live_source",
+                        "source_card_type",
+                    ])?;
+                    let require_live_source = lock.boolean("require_live_source")?;
+                    let source_type = lock.optional_extension("source_card_type", |value| {
+                        reader.symbol(value, "card_type")
+                    })?;
+                    if source_type.is_some() && !require_live_source {
+                        return Err(PlaySpecError::InvalidField("completed_play_lock"));
+                    }
+                    Ok(CompletedPlayZoneLockRef {
+                        origin_kind: lock.symbol("origin_kind", "zone")?,
+                        require_live_source,
+                        source_card_type: source_type,
+                    })
+                })?;
+            Ok(TriggerZoneTargetSpecRef {
+                bind: fields.text("bind")?,
+                zone_kind: fields.symbol("zone_kind", "zone")?,
+                target: fields.text("target")?,
+                completed_play_lock,
             })
         })
 }

@@ -509,6 +509,7 @@ fn lower_rocket(slot: &LegacySlot, card: &mut CardBehaviorIR) -> Result<(), Unsu
         optional: true,
         chooser: Some(PlayerExpr::Actor {}),
         player_target: None,
+        zone_target: None,
         finalization_cost: Some(one_payment(Cost::Object {
             action: ObjectCostAction::Discard {},
             candidates: in_zone(actor_zone("hand")),
@@ -552,6 +553,7 @@ fn trigger(
         optional,
         chooser: optional.then_some(PlayerExpr::Actor {}),
         player_target: None,
+        zone_target: None,
         finalization_cost: cost,
         targets,
         condition: None,

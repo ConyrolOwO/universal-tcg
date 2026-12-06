@@ -6,15 +6,15 @@
   "cards": 1106,
   "slots": 1140,
   "legacy_executable_slots": 1122,
-  "lowered_slots": 548,
-  "exported_slots": 548,
-  "exported_executable_slots": 516,
+  "lowered_slots": 549,
+  "exported_slots": 549,
+  "exported_executable_slots": 517,
   "exported_intrinsic_slots": 16,
   "exported_dialect_slots": 0,
-  "archived_candidate_slots": 849,
-  "exported_cards": 526,
+  "archived_candidate_slots": 851,
+  "exported_cards": 527,
   "exported_base_only_cards": 16,
-  "exported_executable_cards": 510,
+  "exported_executable_cards": 511,
   "exported_dialect_ops": 0,
   "meets_coverage_gate": false,
   "declaration_audit": {
@@ -501,7 +501,7 @@
     "metadata.weaponmaster_damage_profile": 2,
     "mixed_registration_and_resolution": 20,
     "play_permission.ambush": 2,
-    "play_permission.hidden": 20,
+    "play_permission.hidden": 19,
     "play_permission.reaction_unit": 1,
     "resolution_entry": 14,
     "riftbound.banish_and_play_unit": 2,
@@ -1462,12 +1462,12 @@
       "slot": "rules",
       "revision": "d45f3eba08c5e6e948f03e295d4ae27e4d7c08802beaf48149689aa089bfe63a",
       "source_program_sha256": "0ae500854cae1fd66f0dcbe78673eaa243bcf46c40dc02c15853a86149f5d3d0",
-      "exported": false,
-      "state": "blocked",
-      "reason": {
-        "mechanism": "play_permission.hidden",
-        "detail": "Hidden requires a distinct play route"
-      }
+      "exported": true,
+      "archive_slots": [
+        "effect:rules-zone-and-enemy",
+        "play"
+      ],
+      "state": "generic_ir"
     },
     {
       "card": "riftbound:bellows-breath",

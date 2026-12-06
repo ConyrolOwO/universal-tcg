@@ -343,6 +343,7 @@ impl Profile {
         };
         Ok(Effect::Triggered {
             player_target: None,
+            zone_target: None,
             id: format!("effect-{event}"),
             active_zones: zones(),
             event: Box::new(EventFilter {

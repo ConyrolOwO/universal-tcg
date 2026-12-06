@@ -267,6 +267,7 @@ fn trigger(event: EventFilter, capture: TriggerCapture, body: Instruction) -> Ef
         optional: false,
         chooser: None,
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         targets: vec![],
         condition: None,

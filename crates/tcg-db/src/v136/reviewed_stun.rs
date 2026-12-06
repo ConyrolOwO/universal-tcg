@@ -238,6 +238,7 @@ fn trigger(id: &str, zones: &[&str], event: EventFilter, item_filter: FilterExpr
         optional: false,
         chooser: None,
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         targets: vec![target(TARGET, item_filter)],
         condition: None,

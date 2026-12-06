@@ -411,6 +411,7 @@ fn entry_trigger(at_capture: Option<BoolExpr>, intent: Intent) -> Effect {
         chooser: None,
         targets: Vec::new(),
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         condition: None,
         usage_limit: None,

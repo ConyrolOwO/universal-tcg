@@ -427,6 +427,7 @@ impl Profile {
         };
         Effect::Triggered {
             player_target: None,
+            zone_target: None,
             id: id.into(),
             active_zones: site,
             event: Box::new(event),

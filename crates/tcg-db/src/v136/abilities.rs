@@ -437,6 +437,7 @@ fn lower_ability(
     };
     card.effects.push(Effect::Triggered {
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         id,
         active_zones: zones,

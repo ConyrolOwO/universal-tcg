@@ -422,6 +422,7 @@ fn trigger_with_capture(
         optional: false,
         chooser: None,
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         targets: Vec::new(),
         condition: None,

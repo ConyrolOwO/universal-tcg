@@ -138,6 +138,7 @@ pub(in crate::v136) fn lower(
     let body = lower_body_with_targets(&expected.body, &targets)?;
     Ok(Some(Effect::Triggered {
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         id: id.into(),
         active_zones,

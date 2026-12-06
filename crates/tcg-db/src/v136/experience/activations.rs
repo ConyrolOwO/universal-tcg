@@ -268,6 +268,7 @@ impl Family {
 fn legend_award(id: &str, event: &str) -> Effect {
     Effect::Triggered {
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         id: id.into(),
         active_zones: vec!["legend".into()],

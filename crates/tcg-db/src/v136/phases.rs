@@ -85,6 +85,7 @@ pub(in crate::v136) fn lower_verified_beginning(
 
     Ok(Some(Effect::Triggered {
         player_target: None,
+        zone_target: None,
         finalization_cost: None,
         id,
         active_zones: vec!["legend".into()],

@@ -164,6 +164,7 @@ pub(super) fn trigger(card: &str) -> Option<Effect> {
     };
     Some(Effect::Triggered {
         player_target: None,
+        zone_target: None,
         id: format!("rules-empowered-{event}"),
         active_zones: zones,
         event: Box::new(EventFilter {

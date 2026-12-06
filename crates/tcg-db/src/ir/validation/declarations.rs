@@ -643,6 +643,7 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             chooser,
             finalization_cost,
             player_target,
+            zone_target,
             targets,
             condition,
             usage_limit,
@@ -668,6 +669,37 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             }
             scope.candidate = event.subject.is_some();
             check_choice(ctx, &scope, *optional, chooser.as_ref())?;
+            if let Some(selection) = zone_target {
+                require_name(&selection.bind, "declared zone")?;
+                ctx.require("zone", &selection.zone_kind)?;
+                if scope
+                    .inputs
+                    .insert(selection.bind.clone(), RegisterType::Zone)
+                    .is_some()
+                    || targets.iter().any(|target| target.bind == selection.bind)
+                    || !targets
+                        .iter()
+                        .any(|target| target.bind == selection.target && target.count == [1, 1])
+                {
+                    return Err(invalid(
+                        "declared zone requires a distinct binding and one required target",
+                    ));
+                }
+                if let Some(lock) = &selection.completed_play_lock {
+                    ctx.require("zone", &lock.origin_kind)?;
+                    if event.completed_play.is_none() {
+                        return Err(invalid(
+                            "declared zone lock requires a completed play receipt",
+                        ));
+                    }
+                    if let Some(card_type) = &lock.source_card_type {
+                        if !lock.require_live_source {
+                            return Err(invalid("source type requires a live source"));
+                        }
+                        ctx.require("card_type", card_type)?;
+                    }
+                }
+            }
             if let Some(PlayerTargetSpec::Opponent { bind }) = player_target {
                 declared_player = Some(bind);
             }

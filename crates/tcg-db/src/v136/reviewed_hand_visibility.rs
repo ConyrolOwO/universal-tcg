@@ -247,6 +247,7 @@ fn trigger(
         finalization_cost: None,
         targets: vec![],
         player_target,
+        zone_target: None,
         condition: None,
         usage_limit: None,
         body,

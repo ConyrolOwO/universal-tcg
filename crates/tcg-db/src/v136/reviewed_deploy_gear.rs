@@ -303,6 +303,7 @@ fn trigger(
         optional: resource.is_some(),
         chooser: resource.map(|_| PlayerExpr::Actor {}),
         player_target: None,
+        zone_target: None,
         finalization_cost: resource.map(|name| CostBundle {
             stages: vec![CostStage {
                 payments: vec![Cost::Resource {
