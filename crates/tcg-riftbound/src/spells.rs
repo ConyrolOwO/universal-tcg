@@ -816,7 +816,12 @@ impl<'p> Spells<'p> {
                 }
                 let source = world.bind_entity(id).ok_or(SpellError::InvalidSource)?;
                 match self.preview_spell(context, priority, actor, source) {
-                    Ok(preview) => discovery.options.push(preview.option),
+                    Ok(preview) => {
+                        let play = resource_choice::SpellResourcePlay::new(preview.option, None);
+                        if self.can_finish_payment(context, priority, play, &preview.payment)? {
+                            discovery.options.push(preview.option);
+                        }
+                    }
                     Err(
                         SpellError::WrongTargetShape
                         | SpellError::Unaffordable
@@ -846,15 +851,18 @@ impl<'p> Spells<'p> {
         request: NonZeroU32,
     ) -> Result<SpellDeclaration, SpellError> {
         let preview = self.preview_spell(context, priority, option.actor, option.source)?;
-        Self::open_preview(preview, option, request, priority.window())
+        self.open_preview(context, priority, preview, (option, None), request)
     }
 
     fn open_preview(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
         preview: SpellPreview,
-        option: SpellOption,
+        (option, concealed): (SpellOption, Option<ConcealedRecord>),
         request: NonZeroU32,
-        window: Window,
     ) -> Result<SpellDeclaration, SpellError> {
+        let window = priority.window();
         if preview.option != option {
             return Err(SpellError::StaleDeclaration);
         }
@@ -867,12 +875,14 @@ impl<'p> Spells<'p> {
             return preview.into_declaration(request, window);
         }
         if preview.payment.relevant {
-            return Ok(SpellDeclaration::Resources(SpellResourceBallot::new(
+            let play = resource_choice::SpellResourcePlay::new(option, concealed);
+            return Ok(SpellDeclaration::Resources(self.resource_ballot(
+                context,
+                priority,
+                play,
                 request,
-                option,
-                window,
                 preview.payment,
-            )));
+            )?));
         }
         preview.into_declaration(request, window)
     }
@@ -2397,7 +2407,10 @@ impl SpellPreview {
         request: NonZeroU32,
         window: Window,
     ) -> Result<SpellDeclaration, SpellError> {
-        if !self.payment.can_continue() {
+        // An ordered optional fee is elected before collecting the payment for its targets.
+        if !self.payment.can_continue()
+            && !matches!(&self.step, PreviewStep::Ordered(step) if step.optional_cost)
+        {
             return Err(SpellError::Unaffordable);
         }
         let option = self.option;

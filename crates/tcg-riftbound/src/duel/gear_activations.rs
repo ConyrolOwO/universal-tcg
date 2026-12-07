@@ -676,13 +676,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let board = self.view();
         let mut options = Vec::new();
         let legend = self.zones().owned(actor, SeatZone::Legend);
-        for source in board.entities() {
-            if !board
-                .entity_zone(source)
-                .is_some_and(|zone| self.is_board_zone(zone) || legend == Some(zone))
-            {
+        let world = self.world();
+        for (entity, state) in world.entities() {
+            if !world.locate(entity).is_some_and(|location| {
+                legend == Some(location.zone) || self.is_board_zone(location.zone)
+            }) {
                 continue;
             }
+            let source = EntityRef {
+                entity,
+                incarnation: state.incarnation,
+            };
             let Some(definition) = board.card_definition(source) else {
                 continue;
             };

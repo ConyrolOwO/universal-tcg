@@ -235,41 +235,58 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
         let request = self.next_priority_request()?;
-        let (history, priority) = self.turn.history_and_priority();
         let board = self.board.spells(BoardServices {
-            history,
+            history: self.turn.history(),
             resources: None,
             facts: &self.facts,
         });
-        let mut context = SpellContext {
+        let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
             rune_rules: &self.rules.runes,
             board: &board,
         };
-        match self
-            .rules
-            .spells
-            .submit_spell_resource_choice(&context, priority, ballot, cache, response, request)?
-        {
+        let selection = self.rules.spells.submit_spell_resource_choice(
+            &context,
+            self.turn.priority(),
+            ballot,
+            cache,
+            response,
+            request,
+        )?;
+        drop(board);
+        match selection {
             SpellResourceSelection::Continue(declaration) => {
-                drop(board);
                 self.publish_spell_declaration(*declaration)
             }
             SpellResourceSelection::Activate(action) => {
-                let added = self.rules.spells.commit_spell_resource(
+                let mut next = self.clone();
+                let (history, priority) = next.turn.history_and_priority();
+                let board = next.board.spells(BoardServices {
+                    history,
+                    resources: None,
+                    facts: &next.facts,
+                });
+                let mut context = SpellContext {
+                    world: &mut next.entry.world,
+                    pools: &mut next.resources,
+                    rune_rules: &next.rules.runes,
+                    board: &board,
+                };
+                let added = next.rules.spells.commit_spell_resource(
                     &mut context,
                     priority,
                     ballot,
                     action,
                 )?;
-                let next = self
+                let refreshed = next
                     .rules
                     .spells
                     .refresh_spell_resources(&context, priority, ballot, request)?;
                 drop(board);
-                self.capture_resource_activation(&added)?;
-                self.publish_spell_resources(next)?;
+                next.capture_resource_activation(&added)?;
+                next.publish_spell_resources(refreshed)?;
+                *self = next;
                 Ok(PrioritySubmission::LegendResource(added))
             }
         }

@@ -161,11 +161,6 @@ impl OrderedStrikeBallot {
         self.request
     }
 
-    pub(super) fn with_request(mut self, request: NonZeroU32) -> Self {
-        self.request = request;
-        self
-    }
-
     pub const fn option(&self) -> SpellOption {
         self.spell
     }
@@ -325,15 +320,19 @@ impl StrikePrices<'_> {
         quote: &OrderedCost<'_, '_>,
         pools: &ResourcePools,
     ) -> Option<CostBundle> {
-        let mask = picks.iter().fold(0, |mask, pick| {
-            mask | self.candidates.get(&pick.object).copied().unwrap_or(0)
-        });
         let tax = if picks.iter().any(|pick| pick.waives) {
             0
         } else {
             picks.iter().map(|pick| u32::from(pick.deflect)).sum()
         };
-        quote.plan_for_base(pools, self.rebates.price(mask), tax)
+        quote.plan_for_base(pools, self.price_for(picks), tax)
+    }
+
+    fn price_for(&self, picks: &[StrikePick]) -> &BoxCost {
+        let mask = picks.iter().fold(0, |mask, pick| {
+            mask | self.candidates.get(&pick.object).copied().unwrap_or(0)
+        });
+        self.rebates.price(mask)
     }
 
     fn quote(
@@ -744,7 +743,16 @@ impl<'p> Spells<'p> {
             match self.preview_payment(context, priority, actor, &combined, true, |pools| {
                 prices.quote(&roles, &[], &quote, pools).is_some()
             }) {
-                Ok(_) => possible.push(fee),
+                Ok(payment) => {
+                    let mut play = resource_choice::SpellResourcePlay::new(
+                        ballot.spell,
+                        ballot.concealed.as_deref().copied(),
+                    );
+                    play.stage = resource_choice::SpellResourceStage::Ordered(Some(fee));
+                    if self.can_finish_payment(context, priority, play, &payment)? {
+                        possible.push(fee);
+                    }
+                }
                 Err(SpellError::Unaffordable) => (),
                 Err(error) => return Err(error),
             }
@@ -771,10 +779,10 @@ impl<'p> Spells<'p> {
         let (payment, targets) =
             self.ordered_election_payment(context, priority, origin, fee, request)?;
         if payment.relevant {
+            let mut play = resource_choice::SpellResourcePlay::new(origin.0, origin.1);
+            play.stage = resource_choice::SpellResourceStage::Ordered(fee);
             return Ok(SpellDeclaration::Resources(
-                SpellResourceBallot::new(request, ballot.spell, priority.window(), payment)
-                    .with_concealed(origin.1)
-                    .with_ordered_fee(fee),
+                self.resource_ballot(context, priority, play, request, payment)?,
             ));
         }
         targets
@@ -1070,6 +1078,15 @@ impl<'p> Spells<'p> {
         }
         .ok_or(SpellError::Unaffordable)?;
         if let Some(fee) = declaration.optional_fee {
+            // A target-based rebate can cover part or all of the elected Power cost.
+            // Record the election even when the combined payment uses no Power for it.
+            let price = RepeatQuote {
+                power: fee
+                    .price
+                    .power
+                    .min(prices.price_for(&declaration.chosen).power.printed().0),
+                ..fee.price
+            };
             let has_deflect = costs.stages.last().is_some_and(|stage| {
                 matches!(
                     stage.as_slice(),
@@ -1083,7 +1100,7 @@ impl<'p> Spells<'p> {
             mark_repeat_payment(
                 &mut costs,
                 fee.component,
-                fee.price,
+                price,
                 context.rune_rules,
                 &self.legends,
             )?;

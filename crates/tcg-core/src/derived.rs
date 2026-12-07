@@ -355,9 +355,10 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
         self.key = None;
     }
 
-    /// Refresh if a dependency changed and report whether recomputation occurred.
+    /// Refresh when layer inputs change. Orientation and order within a zone
+    /// are used by observation, but are not inputs to layer predicates or operations.
     pub fn refresh(&mut self, world: &WorldState) -> Result<bool, DerivedError> {
-        let key = world.cache_key();
+        let key = world.characteristics_key();
         if self.key == Some(key) {
             return Ok(false);
         }
@@ -383,7 +384,7 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
 
     /// Read a refreshed entry for the given world and revision.
     pub fn entity(&self, world: &WorldState, id: EntityId) -> Option<&DerivedEntity> {
-        if self.key == Some(world.cache_key()) && world.entity(id).is_some() {
+        if self.key == Some(world.characteristics_key()) && world.entity(id).is_some() {
             self.entries.get(usize::from(id.0))
         } else {
             None
@@ -397,6 +398,20 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
     ) -> Result<Option<&DerivedEntity>, DerivedError> {
         self.refresh(world)?;
         Ok(self.entity(world, id))
+    }
+
+    /// Read one derived value without materializing the other entries when there are no layers.
+    pub fn get_copied(
+        &mut self,
+        world: &WorldState,
+        id: EntityId,
+    ) -> Result<Option<DerivedEntity>, DerivedError> {
+        if self.rules.is_empty() {
+            return Ok(world
+                .entity(id)
+                .map(|state| DerivedEntity::from_base(*state, (self.base)(state.definition))));
+        }
+        self.get(world, id).map(|entry| entry.copied())
     }
 }
 
@@ -414,6 +429,17 @@ fn apply_rule(
         }
         _ => None,
     };
+    if let LayerPredicate::Entity(reference) = rule.predicate {
+        if world.resolve_entity(reference).is_some() {
+            rule.operation.apply(
+                &mut entries[usize::from(reference.entity.0)],
+                reference.entity,
+                copied,
+                world.seat_count(),
+            )?;
+        }
+        return Ok(());
+    }
     for (id, _) in world.entities() {
         let entry = &mut entries[usize::from(id.0)];
         if rule.predicate.matches(world, id, entry) {
@@ -509,6 +535,17 @@ mod tests {
             cache.get(&world, source.entity).unwrap().unwrap().stats[0],
             7
         );
+        world.set_orientation(source.entity, 1).unwrap();
+        assert!(!cache.refresh(&world).unwrap());
+        let zone = world.locate(source.entity).unwrap().zone;
+        world
+            .move_entity(
+                source.entity,
+                Location { zone, slot: 1 },
+                IncarnationChange::Preserve,
+            )
+            .unwrap();
+        assert!(!cache.refresh(&world).unwrap());
 
         let savepoint = world.begin().unwrap();
         world.retire_entity(source).unwrap();

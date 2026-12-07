@@ -566,15 +566,11 @@ impl<'p> BoardModel<'p> {
     ) -> Option<DerivedEntity> {
         let current = world.resolve_entity(reference)?;
         self.card(current.definition)?;
-        if let Some(entry) = self.derived.borrow().entity(world, reference.entity) {
-            return Some(*entry);
-        }
         self.derived
             .borrow_mut()
-            .get(world, reference.entity)
+            .get_copied(world, reference.entity)
             .ok()
             .flatten()
-            .copied()
     }
 }
 

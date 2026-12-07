@@ -548,8 +548,11 @@ impl<'p> LegendResources<'p> {
         source: EntityRef,
     ) -> Option<&SignedActivation<'p>> {
         let state = world.resolve_entity(source)?;
-        let location = world.locate(source.entity)?;
+        if state.orientation != READY {
+            return None;
+        }
         let activation = self.activations.get(&state.definition)?;
+        let location = world.locate(source.entity)?;
         let source_allowed = if activation.scope == SpendingScope::Board {
             self.zones.owned(state.controller, SeatZone::Base) == Some(location.zone)
                 || self
@@ -560,8 +563,7 @@ impl<'p> LegendResources<'p> {
             self.legend_zones().any(|zone| zone == location.zone)
         };
         let zone = world.zone(location.zone)?;
-        if state.orientation != READY
-            || !source_allowed
+        if !source_allowed
             || !activation
                 .spec
                 .active_zones

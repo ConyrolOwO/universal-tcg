@@ -383,6 +383,14 @@ impl<'p> HiddenCards<'p> {
         })
     }
 
+    pub(crate) fn has_placements(&self, actor: SeatId) -> bool {
+        self.entries.iter().any(|entry| entry.record.actor == actor)
+    }
+
+    pub(crate) fn has_hidden_cards(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
     /// Consume only records whose physical card already left the facedown zone.
     pub fn prune_moved(&mut self, world: &WorldState) {
         self.entries.retain(|entry| current(world, entry.record));
@@ -540,7 +548,7 @@ impl<'p> HiddenCards<'p> {
     }
 }
 
-fn placement_window<T>(priority: &Priority<T>, viewer: SeatId) -> bool {
+pub(crate) fn placement_window<T>(priority: &Priority<T>, viewer: SeatId) -> bool {
     priority.active() == viewer
         && priority.window() == Window::Main(viewer)
         && priority.showdown().is_none()

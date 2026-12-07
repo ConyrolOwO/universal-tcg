@@ -344,6 +344,7 @@ fn encode_priority(out: &mut Writer, prompt: PriorityPrompt) -> Result<()> {
         CombatDeathReplacement { .. } => 50,
         DeckInspection { .. } => 51,
         Predict { .. } => 52,
+        TriggerCostReplacement { .. } => 53,
     };
     out.u8(tag);
     match prompt {

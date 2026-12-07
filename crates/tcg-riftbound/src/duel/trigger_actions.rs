@@ -1,5 +1,3 @@
-use tcg_core::ZoneSpec;
-
 use crate::triggers::target_ballot::{
     TriggerPlacementWindow, TriggerTargetChoice, TriggerTargetContext, TriggerTargetError,
     TriggerTargetRequest, TriggerTargetResponse,
@@ -254,17 +252,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         location: Location,
         zone: ZoneSpec,
     ) -> Option<bool> {
-        if self.shown_prediction_visible(seat, entity, location.zone) {
-            return Some(true);
+        ObserverVisibility {
+            show_off: &self.show_off,
+            inspection: self.deck_inspection.as_ref(),
+            information: self.information_view(),
+            predict: &self.predict,
         }
-        self.deck_inspection
-            .as_ref()
-            .and_then(|inspection| inspection.visibility(seat, entity, location.zone))
-            .or_else(|| {
-                self.information_view()
-                    .visibility(seat, entity, location, zone)
-            })
-            .or_else(|| self.predict.visibility(seat, entity, location, zone))
+        .for_entity(seat, entity, location, zone)
     }
 
     pub(super) fn trigger_target_context<'a, H>(

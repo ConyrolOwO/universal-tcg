@@ -24,7 +24,15 @@ impl<'p> Spells<'p> {
                 continue;
             }
             match self.preview_concealed(context, priority, record) {
-                Ok(preview) => discovery.options.push(preview.option),
+                Ok(preview) => {
+                    let play = super::resource_choice::SpellResourcePlay::new(
+                        preview.option,
+                        Some(record),
+                    );
+                    if self.can_finish_payment(context, priority, play, &preview.payment)? {
+                        discovery.options.push(preview.option);
+                    }
+                }
                 Err(SpellError::WrongTargetShape | SpellError::Unaffordable) => {}
                 Err(SpellError::Unsupported(_)) => discovery.gaps.push(SpellGap {
                     source: record.source,
@@ -49,7 +57,8 @@ impl<'p> Spells<'p> {
         record: ConcealedRecord,
     ) -> Result<SpellDeclaration, SpellError> {
         let preview = self.preview_concealed(context, priority, record)?;
-        let declaration = Self::open_preview(preview, option, request, priority.window())?;
+        let declaration =
+            self.open_preview(context, priority, preview, (option, Some(record)), request)?;
         Ok(concealed_declaration(declaration, Some(record)))
     }
 
@@ -202,9 +211,6 @@ pub(super) fn concealed_declaration(
     match declaration {
         SpellDeclaration::Ordered(ballot) => {
             SpellDeclaration::Ordered(ballot.with_concealed(record))
-        }
-        SpellDeclaration::Resources(ballot) => {
-            SpellDeclaration::Resources(ballot.with_concealed(record))
         }
         declaration => declaration,
     }

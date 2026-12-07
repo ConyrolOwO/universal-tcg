@@ -27,6 +27,8 @@ use self::{
 
 pub const ENTITY_CAPACITY: usize = 512;
 pub const ZONE_CAPACITY: usize = 128;
+const PROJECTION_HISTORY: usize = 8;
+const _: () = assert!(ZONE_CAPACITY <= u128::BITS as usize);
 
 static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
 
@@ -172,6 +174,8 @@ pub struct WorldState {
     seats: u8,
     identity: u64,
     revision: u64,
+    characteristics_revision: u64,
+    projection_changes: [u128; PROJECTION_HISTORY],
 }
 
 impl Clone for WorldState {
@@ -183,6 +187,8 @@ impl Clone for WorldState {
             seats: self.seats,
             identity: world_identity(),
             revision: 0,
+            characteristics_revision: 0,
+            projection_changes: [0; PROJECTION_HISTORY],
         }
     }
 }
@@ -198,6 +204,8 @@ impl WorldState {
             seats,
             identity: world_identity(),
             revision: 0,
+            characteristics_revision: 0,
+            projection_changes: [0; PROJECTION_HISTORY],
         })
     }
 
@@ -233,6 +241,25 @@ impl WorldState {
 
     pub(crate) const fn cache_key(&self) -> (u64, u64) {
         (self.identity, self.revision)
+    }
+
+    pub(crate) const fn characteristics_key(&self) -> (u64, u64) {
+        (self.identity, self.characteristics_revision)
+    }
+
+    /// Zones that may differ from a recent projection of this world.
+    pub(crate) fn changed_zones_since(&self, key: Option<(u64, u64)>) -> u128 {
+        let Some((identity, revision)) = key else {
+            return u128::MAX;
+        };
+        if identity != self.identity
+            || self.revision.wrapping_sub(revision) > PROJECTION_HISTORY as u64
+        {
+            return u128::MAX;
+        }
+        (revision..self.revision).fold(0, |dirty, prior| {
+            dirty | self.projection_changes[(prior + 1) as usize % PROJECTION_HISTORY]
+        })
     }
 
     /// Whether additional game-owned state would need to join a world transaction.
@@ -287,7 +314,7 @@ impl WorldState {
         }
         let id = self.storage_mut().add_zone(zone);
         self.trail.record(UndoEntry::AddZone);
-        self.changed();
+        self.changed_in_zones(1 << id.0);
         Ok(id)
     }
 
@@ -323,7 +350,7 @@ impl WorldState {
             vacant_incarnation,
             prior_start,
         });
-        self.changed();
+        self.changed_in_zones(1 << to.zone.0);
         Ok(id)
     }
 
@@ -348,7 +375,7 @@ impl WorldState {
             location,
             prior,
         });
-        self.changed();
+        self.changed_in_zones(1 << location.zone.0);
         Ok(())
     }
 
@@ -388,7 +415,12 @@ impl WorldState {
             location: from,
             incarnation: prior,
         });
-        self.changed();
+        let zones = (1 << from.zone.0) | (1 << to.zone.0);
+        if same_zone {
+            self.changed_projection(zones);
+        } else {
+            self.changed_in_zones(zones);
+        }
         Ok(())
     }
 
@@ -405,7 +437,7 @@ impl WorldState {
         if controller != prior {
             self.storage_mut().entities[usize::from(entity.0)].controller = controller;
             self.trail.record(UndoEntry::Controller { entity, prior });
-            self.changed();
+            self.changed_in_zones(self.entity_zone_bit(entity));
         }
         Ok(())
     }
@@ -423,7 +455,7 @@ impl WorldState {
         if definition != prior {
             self.storage_mut().entities[usize::from(entity.0)].definition = definition;
             self.trail.record(UndoEntry::Definition { entity, prior });
-            self.changed();
+            self.changed_in_zones(self.entity_zone_bit(entity));
         }
         Ok(())
     }
@@ -440,7 +472,7 @@ impl WorldState {
         if keywords != prior {
             self.storage_mut().entities[usize::from(entity.0)].keywords = keywords;
             self.trail.record(UndoEntry::Keywords { entity, prior });
-            self.changed();
+            self.changed_in_zones(self.entity_zone_bit(entity));
         }
         Ok(())
     }
@@ -453,7 +485,7 @@ impl WorldState {
         if orientation != prior {
             self.storage_mut().entities[usize::from(entity.0)].orientation = orientation;
             self.trail.record(UndoEntry::Orientation { entity, prior });
-            self.changed();
+            self.changed_projection(self.entity_zone_bit(entity));
         }
         Ok(())
     }
@@ -540,10 +572,29 @@ impl WorldState {
     }
 
     fn changed(&mut self) {
+        self.changed_in_zones(u128::MAX);
+    }
+
+    fn changed_in_zones(&mut self, zones: u128) {
+        self.characteristics_revision = self.characteristics_revision.wrapping_add(1);
+        self.changed_projection(zones);
+    }
+
+    fn changed_projection(&mut self, zones: u128) {
         self.revision = self.revision.wrapping_add(1);
+        self.projection_changes[self.revision as usize % PROJECTION_HISTORY] = zones;
         if self.revision == 0 {
             self.identity = world_identity();
+            self.characteristics_revision = 0;
         }
+    }
+
+    fn entity_zone_bit(&self, entity: EntityId) -> u128 {
+        1 << self
+            .locate(entity)
+            .expect("a changed entity is live")
+            .zone
+            .0
     }
 
     fn zone_len(&self, zone: ZoneId) -> Result<usize, WorldError> {

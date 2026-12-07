@@ -24,6 +24,8 @@ use super::*;
 
 #[path = "performance/audit.rs"]
 mod audit;
+#[path = "performance/stress.rs"]
+mod stress;
 
 const GAMES: usize = 36;
 const DECISION_LIMIT: usize = 4096;
@@ -93,10 +95,19 @@ impl<'p> Workload<'p> {
     }
 
     fn start(&self, pair: &Pair<'p>, seed: u64) -> Result<NativeSession<'p>> {
+        self.start_with_mulligans(pair, seed, [&[2, 0], &[1]])
+    }
+
+    fn start_with_mulligans(
+        &self,
+        pair: &Pair<'p>,
+        seed: u64,
+        mulligans: [&[usize]; 2],
+    ) -> Result<NativeSession<'p>> {
         let mut opening = pair
             .opening
             .start(None, Xoshiro256PlusPlus::from_seed(seed))?;
-        for indices in [&[2, 0][..], &[1][..]] {
+        for indices in mulligans {
             let OpeningProgress::Mulligan { actor, request_id } = opening.advance() else {
                 return Err("expected two tournament mulligans".into());
             };
@@ -148,6 +159,7 @@ impl Policy {
             SessionPhase::Priority(
                 PriorityPrompt::DeploymentCostReplacement { .. }
                 | PriorityPrompt::SpellCostReplacement { .. }
+                | PriorityPrompt::TriggerCostReplacement { .. }
                 | PriorityPrompt::DeathReplacement { .. }
                 | PriorityPrompt::CombatDeathReplacement { .. },
             ) => (

@@ -1,7 +1,10 @@
+use tcg_ir::vm::Orientation;
 use tcg_pack::game_pack::PackBytes;
 
 use super::*;
 use crate::{
+    ballots::PriorityActionKind,
+    duel::session::{RiftboundSession, SessionInput, SessionPhase, SessionProgress, score_policy},
     predict::PredictActionKind,
     resources::RuneDomain,
     triggers::target_ballot::{TriggerActionKind, TriggerTargetResponse},
@@ -24,11 +27,20 @@ fn at_site<'p>(
     card: &str,
     controller: SeatId,
 ) -> Duel<'p, Xoshiro256PlusPlus> {
-    let original = setup_duel(pack, DECK);
+    at_deck_site(pack, DECK, card, controller)
+}
+
+fn at_deck_site<'p>(
+    pack: &PackView<'p>,
+    deck: &str,
+    card: &str,
+    controller: SeatId,
+) -> Duel<'p, Xoshiro256PlusPlus> {
+    let original = setup_duel(pack, deck);
     let selected = original.entry.battlefields[0].definition;
     let original_id = pack.body.cards[selected.0 as usize].card_id.to_native();
     let old_card = pack.body.strings[original_id as usize].as_str();
-    let deck = DECK.replace(old_card, card);
+    let deck = deck.replace(old_card, card);
     let mut duel = setup_duel(pack, &deck);
     let selected = duel.entry.battlefields[0].definition;
     assert_eq!(
@@ -294,6 +306,258 @@ fn v136_tournament_site_valley_commits_the_fee_and_follows_the_same_board_unit()
         assert_eq!(
             duel.view().counter(live, buff),
             Some(i32::from(!leaves_play))
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the signed V136 tournament site package at TCG_RIFTBOUND_V136_PACK"]
+fn v136_tournament_site_monastery_skips_without_a_buff_and_draws_after_payment() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let buff = pack_symbol(pack.body, "counter", "buff").unwrap();
+    let might = pack_symbol(pack.body, "stat", "might").unwrap();
+    for election in [None, Some(false), Some(true)] {
+        let mut duel = at_site(&pack, "riftbound:monastery-of-hirana", A);
+        let zones = duel.zones();
+        let site = zones.fields[0];
+        let hand = zones.owned(A, SeatZone::Hand).unwrap();
+        let base_a = zones.owned(A, SeatZone::Base).unwrap();
+        let base_b = zones.owned(B, SeatZone::Base).unwrap();
+        place(&mut duel, "riftbound:veteran-poro", A, site);
+        let donor = place(&mut duel, "riftbound:veteran-poro", A, base_a);
+        let opponent = place(&mut duel, "riftbound:veteran-poro", B, base_b);
+        let original_might = duel.derived_stat(donor, might).unwrap();
+        let origin = Origin {
+            actor: A,
+            source: duel.entry.battlefields[0].card,
+            chain_item: None,
+        };
+        duel.add_counters(origin, &[opponent], buff, 1).unwrap();
+        if election.is_some() {
+            duel.add_counters(origin, &[donor], buff, 1).unwrap();
+            assert_eq!(duel.derived_stat(donor, might), Some(original_might + 1));
+        }
+        let policy = score_policy(&duel);
+        assert!(matches!(
+            duel.score(
+                BattlefieldScore {
+                    actor: A,
+                    site,
+                    kind: UnitScoringKind::Conquer,
+                },
+                policy,
+            )
+            .unwrap(),
+            BattlefieldOutcome::Scored { .. }
+        ));
+        assert_eq!(duel.pending_triggers().len(), 1);
+
+        let mut session = RiftboundSession::new(duel);
+        let hand_count =
+            |session: &RiftboundSession<'_, _>| session.duel().world().members(hand).unwrap().len();
+        let before = hand_count(&session);
+        let SessionProgress::Choice(fee) = session.advance().unwrap() else {
+            panic!("the turn should continue after scoring");
+        };
+        if let Some(pay) = election {
+            assert!(matches!(
+                fee.phase,
+                SessionPhase::Priority(PriorityPrompt::TriggerObjectFee { actor: A, .. })
+            ));
+            let view = session.observe(A).unwrap();
+            let [payment, skip] = view.candidates().unwrap() else {
+                panic!("only the friendly buffed Unit and skip are legal");
+            };
+            assert_eq!(
+                (payment.kind, skip.kind),
+                (REMOVE_BUFF_TRIGGER_FEE, SKIP_TRIGGER_FEE)
+            );
+            assert_eq!(
+                view.observer
+                    .resolve_handle(session.duel().world(), payment.subject.unwrap()),
+                Some(donor)
+            );
+            assert!(session.observe(B).unwrap().candidates().is_none());
+            assert!(
+                session
+                    .submit(B, fee.request, &SessionInput::Option(0))
+                    .is_err()
+            );
+            assert!(
+                session
+                    .submit(A, fee.request, &SessionInput::Option(2))
+                    .is_err()
+            );
+            assert_eq!(session.duel().view().counter(donor, buff), Some(1));
+            session
+                .submit(A, fee.request, &SessionInput::Option(u16::from(!pay)))
+                .unwrap();
+            assert_eq!(
+                session.duel().derived_stat(donor, might),
+                Some(original_might + i32::from(!pay))
+            );
+            assert_eq!(
+                session.duel().view().counter(donor, buff),
+                Some(i32::from(!pay))
+            );
+            assert_eq!(hand_count(&session), before);
+
+            if pay {
+                for _ in 0..2 {
+                    let SessionProgress::Choice(priority) = session.advance().unwrap() else {
+                        panic!("the paid trigger should offer priority before resolving");
+                    };
+                    let pass = session
+                        .observe(priority.actor)
+                        .unwrap()
+                        .candidates()
+                        .unwrap()
+                        .iter()
+                        .position(|action| action.kind == PriorityActionKind::Pass as u16)
+                        .unwrap()
+                        .try_into()
+                        .unwrap();
+                    session
+                        .submit(
+                            priority.actor,
+                            priority.request,
+                            &SessionInput::Option(pass),
+                        )
+                        .unwrap();
+                }
+                session.advance().unwrap();
+            }
+        } else {
+            assert!(matches!(
+                fee.phase,
+                SessionPhase::Priority(PriorityPrompt::Choice { .. })
+            ));
+            assert!(session.duel().turn().priority().chain().is_empty());
+        }
+        assert!(session.duel().pending_triggers().is_empty());
+        assert_eq!(session.duel().view().counter(opponent, buff), Some(1));
+        assert_eq!(
+            hand_count(&session),
+            before + usize::from(election == Some(true))
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the signed V136 tournament site package at TCG_RIFTBOUND_V136_PACK"]
+fn v136_tournament_site_dusk_rose_lab_resumes_its_destroy_fee_after_legend_recall() {
+    use crate::battlefield_effects::ReplacementKind;
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let deck = include_str!("../../../../decks/reference/tournament/shanghai-04.json");
+    let mut duel = at_deck_site(&pack, deck, "riftbound:dusk-rose-lab", A);
+    let zones = duel.zones();
+    let site = zones.fields[0];
+    let base = zones.owned(A, SeatZone::Base).unwrap();
+    let trash = zones.owned(A, SeatZone::Trash).unwrap();
+    let donor = place(&mut duel, "riftbound:veteran-poro", A, site);
+    let source = duel.entry.battlefields[0].card;
+    let boss = duel
+        .zone_members(zones.owned(A, SeatZone::Legend).unwrap())
+        .unwrap()[0];
+    let power = duel.rules.runes.power(RuneDomain::Order);
+    duel.resources.set(A, power, 1).unwrap();
+    let buff = pack_symbol(pack.body, "counter", "buff").unwrap();
+    duel.add_counters(
+        Origin {
+            actor: A,
+            source,
+            chain_item: None,
+        },
+        &[donor],
+        buff,
+        1,
+    )
+    .unwrap();
+    let event = board_event(
+        duel.event_kind("beginning_phase_start").unwrap(),
+        A,
+        Some(source),
+    );
+    duel.capture_event(&event, |_, _| 0).unwrap();
+
+    let mut session = RiftboundSession::new(duel);
+    let SessionProgress::Choice(fee) = session.advance().unwrap() else {
+        panic!("Dusk Rose Lab should prompt for its trigger fee");
+    };
+    assert!(matches!(
+        fee.phase,
+        SessionPhase::Priority(PriorityPrompt::TriggerFee { .. })
+    ));
+    session
+        .submit(A, fee.request, &SessionInput::Option(0))
+        .unwrap();
+    let SessionProgress::Choice(payment) = session.advance().unwrap() else {
+        panic!("the site needs a Unit to destroy");
+    };
+    assert!(matches!(
+        payment.phase,
+        SessionPhase::Priority(PriorityPrompt::TriggerObjectFee { .. })
+    ));
+    session
+        .submit(A, payment.request, &SessionInput::Option(0))
+        .unwrap();
+    let SessionProgress::Choice(replacement) = session.advance().unwrap() else {
+        panic!("The Boss should offer to replace the destroy cost");
+    };
+    assert!(matches!(
+        replacement.phase,
+        SessionPhase::Priority(PriorityPrompt::TriggerCostReplacement { .. })
+    ));
+    assert!(session.observe(B).unwrap().death_replacement().is_none());
+    assert!(session.duel().turn().priority().chain().is_empty());
+    assert_eq!(session.duel().entity_zone(donor), Some(site));
+    assert_eq!(session.duel().resources.amount(A, power), Some(1));
+
+    for recall in [true, false] {
+        let mut branch = session.clone();
+        assert!(
+            branch
+                .submit(A, replacement.request, &SessionInput::Option(u16::MAX))
+                .is_err()
+        );
+        let view = branch.observe(A).unwrap();
+        let (_, choices) = view.death_replacement().unwrap();
+        let option = choices
+            .iter()
+            .position(|choice| {
+                choice.kind
+                    == if recall {
+                        ReplacementKind::LegendRecall
+                    } else {
+                        ReplacementKind::DeclineLegendRecall
+                    }
+            })
+            .unwrap()
+            .try_into()
+            .unwrap();
+        branch
+            .submit(A, replacement.request, &SessionInput::Option(option))
+            .unwrap();
+        assert_eq!(branch.duel().turn().priority().chain().len(), 1);
+        assert!(branch.duel().pending_triggers().is_empty());
+        assert_eq!(
+            branch.duel().world().locate(donor.entity).unwrap().zone,
+            if recall { base } else { trash }
+        );
+        assert_eq!(
+            branch.duel().orientation(boss),
+            Some(if recall {
+                Orientation::Exhausted
+            } else {
+                Orientation::Ready
+            })
+        );
+        assert_eq!(
+            branch.duel().resources.amount(A, power),
+            Some(u32::from(!recall))
         );
     }
 }

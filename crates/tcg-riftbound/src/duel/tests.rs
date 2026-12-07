@@ -1309,6 +1309,123 @@ fn v136_daughter_activates_before_flash_targets_without_reopening_the_chain() {
     assert_eq!(submit_pass(&mut duel, a), Window::ReadyToResolve(upper));
 }
 
+#[test]
+#[ignore = "requires the 689-slot V136 tournament pack at TCG_RIFTBOUND_V136_PACK"]
+fn v136_offer_resource_ballot_preserves_a_gear_target() {
+    use crate::{
+        legend_resources::{LEGEND_RESOURCE_ACTION, SpendingScope},
+        spells::{CONTINUE_SPELL_PAYMENT, SpellResourceResponse, SpellTargetResponse},
+    };
+
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    for (fixture, can_spend_gold) in [
+        (
+            include_str!("../../../../decks/reference/tournament/budapest-15.json"),
+            false,
+        ),
+        (
+            include_str!("../../../../decks/reference/tournament/budapest-08.json"),
+            true,
+        ),
+    ] {
+        let mut duel = setup_duel(&pack, fixture);
+        let zones = duel.zones();
+        let spell = place(
+            &mut duel,
+            "riftbound:an-offer-you-can-t-refuse",
+            a,
+            zones.owned(a, SeatZone::Hand).unwrap(),
+        );
+        let gold = place(
+            &mut duel,
+            "riftbound:gold",
+            a,
+            zones.owned(a, SeatZone::Base).unwrap(),
+        );
+        let gear = if can_spend_gold {
+            place(
+                &mut duel,
+                "riftbound:long-sword",
+                b,
+                zones.owned(b, SeatZone::Base).unwrap(),
+            )
+        } else {
+            gold
+        };
+        let energy = duel.rules.runes.energy();
+        let wild = duel.rules.runes.wild();
+        duel.resources.set(a, energy, 8).unwrap();
+        duel.resources.set(a, wild, 4).unwrap();
+        assert!(matches!(
+            choose_visible_spell(&mut duel, a, spell),
+            PrioritySubmission::SpellResources(_)
+        ));
+        let choose = |duel: &Duel<'_, Xoshiro256PlusPlus>, kind, scope: Option<SpendingScope>| {
+            let view = duel.observe(a).unwrap();
+            assert!(duel.observe(b).unwrap().candidates().is_none());
+            let index = view.candidates().unwrap().iter().position(|action| {
+                action.kind == kind && scope.is_none_or(|scope| action.aux == scope as u16)
+            });
+            index.map(|option| SpellResourceResponse {
+                request: view.spell_resources_request().unwrap(),
+                option: u16::try_from(option).unwrap(),
+            })
+        };
+        let use_gold = choose(&duel, LEGEND_RESOURCE_ACTION, Some(SpendingScope::Board));
+        assert_eq!(use_gold.is_some(), can_spend_gold);
+        if let Some(use_gold) = use_gold {
+            let PrioritySubmission::LegendResource(credit) =
+                duel.submit_spell_resources(a, use_gold).unwrap()
+            else {
+                panic!("spending Gold leaves another legal Gear target");
+            };
+            assert_eq!(credit.source, gold);
+            assert!(duel.world().resolve_entity(gold).is_none());
+            assert_eq!(duel.resources.amount(a, wild), Some(5));
+            assert!(duel.submit_spell_resources(a, use_gold).is_err());
+            let legend = choose(&duel, LEGEND_RESOURCE_ACTION, Some(SpendingScope::Spell)).unwrap();
+            let PrioritySubmission::LegendResource(credit) =
+                duel.submit_spell_resources(a, legend).unwrap()
+            else {
+                panic!("Daughter may activate before a required Gear target is declared");
+            };
+            assert_eq!(duel.resources.amount(a, credit.resource), Some(1));
+        } else {
+            assert_eq!(duel.resources.amount(a, wild), Some(4));
+            assert_eq!(
+                duel.world().resolve_entity(gold).unwrap().orientation,
+                READY
+            );
+        }
+        let continue_payment = choose(&duel, CONTINUE_SPELL_PAYMENT, None).unwrap();
+        let PrioritySubmission::SpellTarget(request) =
+            duel.submit_spell_resources(a, continue_payment).unwrap()
+        else {
+            panic!("a valid payment leaves a target declaration");
+        };
+        let view = duel.observe(a).unwrap();
+        let [candidate] = view.candidates().unwrap() else {
+            panic!("exactly one Gear remains in play");
+        };
+        assert_eq!(
+            view.observer
+                .resolve_handle(view.world, candidate.subject.unwrap()),
+            Some(gear)
+        );
+        duel.submit_spell_target(
+            a,
+            SpellTargetResponse {
+                request,
+                options: &[0],
+            },
+        )
+        .unwrap();
+    }
+}
+
 fn choose_visible_spell(
     duel: &mut Duel<'_, Xoshiro256PlusPlus>,
     seat: SeatId,

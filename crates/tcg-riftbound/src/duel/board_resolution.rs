@@ -27,6 +27,7 @@ enum RequestSource {
     Cleanup(ChainId),
     AnnouncedBuff(ChainId),
     CardCost,
+    TriggerCost,
     Combat,
 }
 
@@ -69,6 +70,12 @@ impl PaidCardDestroy {
     }
 }
 
+#[derive(Clone)]
+struct PaidTriggerDestroy {
+    index: usize,
+    prepared: PreparedTrigger,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Resolution {
     registrations: Vec<TurnReplacement>,
@@ -76,6 +83,7 @@ pub(super) struct Resolution {
     pending: Option<PendingDeaths>,
     request: Option<(NonZeroU32, RequestSource)>,
     card_cost: Option<PaidCardDestroy>,
+    trigger_cost: Option<Box<PaidTriggerDestroy>>,
     needs_sweep: Option<SeatId>,
     combat_choice: Option<Box<CombatChoice>>,
 }
@@ -121,6 +129,10 @@ impl Resolution {
 
     pub(super) fn waiting_card_cost(&self) -> bool {
         self.card_cost.is_some()
+    }
+
+    pub(super) fn waiting_trigger_cost(&self) -> bool {
+        self.trigger_cost.is_some()
     }
 
     pub(super) fn affects_lethality(&mut self, actor: SeatId) {
@@ -294,10 +306,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.rebuild_observers(None)?;
                 Ok(ChainProgress::Announced(id))
             }
-            RequestSource::CardCost | RequestSource::Combat => {
+            RequestSource::CardCost | RequestSource::TriggerCost | RequestSource::Combat => {
                 Err(BallotError::StaleRequest.into())
             }
         }
+    }
+
+    pub fn submit_trigger_cost_replacement(
+        &mut self,
+        actor: SeatId,
+        answer: PriorityResponse,
+    ) -> Result<TriggerTargetSubmission> {
+        if !matches!(
+            self.check_death_response(actor, answer)?,
+            RequestSource::TriggerCost
+        ) {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let mut next = self.clone();
+        let deaths = next.continue_deaths(usize::from(answer.option))?;
+        let paid = next
+            .board_resolution
+            .trigger_cost
+            .take()
+            .ok_or(BallotError::StaleRequest)?;
+        let result = next.continue_trigger_cost_death(*paid, deaths)?;
+        *self = next;
+        Ok(result)
     }
 
     pub fn submit_spell_cost_replacement(
@@ -407,6 +442,53 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 } else {
                     PrioritySubmission::SpellCostReplacement(request)
                 })
+            }
+        }
+    }
+
+    pub(super) fn begin_trigger_cost_death(
+        &mut self,
+        index: usize,
+        prepared: PreparedTrigger,
+        target: EntityRef,
+    ) -> Result<TriggerTargetSubmission> {
+        let origin = prepared.capture.origin;
+        let deaths = self.begin_deaths(DeathBatch::Destroy {
+            actor: origin.actor,
+            source: Some(origin.source),
+            cards: &[target],
+        })?;
+        self.replace_priority_projection(ProjectedChoice::None);
+        self.continue_trigger_cost_death(PaidTriggerDestroy { index, prepared }, deaths)
+    }
+
+    fn continue_trigger_cost_death(
+        &mut self,
+        paid: PaidTriggerDestroy,
+        deaths: DeathProgress,
+    ) -> Result<TriggerTargetSubmission> {
+        match deaths {
+            DeathProgress::Applied(receipt) => {
+                if !receipt.original.departures.is_empty() || !receipt.replacements.is_empty() {
+                    self.board_resolution.affects_lethality(self.turn.active());
+                }
+                self.commit_death_receipt(&receipt)?;
+                let chain = self.finish_prepared_trigger(paid.index, Some(paid.prepared))?;
+                self.finish_targeted_trigger(chain)
+            }
+            DeathProgress::Awaiting(pending) => {
+                let actor = pending.chooser();
+                self.issue_death_request(RequestSource::TriggerCost)?;
+                self.board_resolution.pending = Some(pending);
+                self.board_resolution.trigger_cost = Some(Box::new(paid));
+                let (request, _) = self
+                    .board_resolution
+                    .request
+                    .expect("issued trigger cost request");
+                self.rebuild_observers(None)?;
+                Ok(TriggerTargetSubmission::Choice(
+                    PriorityPrompt::TriggerCostReplacement { request, actor },
+                ))
             }
         }
     }
@@ -575,7 +657,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.sweep_board_lethal_with(None)
     }
 
-    pub(super) fn settle_spell_buff_donor(&mut self, item: ChainId, actor: SeatId) -> Result<()> {
+    pub(super) fn settle_buff_payment(&mut self, item: ChainId, actor: SeatId) -> Result<()> {
         self.board_resolution.affects_lethality(actor);
         self.sweep_board_lethal_with(Some(RequestSource::AnnouncedBuff(item)))?;
         Ok(())

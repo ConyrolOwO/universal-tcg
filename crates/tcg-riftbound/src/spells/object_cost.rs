@@ -329,15 +329,15 @@ impl Spells<'_> {
         let preview = self.preview_spell(context, priority, spell.actor, spell.source)?;
         preview.check_chosen_object(spell, paid)?;
         if preview.payment.relevant {
-            return Ok(SpellDeclaration::Resources(
-                SpellResourceBallot::with_object(
-                    next_request,
-                    spell,
-                    ballot.window,
-                    preview.payment,
-                    paid,
-                ),
-            ));
+            let mut play = super::resource_choice::SpellResourcePlay::new(spell, None);
+            play.stage = super::resource_choice::SpellResourceStage::Object(paid);
+            return Ok(SpellDeclaration::Resources(self.resource_ballot(
+                context,
+                priority,
+                play,
+                next_request,
+                preview.payment,
+            )?));
         }
         preview.finish_object(ballot.window, paid)
     }

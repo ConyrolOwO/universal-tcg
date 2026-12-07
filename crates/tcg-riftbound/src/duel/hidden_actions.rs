@@ -6,7 +6,7 @@ use crate::{
     hidden::{
         HiddenPermanentChoice, HiddenPermanentOption, HiddenSite, HiddenUnitChoice,
         HiddenUnitOption, HiddenUnitWindow, HideChoice, HideContext, HideOption, HideWindow,
-        RevealedPermanent, RevealedUnit,
+        RevealedPermanent, RevealedUnit, placement_window,
     },
     legend_resources::{LegendResourceAction, SpendingScope},
 };
@@ -33,7 +33,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn hidden_reveal_sites(&self, actor: SeatId) -> [HiddenSite; 3] {
-        let mut sites = self.hidden_sites();
+        let mut sites = self.fields.map(HiddenSite::from);
         let view = self.view();
         for site in sites.iter_mut().take(self.field_count()) {
             site.can_reveal =
@@ -70,6 +70,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn discover_hide_placements(&mut self, actor: SeatId) -> Result<Vec<HideOption>> {
+        if !placement_window(self.turn.priority(), actor)
+            || !self
+                .battlefield_control()
+                .iter()
+                .any(|field| field.controller == Some(actor))
+        {
+            return Ok(Vec::new());
+        }
         let sites = self.hidden_sites();
         let sites = &sites[..self.field_count()];
         let mut preview = None;
@@ -195,6 +203,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn concealed_records(&self, actor: SeatId) -> Vec<ConcealedRecord> {
+        if !self.hidden.has_placements(actor) {
+            return Vec::new();
+        }
         let sites = self.hidden_reveal_sites(actor);
         self.hidden
             .ready_to_reveal(
@@ -210,6 +221,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn discover_revealed_units(&self, actor: SeatId) -> Vec<HiddenUnitOption> {
+        if !self.hidden.has_placements(actor) {
+            return Vec::new();
+        }
         let sites = self.hidden_reveal_sites(actor);
         let allowed = |world: &WorldState, choice: HiddenUnitChoice| {
             has_capacity(world, choice)
@@ -226,6 +240,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn discover_revealed_gear(&self, actor: SeatId) -> Vec<HiddenPermanentOption> {
+        if !self.hidden.has_placements(actor) {
+            return Vec::new();
+        }
         let sites = self.hidden_reveal_sites(actor);
         self.hidden.permanent_options(
             &self.entry.world,

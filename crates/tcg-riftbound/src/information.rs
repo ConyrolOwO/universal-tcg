@@ -310,6 +310,12 @@ pub struct InformationView<'a, 'p> {
 }
 
 impl InformationView<'_, '_> {
+    pub(crate) fn overrides_zone_visibility(&self) -> bool {
+        self.hidden.has_hidden_cards()
+            || !self.scopes.public_hand_cards.is_empty()
+            || !self.scopes.hands.is_empty()
+    }
+
     pub(crate) fn with_disclosed_facedown(mut self, source: Option<EntityRef>) -> Self {
         self.disclosed_facedown = source;
         self

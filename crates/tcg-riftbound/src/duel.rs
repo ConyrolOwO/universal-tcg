@@ -87,6 +87,7 @@ use std::{
 
 use tcg_core::{
     CardDefId, EntityRef, IncarnationChange, Location, SeatId, WorldError, WorldState, ZoneId,
+    ZoneSpec,
     choice::ChoiceSchema,
     derived::LayerRule,
     events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
@@ -156,14 +157,15 @@ pub use token_play::TokenDestinationResponse;
 use token_play::{QueuedTokenPlay, TokenDestinationBallot, TokenPlays};
 pub use trigger_actions::{TriggerTargetPrompt, TriggerTargetSubmission};
 pub use trigger_fee::{
-    DESTROY_TRIGGER_FEE, DISCARD_TRIGGER_FEE, PAY_TRIGGER_FEE, SKIP_TRIGGER_FEE,
+    DESTROY_TRIGGER_FEE, DISCARD_TRIGGER_FEE, PAY_TRIGGER_FEE, REMOVE_BUFF_TRIGGER_FEE,
+    SKIP_TRIGGER_FEE,
 };
 pub use zone_trigger_actions::{ZoneTriggerPrompt, ZoneTriggerStep};
 
 use crate::{
     ballots::{
         ActionCost, BallotError, DeferredAction, GearActivationOption, PriorityAction,
-        PriorityBallot, PriorityBallotState, PriorityChoices, PriorityPrivateOptions,
+        PriorityBallot, PriorityBallotBuffers, PriorityChoices, PriorityPrivateOptions,
         PriorityResponse,
     },
     battlefield_effects::{BattlefieldEffects, DeathChoice},
@@ -540,6 +542,10 @@ pub enum PriorityPrompt {
         actor: SeatId,
     },
     DeathReplacement {
+        request: NonZeroU32,
+        actor: SeatId,
+    },
+    TriggerCostReplacement {
         request: NonZeroU32,
         actor: SeatId,
     },
@@ -1148,7 +1154,43 @@ pub struct Duel<'p, R> {
     terminal_after_effect: Option<SeatId>,
     beginning_dispatched: bool,
     projected_choice: ProjectedChoice,
+    priority_buffers: PriorityBallotBuffers,
     priority_sequence: u32,
+}
+
+struct ObserverVisibility<'a, 'p> {
+    show_off: &'a show_off::ShowOff,
+    inspection: Option<&'a DeckInspection>,
+    information: crate::information::InformationView<'a, 'p>,
+    predict: &'a Predict,
+}
+
+impl ObserverVisibility<'_, '_> {
+    fn overrides_zone_visibility(&self) -> bool {
+        self.show_off.has_private_prediction()
+            || self.inspection.is_some()
+            || self.information.overrides_zone_visibility()
+            || self.predict.has_known_cards()
+    }
+
+    fn for_entity(
+        &self,
+        seat: SeatId,
+        entity: EntityRef,
+        location: Location,
+        zone: ZoneSpec,
+    ) -> Option<bool> {
+        if self
+            .show_off
+            .prediction_visible(seat, entity, location.zone)
+        {
+            return Some(true);
+        }
+        self.inspection
+            .and_then(|inspection| inspection.visibility(seat, entity, location.zone))
+            .or_else(|| self.information.visibility(seat, entity, location, zone))
+            .or_else(|| self.predict.visibility(seat, entity, location, zone))
+    }
 }
 
 impl<'p, R: RngSource + Clone> Duel<'p, R> {
@@ -1240,6 +1282,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             terminal_after_effect: None,
             beginning_dispatched: false,
             projected_choice: ProjectedChoice::None,
+            priority_buffers: PriorityBallotBuffers::default(),
             priority_sequence: 0,
         })
     }
@@ -1592,11 +1635,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Err(BallotError::StaleRequest.into());
         }
         self.rebuild_observers(ballot)?;
-        self.projected_choice = if ballot.is_some() {
+        self.replace_priority_projection(if ballot.is_some() {
             ProjectedChoice::External
         } else {
             ProjectedChoice::None
-        };
+        });
         Ok(())
     }
 
@@ -1759,6 +1802,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             }
             if self.board_resolution.waiting_spell_cost() {
                 return Ok(PriorityPrompt::SpellCostReplacement {
+                    request,
+                    actor: pending.chooser(),
+                });
+            }
+            if self.board_resolution.waiting_trigger_cost() {
+                return Ok(PriorityPrompt::TriggerCostReplacement {
                     request,
                     actor: pending.chooser(),
                 });
@@ -1959,10 +2008,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             movement: &self.rules.movement,
             fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
         };
-        let open_site = self.open_route_site();
-        let extra_gankers = self.extra_gankers();
-        let base_routes = self.base_move_routes(actor);
-        let ballot = choices.build_with_private_options(
+        let (open_site, extra_gankers, base_routes) = if matches!(window, Window::Main(_)) {
+            (
+                self.open_route_site(),
+                self.extra_gankers(),
+                self.base_move_routes(actor),
+            )
+        } else {
+            (None, Vec::new(), (None, [None; 3]))
+        };
+        let ballot = choices.populate_ballot(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -1970,7 +2025,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 board: &board,
             },
             &self.turn,
-            request,
+            PriorityBallot::new(
+                request,
+                actor,
+                window,
+                std::mem::take(&mut self.priority_buffers),
+            ),
             layers::move_rules(
                 &self.board,
                 self.rules.move_restriction,
@@ -1989,17 +2049,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             },
             deferred,
         )?;
-        let PriorityBallotState::Choice(ballot) = ballot else {
-            unreachable!("the current priority window belongs to a seat");
-        };
         self.rebuild_observers(Some(ballot.projection()))?;
         let actor = ballot.actor();
         self.priority_sequence = request.get();
-        self.projected_choice = ProjectedChoice::Priority {
+        self.replace_priority_projection(ProjectedChoice::Priority {
             turn: self.turn.turn(),
             ballot,
             spell_gaps: spells.gaps,
-        };
+        });
         Ok(PriorityPrompt::Choice { request, actor })
     }
 
@@ -3754,7 +3811,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         self.capture_announced_targets(id, actor)?;
         if donor.is_some() {
-            self.settle_spell_buff_donor(id, actor)?;
+            self.settle_buff_payment(id, actor)?;
         }
         Ok(())
     }
@@ -3778,14 +3835,32 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     fn rebuild_observers(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
-        self.information.prune_departures(&self.entry.world);
-        let mut observers = self.entry.observers.clone();
-        for cache in &mut observers {
-            cache.rebuild(&self.entry.world, ballot, |seat, entity, location, zone| {
-                self.private_visibility(seat, entity, location, zone)
-            })?;
+        let world = &self.entry.world;
+        self.information.prune_departures(world);
+        let visibility = ObserverVisibility {
+            show_off: &self.show_off,
+            inspection: self.deck_inspection.as_ref(),
+            information: self
+                .information
+                .view(
+                    world,
+                    &self.hidden,
+                    self.turn.priority().window(),
+                    self.turn.turn(),
+                )
+                .with_disclosed_facedown(self.show_off_revealed_source()),
+            predict: &self.predict,
+        };
+        if visibility.overrides_zone_visibility() {
+            ObservationCache::rebuild_all(
+                &mut self.entry.observers,
+                world,
+                ballot,
+                |seat, entity, location, zone| visibility.for_entity(seat, entity, location, zone),
+            )?;
+        } else {
+            ObservationCache::rebuild_all_default(&mut self.entry.observers, world, ballot)?;
         }
-        self.entry.observers = observers;
         Ok(())
     }
 
@@ -3854,7 +3929,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 | ProjectedChoice::SpellRepeat { .. }
                 | ProjectedChoice::SpellRepeatTargets { .. }
         ) {
-            self.projected_choice = ProjectedChoice::None;
+            self.replace_priority_projection(ProjectedChoice::None);
+        }
+    }
+
+    fn replace_priority_projection(&mut self, next: ProjectedChoice) {
+        if let ProjectedChoice::Priority { ballot, .. } =
+            std::mem::replace(&mut self.projected_choice, next)
+        {
+            self.priority_buffers = ballot.into_empty_buffers();
         }
     }
 

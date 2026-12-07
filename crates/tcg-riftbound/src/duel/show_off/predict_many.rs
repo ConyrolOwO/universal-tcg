@@ -42,24 +42,26 @@ impl PrivatePrediction {
     }
 }
 
-impl<R: RngSource + Clone> Duel<'_, R> {
-    pub(in crate::duel) fn shown_prediction_prompt(&self) -> Option<(NonZeroU32, SeatId)> {
-        let prediction = self.show_off.prediction.as_ref()?;
-        let (_, projection) = prediction.projection.as_ref()?;
-        Some((projection.request, prediction.origin.actor))
-    }
-
-    pub(in crate::duel) fn shown_prediction_visible(
+impl ShowOff {
+    pub(in crate::duel) fn prediction_visible(
         &self,
         seat: SeatId,
         object: EntityRef,
         zone: ZoneId,
     ) -> bool {
-        self.show_off.prediction.as_ref().is_some_and(|prediction| {
+        self.prediction.as_ref().is_some_and(|prediction| {
             prediction.origin.actor == seat
                 && prediction.deck == zone
                 && prediction.original.contains(&object)
         })
+    }
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(in crate::duel) fn shown_prediction_prompt(&self) -> Option<(NonZeroU32, SeatId)> {
+        let prediction = self.show_off.prediction.as_ref()?;
+        let (_, projection) = prediction.projection.as_ref()?;
+        Some((projection.request, prediction.origin.actor))
     }
 
     pub(in crate::duel) fn start_shown_prediction(

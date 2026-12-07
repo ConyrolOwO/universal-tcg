@@ -1,0 +1,73 @@
+{
+  "verified_on": "2026-12-06",
+  "base_commit": "ea83e42",
+  "pack_sha256": "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3",
+  "full_trajectory": {
+    "sha256": "147d02b222f975ee3f48d0ed96db741c20a8ac3ccc1e769398d30e26c2133386",
+    "report_sha256": "00fdab57a4c39afcccfe36c592c14f9930523061f820be803aec85dddc3c5256",
+    "matched_decisions": 10392,
+    "terminal_matches": 36
+  },
+  "checkpoint_and_parallel": {
+    "compared_decisions": 10807,
+    "games": 36,
+    "restores": 108,
+    "workers": 4
+  },
+  "dark_zone_permutations": {
+    "checked_observations": 21614,
+    "concealed_games": 25,
+    "concealed_swaps": 694,
+    "deck_permutations": 82057,
+    "games": 36,
+    "hand_swaps": 63108,
+    "rebuilt_priority_ballots": 8514,
+    "reprojected_typed_ballots": 2293
+  },
+  "quality_gates": {
+    "formatter": "passed",
+    "strict_workspace_clippy": "passed",
+    "default_workspace_tests": 374,
+    "wasm32_wasip1": "passed",
+    "archived_duel_replays": 236,
+    "archived_spell_replays": 17,
+    "archived_integration_tests": 2,
+    "native_smoke_games": 36
+  },
+  "stress": {
+    "base_seed_waves": [
+      30000,
+      100000,
+      137909,
+      290537,
+      420271,
+      650011,
+      809789,
+      974069
+    ],
+    "pairs_per_wave": 36,
+    "empty_mulligans": true,
+    "natural_finishes": 288,
+    "decisions": 93172,
+    "independently_submitted_options": 8885,
+    "errors": 0,
+    "named_regressions": [
+      {
+        "decks": [
+          "shanghai-03",
+          "shanghai-04"
+        ],
+        "seed": 31186,
+        "decisions": 309
+      },
+      {
+        "decks": [
+          "budapest-15",
+          "budapest-16"
+        ],
+        "seed": 100409,
+        "decisions": 213
+      }
+    ]
+  }
+}

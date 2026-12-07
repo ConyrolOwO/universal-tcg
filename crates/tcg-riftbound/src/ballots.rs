@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use crate::resources::RuneActionKind;
 
 use std::{fmt, num::NonZeroU32};
 
@@ -19,7 +21,7 @@ use crate::{
     legend_resources::LegendResourceAction,
     movement::{BattlefieldControl, MoveCommand, MoveError, MoveRoute, Movement, RouteRule},
     priority::{Timing, Window},
-    resources::{RuneAction, RuneActionKind},
+    resources::RuneAction,
     spells::{SpellOption, SpellOrigin},
     turn::{TurnFlow, TurnPhase},
 };
@@ -114,25 +116,41 @@ pub struct PriorityBallot {
     request: NonZeroU32,
     actor: SeatId,
     window: Window,
+    buffers: PriorityBallotBuffers,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PriorityBallotBuffers {
     actions: Vec<PriorityAction>,
     projected: Vec<ActionSpec>,
     costs: Vec<ActionCost>,
 }
 
 impl PriorityBallot {
-    fn new(request: NonZeroU32, actor: SeatId, window: Window) -> Self {
+    pub(crate) fn new(
+        request: NonZeroU32,
+        actor: SeatId,
+        window: Window,
+        buffers: PriorityBallotBuffers,
+    ) -> Self {
         Self {
             request,
             actor,
             window,
-            actions: Vec::new(),
-            projected: Vec::new(),
-            costs: Vec::new(),
+            buffers,
         }
     }
 
+    pub(crate) fn into_empty_buffers(mut self) -> PriorityBallotBuffers {
+        self.buffers.actions.clear();
+        self.buffers.projected.clear();
+        self.buffers.costs.clear();
+        self.buffers
+    }
+
     fn push(&mut self, action: PriorityAction) -> Result<(), BallotError> {
-        u16::try_from(self.actions.len()).map_err(|_| BallotError::TooManyChoices)?;
+        let buffers = &mut self.buffers;
+        u16::try_from(buffers.actions.len()).map_err(|_| BallotError::TooManyChoices)?;
         let mut projected = action.spec();
         let priced = match action {
             PriorityAction::Deploy(deployment) => Some((deployment.energy, deployment.power)),
@@ -146,11 +164,11 @@ impl PriorityBallot {
         };
         if let Some((energy, power)) = priced {
             projected.cost_ref =
-                u16::try_from(self.costs.len() + 1).map_err(|_| BallotError::TooManyChoices)?;
-            self.costs.push(ActionCost { energy, power });
+                u16::try_from(buffers.costs.len() + 1).map_err(|_| BallotError::TooManyChoices)?;
+            buffers.costs.push(ActionCost { energy, power });
         }
-        self.actions.push(action);
-        self.projected.push(projected);
+        buffers.actions.push(action);
+        buffers.projected.push(projected);
         Ok(())
     }
 
@@ -170,13 +188,16 @@ impl PriorityBallot {
         Ballot {
             active: self.actor,
             schema: ChoiceSchema::Option,
-            actions: &self.projected,
+            actions: &self.buffers.projected,
         }
     }
 
     /// A projected cost ID is local to this ballot.
     pub fn cost(&self, cost: u16) -> Option<ActionCost> {
-        self.costs.get(usize::from(cost.checked_sub(1)?)).copied()
+        self.buffers
+            .costs
+            .get(usize::from(cost.checked_sub(1)?))
+            .copied()
     }
 
     /// Bind an authenticated seat's indexed answer to its trusted action. The
@@ -199,6 +220,7 @@ impl PriorityBallot {
         }
         let index = usize::from(response.option);
         let spec = self
+            .buffers
             .projected
             .get(index)
             .ok_or(BallotError::InvalidOption)?;
@@ -208,7 +230,7 @@ impl PriorityBallot {
         let candidate = view
             .candidates
             .filter(|options| {
-                options.len() == self.actions.len()
+                options.len() == self.buffers.actions.len()
                     && view.choice_schema == Some(ChoiceSchema::Option)
             })
             .and_then(|options| options.get(index))
@@ -216,12 +238,12 @@ impl PriorityBallot {
         if !matches_projection(world, cache, candidate, spec) {
             return Err(BallotError::StaleProjection);
         }
-        Ok(self.actions[index])
+        Ok(self.buffers.actions[index])
     }
 
     /// Logical actions for deterministic transcripts and authoritative hosts.
     pub fn trusted_actions(&self) -> &[PriorityAction] {
-        &self.actions
+        &self.buffers.actions
     }
 }
 
@@ -431,12 +453,33 @@ impl PriorityChoices<'_, '_> {
         private: PriorityPrivateOptions<'_>,
         deferred: &[DeferredAction],
     ) -> Result<PriorityBallotState, BallotError> {
-        let priority = flow.priority();
-        let window = priority.window();
+        let window = flow.priority().window();
         let Some(actor) = window.seat() else {
             return Ok(PriorityBallotState::Wait(window));
         };
-        let mut ballot = PriorityBallot::new(request, actor, window);
+        self.populate_ballot(
+            deployment,
+            flow,
+            PriorityBallot::new(request, actor, window, PriorityBallotBuffers::default()),
+            route_rules,
+            private,
+            deferred,
+        )
+        .map(PriorityBallotState::Choice)
+    }
+
+    pub(crate) fn populate_ballot<T>(
+        &self,
+        deployment: &DeploymentContext<'_, impl DeploymentState>,
+        flow: &TurnFlow<T>,
+        mut ballot: PriorityBallot,
+        route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+        private: PriorityPrivateOptions<'_>,
+        deferred: &[DeferredAction],
+    ) -> Result<PriorityBallot, BallotError> {
+        let priority = flow.priority();
+        let window = ballot.window();
+        let actor = ballot.actor();
         let main = matches!(window, Window::Main(_));
         let deployments = self.deployments.options(deployment, priority, actor);
         let gear = || {
@@ -487,16 +530,11 @@ impl PriorityChoices<'_, '_> {
                 ballot.push(PriorityAction::Unsupported(action))?;
             }
         }
-        let mut runes = Vec::new();
-        deployment
+        for rune in deployment
             .runes
-            .actions(deployment.world, priority, actor, &mut runes);
-        for rune in runes {
-            let action = RuneAction {
-                source: rune.subject.ok_or(BallotError::InvalidRune)?,
-                kind: RuneActionKind::from_code(rune.kind).ok_or(BallotError::InvalidRune)?,
-            };
-            ballot.push(PriorityAction::Rune(action))?;
+            .priority_actions(deployment.world, priority, actor)
+        {
+            ballot.push(PriorityAction::Rune(rune))?;
         }
         if main {
             push_revealed_units(&mut ballot, private.revealed_units)?;
@@ -541,7 +579,7 @@ impl PriorityChoices<'_, '_> {
         } else {
             ballot.push(PriorityAction::Pass)?;
         }
-        Ok(PriorityBallotState::Choice(ballot))
+        Ok(ballot)
     }
 }
 

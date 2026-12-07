@@ -402,29 +402,36 @@ fn v136_guardian_angel_equips_and_recalls_only_its_attached_host() {
 }
 
 #[test]
-#[ignore = "requires real V136 Rampage and Ezreal Prodigy"]
+#[ignore = "requires real V136 Rampage, Ezreal Prodigy, and Sandswept Tomb"]
 fn v136_rampage_elects_its_optional_cost_once_and_uses_updated_might() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    for (pay, power, rebate, expected_damage) in [
-        (false, 1, false, 2),
-        (true, 1, false, 4),
-        (false, 0, false, 2),
-        (true, 0, true, 4),
+    let tomb_deck = DECK.replace("riftbound:veiled-temple", "riftbound:sandswept-tomb");
+    for (pay, power, legend_rebate, site_rebate, expected_damage) in [
+        (false, 1, false, false, 2),
+        (true, 1, false, false, 4),
+        (false, 0, false, false, 2),
+        (true, 0, true, false, 4),
+        (true, 0, false, true, 4),
     ] {
-        let mut duel = setup_duel(&pack, DECK);
+        let mut duel = setup_duel(&pack, if site_rebate { &tomb_deck } else { DECK });
         let zones = duel.zones();
         let hand = zones.owned(A, SeatZone::Hand).unwrap();
         let base = zones.owned(A, SeatZone::Base).unwrap();
         let source = place(&mut duel, "riftbound:rampage", A, hand);
-        let friendly = place(&mut duel, "riftbound:veteran-poro", A, base);
+        let friendly = place(
+            &mut duel,
+            "riftbound:veteran-poro",
+            A,
+            if site_rebate { zones.fields[0] } else { base },
+        );
         let victim = place(
             &mut duel,
             "riftbound:tryndamere-barbarian",
             B,
             zones.fields[0],
         );
-        if rebate {
+        if legend_rebate {
             place(&mut duel, "riftbound:ezreal-prodigy", A, base);
         }
         fund(&mut duel, A);
@@ -448,7 +455,7 @@ fn v136_rampage_elects_its_optional_cost_once_and_uses_updated_might() {
             options
                 .iter()
                 .any(|option| option.kind == PAY_OPTIONAL_SPELL_COST),
-            rebate || power != 0
+            legend_rebate || site_rebate || power != 0
         );
         let option = options
             .iter()
@@ -499,10 +506,95 @@ fn v136_rampage_elects_its_optional_cost_once_and_uses_updated_might() {
         assert_eq!(
             duel.resources
                 .amount(A, duel.rules.runes.power(RuneDomain::Body)),
-            Some(power - u32::from(pay && !rebate))
+            Some(power - u32::from(pay && !legend_rebate && !site_rebate))
         );
         duel.finish_chain_cleanup(id).unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires the real V136 Rampage, Gold, and Navori Scout"]
+fn v136_rampage_elects_its_fee_before_spending_gold_on_deflect() {
+    use crate::spells::{OrderedStrikeResponse, SpellResourceResponse};
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(&pack, DECK);
+    let zones = duel.zones();
+    let base = zones.owned(A, SeatZone::Base).unwrap();
+    let spell = place(
+        &mut duel,
+        "riftbound:rampage",
+        A,
+        zones.owned(A, SeatZone::Hand).unwrap(),
+    );
+    let ally = place(&mut duel, "riftbound:veteran-poro", A, base);
+    let enemy = place(&mut duel, "riftbound:navori-scout", B, zones.fields[0]);
+    let gold = place(&mut duel, "riftbound:gold", A, base);
+    let runes = zones.owned(A, SeatZone::Runes).unwrap();
+    let rune_deck = zones.owned(A, SeatZone::RuneDeck).unwrap();
+    while let Some(&rune) = duel.world().members(runes).unwrap().first() {
+        let slot = duel.world().members(rune_deck).unwrap().len() as u16;
+        duel.entry
+            .world
+            .move_entity(
+                rune,
+                Location {
+                    zone: rune_deck,
+                    slot,
+                },
+                tcg_core::IncarnationChange::Preserve,
+            )
+            .unwrap();
+    }
+    let energy = duel.rules.runes.energy();
+    duel.resources.set(A, energy, 3).unwrap();
+
+    let PrioritySubmission::OptionalSpellCost(request) = choose_visible_spell(&mut duel, A, spell)
+    else {
+        panic!("the spell can pay Deflect with Gold after electing the optional fee");
+    };
+    let view = duel.observe(A).unwrap();
+    let [skip] = view.candidates().unwrap() else {
+        panic!("one Power cannot fund two fees");
+    };
+    assert_eq!(skip.kind, SKIP_OPTIONAL_SPELL_COST);
+    let PrioritySubmission::SpellResources(request) = duel
+        .submit_optional_spell_cost(A, PriorityResponse { request, option: 0 })
+        .unwrap()
+    else {
+        panic!("declining the bonus still requires the Deflect payment");
+    };
+    let option = choose(&duel, gold);
+    assert_eq!(duel.observe(A).unwrap().candidates().unwrap().len(), 1);
+    let PrioritySubmission::LegendResource(credit) = duel
+        .submit_spell_resources(A, SpellResourceResponse { request, option })
+        .unwrap()
+    else {
+        panic!("pay with Gold");
+    };
+    assert_eq!(credit.source, gold);
+    let request = duel.observe(A).unwrap().spell_resources_request().unwrap();
+    let PrioritySubmission::OrderedStrike(request) = duel
+        .submit_spell_resources(A, SpellResourceResponse { request, option: 0 })
+        .unwrap()
+    else {
+        panic!("select the friendly unit");
+    };
+    let option = choose(&duel, ally);
+    let PrioritySubmission::OrderedStrike(request) = duel
+        .submit_ordered_strike(A, OrderedStrikeResponse { request, option })
+        .unwrap()
+    else {
+        panic!("select the enemy with Deflect");
+    };
+    let option = choose(&duel, enemy);
+    assert!(matches!(
+        duel.submit_ordered_strike(A, OrderedStrikeResponse { request, option })
+            .unwrap(),
+        PrioritySubmission::Spell(_)
+    ));
+    assert_eq!(duel.resources.amount(A, credit.resource), Some(0));
 }
 
 #[test]

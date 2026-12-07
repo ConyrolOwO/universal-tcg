@@ -139,6 +139,10 @@ pub struct Predict {
 }
 
 impl Predict {
+    pub(crate) fn has_known_cards(&self) -> bool {
+        !self.known.is_empty()
+    }
+
     pub(crate) fn mark_private_deck_card(
         &mut self,
         viewer: SeatId,

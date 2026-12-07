@@ -328,36 +328,40 @@ impl RuneRules {
         actor: SeatId,
         out: &mut Vec<ActionSpec>,
     ) {
-        if !priority.allows(actor, Timing::Resource) {
-            return;
-        }
-        self.payment_actions(world, actor, out);
+        out.extend(
+            self.priority_actions(world, priority, actor)
+                .map(RuneAction::as_action),
+        );
     }
 
-    pub(crate) fn payment_actions(
-        &self,
-        world: &WorldState,
+    pub(crate) fn priority_actions<'a, T>(
+        &'a self,
+        world: &'a WorldState,
+        priority: &Priority<T>,
         actor: SeatId,
-        out: &mut Vec<ActionSpec>,
-    ) {
-        for rune in self.live_runes(world, actor) {
-            if rune.ready {
-                out.push(
-                    RuneAction {
-                        source: rune.source,
-                        kind: RuneActionKind::Exhaust,
-                    }
-                    .as_action(),
-                );
-            }
-            out.push(
-                RuneAction {
+    ) -> impl Iterator<Item = RuneAction> + 'a {
+        priority
+            .allows(actor, Timing::Resource)
+            .then(|| self.available_actions(world, actor))
+            .into_iter()
+            .flatten()
+    }
+
+    fn available_actions<'a>(
+        &'a self,
+        world: &'a WorldState,
+        actor: SeatId,
+    ) -> impl Iterator<Item = RuneAction> + 'a {
+        self.live_runes(world, actor).flat_map(|rune| {
+            let exhaust = rune.ready.then_some(RuneActionKind::Exhaust);
+            exhaust
+                .into_iter()
+                .chain([RuneActionKind::Recycle])
+                .map(move |kind| RuneAction {
                     source: rune.source,
-                    kind: RuneActionKind::Recycle,
-                }
-                .as_action(),
-            );
-        }
+                    kind,
+                })
+        })
     }
 
     /// Apply a trusted action bound from the acting seat's ballot.

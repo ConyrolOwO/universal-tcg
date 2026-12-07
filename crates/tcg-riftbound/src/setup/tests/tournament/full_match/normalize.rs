@@ -11,11 +11,11 @@ use crate::{
         CONTINUE_DEPLOYMENT_PAYMENT, DECLINE_COUNTER_ENERGY, DESTROY_TRIGGER_FEE,
         DISCARD_TRIGGER_FEE, DuelObservation, INSPECT_DECK_CARD, InstructedUnitStep,
         ORDER_SHOWN_DECK_CARD, PAY_COUNTER_ENERGY, PAY_OPTIONAL_SPELL_COST, PAY_TRIGGER_FEE,
-        PERFORM_OPTIONAL_MOVE, PriorityPrompt, RECYCLE_SHOWN_DECK_CARD, RiftboundSession,
-        SELECT_ACTIVATION_EXHAUST_COST, SELECT_ACTIVATION_TARGET, SELECT_INSTRUCTED_SPELL,
-        SELECT_INSTRUCTED_UNIT, SELECT_INSTRUCTED_UNIT_DESTINATION, SKIP_OPTIONAL_MOVE,
-        SKIP_OPTIONAL_SPELL_COST, SKIP_SHOW_OFF, SKIP_TRIGGER_FEE, SessionPhase, SessionRequest,
-        ShowOffStep, ZoneTriggerStep,
+        PERFORM_OPTIONAL_MOVE, PriorityPrompt, RECYCLE_SHOWN_DECK_CARD, REMOVE_BUFF_TRIGGER_FEE,
+        RiftboundSession, SELECT_ACTIVATION_EXHAUST_COST, SELECT_ACTIVATION_TARGET,
+        SELECT_INSTRUCTED_SPELL, SELECT_INSTRUCTED_UNIT, SELECT_INSTRUCTED_UNIT_DESTINATION,
+        SKIP_OPTIONAL_MOVE, SKIP_OPTIONAL_SPELL_COST, SKIP_SHOW_OFF, SKIP_TRIGGER_FEE,
+        SessionPhase, SessionRequest, ShowOffStep, ZoneTriggerStep,
     },
     legend_resources::LEGEND_RESOURCE_ACTION,
     predict::PredictActionKind,
@@ -151,6 +151,9 @@ pub(super) fn native_window(
                 "trigger_discard_cost"
             }
             P::TriggerObjectFee { .. } if first == Some(DESTROY_TRIGGER_FEE) => "trigger_kill_cost",
+            P::TriggerObjectFee { .. } if first == Some(REMOVE_BUFF_TRIGGER_FEE) => {
+                "buff_trigger_fee"
+            }
             P::InstructedUnit {
                 step: InstructedUnitStep::Card,
                 ..
@@ -169,6 +172,7 @@ pub(super) fn native_window(
             P::OrderedStrike { .. } => "declare_targets",
             P::SpellRepeat { .. } => "repeat_cost",
             P::DeathReplacement { .. }
+            | P::TriggerCostReplacement { .. }
             | P::CombatDeathReplacement { .. }
             | P::SpellCostReplacement { .. }
             | P::DeploymentCostReplacement { .. }
@@ -270,6 +274,8 @@ pub(super) fn native<R: RngSource + Clone>(
         "trigger_discard_cost" => json!(["choose_trigger_discard_cost", physical()?]),
         "trigger_discard" => json!(["discard", physical()?]),
         "trigger_kill_cost" => json!(["choose_kill_cost", physical()?]),
+        "buff_trigger_fee" if kind == REMOVE_BUFF_TRIGGER_FEE => json!(["spend_buff", physical()?]),
+        "buff_trigger_fee" if kind == SKIP_TRIGGER_FEE => json!(["skip_buff_fee"]),
         "hand_reveal_choice" => json!(["choose_revealed_card", physical()?]),
         "instructed_play_card" if kind == SELECT_INSTRUCTED_UNIT && from_hand()? => {
             json!(["choose_instructed_card", physical()?, candidate.cost_ref])
@@ -672,6 +678,8 @@ pub(super) fn legacy(window: &str, option: &Value, frame: &Value) -> Option<Valu
             | "choose_show_off_rune",
         ) => json!([action, object()?]),
         ("predict_recycle", "recycle") => json!([action, object()?]),
+        ("buff_trigger_fee", "spend_buff") => json!([action, object()?]),
+        ("buff_trigger_fee", "skip_buff_fee") => json!([action]),
         (
             _,
             "continue_payment"

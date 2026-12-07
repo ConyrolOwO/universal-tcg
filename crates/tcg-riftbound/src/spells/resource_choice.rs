@@ -49,24 +49,40 @@ impl SpellPaymentPreview {
 #[derive(Clone)]
 pub struct SpellResourceBallot {
     request: NonZeroU32,
-    option: SpellOption,
+    play: SpellResourcePlay,
     window: Window,
     options: Vec<SpellResourceOption>,
     actions: Vec<ActionSpec>,
-    object: Option<PaidSpellObject>,
-    concealed: Option<ConcealedRecord>,
-    ordered_fee: Option<OrderedFeeElection>,
 }
 
 #[derive(Clone, Copy)]
-struct OrderedFeeElection {
-    payable_fee: Option<OrderedFee>,
+pub(super) struct SpellResourcePlay {
+    option: SpellOption,
+    pub(super) concealed: Option<ConcealedRecord>,
+    pub(super) stage: SpellResourceStage,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SpellResourceStage {
+    Ordinary,
+    Object(PaidSpellObject),
+    Ordered(Option<OrderedFee>),
+}
+
+impl SpellResourcePlay {
+    pub(super) fn new(option: SpellOption, concealed: Option<ConcealedRecord>) -> Self {
+        Self {
+            option,
+            concealed,
+            stage: SpellResourceStage::Ordinary,
+        }
+    }
 }
 
 impl SpellResourceBallot {
-    pub(super) fn new(
+    fn new(
         request: NonZeroU32,
-        option: SpellOption,
+        play: SpellResourcePlay,
         window: Window,
         preview: SpellPaymentPreview,
     ) -> Self {
@@ -83,36 +99,11 @@ impl SpellResourceBallot {
             .collect();
         Self {
             request,
-            option,
+            play,
             window,
             options,
             actions,
-            object: None,
-            concealed: None,
-            ordered_fee: None,
         }
-    }
-
-    pub(super) fn with_ordered_fee(mut self, fee: Option<OrderedFee>) -> Self {
-        self.ordered_fee = Some(OrderedFeeElection { payable_fee: fee });
-        self
-    }
-
-    pub(super) fn with_concealed(mut self, record: Option<ConcealedRecord>) -> Self {
-        self.concealed = record;
-        self
-    }
-
-    pub(super) fn with_object(
-        request: NonZeroU32,
-        option: SpellOption,
-        window: Window,
-        preview: SpellPaymentPreview,
-        object: PaidSpellObject,
-    ) -> Self {
-        let mut ballot = Self::new(request, option, window, preview);
-        ballot.object = Some(object);
-        ballot
     }
 
     pub const fn request(&self) -> NonZeroU32 {
@@ -120,11 +111,11 @@ impl SpellResourceBallot {
     }
 
     pub const fn option(&self) -> SpellOption {
-        self.option
+        self.play.option
     }
 
     pub fn options_for(&self, seat: SeatId) -> &[SpellResourceOption] {
-        if seat == self.option.actor {
+        if seat == self.option().actor {
             &self.options
         } else {
             &[]
@@ -133,10 +124,17 @@ impl SpellResourceBallot {
 
     pub fn projection(&self) -> Ballot<'_> {
         Ballot {
-            active: self.option.actor,
+            active: self.option().actor,
             schema: ChoiceSchema::Option,
             actions: &self.actions,
         }
+    }
+
+    fn check_window(&self, window: Window) -> Result<(), SpellError> {
+        if self.window != window {
+            return Err(SpellError::StaleDeclaration);
+        }
+        Ok(())
     }
 
     fn bind(
@@ -146,7 +144,7 @@ impl SpellResourceBallot {
         response: SpellResourceResponse,
     ) -> Result<SpellResourceOption, SpellError> {
         let view = cache.observe_view();
-        if view.viewer != self.option.actor {
+        if view.viewer != self.option().actor {
             return Err(SpellError::WrongTargetSeat);
         }
         if response.request != self.request
@@ -201,6 +199,89 @@ impl<B: SpellState> DeploymentState for ScopedSpellBoard<'_, B> {
 }
 
 impl Spells<'_> {
+    pub(super) fn resource_ballot(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        play: SpellResourcePlay,
+        request: NonZeroU32,
+        mut payment: SpellPaymentPreview,
+    ) -> Result<SpellResourceBallot, SpellError> {
+        for action in std::mem::take(&mut payment.activations) {
+            if self.resource_leaves_play_available(context, priority, play, action)? {
+                payment.activations.push(action);
+            }
+        }
+        if !payment.can_continue() && payment.activations.is_empty() {
+            return Err(SpellError::Unaffordable);
+        }
+        Ok(SpellResourceBallot::new(
+            request,
+            play,
+            priority.window(),
+            payment,
+        ))
+    }
+
+    pub(super) fn can_finish_payment(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        play: SpellResourcePlay,
+        payment: &SpellPaymentPreview,
+    ) -> Result<bool, SpellError> {
+        if payment.can_continue() {
+            return Ok(true);
+        }
+        for &action in &payment.activations {
+            if self.resource_leaves_play_available(context, priority, play, action)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn resource_leaves_play_available(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        play: SpellResourcePlay,
+        action: LegendResourceAction,
+    ) -> Result<bool, SpellError> {
+        let mut world = context.world.clone();
+        let mut pools = context.pools.clone();
+        // A signed Add can exhaust or consume a prospective target or object payment.
+        match self.legends.commit_activation(
+            &mut world,
+            &mut pools,
+            play.option.actor,
+            action,
+            &ScopedSpellBoard(context.board),
+        ) {
+            Ok(_) => (),
+            Err(LegendResourceError::Payment(PlayError::ResourceOverflow { .. })) => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let projected = SpellContext {
+            world: &mut world,
+            pools: &mut pools,
+            rune_rules: context.rune_rules,
+            board: context.board,
+        };
+        match self.resource_payment(&projected, priority, play, NonZeroU32::MIN) {
+            Ok(payment) => self.can_finish_payment(&projected, priority, play, &payment),
+            Err(
+                SpellError::WrongTargetShape
+                | SpellError::Unaffordable
+                | SpellError::InvalidSource
+                | SpellError::StaleDeclaration,
+            ) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Authenticate a choice before either adding scoped resources or advancing
     /// to the next stage of the already quoted spell.
     pub fn submit_spell_resource_choice(
@@ -212,41 +293,34 @@ impl Spells<'_> {
         response: SpellResourceResponse,
         next_request: NonZeroU32,
     ) -> Result<SpellResourceSelection, SpellError> {
-        let action = ballot.bind(context.world, cache, response)?;
-        if let Some(election) = ballot.ordered_fee {
-            let (payment, targets) = self.ordered_resources(context, priority, ballot, election)?;
-            return match action {
-                SpellResourceOption::Activate(source) if payment.activations.contains(&source) => {
-                    Ok(SpellResourceSelection::Activate(source))
-                }
-                SpellResourceOption::Continue => {
-                    let targets = targets.ok_or(SpellError::Unaffordable)?;
-                    let targets = targets.with_request(next_request);
-                    Ok(SpellResourceSelection::Continue(Box::new(
-                        SpellDeclaration::Ordered(targets),
-                    )))
-                }
-                _ => Err(SpellError::StaleDeclaration),
-            };
+        ballot.check_window(priority.window())?;
+        if let SpellResourceOption::Activate(source) =
+            ballot.bind(context.world, cache, response)?
+        {
+            return Ok(SpellResourceSelection::Activate(source));
         }
-        let refreshed = self.resource_preview(context, priority, ballot)?;
-        match action {
-            SpellResourceOption::Activate(source)
-                if refreshed.payment.activations.contains(&source) =>
-            {
-                Ok(SpellResourceSelection::Activate(source))
+        let play = ballot.play;
+        let declaration = match play.stage {
+            SpellResourceStage::Ordered(fee) => {
+                let (_, targets) = self.ordered_election_payment(
+                    context,
+                    priority,
+                    (play.option, play.concealed),
+                    fee,
+                    next_request,
+                )?;
+                SpellDeclaration::Ordered(targets.ok_or(SpellError::Unaffordable)?)
             }
-            SpellResourceOption::Activate(_) => Err(SpellError::StaleDeclaration),
-            SpellResourceOption::Continue => {
-                let declaration = match ballot.object {
-                    Some(object) => refreshed.finish_object(priority.window(), object)?,
-                    None => refreshed.into_declaration(next_request, priority.window())?,
-                };
-                Ok(SpellResourceSelection::Continue(Box::new(
-                    concealed::concealed_declaration(declaration, ballot.concealed),
-                )))
-            }
-        }
+            SpellResourceStage::Object(object) => self
+                .resource_preview(context, priority, play)?
+                .finish_object(priority.window(), object)?,
+            SpellResourceStage::Ordinary => self
+                .resource_preview(context, priority, play)?
+                .into_declaration(next_request, priority.window())?,
+        };
+        Ok(SpellResourceSelection::Continue(Box::new(
+            concealed::concealed_declaration(declaration, play.concealed),
+        )))
     }
 
     /// Republish the payment stage after the host commits a selected Add.
@@ -257,13 +331,9 @@ impl Spells<'_> {
         prior: &SpellResourceBallot,
         request: NonZeroU32,
     ) -> Result<SpellResourceBallot, SpellError> {
-        let payment = self.resource_payment(context, priority, prior)?;
-        let mut ballot =
-            SpellResourceBallot::new(request, prior.option, priority.window(), payment)
-                .with_concealed(prior.concealed);
-        ballot.object = prior.object;
-        ballot.ordered_fee = prior.ordered_fee;
-        Ok(ballot)
+        prior.check_window(priority.window())?;
+        let payment = self.resource_payment(context, priority, prior.play, request)?;
+        self.resource_ballot(context, priority, prior.play, request, payment)
     }
 
     /// Commit a previously authenticated scoped Add for this payment.
@@ -275,15 +345,18 @@ impl Spells<'_> {
         previous: &SpellResourceBallot,
         action: LegendResourceAction,
     ) -> Result<AddedLegendResource, SpellError> {
-        let payment = self.resource_payment(context, priority, previous)?;
-        if !payment.activations.contains(&action) {
+        previous.check_window(priority.window())?;
+        if !previous
+            .options
+            .contains(&SpellResourceOption::Activate(action))
+        {
             return Err(SpellError::StaleDeclaration);
         }
         Ok(self.legends.commit(
             context.world,
             context.pools,
             priority,
-            previous.option.actor,
+            previous.option().actor,
             action,
             &ScopedSpellBoard(context.board),
         )?)
@@ -293,53 +366,38 @@ impl Spells<'_> {
         &self,
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
-        prior: &SpellResourceBallot,
+        play: SpellResourcePlay,
+        request: NonZeroU32,
     ) -> Result<SpellPaymentPreview, SpellError> {
-        if let Some(election) = prior.ordered_fee {
+        if let SpellResourceStage::Ordered(fee) = play.stage {
             return self
-                .ordered_resources(context, priority, prior, election)
+                .ordered_election_payment(
+                    context,
+                    priority,
+                    (play.option, play.concealed),
+                    fee,
+                    request,
+                )
                 .map(|(payment, _)| payment);
         }
-        Ok(self.resource_preview(context, priority, prior)?.payment)
-    }
-
-    fn ordered_resources(
-        &self,
-        context: &SpellContext<'_, impl SpellState>,
-        priority: &Priority<impl SpellChainItem>,
-        ballot: &SpellResourceBallot,
-        election: OrderedFeeElection,
-    ) -> Result<(SpellPaymentPreview, Option<OrderedStrikeBallot>), SpellError> {
-        if ballot.window != priority.window() {
-            return Err(SpellError::StaleDeclaration);
-        }
-        self.ordered_election_payment(
-            context,
-            priority,
-            (ballot.option, ballot.concealed),
-            election.payable_fee,
-            ballot.request,
-        )
+        Ok(self.resource_preview(context, priority, play)?.payment)
     }
 
     fn resource_preview(
         &self,
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
-        prior: &SpellResourceBallot,
+        play: SpellResourcePlay,
     ) -> Result<SpellPreview, SpellError> {
-        if prior.window != priority.window() {
-            return Err(SpellError::StaleDeclaration);
-        }
-        let option = prior.option;
-        let preview = match prior.concealed {
+        let option = play.option;
+        let preview = match play.concealed {
             Some(record) => self.preview_concealed(context, priority, record)?,
             None => self.preview_spell(context, priority, option.actor, option.source)?,
         };
         if preview.option != option {
             return Err(SpellError::StaleDeclaration);
         }
-        if let Some(object) = prior.object {
+        if let SpellResourceStage::Object(object) = play.stage {
             preview.check_chosen_object(option, object)?;
         }
         Ok(preview)

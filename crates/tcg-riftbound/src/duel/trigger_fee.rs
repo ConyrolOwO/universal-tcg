@@ -1,7 +1,7 @@
 //! Authenticated costs for optional triggered abilities.
 
 use tcg_core::{
-    observation::ActionSpec,
+    observation::{ActionSpec, entity_visible_to},
     play::{CostBundle, PaymentFact, PlayError},
 };
 use tcg_ir::{
@@ -23,6 +23,7 @@ pub const PAY_TRIGGER_FEE: u16 = 0x280;
 pub const SKIP_TRIGGER_FEE: u16 = 0x281;
 pub const DISCARD_TRIGGER_FEE: u16 = 0x2d2;
 pub const DESTROY_TRIGGER_FEE: u16 = 0x2d3;
+pub const REMOVE_BUFF_TRIGGER_FEE: u16 = 0x2d6;
 pub const BANISH_SOURCE_TRIGGER_FEE: u16 = 0x2b3;
 const EXHAUST_SOURCE: u16 = 0x39;
 
@@ -148,8 +149,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let payable = self.can_fund_trigger_fee(&capture, &fee)?
             && self.has_minimum_trigger_targets(&capture)?;
-        if fee.exhaust_source
-            && fee.price.energy == 0
+        if fee.price.energy == 0
             && fee.price.power == PowerRequirement::None
             && self
                 .rules
@@ -157,11 +157,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .declaration(&capture)?
                 .targets
                 .is_empty()
-            && self.entity_zone(capture.origin.source)
-                == self.zones().owned(capture.origin.actor, SeatZone::Legend)
-            && let Some(objects) = fee
-                .objects
-                .filter(|objects| objects.action == DISCARD_TRIGGER_FEE)
+            && let Some(objects) = fee.objects.filter(|objects| match objects.action {
+                REMOVE_BUFF_TRIGGER_FEE => !fee.exhaust_source,
+                DISCARD_TRIGGER_FEE => {
+                    fee.exhaust_source
+                        && self.entity_zone(capture.origin.source)
+                            == self.zones().owned(capture.origin.actor, SeatZone::Legend)
+                }
+                _ => false,
+            })
         {
             if !payable {
                 self.remove_unavailable_trigger(index)?;
@@ -673,26 +677,29 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     next.discard_hand_cards(actor, &[selected], trash)?;
                 }
                 DESTROY_TRIGGER_FEE => {
-                    let result = next.resolve_board_intent(
-                        capture.origin,
-                        &VmIntent::Destroy {
-                            cards: vec![selected],
-                        },
-                    )?;
-                    if !matches!(result, HostStep::Complete(_)) {
-                        return Err(MatchError::PendingDeathReplacement.into());
-                    }
+                    let prepared = prepared.ok_or(MatchError::InvalidTriggerChoice)?;
+                    let result = next.begin_trigger_cost_death(index, prepared, selected)?;
+                    *self = next;
+                    return Ok(result);
                 }
                 BANISH_SOURCE_TRIGGER_FEE => {
                     let banish = pack_symbol(next.pack, "zone", "banish")
                         .ok_or(MatchError::MissingSymbol("banish"))?;
                     next.return_to_owners(actor, &[selected], banish)?;
                 }
+                REMOVE_BUFF_TRIGGER_FEE => {
+                    next.spend_unit_buff(selected)?;
+                }
                 _ => return Err(BallotError::InvalidOption.into()),
             }
             let chain = next.finish_prepared_trigger(index, prepared)?;
             next.projected_choice = ProjectedChoice::None;
             let result = next.finish_targeted_trigger(chain)?;
+            if action == REMOVE_BUFF_TRIGGER_FEE
+                && let Some(item) = chain
+            {
+                next.settle_buff_payment(item, actor)?;
+            }
             *self = next;
             return Ok(result);
         }
@@ -804,7 +811,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 } if !exhaust_source => {
                     exhaust_source = true;
                     let source = capture.origin.source;
-                    available = self
+                    available &= self
                         .world()
                         .resolve_entity(source)
                         .is_some_and(|entity| entity.orientation == READY)
@@ -877,6 +884,41 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     available &= !legal.is_empty();
                     objects = Some(TriggerFeeObjects {
                         action: kind,
+                        candidates: legal,
+                    });
+                }
+                PaymentRef::Object {
+                    action: ObjectCostActionRef::RemoveCounter { counter, amount },
+                    candidates,
+                    count: [1, 1],
+                    bind: None,
+                } if objects.is_none()
+                    && Some(counter.id) == pack_symbol(self.pack, "counter", "buff")
+                    && eval.int(amount.index)? == 1 =>
+                {
+                    let actor = capture.origin.actor;
+                    let mut legal = Vec::new();
+                    for object in eval.host.entities() {
+                        let eligible = self
+                            .entity_zone(object)
+                            .is_some_and(|zone| self.is_board_zone(zone))
+                            && self.controller(object) == Some(actor)
+                            && eval.host.counter(object, counter.id).unwrap_or_default() > 0
+                            && entity_visible_to(
+                                self.world(),
+                                capture.chooser,
+                                object,
+                                |seat, card, location, zone| {
+                                    self.private_visibility(seat, card, location, zone)
+                                },
+                            );
+                        if eligible && eval.filter(candidates.index, object)? {
+                            legal.push(object);
+                        }
+                    }
+                    available &= !legal.is_empty();
+                    objects = Some(TriggerFeeObjects {
+                        action: REMOVE_BUFF_TRIGGER_FEE,
                         candidates: legal,
                     });
                 }

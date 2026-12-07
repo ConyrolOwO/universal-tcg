@@ -421,6 +421,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
     }
 
     fn open_trigger(&mut self, actor: SeatId, index: usize) -> Result<Option<SessionProgress>> {
+        let before = self.duel.pending_triggers().len();
         let capture = &self.duel.pending_triggers()[index];
         if capture.hunt().is_some() {
             self.place_plain_trigger(actor, index, true)?;
@@ -452,10 +453,17 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                 )
                 .map(Some);
         };
-        chosen
-            .map(|prompt| self.publish_native(prompt))
-            .transpose()
-            .map(Option::flatten)
+        if let Some(prompt) = chosen
+            && let Some(opened) = self.publish_native(prompt)?
+        {
+            return Ok(Some(opened));
+        }
+        if self.duel.turn().priority().window() == Window::PlacingTriggers
+            && self.duel.pending_triggers().len() == before
+        {
+            return Err(MatchError::InvalidTriggerChoice.into());
+        }
+        Ok(None)
     }
 
     fn trigger_action(&self, actor: SeatId, index: usize, kind: u16) -> ActionSpec {

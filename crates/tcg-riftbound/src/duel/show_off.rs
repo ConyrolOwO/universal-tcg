@@ -185,6 +185,10 @@ pub(super) struct ShowOff {
 }
 
 impl ShowOff {
+    pub(super) fn has_private_prediction(&self) -> bool {
+        self.prediction.is_some()
+    }
+
     pub(super) fn attach_paid(
         &mut self,
         world: &WorldState,

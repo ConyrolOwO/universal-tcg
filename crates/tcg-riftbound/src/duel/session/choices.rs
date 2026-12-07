@@ -74,6 +74,7 @@ pub(super) fn prompt_identity(prompt: &PriorityPrompt) -> Option<(SeatId, NonZer
         | PriorityPrompt::OptionalSpellCost { request, actor }
         | PriorityPrompt::SpellRepeatTarget { request, actor }
         | PriorityPrompt::DeathReplacement { request, actor }
+        | PriorityPrompt::TriggerCostReplacement { request, actor }
         | PriorityPrompt::CombatDeathReplacement { request, actor }
         | PriorityPrompt::DeckInspection { request, actor }
         | PriorityPrompt::Predict { request, actor } => Some((*actor, *request)),
@@ -115,6 +116,7 @@ pub(super) fn project_special<R: RngSource + Clone>(
         PriorityPrompt::DeploymentCostReplacement { request, .. }
         | PriorityPrompt::SpellCostReplacement { request, .. }
         | PriorityPrompt::DeathReplacement { request, .. }
+        | PriorityPrompt::TriggerCostReplacement { request, .. }
         | PriorityPrompt::CombatDeathReplacement { request, .. } => {
             let (_, pending) = duel
                 .death_prompt()
@@ -181,6 +183,7 @@ pub(super) fn submit<R: RngSource + Clone>(
         PriorityPrompt::DeploymentCostReplacement { .. }
         | PriorityPrompt::SpellCostReplacement { .. }
         | PriorityPrompt::DeathReplacement { .. }
+        | PriorityPrompt::TriggerCostReplacement { .. }
         | PriorityPrompt::CombatDeathReplacement { .. } => view
             .death_replacement()
             .filter(|(pending, _)| *pending == request)
@@ -443,6 +446,9 @@ pub(super) fn submit<R: RngSource + Clone>(
         }
         PriorityPrompt::DeathReplacement { .. } => duel
             .submit_death_replacement(actor, single()?)
+            .map(|_| None),
+        PriorityPrompt::TriggerCostReplacement { .. } => duel
+            .submit_trigger_cost_replacement(actor, single()?)
             .map(|_| None),
         PriorityPrompt::CombatDeathReplacement { .. } => duel
             .submit_combat_death_replacement(actor, single()?)
