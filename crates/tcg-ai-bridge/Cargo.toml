@@ -26,3 +26,6 @@ tcg-core = { path = "../tcg-core" }
 tcg-ir = { path = "../tcg-ir" }
 tcg-pack = { path = "../tcg-pack" }
 tcg-riftbound = { path = "../tcg-riftbound" }
+
+[dev-dependencies]
+tcg-riftbound = { path = "../tcg-riftbound", features = ["privacy-test-support"] }

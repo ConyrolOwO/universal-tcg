@@ -249,6 +249,10 @@ impl PyRiftboundEnvPool {
         let min_items: Vec<u16> = batch.choice_meta.iter().map(|m| m.min_items).collect();
         let max_items: Vec<u16> = batch.choice_meta.iter().map(|m| m.max_items).collect();
         let budget: Vec<i32> = batch.choice_meta.iter().map(|m| m.budget).collect();
+        let alloc_min_each: Vec<i32> = batch.choice_meta.iter().map(|m| m.min_each).collect();
+        let alloc_max_each: Vec<i32> = batch.choice_meta.iter().map(|m| m.max_each).collect();
+        let alloc_allow_unused: Vec<bool> =
+            batch.choice_meta.iter().map(|m| m.allow_unused).collect();
         let cand_count: Vec<u16> = batch
             .choice_meta
             .iter()
@@ -262,6 +266,12 @@ impl PyRiftboundEnvPool {
         dict.set_item("choice_min_items", min_items.into_pyarray(py))?;
         dict.set_item("choice_max_items", max_items.into_pyarray(py))?;
         dict.set_item("choice_budget", budget.into_pyarray(py))?;
+        dict.set_item("choice_alloc_min_each", alloc_min_each.into_pyarray(py))?;
+        dict.set_item("choice_alloc_max_each", alloc_max_each.into_pyarray(py))?;
+        dict.set_item(
+            "choice_alloc_allow_unused",
+            alloc_allow_unused.into_pyarray(py),
+        )?;
         dict.set_item("choice_candidate_count", cand_count.into_pyarray(py))?;
         dict.set_item("acting_seat", acting_seat.into_pyarray(py))?;
         dict.set_item("done", done.into_pyarray(py))?;
@@ -390,6 +400,22 @@ impl PyRiftboundEnvPool {
             statuses.iter().map(|s| s.error.clone()).collect::<Vec<_>>(),
         )?;
         Ok(dict)
+    }
+
+    /// Return the native next-candidate mask and stop flag for the current request.
+    fn set_prefix_legality(
+        &self,
+        py: Python<'_>,
+        slot_id: usize,
+        prefix: Vec<u16>,
+    ) -> PyResult<(Vec<bool>, bool)> {
+        py.allow_threads(|| {
+            self.core
+                .lock()
+                .map_err(|_| "EnvPool mutex poisoned".to_owned())?
+                .set_prefix_legality(slot_id, &prefix)
+        })
+        .map_err(PyValueError::new_err)
     }
 
     /// Ask the universal Rust Stage 1 tactical engine for actions across all active slots.

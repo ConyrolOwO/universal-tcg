@@ -25,7 +25,7 @@ use tcg_riftbound::{
 };
 
 use crate::{
-    common::schema::BridgeAction,
+    common::schema::{BridgeAction, MAX_CANDIDATES},
     riftbound::{adapter::extract_choice_info, pack_store::LoadedPack},
 };
 
@@ -363,19 +363,13 @@ pub fn select_tactical_action<R: RngSource + Clone>(
             };
             BridgeAction::Option(u16::try_from(chosen).unwrap_or(0))
         }
-        ChoiceSchema::Set { min, max } => {
-            let take_n = if matches!(request.phase, SessionPhase::Move) {
-                usize::from(max).min(len)
-            } else {
-                usize::from(min).min(len)
-            };
-            let picked = (0..take_n).map(|i| u16::try_from(i).unwrap_or(0)).collect();
-            BridgeAction::Set(picked)
-        }
-        ChoiceSchema::Ordered { min, max } => {
-            let take_n = usize::from(min).min(usize::from(max)).min(len);
-            let picked = (0..take_n).map(|i| u16::try_from(i).unwrap_or(0)).collect();
-            BridgeAction::Ordered(picked)
+        ChoiceSchema::Set { .. } => BridgeAction::Set(select_group(
+            session,
+            request,
+            matches!(request.phase, SessionPhase::Move),
+        )),
+        ChoiceSchema::Ordered { .. } => {
+            BridgeAction::Ordered(select_group(session, request, false))
         }
         ChoiceSchema::Allocate {
             budget,
@@ -393,6 +387,24 @@ pub fn select_tactical_action<R: RngSource + Clone>(
             }
             BridgeAction::Allocate(pairs)
         }
+    }
+}
+
+fn select_group<R: RngSource + Clone>(
+    session: &RiftboundSession<'_, R>,
+    request: SessionRequest,
+    prefer_more: bool,
+) -> Vec<u16> {
+    let mut picked = Vec::new();
+    loop {
+        let (mask, can_stop) = session.set_prefix_legality(request, &picked, MAX_CANDIDATES);
+        if can_stop && !prefer_more {
+            return picked;
+        }
+        let Some(index) = mask.iter().position(|&legal| legal) else {
+            return if can_stop { picked } else { Vec::new() };
+        };
+        picked.push(u16::try_from(index).expect("candidate limit fits in u16"));
     }
 }
 

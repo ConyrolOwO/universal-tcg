@@ -14,13 +14,14 @@ use std::{
 
 use rayon::prelude::*;
 use tcg_core::{
-    CardDefId, SeatId, ZoneId,
+    CardDefId, EntityRef, SeatId, ZoneId,
     choice::ChoiceSchema,
     observation::{CandidateAction, ObservedCard, OpaqueHandle},
     random::{RngSource, Xoshiro256PlusPlus},
 };
 use tcg_ir::vm::ChoiceAnswer;
 use tcg_riftbound::{
+    ballots::PriorityActionKind,
     duel::{
         Duel, DuelObservation, PriorityPrompt, RiftboundSession, SessionInput, SessionPhase,
         SessionProgress, SessionRequest,
@@ -37,8 +38,8 @@ use crate::{
         schema::{
             BridgeAction, CAND_FEAT_DIM, CARD_ID_OFFSET, ChoiceMeta, DECK_TRACKER_FEAT_DIM,
             ENTITY_FEAT_DIM, HIDDEN_BACK_CARD_ID, HISTORY_FEAT_DIM, MAX_CANDIDATES, MAX_ENTITIES,
-            MAX_HISTORY, OPP_BELIEF_SLOTS, PrivilegedObsFrame, PublicObsFrame, RelEdgeType,
-            StepStatus,
+            MAX_HISTORY, OPP_BELIEF_SLOTS, PAD_CARD_ID, PrivilegedObsFrame, PublicObsFrame,
+            RelEdgeType, StepStatus,
         },
     },
     riftbound::{
@@ -50,13 +51,14 @@ use crate::{
     },
 };
 
-/// One compact public history event recorded on the environment slot.
+/// One accepted action with separate actor-visible and shared history identities.
 #[derive(Clone, Copy, Debug)]
 pub struct PublicHistoryEvent {
     pub turn: u32,
     pub actor_seat: u8,
     pub action_kind: u16,
-    pub card_def_idx: u16,
+    pub actor_card_def_idx: u16,
+    pub public_card_def_idx: u16,
     pub phase_code: u8,
     pub energy_cost: u16,
 }
@@ -312,14 +314,21 @@ pub fn encode_public<R: RngSource + Clone>(
 
     // --- 4. Recent public history [0..32] ---
     for (h_idx, ev) in history.iter().rev().take(MAX_HISTORY).enumerate() {
-        out.history_card_id[h_idx] = ev.card_def_idx;
+        let is_actor = ev.actor_seat == viewer.index();
+        out.history_card_id[h_idx] = if is_actor {
+            ev.actor_card_def_idx
+        } else {
+            ev.public_card_def_idx
+        };
         out.history_mask[h_idx] = true;
         let base = h_idx * HISTORY_FEAT_DIM;
-        out.history_feat[base] = f32::from(u8::from(ev.actor_seat == viewer.index()));
+        out.history_feat[base] = f32::from(u8::from(is_actor));
         out.history_feat[base + 1] = ((view.turn.saturating_sub(ev.turn)) as f32).min(20.0) / 20.0;
         out.history_feat[base + 2] = (f32::from(ev.action_kind & 0x3FF)) / 1024.0;
         out.history_feat[base + 3] = f32::from(ev.phase_code) / 8.0;
-        out.history_feat[base + 4] = f32::from(ev.energy_cost).min(12.0) / 12.0;
+        if is_actor || ev.public_card_def_idx != PAD_CARD_ID {
+            out.history_feat[base + 4] = f32::from(ev.energy_cost).min(12.0) / 12.0;
+        }
     }
 
     // --- 5. Public Deck Tracker [0..24 own remaining | 24..48 opponent unknown pool] ---
@@ -776,6 +785,25 @@ impl RiftboundEnvPoolCore {
         Ok(PrivilegedObsBatch::from_frames(&frames))
     }
 
+    /// Return the native next-index mask and stop flag for the current slot selection.
+    pub fn set_prefix_legality(
+        &self,
+        slot_id: usize,
+        prefix: &[u16],
+    ) -> Result<(Vec<bool>, bool), String> {
+        let slot = self
+            .slots
+            .get(slot_id)
+            .ok_or_else(|| format!("slot index out of range: {slot_id}"))?;
+        if slot.done {
+            return Ok((vec![false; MAX_CANDIDATES], false));
+        }
+        let (Some(session), Some(request)) = (&slot.session, slot.pending) else {
+            return Ok((vec![false; MAX_CANDIDATES], false));
+        };
+        Ok(session.set_prefix_legality(request, prefix, MAX_CANDIDATES))
+    }
+
     /// Pick actions for all active slots in parallel using the universal Rust tactical engine.
     pub fn select_tactical_actions(&mut self, temperature: f32, epsilon: f32) -> Vec<BridgeAction> {
         let pack = self.pack;
@@ -882,6 +910,78 @@ fn reset_single_slot(
     }
 }
 
+fn capture_history_event<R: RngSource + Clone>(
+    session: &RiftboundSession<'_, R>,
+    actor: SeatId,
+    action: &BridgeAction,
+) -> Option<(PublicHistoryEvent, Option<EntityRef>)> {
+    let view = session.observe(actor)?;
+    let mut event = PublicHistoryEvent {
+        turn: view.turn,
+        actor_seat: actor.index(),
+        action_kind: 0,
+        actor_card_def_idx: PAD_CARD_ID,
+        public_card_def_idx: PAD_CARD_ID,
+        phase_code: view.phase as u8,
+        energy_cost: 0,
+    };
+
+    let mut source = None;
+    if let BridgeAction::Option(index) = action
+        && let Some(candidate) = view
+            .candidates()
+            .and_then(|cands| cands.get(usize::from(*index)))
+    {
+        event.action_kind = candidate.kind;
+        if let Some(cost) = view.priority_cost(candidate.cost_ref) {
+            event.energy_cost = u16::try_from(cost.energy).unwrap_or(u16::MAX);
+        }
+        let duel = session.duel();
+        // The actor gets a face only for a handle the actor's observer can resolve.
+        source = candidate
+            .subject
+            .and_then(|handle| duel.visible_choice_entity(actor, handle));
+        if let Some(state) = source.and_then(|entity| duel.world().resolve_entity(entity)) {
+            event.actor_card_def_idx = encode_history_card_id(state.definition);
+        }
+    }
+    Some((event, source))
+}
+
+fn encode_history_card_id(definition: CardDefId) -> u16 {
+    u16::try_from(definition.0)
+        .ok()
+        .and_then(|id| id.checked_add(CARD_ID_OFFSET))
+        .unwrap_or(PAD_CARD_ID)
+}
+
+fn public_history_card<R: RngSource + Clone>(
+    session: &RiftboundSession<'_, R>,
+    actor: SeatId,
+    source: EntityRef,
+) -> Option<u16> {
+    let opponent = SeatId::new(1 - actor.index())?;
+    let duel = session.duel();
+    let zone = duel.world().locate(source.entity)?.zone;
+    let visibility = duel.world().zone(zone)?.visible_to;
+    if !(visibility.contains(actor) && visibility.contains(opponent)) {
+        return None;
+    }
+
+    // The action may have changed incarnations. Only confirm a face projected
+    // by the opponent's observation for the same object in a public zone.
+    session
+        .observe(opponent)?
+        .cards_in(zone)?
+        .iter()
+        .find_map(|card| {
+            let visible = duel.visible_choice_entity(opponent, card.handle)?;
+            duel.world()
+                .same_object(visible, source)
+                .then(|| encode_history_card_id(card.definition))
+        })
+}
+
 fn step_single_slot(
     slot: &mut RiftboundEnvSlot,
     decks: &[LoadedDeck],
@@ -911,33 +1011,7 @@ fn step_single_slot(
         };
     };
 
-    // Record compact public history event before submitting
-    if let Some(view) = session.observe(req.actor) {
-        let mut kind = 0_u16;
-        let mut card_idx = 0_u16;
-        let mut energy_cost = 0_u16;
-        if let BridgeAction::Option(opt) = action
-            && let Some(cands) = view.candidates()
-            && let Some(cand) = cands.get(usize::from(*opt))
-        {
-            kind = cand.kind;
-            if let Some(cost) = view.priority_cost(cand.cost_ref) {
-                energy_cost = u16::try_from(cost.energy).unwrap_or(u16::MAX);
-            }
-            let slot_idx = usize::from(*opt);
-            if slot_idx < MAX_CANDIDATES {
-                card_idx = slot.public_frame.cand_card_id[slot_idx];
-            }
-        }
-        slot.history.push(PublicHistoryEvent {
-            turn: view.turn,
-            actor_seat: req.actor.index(),
-            action_kind: kind,
-            card_def_idx: card_idx,
-            phase_code: view.phase as u8,
-            energy_cost,
-        });
-    }
+    let history_event = capture_history_event(session, req.actor, action);
 
     if folding.record_trace {
         slot.trace.push(RawTraceRecord {
@@ -960,6 +1034,15 @@ fn step_single_slot(
             error: slot.last_error.clone(),
             ..StepStatus::default()
         };
+    }
+    if let Some((mut event, source)) = history_event {
+        if event.action_kind != PriorityActionKind::Hide as u16
+            && let Some(card_id) =
+                source.and_then(|source| public_history_card(session, req.actor, source))
+        {
+            event.public_card_def_idx = card_id;
+        }
+        slot.history.push(event);
     }
     slot.total_decisions = slot.total_decisions.saturating_add(1);
     slot.pending = None;
@@ -985,8 +1068,8 @@ fn advance_and_fold(
                 winner_seat: None,
                 folded_steps,
                 total_decisions: slot.total_decisions,
-                reward_seat_0: -0.2,
-                reward_seat_1: -0.2,
+                reward_seat_0: 0.0,
+                reward_seat_1: 0.0,
                 error: None,
             };
         }
@@ -1023,7 +1106,12 @@ fn advance_and_fold(
                     if folding.fold_forced_single && folded_steps < folding.max_consecutive_folds {
                         session.observe(req.actor).and_then(|view| {
                             let (schema, len) = extract_choice_info(&view, Some(req));
-                            try_fold_forced(schema, len)
+                            try_fold_forced(schema, len).filter(|action| match action {
+                                BridgeAction::Set(items) | BridgeAction::Ordered(items) => {
+                                    session.set_prefix_legality(req, items, MAX_CANDIDATES).1
+                                }
+                                _ => true,
+                            })
                         })
                     } else {
                         None
@@ -1094,5 +1182,21 @@ fn advance_and_fold(
                 };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FoldingConfig, RiftboundEnvSlot, advance_and_fold};
+
+    #[test]
+    fn decision_cap_is_terminal_and_zero_sum() {
+        let mut slot = RiftboundEnvSlot::new_empty(0);
+        slot.total_decisions = 1;
+        let status = advance_and_fold(&mut slot, &[], FoldingConfig::default(), false, 1);
+        assert!(status.done && slot.done);
+        assert_eq!(status.winner_seat, None);
+        assert_eq!(status.error, None);
+        assert_eq!((status.reward_seat_0, status.reward_seat_1), (0.0, 0.0));
     }
 }

@@ -275,6 +275,9 @@ impl PublicObsFrame {
         out.extend_from_slice(&self.choice_meta.min_items.to_le_bytes());
         out.extend_from_slice(&self.choice_meta.max_items.to_le_bytes());
         out.extend_from_slice(&self.choice_meta.budget.to_le_bytes());
+        out.extend_from_slice(&self.choice_meta.min_each.to_le_bytes());
+        out.extend_from_slice(&self.choice_meta.max_each.to_le_bytes());
+        out.push(u8::from(self.choice_meta.allow_unused));
         out.extend_from_slice(&self.choice_meta.candidate_count.to_le_bytes());
         out.push(self.choice_meta.acting_seat);
         out
