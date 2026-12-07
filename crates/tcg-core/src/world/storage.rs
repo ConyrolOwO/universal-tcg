@@ -95,6 +95,19 @@ impl Storage {
         Some(&self.order[entry.range()])
     }
 
+    /// Replace a subset of one zone's members with a permutation of those members.
+    pub(super) fn permute_slots(
+        &mut self,
+        zone: ZoneId,
+        positions: impl Iterator<Item = (u16, EntityId)>,
+    ) {
+        let start = self.zones[usize::from(zone.0)].start;
+        for (slot, id) in positions {
+            self.order[usize::from(start + slot)] = id;
+            self.locations[usize::from(id.0)] = Location { zone, slot };
+        }
+    }
+
     pub(super) fn add_zone(&mut self, spec: ZoneSpec) -> ZoneId {
         let zone = ZoneId(self.zone_count);
         self.zones[usize::from(zone.0)] = ZoneStorage {

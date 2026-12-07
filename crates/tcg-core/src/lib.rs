@@ -21,5 +21,5 @@ pub use tcg_pack::CardDefId;
 pub use world::{
     ENTITY_CAPACITY, EntityState, HiddenCard, HiddenZone, IncarnationChange, KeywordBitset,
     Location, SamplingError, Savepoint, SnapshotError, SnapshotIdentity, WorldError, WorldState,
-    ZONE_CAPACITY, ZoneSpec, determinize,
+    ZONE_CAPACITY, ZoneSpec, determinize, mix_belief_with_floor,
 };

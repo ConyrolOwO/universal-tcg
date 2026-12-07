@@ -10,7 +10,13 @@ pub(crate) use choices::{
     PAY_OPTIONAL_DEPLOYMENT, SELECT_DEATH_REPLACEMENT, SKIP_OPTIONAL_DEPLOYMENT,
 };
 
-use tcg_core::observation::{ActionSpec, entity_visible_to};
+use std::collections::BTreeMap;
+
+use tcg_core::{
+    SamplingError,
+    observation::{ActionSpec, entity_visible_to},
+    random::Xoshiro256PlusPlus,
+};
 use tcg_ir::vm::{Ballot as EffectBallot, ChoiceKind, TargetBindings};
 
 use super::*;
@@ -58,7 +64,7 @@ pub enum SessionProgress {
     Finished { winner: SeatId },
 }
 
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 enum Decision {
     Priority(PriorityPrompt),
     Move(PreparedMove),
@@ -70,7 +76,7 @@ enum Decision {
 
 /// The authoritative caller can access the Duel. Seat-facing clients should
 /// read through `observe` and submit answers using the active request ID.
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub struct RiftboundSession<'p, R> {
     duel: Duel<'p, R>,
     pending: Option<(SessionRequest, Decision)>,
@@ -79,6 +85,41 @@ pub struct RiftboundSession<'p, R> {
     opening_trigger: Option<(SeatId, usize)>,
     held: usize,
     showdown: combat::ShowdownFlow,
+}
+
+impl<'p> RiftboundSession<'p, Xoshiro256PlusPlus> {
+    /// Fork a sampled world from this seat's visible state while retaining its active request.
+    pub fn determinize_for_seat(
+        &self,
+        viewer: SeatId,
+        decks: [DeterminizationDeck<'_>; 2],
+        belief_weights: &BTreeMap<CardDefId, f32>,
+        uniform_floor: f32,
+        world_seed: u64,
+    ) -> std::result::Result<Self, SamplingError<DeterminizationError>> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(request, _)| request.actor != viewer)
+        {
+            return Err(SamplingError::Sampler(DeterminizationError::InactiveSeat));
+        }
+        Ok(Self {
+            duel: self.duel.determinize_for_seat(
+                viewer,
+                decks,
+                belief_weights,
+                uniform_floor,
+                world_seed,
+            )?,
+            pending: self.pending.clone(),
+            request_sequence: self.request_sequence,
+            moving: self.moving.clone(),
+            opening_trigger: self.opening_trigger,
+            held: self.held,
+            showdown: self.showdown.clone(),
+        })
+    }
 }
 
 pub(super) fn standard_route(_: &WorldState, _: MoveRoute) -> RouteRule {
@@ -183,6 +224,33 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             let Some((actor, native_request)) = choices::prompt_identity(prompt) else {
                 return false;
             };
+            if matches!(
+                prompt,
+                PriorityPrompt::DeckInspection { .. }
+                    | PriorityPrompt::HandSelection { .. }
+                    | PriorityPrompt::ReadyRunes { .. }
+                    | PriorityPrompt::RuneRecycle { .. }
+                    | PriorityPrompt::ShownPrediction { .. }
+                    | PriorityPrompt::SplitDamage { .. }
+                    | PriorityPrompt::Weaponmaster { .. }
+            ) {
+                // The published indices already denote actors' visible entities.
+                // Check the VM's request without applying the continuation, which
+                // may draw, inspect, shuffle or otherwise use match randomness.
+                let observer = &self.duel.entry.observers[usize::from(actor.index())];
+                let entities: Option<Vec<_>> = selected
+                    .iter()
+                    .map(|&index| {
+                        let handle = observed[usize::from(index)].subject?;
+                        observer.resolve_handle(self.duel.world(), handle)
+                    })
+                    .collect();
+                return entities.is_some_and(|entities| {
+                    self.duel.resolving.as_ref().is_some_and(|(_, vm)| {
+                        vm.accepts_pending_choice(actor, &ChoiceAnswer::Entities(entities))
+                    })
+                });
+            }
             if matches!(prompt, PriorityPrompt::SpellTarget { .. })
                 && let Some(ballot) = self.duel.spell_target()
             {
@@ -203,14 +271,46 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                     )
                     .is_ok();
             }
-            choices::submit(
-                &mut self.duel.clone(),
-                *prompt,
-                actor,
-                native_request,
-                &SessionInput::Set(selected.to_vec()),
-            )
-            .is_ok()
+            // These ballots bind public targets or check aggregate payment.
+            // They prepare or announce actions, without advancing a resolving VM.
+            match prompt {
+                PriorityPrompt::EquipmentCost { .. } => self
+                    .duel
+                    .bind_equipment_cost(
+                        actor,
+                        SpellTargetResponse {
+                            request: native_request,
+                            options: selected,
+                        },
+                    )
+                    .is_ok(),
+                PriorityPrompt::ShowOff { .. } => self
+                    .duel
+                    .clone()
+                    .validate_show_off_selection(
+                        actor,
+                        ShowOffResponse {
+                            request: native_request,
+                            options: selected,
+                        },
+                    )
+                    .is_ok(),
+                PriorityPrompt::OrderedStrike { .. }
+                | PriorityPrompt::SpellBuff { .. }
+                | PriorityPrompt::SpellModal { .. }
+                | PriorityPrompt::SpellRepeatTarget { .. }
+                | PriorityPrompt::SpellTargetRepair { .. }
+                | PriorityPrompt::SpellZoneFirst { .. }
+                | PriorityPrompt::TriggerTarget(_) => choices::submit(
+                    &mut self.duel.clone(),
+                    *prompt,
+                    actor,
+                    native_request,
+                    &SessionInput::Set(selected.to_vec()),
+                )
+                .is_ok(),
+                _ => false,
+            }
         };
         choices::selection_prefix_legality(
             schema,

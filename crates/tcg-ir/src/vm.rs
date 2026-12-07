@@ -810,6 +810,15 @@ impl<'p> Vm<'p> {
         Ok(self.progress())
     }
 
+    /// Validate a submitted answer against the pending request without invoking the host.
+    pub fn accepts_pending_choice(&self, player: SeatId, answer: &ChoiceAnswer) -> bool {
+        self.ensure_active().is_ok()
+            && self.pending.as_ref().is_some_and(|pending| {
+                pending.ballot.request.player == player
+                    && pending.ballot.request.kind.accepts(answer)
+            })
+    }
+
     pub fn resume(
         &mut self,
         host: &mut impl VmHost,
@@ -818,14 +827,11 @@ impl<'p> Vm<'p> {
         answer: &ChoiceAnswer,
     ) -> Result<Progress, VmError> {
         self.ensure_active()?;
-        let pending = self.pending.take().ok_or(VmError::NoPendingChoice)?;
-        if pending.ballot.ticket != ticket
-            || pending.ballot.request.player != player
-            || !pending.ballot.request.kind.accepts(answer)
-        {
-            self.pending = Some(pending);
+        let pending = self.pending.as_ref().ok_or(VmError::NoPendingChoice)?;
+        if pending.ballot.ticket != ticket || !self.accepts_pending_choice(player, answer) {
             return Err(VmError::InvalidChoice);
         }
+        let pending = self.pending.take().ok_or(VmError::NoPendingChoice)?;
         if let Err(error) = self.resume_action(host, &pending.action, answer) {
             if matches!(error, VmError::InvalidHostResponse(_)) {
                 self.faulted = true;

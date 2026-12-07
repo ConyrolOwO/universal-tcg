@@ -30,7 +30,7 @@ pub enum InformationEvent {
 }
 
 impl InformationEvent {
-    fn visible_to(&self, viewer: SeatId) -> bool {
+    pub(super) fn visible_to(&self, viewer: SeatId) -> bool {
         match self {
             Self::HandRevealed(event) => event.audience.contains(viewer),
             Self::HandRevealEnded(event) => event.audience.contains(viewer),

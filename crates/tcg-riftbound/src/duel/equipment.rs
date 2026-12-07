@@ -50,6 +50,13 @@ enum EquipmentStage {
     Cost { target: Option<EntityRef> },
 }
 
+pub(super) struct EquipmentCostSelection {
+    choice: GearActivationOption,
+    target: Option<EntityRef>,
+    selected: Vec<EntityRef>,
+    price: Option<EquipPrice>,
+}
+
 impl EquipmentBallot {
     pub(super) fn prompt(&self) -> PriorityPrompt {
         if matches!(self.stage, EquipmentStage::Cost { .. }) {
@@ -471,6 +478,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         response: crate::spells::SpellTargetResponse<'_>,
     ) -> Result<ChainId> {
+        let EquipmentCostSelection {
+            choice,
+            target,
+            selected,
+            price,
+        } = self.bind_equipment_cost(actor, response)?;
+        let id = self.activate_equipment_payment(choice, target, None, &selected, price)?;
+        self.invalidate_priority_ballot();
+        self.capture_announced_targets(id, actor)?;
+        Ok(id)
+    }
+
+    pub(super) fn bind_equipment_cost(
+        &self,
+        actor: SeatId,
+        response: crate::spells::SpellTargetResponse<'_>,
+    ) -> Result<EquipmentCostSelection> {
         let ballot = self
             .equipment_ballot()
             .filter(|ballot| ballot.request == response.request)
@@ -528,10 +552,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 };
             }
         }
-        let id = self.activate_equipment_payment(ballot.choice, target, None, &selected, price)?;
-        self.invalidate_priority_ballot();
-        self.capture_announced_targets(id, actor)?;
-        Ok(id)
+        Ok(EquipmentCostSelection {
+            choice: ballot.choice,
+            target,
+            selected,
+            price,
+        })
     }
 
     pub(super) fn apply_attachment(

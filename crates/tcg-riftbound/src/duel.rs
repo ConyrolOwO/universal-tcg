@@ -18,6 +18,7 @@ mod delayed_triggers;
 #[cfg(test)]
 mod deploy_gear_tests;
 mod deployment_cost;
+mod determinize;
 pub(crate) mod dynamic_battlefield;
 mod equipment;
 mod equipment_followups;
@@ -122,6 +123,7 @@ pub use battlefield_exchange::{
 };
 use deck_inspection::DeckInspection;
 pub use deck_inspection::{DeckInspectionResponse, INSPECT_DECK_CARD};
+pub use determinize::{DeterminizationDeck, DeterminizationError};
 #[cfg(test)]
 pub(crate) use equipment::{SELECT_ACTIVATION_EXHAUST_COST, SELECT_ACTIVATION_TARGET};
 pub use equipment::{SELECT_EMPOWER_COST, SELECT_EQUIPMENT_HOST};

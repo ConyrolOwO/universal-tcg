@@ -339,6 +339,18 @@ impl Predict {
             .filter(move |entry| entry.player == viewer)
     }
 
+    pub(crate) fn retain_visible_history(&mut self, viewer: SeatId) {
+        self.events.retain(|event| event.player == viewer);
+        let known: Vec<_> = self
+            .known
+            .iter()
+            .filter(|record| record.viewer == viewer)
+            .map(|record| (record.zone, record.object))
+            .collect();
+        self.known
+            .retain(|record| known.contains(&(record.zone, record.object)));
+    }
+
     /// An observation override reveals faces only. Core still withholds slots
     /// of partially visible zones, so use known_positions for those slots.
     pub fn visibility(

@@ -381,6 +381,42 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         Ok(PrioritySubmission::ShowOff(request))
     }
 
+    pub(super) fn validate_show_off_selection(
+        &mut self,
+        actor: SeatId,
+        response: ShowOffResponse<'_>,
+    ) -> Result<()> {
+        self.require_no_pending_triggers()?;
+        match self.show_off_ballot().ok_or(BallotError::StaleRequest)? {
+            ShowOffBallot::Target(ballot) => {
+                self.prepare_spell_target(
+                    &ballot.clone(),
+                    actor,
+                    SpellTargetResponse {
+                        request: response.request,
+                        options: response.options,
+                    },
+                )?;
+            }
+            ShowOffBallot::Secondary { selection, .. } => {
+                let cache = self
+                    .entry
+                    .observers
+                    .get(usize::from(actor.index()))
+                    .ok_or(BallotError::WrongSeat)?;
+                selection.bind(
+                    self.world(),
+                    self.turn.priority().window(),
+                    cache,
+                    actor,
+                    response,
+                )?;
+            }
+            ShowOffBallot::Donor { .. } => return Err(BallotError::InvalidOption.into()),
+        }
+        Ok(())
+    }
+
     pub fn submit_show_off(
         &mut self,
         actor: SeatId,

@@ -87,6 +87,38 @@ impl<E: fmt::Display> fmt::Display for SamplingError<E> {
 
 impl<E: std::error::Error + 'static> std::error::Error for SamplingError<E> {}
 
+/// Normalize nonnegative Belief probabilities and blend them with uniform mass.
+pub fn mix_belief_with_floor(belief_probs: &[f32], uniform_floor: f32) -> Vec<f32> {
+    if belief_probs.is_empty() {
+        return Vec::new();
+    }
+    let uniform = 1.0 / belief_probs.len() as f32;
+    let floor = if uniform_floor.is_finite() {
+        uniform_floor.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let mut weights: Vec<_> = belief_probs
+        .iter()
+        .map(|&probability| {
+            if probability.is_finite() {
+                probability.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    if total > 0.0 {
+        for weight in &mut weights {
+            *weight = (1.0 - floor) * (*weight / total) + floor * uniform;
+        }
+    } else {
+        weights.fill(uniform);
+    }
+    weights
+}
+
 /// 采样器只接收观察者已经知道的牌和各区公开容量。宿主用最后一个回调验证完整的公开约束。
 pub fn determinize<E>(
     world: &WorldState,
@@ -106,12 +138,14 @@ pub fn determinize<E>(
         let spec = world.zone(zone).expect("live zone");
         let mut known = Vec::new();
         let mut unknown = Vec::new();
-        for &id in world.members(zone).expect("live zone") {
+        let mut positions = Vec::new();
+        for (slot, &id) in world.members(zone).expect("live zone").iter().enumerate() {
             let entity = world.bind_entity(id).expect("zone member is alive");
             if entity_visible_to(world, actor, entity, &mut visibility) {
                 known.push(world.entity(id).expect("live entity").definition);
             } else {
                 unknown.push(id);
+                positions.push(slot as u16);
             }
         }
         if unknown.is_empty() {
@@ -149,6 +183,10 @@ pub fn determinize<E>(
         }
         shuffle(&mut cards, rng).map_err(SamplingError::Random)?;
         let storage = fork.storage_mut();
+        // Do not carry the real ordering of unobserved entities into the fork.
+        // A known position keeps its original reference and slot.
+        unknown.sort_unstable();
+        storage.permute_slots(zone, positions.into_iter().zip(unknown.iter().copied()));
         for (id, card) in unknown.into_iter().zip(cards) {
             let slot = &mut storage.entities[usize::from(id.0)];
             slot.definition = card.definition;
