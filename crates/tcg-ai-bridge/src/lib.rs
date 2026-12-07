@@ -1,4 +1,4 @@
-//! High-throughput Rust AI acceleration bridge for `universal-tcg` V2.
+//! High-throughput Rust AI acceleration bridge for `omni-tcg`.
 
 pub mod analysis;
 pub mod common;
@@ -41,11 +41,22 @@ mod tests {
     };
 
     fn real_pack_and_decks() -> Option<(PathBuf, PathBuf)> {
-        let pack = PathBuf::from(
-            r"E:\notes\tcg_database_v2\packs\stage4-validation\riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak",
-        );
-        let decks =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let rel_pack = "packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak";
+        let pack = std::env::var("TCG_PACK_PATH")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("TCG_DATA_DIR")
+                    .ok()
+                    .map(|dir| PathBuf::from(dir).join(rel_pack))
+            })
+            .or_else(|| {
+                let in_repo = manifest_dir.join("../../assets").join(rel_pack);
+                in_repo.exists().then_some(in_repo)
+            })
+            .unwrap_or_else(|| manifest_dir.join("../../../tcg_database_v2").join(rel_pack));
+        let decks = manifest_dir.join("../../decks/reference/tournament");
         (pack.exists() && decks.exists()).then_some((pack, decks))
     }
 

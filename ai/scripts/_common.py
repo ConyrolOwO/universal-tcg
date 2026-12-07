@@ -18,18 +18,29 @@ from tcg_ai.model.network import TcgPolicyValueNet
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AI_ROOT = Path(__file__).resolve().parents[1]
 
-DEFAULT_PACK_PATH = Path(
-    os.environ.get(
-        "TCG_PACK_PATH",
-        r"E:\notes\tcg_database_v2\packs\stage4-validation\riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak",
-    )
+_DEFAULT_PACK_REL = Path("packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak")
+_DEFAULT_EMB_REL = Path(
+    "embeddings/"
+    "riftbound_95638c1a5025103f7a1cbf5510bcb6b4253d933c0ae87973fc9dc02afb23afba_"
+    "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f.safetensors"
 )
-DEFAULT_EMB_PATH = Path(
-    os.environ.get(
-        "TCG_EMB_PATH",
-        r"E:\notes\tcg_database_v2\embeddings\riftbound_95638c1a5025103f7a1cbf5510bcb6b4253d933c0ae87973fc9dc02afb23afba_6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f.safetensors",
-    )
-)
+
+
+def _resolve_external_asset(env_var: str, rel_path: Path) -> Path:
+    """按环境变量 -> `TCG_DATA_DIR` -> 仓内 `assets/` -> 同级 `tcg_database_v2/` 顺序解析外部二进制资产"""
+    if explicit := os.environ.get(env_var):
+        return Path(explicit)
+    if data_dir := os.environ.get("TCG_DATA_DIR"):
+        return Path(data_dir) / rel_path
+    for root in (REPO_ROOT / "assets", REPO_ROOT.parent / "tcg_database_v2"):
+        candidate = root / rel_path
+        if candidate.exists():
+            return candidate
+    return REPO_ROOT / "assets" / rel_path
+
+
+DEFAULT_PACK_PATH = _resolve_external_asset("TCG_PACK_PATH", _DEFAULT_PACK_REL)
+DEFAULT_EMB_PATH = _resolve_external_asset("TCG_EMB_PATH", _DEFAULT_EMB_REL)
 DEFAULT_DECKS_DIR = Path(
     os.environ.get(
         "TCG_DECKS_DIR",

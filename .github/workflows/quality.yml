@@ -6,20 +6,51 @@ permissions:
   contents: read
 
 jobs:
-  rust:
+  rust-workspace:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust components
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Install Rust components and WASI target
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup target add wasm32-wasip1 --toolchain stable
       - name: Fetch locked dependency graph
         run: cargo +stable fetch --locked
       - name: Check formatting
         run: cargo +stable fmt --all --check
       - name: Check Clippy
         run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check universal crates on WASI
+        run: cargo +stable check -p tcg-pack -p tcg-core -p tcg-ir --target wasm32-wasip1 --locked
       - name: Test workspace
         run: cargo +stable test --workspace --locked
+
+  ai-bridge-and-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust components
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check tcg-ai-bridge formatting, Clippy, and unit tests
+        run: |
+          cargo +stable fmt --manifest-path crates/tcg-ai-bridge/Cargo.toml -- --check
+          cargo +stable clippy --manifest-path crates/tcg-ai-bridge/Cargo.toml --all-targets --locked -- -D warnings
+          cargo +stable test --manifest-path crates/tcg-ai-bridge/Cargo.toml --locked
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python AI dependencies (CPU)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install -e "./ai[dev]"
+      - name: Lint and format check (Ruff)
+        run: |
+          ruff check ai
+          ruff format --check ai
+      - name: Run zero-leak and model head tests
+        run: pytest -v ai/tests/test_zero_leak.py ai/tests/test_model_heads.py

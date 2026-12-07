@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tcg-ai"
 version = "0.1.0"
-description = "V2 Graph-Biased Transformer, R-NaD League, and Gumbel-IS-MCTS training platform for universal-tcg"
+description = "V2 Graph-Biased Transformer, R-NaD League, and Gumbel-IS-MCTS training platform for omni-tcg"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",

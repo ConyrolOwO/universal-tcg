@@ -21,6 +21,8 @@ dist/
 .vite/
 
 # 数据库、运行时二进制包与临时日志（走外置目录 / Releases）
+/assets/
+/runs/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm

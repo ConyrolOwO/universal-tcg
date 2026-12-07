@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import random
 import time
 from pathlib import Path
@@ -17,14 +18,33 @@ from tcg_ai.training.league import LeagueSnapshot, PFSPLeague
 from tcg_ai.training.rnad import RNaDConfig
 from tcg_ai.training.runner import TrainingBundle
 
-PACK_PATH = Path(
-    r"E:\notes\tcg_database_v2\packs\stage4-validation\riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
-)
-EMB_PATH = Path(
-    r"E:\notes\tcg_database_v2\embeddings\riftbound_95638c1a5025103f7a1cbf5510bcb6b4253d933c0ae87973fc9dc02afb23afba_6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f.safetensors"
-)
-DECKS_DIR = Path(__file__).resolve().parents[2] / "decks" / "reference" / "tournament"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 AI_DIR = Path(__file__).resolve().parents[1]
+DECKS_DIR = REPO_ROOT / "decks" / "reference" / "tournament"
+
+
+def _find_asset(env_var: str, rel_path: str) -> Path:
+    if explicit := os.environ.get(env_var):
+        return Path(explicit)
+    if data_dir := os.environ.get("TCG_DATA_DIR"):
+        return Path(data_dir) / rel_path
+    for base in (REPO_ROOT / "assets", REPO_ROOT.parent / "tcg_database_v2"):
+        candidate = base / rel_path
+        if candidate.exists():
+            return candidate
+    return REPO_ROOT / "assets" / rel_path
+
+
+PACK_PATH = _find_asset(
+    "TCG_PACK_PATH",
+    "packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak",
+)
+EMB_PATH = _find_asset(
+    "TCG_EMB_PATH",
+    "embeddings/"
+    "riftbound_95638c1a5025103f7a1cbf5510bcb6b4253d933c0ae87973fc9dc02afb23afba_"
+    "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f.safetensors",
+)
 
 
 def test_bridge_e2e_bc_rnad_analysis_and_export(tmp_path: Path) -> None:

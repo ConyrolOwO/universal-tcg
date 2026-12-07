@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
 
 import pytest
@@ -12,11 +13,25 @@ from tcg_ai.contracts import ModelConfig, PublicObsBatch
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.model.network import TcgPolicyValueNet
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 AI_ROOT = Path(__file__).resolve().parents[1] / "tcg_ai"
-PACK_PATH = Path(
-    r"E:\notes\tcg_database_v2\packs\stage4-validation\riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
-)
-DECKS_DIR = Path(__file__).resolve().parents[2] / "decks" / "reference" / "tournament"
+DECKS_DIR = REPO_ROOT / "decks" / "reference" / "tournament"
+
+
+def _find_pack() -> Path:
+    rel = Path("packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak")
+    if explicit := os.environ.get("TCG_PACK_PATH"):
+        return Path(explicit)
+    if data_dir := os.environ.get("TCG_DATA_DIR"):
+        return Path(data_dir) / rel
+    for base in (REPO_ROOT / "assets", REPO_ROOT.parent / "tcg_database_v2"):
+        candidate = base / rel
+        if candidate.exists():
+            return candidate
+    return REPO_ROOT / "assets" / rel
+
+
+PACK_PATH = _find_pack()
 
 
 def test_inference_and_eval_never_import_privileged_module() -> None:
