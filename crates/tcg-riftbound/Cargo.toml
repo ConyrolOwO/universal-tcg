@@ -3,6 +3,9 @@ name = "tcg-riftbound"
 version.workspace = true
 edition.workspace = true
 
+[features]
+privacy-test-support = []
+
 [dependencies]
 sha2 = "0.10.9"
 tcg-core = { path = "../tcg-core" }

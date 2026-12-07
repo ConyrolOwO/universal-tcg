@@ -159,6 +159,107 @@ pub(super) fn project_special<R: RngSource + Clone>(
     }))
 }
 
+pub(super) fn selection_prefix_legality(
+    schema: ChoiceSchema,
+    candidates: &[u16],
+    prefix: &[u16],
+    mask_len: usize,
+    permits_prefix: impl Fn(&[u16]) -> bool,
+    accepts: impl Fn(&[u16]) -> bool,
+) -> (Vec<bool>, bool) {
+    let mut mask = vec![false; mask_len];
+    let (min, max, ordered) = match schema {
+        ChoiceSchema::Set { min, max } => (usize::from(min), usize::from(max), false),
+        ChoiceSchema::Ordered { min, max } => (usize::from(min), usize::from(max), true),
+        _ => return (mask, false),
+    };
+    if prefix.len() > max
+        || (!ordered && prefix.windows(2).any(|pair| pair[0] >= pair[1]))
+        || prefix
+            .iter()
+            .enumerate()
+            .any(|(i, item)| !candidates.contains(item) || prefix[..i].contains(item))
+        || !permits_prefix(prefix)
+    {
+        return (mask, false);
+    }
+
+    let can_stop = prefix.len() >= min && accepts(prefix);
+    let mut selected = prefix.to_vec();
+    if selected.len() < max {
+        for &candidate in candidates {
+            if can_extend(&selected, candidate, ordered) {
+                selected.push(candidate);
+                mask[usize::from(candidate)] = has_completion(
+                    candidates,
+                    &mut selected,
+                    min,
+                    max,
+                    ordered,
+                    &permits_prefix,
+                    &accepts,
+                );
+                selected.pop();
+            }
+        }
+    }
+    (mask, can_stop)
+}
+
+fn can_extend(selected: &[u16], candidate: u16, ordered: bool) -> bool {
+    if ordered {
+        !selected.contains(&candidate)
+    } else {
+        selected.last().is_none_or(|&previous| candidate > previous)
+    }
+}
+
+fn has_completion(
+    candidates: &[u16],
+    selected: &mut Vec<u16>,
+    min: usize,
+    max: usize,
+    ordered: bool,
+    permits_prefix: &impl Fn(&[u16]) -> bool,
+    accepts: &impl Fn(&[u16]) -> bool,
+) -> bool {
+    if !permits_prefix(selected) {
+        return false;
+    }
+    if selected.len() >= min && accepts(selected) {
+        return true;
+    }
+    let needed = min.saturating_sub(selected.len());
+    if selected.len() == max
+        || candidates
+            .iter()
+            .filter(|&&candidate| can_extend(selected, candidate, ordered))
+            .count()
+            < needed
+    {
+        return false;
+    }
+    for &candidate in candidates {
+        if can_extend(selected, candidate, ordered) {
+            selected.push(candidate);
+            let found = has_completion(
+                candidates,
+                selected,
+                min,
+                max,
+                ordered,
+                permits_prefix,
+                accepts,
+            );
+            selected.pop();
+            if found {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn submit<R: RngSource + Clone>(
     duel: &mut Duel<'_, R>,
     prompt: PriorityPrompt,
@@ -457,5 +558,48 @@ pub(super) fn submit<R: RngSource + Clone>(
             .submit_deck_inspection(actor, DeckInspectionResponse { request, options })
             .map(|_| None),
         PriorityPrompt::Predict { .. } => duel.submit_predict(actor, single()?).map(|_| None),
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::selection_prefix_legality;
+    use tcg_core::choice::ChoiceSchema;
+
+    #[test]
+    fn prefix_mask_filters_jointly_illegal_and_dead_end_choices() {
+        let schema = ChoiceSchema::Set { min: 1, max: 2 };
+        let candidates = [0, 1, 2, 3];
+        let accepts = |prefix: &[u16]| matches!(prefix, [0, 2] | [1, 3]);
+        let mask = |prefix: &[u16]| {
+            selection_prefix_legality(schema, &candidates, prefix, 6, |_| true, accepts)
+        };
+
+        assert_eq!(
+            mask(&[]),
+            (vec![true, true, false, false, false, false], false)
+        );
+        assert_eq!(
+            mask(&[0]),
+            (vec![false, false, true, false, false, false], false)
+        );
+        assert_eq!(mask(&[0, 2]), (vec![false; 6], true));
+        assert_eq!(mask(&[0, 3]), (vec![false; 6], false));
+        assert_eq!(mask(&[2, 0]), (vec![false; 6], false));
+        assert_eq!(mask(&[1, 1]), (vec![false; 6], false));
+    }
+
+    #[test]
+    fn ordered_prefix_keeps_native_sequence() {
+        let schema = ChoiceSchema::Ordered { min: 2, max: 2 };
+        let candidates = [0, 1, 2];
+        let accepts = |prefix: &[u16]| matches!(prefix, [2, 0]);
+        let mask = |prefix: &[u16]| {
+            selection_prefix_legality(schema, &candidates, prefix, 3, |_| true, accepts)
+        };
+
+        assert_eq!(mask(&[]), (vec![false, false, true], false));
+        assert_eq!(mask(&[2]), (vec![true, false, false], false));
+        assert_eq!(mask(&[2, 0]), (vec![false; 3], true));
     }
 }

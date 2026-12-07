@@ -1222,9 +1222,12 @@ impl<'p> Triggers<'p> {
             }
             surviving.insert(group.bind.index, members);
         }
+        // Quick Draw's entire effect is attachment to its one declared host.
+        let needs_host = spec.id.value == "rules-quick-draw"
+            && matches!(spec.targets.as_slice(), [target] if target.count == [1, 1] && target.bind.value == "host");
         if had_targets
             && surviving.values().all(Vec::is_empty)
-            && fizzle == FizzlePolicy::LoseItemIfAllTargetsFail
+            && (needs_host || fizzle == FizzlePolicy::LoseItemIfAllTargetsFail)
         {
             return Ok(None);
         }

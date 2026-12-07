@@ -335,6 +335,7 @@ pub struct SpellTargetBallot {
     schema: ChoiceSchema,
     budget: Option<SpellTargetBudget>,
     deflect_cap: Option<u32>,
+    payable_pairs: Option<Vec<[u16; 2]>>,
     actions: Vec<ActionSpec>,
 }
 
@@ -363,6 +364,7 @@ impl SpellTargetBallot {
                     ..ActionSpec::default()
                 })
                 .collect(),
+            payable_pairs: group.payable_pairs,
         }
     }
 
@@ -380,6 +382,11 @@ impl SpellTargetBallot {
 
     pub const fn deflect_cap(&self) -> Option<u32> {
         self.deflect_cap
+    }
+
+    /// Exact jointly payable pairs in projected candidate order, when available.
+    pub fn payable_pairs(&self) -> Option<&[[u16; 2]]> {
+        self.payable_pairs.as_deref()
     }
 
     pub fn projection(&self) -> Ballot<'_> {
@@ -419,6 +426,14 @@ impl SpellTargetBallot {
         }
         let indices: Vec<_> = (0..self.actions.len()).map(|index| index as u16).collect();
         if !self.schema.accepts_selection(&indices, response.options) {
+            return Err(SpellError::WrongTargetShape);
+        }
+        if let Some(pairs) = self.payable_pairs()
+            && let [first, second] = response.options
+            && pairs
+                .binary_search(&[(*first).min(*second), (*first).max(*second)])
+                .is_err()
+        {
             return Err(SpellError::WrongTargetShape);
         }
         let tax = response
@@ -940,7 +955,10 @@ impl<'p> Spells<'p> {
             }
         };
         self.recheck_group(context, option, &group, &targets)?;
-        if group.budget != ballot.budget || group.deflect_cap != ballot.deflect_cap {
+        if group.budget != ballot.budget
+            || group.deflect_cap != ballot.deflect_cap
+            || group.payable_pairs != ballot.payable_pairs
+        {
             return Err(SpellError::StaleDeclaration);
         }
         for (&target, &index) in targets.iter().zip(indices) {
@@ -1155,6 +1173,7 @@ impl<'p> Spells<'p> {
             weights: Vec::new(),
             budget: None,
             deflect_cap: None,
+            payable_pairs: None,
             schema: ChoiceSchema::Set {
                 min,
                 max: max.min(available),
@@ -2456,6 +2475,7 @@ struct SpellTargetGroup {
     weights: Vec<(EntityRef, u16)>,
     budget: Option<SpellTargetBudget>,
     deflect_cap: Option<u32>,
+    payable_pairs: Option<Vec<[u16; 2]>>,
 }
 
 impl SpellTargetGroup {

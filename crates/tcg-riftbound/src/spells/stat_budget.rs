@@ -81,6 +81,7 @@ impl<'p> Spells<'p> {
                 deflect,
                 weights,
                 deflect_cap: max_total_deflect,
+                payable_pairs: None,
                 budget: Some(SpellTargetBudget {
                     max_total_stat: budget.limit,
                     max_total_deflect,

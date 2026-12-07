@@ -4,7 +4,7 @@ use tcg_ir::{
     RuleProgram,
     eval::EvalContext,
     play_spec::read_event_filter,
-    vm::{Bindings, TargetBindings, TriggerRequest, TriggerSchedule},
+    vm::{TargetBindings, TriggerRequest, TriggerSchedule, delayed_event_bindings},
 };
 use tcg_pack::ArchivedSlotKind;
 
@@ -61,20 +61,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let mut queue = std::mem::take(&mut self.reflexive_play.queue);
         let host = self.view();
-        let captured = queue.observe_with_subject(
+        let captured = queue.observe_with_captures(
             event,
             event.payload.subject.map(|subject| subject.object),
-            |declaration, origin, event| -> Result<bool> {
+            |declaration, invocation, event| -> Result<bool> {
                 let filter = read_event_filter(self.pack, declaration)
                     .map_err(|error| VmError::HostFailure(error.to_string()))?;
+                let (registers, inputs) =
+                    delayed_event_bindings(self.pack, declaration, &invocation.captures)?;
                 let context = EvalContext {
                     pack: self.pack,
                     program: RuleProgram::new(self.pack, declaration.slot)?,
                     host: &host,
-                    actor: origin.actor,
-                    source: origin.source,
-                    registers: &Bindings::new(),
-                    inputs: &Bindings::new(),
+                    actor: invocation.origin.actor,
+                    source: invocation.origin.source,
+                    registers: &registers,
+                    inputs: &inputs,
                     targets: &TargetBindings::new(),
                 };
                 Ok(crate::triggers::matches_event_filter(

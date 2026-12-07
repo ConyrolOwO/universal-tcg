@@ -16,6 +16,7 @@ use tcg_ir::vm::{Ballot as EffectBallot, ChoiceKind, TargetBindings};
 use super::*;
 use crate::{
     combat::{AssignmentAnswer, AssignmentChoice, AssignmentRequest},
+    spells::SpellTargetResponse,
     turn::TurnPhase,
 };
 
@@ -119,6 +120,106 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             .as_ref()
             .map(|(request, _)| *request)
             .filter(|request| request.actor == actor)
+    }
+
+    /// Return the legal next indices and whether this prefix is a legal complete submission.
+    /// Sets use increasing indices to represent each unordered action once.
+    pub fn set_prefix_legality(
+        &self,
+        request: SessionRequest,
+        prefix: &[u16],
+        max_candidates: usize,
+    ) -> (Vec<bool>, bool) {
+        let empty = || (vec![false; max_candidates], false);
+        let Some((active, decision)) = &self.pending else {
+            return empty();
+        };
+        if *active != request {
+            return empty();
+        }
+        let Some(view) = self.observe(request.actor) else {
+            return empty();
+        };
+        let Some(schema) = view.choice_schema() else {
+            return empty();
+        };
+        let observed = view.candidates().unwrap_or_default();
+        let count = observed.len().min(max_candidates);
+        let candidates: Vec<_> = (0..count).filter_map(|i| u16::try_from(i).ok()).collect();
+
+        let within_budget = |selected: &[u16]| {
+            if !matches!(
+                decision,
+                Decision::Priority(
+                    PriorityPrompt::SpellTarget { .. } | PriorityPrompt::SpellRepeatTarget { .. }
+                )
+            ) {
+                return true;
+            }
+            view.spell_target_deflect_cap().is_none_or(|limit| {
+                selected
+                    .iter()
+                    .map(|&i| u32::from(observed[usize::from(i)].cost_ref))
+                    .sum::<u32>()
+                    <= limit
+            }) && view.spell_target_budget().is_none_or(|budget| {
+                selected
+                    .iter()
+                    .map(|&i| u32::from(observed[usize::from(i)].aux))
+                    .sum::<u32>()
+                    <= budget.max_total_stat
+            })
+        };
+
+        let accepts = |selected: &[u16]| {
+            if !schema.accepts_selection(&candidates, selected) {
+                return false;
+            }
+            let Decision::Priority(prompt) = decision else {
+                // Move exposes independently payable unit choices. VM sets and ordered
+                // lists have precisely the projected shape constraints.
+                return true;
+            };
+            let Some((actor, native_request)) = choices::prompt_identity(prompt) else {
+                return false;
+            };
+            if matches!(prompt, PriorityPrompt::SpellTarget { .. })
+                && let Some(ballot) = self.duel.spell_target()
+            {
+                if let Some(pairs) = ballot.payable_pairs() {
+                    return <[u16; 2]>::try_from(selected)
+                        .is_ok_and(|pair| pairs.binary_search(&pair).is_ok());
+                }
+                return self
+                    .duel
+                    .clone()
+                    .prepare_spell_target(
+                        ballot,
+                        actor,
+                        SpellTargetResponse {
+                            request: native_request,
+                            options: selected,
+                        },
+                    )
+                    .is_ok();
+            }
+            choices::submit(
+                &mut self.duel.clone(),
+                *prompt,
+                actor,
+                native_request,
+                &SessionInput::Set(selected.to_vec()),
+            )
+            .is_ok()
+        };
+        choices::selection_prefix_legality(
+            schema,
+            &candidates,
+            prefix,
+            max_candidates,
+            within_budget,
+            accepts,
+        )
     }
 
     pub fn advance(&mut self) -> Result<SessionProgress> {
@@ -423,18 +524,25 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
     fn open_trigger(&mut self, actor: SeatId, index: usize) -> Result<Option<SessionProgress>> {
         let before = self.duel.pending_triggers().len();
         let capture = &self.duel.pending_triggers()[index];
-        if capture.hunt().is_some() {
+        if !capture.has_declaration() && !capture.optional {
             self.place_plain_trigger(actor, index, true)?;
             return Ok(None);
         }
-        let spec = self.duel.rules.triggers.declaration(capture)?;
-        let chosen = if spec.player_target.is_some() {
+        let spec = capture
+            .has_declaration()
+            .then(|| self.duel.rules.triggers.declaration(capture))
+            .transpose()?;
+        let chosen = if spec.is_none() {
+            self.duel.open_trigger_targets(actor, index)?
+        } else if spec.is_some_and(|spec| spec.player_target.is_some()) {
             self.duel.open_opponent_trigger(actor, index)?
-        } else if spec.zone_target.is_some() {
+        } else if spec.is_some_and(|spec| spec.zone_target.is_some()) {
             self.duel.open_zone_trigger(actor, index)?
         } else if capture.payment_required && !capture.is_reflexive() {
             self.duel.open_trigger_fee(actor, index)?
-        } else if self.duel.is_token_producer(capture)? || !spec.targets.is_empty() {
+        } else if self.duel.is_token_producer(capture)?
+            || spec.is_some_and(|spec| !spec.targets.is_empty())
+        {
             self.duel.open_trigger_targets(actor, index)?
         } else if let Some(prompt) = self.duel.open_exchange_trigger(actor, index)? {
             Some(prompt)

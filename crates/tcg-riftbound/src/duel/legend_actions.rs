@@ -215,7 +215,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         choice: DeploymentChoice,
         acceleration: Option<DeploymentAcceleration>,
     ) -> Result<PrioritySubmission> {
-        if let Some(request) = self.offer_deployment_object(choice)? {
+        // An Accelerate declaration cannot also have an object cost. Quoting
+        // it on that route would discard the selected Accelerate rebate.
+        if !choice.accelerate
+            && let Some(request) = self.offer_deployment_object(choice)?
+        {
             return Ok(PrioritySubmission::DeploymentObject(request));
         }
         if let Some(request) = self.prepare_deployment_resources(choice, acceleration)? {

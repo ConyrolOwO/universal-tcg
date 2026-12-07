@@ -174,22 +174,34 @@ impl<'p> Spells<'p> {
                         .any(|&(_, _, tax, mask)| payable(pools, tax, mask))
                 })?;
             let mut offered = vec![false; targets.len()];
+            let mut payable_pairs = Vec::new();
             if payment.can_continue() {
                 for &(first, second, tax, mask) in &pairs {
                     if payable(context.pools, tax, mask) {
                         offered[first] = true;
                         offered[second] = true;
+                        payable_pairs.push((first, second));
                     }
                 }
             }
-            let candidates: Vec<_> = targets
-                .into_iter()
-                .zip(offered)
-                .filter_map(|(target, offered)| offered.then_some(target))
-                .collect();
-            let group = payable_group(candidates, rule.count, |tax| {
+            let mut indices = vec![0; targets.len()];
+            let mut candidates = Vec::new();
+            for (index, (target, offered)) in targets.into_iter().zip(offered).enumerate() {
+                if offered {
+                    indices[index] = u16::try_from(candidates.len())
+                        .map_err(|_| SpellError::WrongTargetShape)?;
+                    candidates.push(target);
+                }
+            }
+            let mut group = payable_group(candidates, rule.count, |tax| {
                 (0..targeted.count().max(1)).any(|mask| payable(context.pools, tax, mask))
             });
+            group.payable_pairs = Some(
+                payable_pairs
+                    .into_iter()
+                    .map(|(first, second)| [indices[first], indices[second]])
+                    .collect(),
+            );
             return Ok(SpellPreview {
                 option,
                 step: PreviewStep::Target(group),
@@ -370,6 +382,7 @@ pub(super) fn payable_group(
         weights: Vec::new(),
         budget: None,
         deflect_cap: cap,
+        payable_pairs: None,
     }
 }
 

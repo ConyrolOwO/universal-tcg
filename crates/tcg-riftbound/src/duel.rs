@@ -1294,6 +1294,26 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         &self.entry.world
     }
 
+    /// Fork an open priority observation for hidden-information regression tests.
+    #[cfg(feature = "privacy-test-support")]
+    #[doc(hidden)]
+    pub fn privacy_test_fork_with_definitions(
+        &self,
+        replacements: &[(tcg_core::EntityId, tcg_core::CardDefId)],
+    ) -> Result<Self> {
+        let mut fork = self.clone();
+        for &(entity, definition) in replacements {
+            fork.entry.world.set_definition(entity, definition)?;
+        }
+        let projection = std::mem::replace(&mut fork.projected_choice, ProjectedChoice::None);
+        let ProjectedChoice::Priority { ballot, .. } = &projection else {
+            panic!("privacy test requires an open priority ballot");
+        };
+        fork.rebuild_observers(Some(ballot.projection()))?;
+        fork.projected_choice = projection;
+        Ok(fork)
+    }
+
     #[cfg(test)]
     pub(crate) fn stored_counters(&self) -> impl Iterator<Item = (EntityRef, u32, i32)> + '_ {
         self.facts.stored_counters()
