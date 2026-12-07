@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from tcg_ai.contracts import PRIV_FEAT_DIM, ModelConfig, PrivilegedObsBatch
 from tcg_ai.model.network import RMSNorm, SwiGLU, TcgPolicyValueNet
@@ -14,6 +15,7 @@ class PrivilegedCriticHead(nn.Module):
 
     Attributes:
         config: 模型配置。
+        use_public_prior: 是否以公开价值为基线学习特权残差。
     """
 
     def __init__(self, config: ModelConfig, card_fused_dim: int) -> None:
@@ -36,6 +38,9 @@ class PrivilegedCriticHead(nn.Module):
             ]
         )
         self.value_out = nn.Sequential(nn.Linear(d, d // 2), nn.SiLU(), nn.Linear(d // 2, 1))
+        self.use_public_prior = True
+        nn.init.zeros_(self.value_out[-1].weight)
+        nn.init.zeros_(self.value_out[-1].bias)
 
     def forward(
         self,
@@ -69,4 +74,12 @@ class PrivilegedCriticHead(nn.Module):
             q = q + out
             q = q + layer["ffn"](layer["norm_ffn"](q))
 
-        return torch.tanh(self.value_out(q.squeeze(1)).squeeze(-1))
+        q = q.squeeze(1)
+        if not self.use_public_prior:
+            return torch.tanh(self.value_out(q).squeeze(-1))
+        # 将可公开预测的部分交给公开头，只用特权观察拟合剩余误差。
+        # 公开基线独立受胜负标签训练，特权损失不改动它的输出层。
+        prior = backbone.public_value_head(h_cls).detach().squeeze(-1).float()
+        effect = F.rms_norm(q.float(), (q.shape[-1],))
+        effect = torch.tanh(self.value_out(effect).squeeze(-1).float()) * 0.25
+        return torch.tanh(prior + torch.where(empty_rows, 0.0, effect))

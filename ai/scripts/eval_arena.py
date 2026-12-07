@@ -34,7 +34,9 @@ from tcg_ai.eval.arena import build_mirror_schedule, wilson_lower_bound
 from tcg_ai.inference.service import PublicInferenceService
 
 
-def _sample_random_action(pub_raw: dict[str, np.ndarray], slot_id: int, rng: random.Random) -> tuple[str, Any]:
+def _sample_random_action(
+    pub_raw: dict[str, np.ndarray], slot_id: int, rng: random.Random, pool: bridge.RiftboundEnvPool
+) -> tuple[str, Any]:
     """为单个环境槽位生成均匀随机的合法兜底动作"""
     schema = int(pub_raw["choice_schema_kind"][slot_id])
     cand_cnt = int(pub_raw["choice_candidate_count"][slot_id])
@@ -49,11 +51,27 @@ def _sample_random_action(pub_raw: dict[str, np.ndarray], slot_id: int, rng: ran
     if schema == ChoiceSchemaKind.OPTION:
         return ("option", rng.randrange(cand_cnt))
     if schema in (ChoiceSchemaKind.SET, ChoiceSchemaKind.ORDERED):
-        min_k = min(int(pub_raw["choice_min_items"][slot_id]), cand_cnt)
         tag = "ordered" if schema == ChoiceSchemaKind.ORDERED else "set"
-        return (tag, list(range(min_k)))
+        picked: list[int] = []
+        while True:
+            mask, can_stop = pool.set_prefix_legality(slot_id, picked)
+            if can_stop:
+                return tag, picked
+            index = next((idx for idx, valid in enumerate(mask) if valid), None)
+            if index is None:
+                return tag, []
+            picked.append(index)
     budget = max(int(pub_raw["choice_budget"][slot_id]), 0)
-    return ("allocate", [(0, budget)])
+    min_each = int(pub_raw["choice_alloc_min_each"][slot_id])
+    max_each = int(pub_raw["choice_alloc_max_each"][slot_id])
+    remaining = budget - min_each * cand_cnt
+    amounts: list[tuple[int, int]] = []
+    for idx in range(cand_cnt):
+        extra = min(max(remaining, 0), max_each - min_each)
+        if min_each + extra > 0:
+            amounts.append((idx, min_each + extra))
+        remaining -= extra
+    return "allocate", amounts
 
 
 def parse_args() -> argparse.Namespace:
@@ -164,13 +182,17 @@ def main() -> None:
         pub_batch = PublicObsBatch.from_bridge_dict(pub_raw, device=device)
         acting_seat = pub_raw["acting_seat"]
 
-        acts_a, _, _ = svc_a.select_batch_actions(pub_batch, greedy=args.greedy, temperature=args.temperature)
+        acts_a, _, _ = svc_a.select_batch_actions(
+            pub_batch, greedy=args.greedy, temperature=args.temperature, pool=pool
+        )
         if opp_mode == "tactical":
             acts_opp = pool.select_tactical_actions(0.0, 0.0)
         elif opp_mode == "model" and svc_b is not None:
-            acts_opp, _, _ = svc_b.select_batch_actions(pub_batch, greedy=args.greedy, temperature=args.temperature)
+            acts_opp, _, _ = svc_b.select_batch_actions(
+                pub_batch, greedy=args.greedy, temperature=args.temperature, pool=pool
+            )
         else:
-            acts_opp = [_sample_random_action(pub_raw, sid, rng) for sid in range(args.num_envs)]
+            acts_opp = [_sample_random_action(pub_raw, sid, rng, pool) for sid in range(args.num_envs)]
 
         merged_acts: list[tuple[str, Any]] = []
         for sid in range(args.num_envs):

@@ -11,34 +11,69 @@ import argparse
 import random
 import time
 from pathlib import Path
-from typing import Any
 
 import _tcg_ai_bridge as bridge
 import numpy as np
 from _common import (
+    ALLOC_KEYS,
     DEFAULT_DECKS_DIR,
     DEFAULT_PACK_PATH,
     DEFAULT_PERSONAS_PATH,
     PRIV_KEYS,
     PUB_KEYS,
+    pack_set_traces,
     save_json,
 )
 
+from tcg_ai.contracts import ChoiceSchemaKind
+from tcg_ai.inference.service import SetActionTrace
 
-def _flush_shard(out_dir: Path, shard_idx: int, rows: list[dict[str, Any]]) -> Path:
-    """将内存缓冲的样本压缩写入单个 `.npz` 分片"""
-    packed: dict[str, np.ndarray] = {}
-    for k in (*PUB_KEYS, *PRIV_KEYS):
-        arr = np.stack([r[k] for r in rows], axis=0)
-        # 浮点张量以 float16 压缩落盘，大幅节省磁盘与 I/O（加载时由 contract 还原为 float32）
-        if arr.dtype == np.float32:
-            arr = arr.astype(np.float16)
-        packed[k] = arr
-    packed["teacher_action"] = np.asarray([r["teacher_action"] for r in rows], dtype=np.int16)
-    packed["outcome"] = np.asarray([r["outcome"] for r in rows], dtype=np.float32)
+
+class _SampleRows:
+    """使用逐列预分配数组记录轨迹或已完成分片"""
+
+    def __init__(self, initial_capacity: int) -> None:
+        self.initial_capacity = initial_capacity
+        self.count = 0
+        self.columns: dict[str, np.ndarray] = {}
+
+    def append(self, source: dict[str, np.ndarray], start: int, end: int) -> None:
+        new_count = self.count + end - start
+        target = slice(self.count, new_count)
+        for key, values in source.items():
+            column = self.columns.get(key)
+            dims = values.shape[1:]
+            if column is not None and len(column) >= new_count and column.shape[1:] == dims:
+                column[target] = values[start:end]
+                continue
+            fill = -1 if key == "teacher_set_indices" else 0
+            if (
+                column is None
+                or len(column) < new_count
+                or any(old < new for old, new in zip(column.shape[1:], dims, strict=True))
+            ):
+                capacity = max(new_count, self.initial_capacity if column is None else 2 * len(column))
+                shape = dims if column is None else tuple(map(max, zip(column.shape[1:], dims, strict=True)))
+                dtype = np.float16 if values.dtype == np.float32 and key != "outcome" else values.dtype
+                grown = np.empty((capacity, *shape), dtype=dtype)
+                if column is not None and self.count:
+                    grown[: self.count] = fill
+                    prior = (slice(0, self.count), *(slice(0, size) for size in column.shape[1:]))
+                    grown[prior] = column[: self.count]
+                self.columns[key] = column = grown
+            if column.shape[1:] != dims:
+                column[target] = fill
+            dest = (target, *(slice(0, size) for size in dims))
+            column[dest] = values[start:end]
+        self.count = new_count
+
+
+def _flush_shard(out_dir: Path, shard_idx: int, rows: _SampleRows) -> Path:
+    """将已完赛的整局样本压缩写入单个 `.npz` 分片"""
 
     shard_path = out_dir / f"shard_{shard_idx:04d}.npz"
-    np.savez_compressed(shard_path, **packed)
+    np.savez_compressed(shard_path, **{k: arr[: rows.count] for k, arr in rows.columns.items()})
+    rows.count = 0
     return shard_path
 
 
@@ -104,8 +139,8 @@ def main() -> None:
         init_updates.append((slot_id, da, db, seed, p0, p1))
     pool.reset_slots(init_updates)
 
-    per_slot_buf: list[list[dict[str, Any]]] = [[] for _ in range(args.num_envs)]
-    ready_rows: list[dict[str, Any]] = []
+    per_slot_buf = [_SampleRows(32) for _ in range(args.num_envs)]
+    ready_rows = _SampleRows(args.shard_size)
     shard_paths: list[str] = []
     shard_idx = 0
 
@@ -114,6 +149,7 @@ def main() -> None:
     cap_games = 0
     dropped_error_games = 0
     total_samples = 0
+    set_samples = 0
     total_folded = 0
     deck_games = [0] * num_decks
     persona_games = [0] * num_personas
@@ -124,20 +160,40 @@ def main() -> None:
         priv = pool.observe_privileged()
         acts = pool.select_tactical_actions(args.temperature, args.epsilon)
 
-        # 仅记录仍未终局且为 Option 决策的样本（同时保留原始多形态推进以维持完整真实轨迹）
         done_before = pub["done"]
         schema_before = pub["choice_schema_kind"]
-        for slot_id in range(args.num_envs):
-            if bool(done_before[slot_id]):
-                continue
+        trainable = ~done_before & (
+            (schema_before == ChoiceSchemaKind.OPTION) | (schema_before == ChoiceSchemaKind.SET)
+        )
+        teachers = np.full(args.num_envs, -1, dtype=np.int16)
+        traces: list[SetActionTrace | None] = [None] * args.num_envs
+        for slot_id in np.flatnonzero(trainable).tolist():
             kind, payload = acts[slot_id]
-            if int(schema_before[slot_id]) == 0 and kind == "option":
-                sample: dict[str, Any] = {k: pub[k][slot_id].copy() for k in PUB_KEYS}
-                for pk in PRIV_KEYS:
-                    sample[pk] = priv[pk][slot_id].copy()
-                sample["teacher_action"] = int(payload)
-                sample["seat"] = int(pub["acting_seat"][slot_id])
-                per_slot_buf[slot_id].append(sample)
+            if kind == "option":
+                teachers[slot_id] = int(payload)
+            elif kind == "set":
+                picked = tuple(sorted(payload))
+                masks = []
+                stops = []
+                for step in range(len(picked) + 1):
+                    mask, can_stop = pool.set_prefix_legality(slot_id, list(picked[:step]))
+                    masks.append(tuple(mask))
+                    stops.append(can_stop)
+                    if step < len(picked) and not mask[picked[step]]:
+                        raise RuntimeError("Set 教师选择不在原生前缀掩码中")
+                if not stops[-1]:
+                    raise RuntimeError("Set 教师在不允许停止的原生前缀结束")
+                traces[slot_id] = (picked, tuple(masks), tuple(stops))
+            else:
+                trainable[slot_id] = False
+        sample_columns = {
+            **{key: pub[key] for key in (*PUB_KEYS, *ALLOC_KEYS)},
+            **{key: priv[key] for key in PRIV_KEYS},
+            "teacher_action": teachers,
+            **pack_set_traces(traces),
+        }
+        for slot_id in np.flatnonzero(trainable).tolist():
+            per_slot_buf[slot_id].append(sample_columns, slot_id, slot_id + 1)
 
         step_out = pool.step(acts)
         done_after = step_out["done"]
@@ -152,7 +208,6 @@ def main() -> None:
             if not bool(done_after[slot_id]):
                 continue
             buf = per_slot_buf[slot_id]
-            per_slot_buf[slot_id] = []
             da, db, p0, p1 = slot_meta[slot_id]
 
             if errors[slot_id] is not None:
@@ -171,21 +226,27 @@ def main() -> None:
                     seat_outcomes = (-1.0, 1.0)
                 else:
                     cap_games += 1
-                    seat_outcomes = (-0.2, -0.2)
+                    seat_outcomes = (0.0, 0.0)
 
-                for item in buf:
-                    seat = item.pop("seat")
-                    item["outcome"] = seat_outcomes[seat]
-                    ready_rows.append(item)
-                total_samples += len(buf)
+                if buf.count:
+                    outcomes = np.asarray(seat_outcomes, dtype=np.float32)[buf.columns["acting_seat"][: buf.count]]
+                    ready_rows.append({**buf.columns, "outcome": outcomes}, 0, buf.count)
+                    total_samples += buf.count
+                    set_samples += int(np.count_nonzero(buf.columns["teacher_action"][: buf.count] < 0))
 
-                while len(ready_rows) >= args.shard_size:
-                    batch = ready_rows[: args.shard_size]
-                    ready_rows = ready_rows[args.shard_size :]
-                    sp = _flush_shard(args.out_dir, shard_idx, batch)
+                # 整局写入同一个分片，让训练/验证按片切分时不会共享一局的前后帧。
+                if ready_rows.count >= args.shard_size:
+                    sp = _flush_shard(args.out_dir, shard_idx, ready_rows)
                     shard_paths.append(sp.name)
                     shard_idx += 1
+                    dt = max(time.perf_counter() - t0, 1e-6)
+                    print(
+                        f"[Stage1 Collect] shard={shard_idx} games={completed_games}/{args.num_games} "
+                        f"samples={total_samples} ({completed_games / dt:.1f} games/s)",
+                        flush=True,
+                    )
 
+            buf.count = 0
             nda, ndb, nseed, np0, np1 = next_assignment()
             slot_meta[slot_id] = (nda, ndb, np0, np1)
             reset_queue.append((slot_id, nda, ndb, nseed, np0, np1))
@@ -193,7 +254,7 @@ def main() -> None:
         if reset_queue and completed_games < args.num_games:
             pool.reset_slots(reset_queue)
 
-    if ready_rows:
+    if ready_rows.count:
         sp = _flush_shard(args.out_dir, shard_idx, ready_rows)
         shard_paths.append(sp.name)
 
@@ -209,6 +270,7 @@ def main() -> None:
         "cap_games": cap_games,
         "dropped_error_games": dropped_error_games,
         "total_samples": total_samples,
+        "set_samples": set_samples,
         "total_folded_steps": total_folded,
         "elapsed_seconds": round(elapsed, 3),
         "games_per_second": round(completed_games / max(elapsed, 1e-6), 2),

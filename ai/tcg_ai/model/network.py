@@ -23,6 +23,12 @@ from tcg_ai.contracts import (
 )
 from tcg_ai.embeddings import CardFeatureTable
 
+PrefixMaskFn = Callable[[list[int]], tuple[torch.Tensor, bool] | torch.Tensor]
+
+
+class NoLegalActionError(ValueError):
+    """动作选票没有满足规则的选择"""
+
 
 class RMSNorm(nn.Module):
     """均方根层归一化（Pre-LN 稳定自博弈训练）"""
@@ -201,12 +207,44 @@ class AutoregressivePointerHead(nn.Module):
 
         logits = torch.cat([cand_logits, stop_logit], dim=-1)
         full_mask = torch.cat([valid_cand_mask, can_stop.unsqueeze(-1)], dim=-1)
-        # 兜底：若某行无任何开放位则强制开放 STOP 避免 softmax NaN
-        no_valid = ~full_mask.any(dim=-1)
-        if no_valid.any():
-            full_mask = full_mask.clone()
-            full_mask[no_valid, -1] = True
         return logits.masked_fill(~full_mask, float("-inf"))
+
+    @staticmethod
+    def _prefix_legality(
+        prefix: list[int],
+        cand_mask: torch.Tensor,
+        min_items: int,
+        max_items: int,
+        is_ordered: bool,
+        prefix_mask_fn: PrefixMaskFn | None,
+    ) -> tuple[torch.Tensor, bool]:
+        valid = cand_mask[0].clone()
+        can_stop = len(prefix) >= min_items
+        if len(prefix) >= max_items:
+            valid.zero_()
+        if prefix:
+            if is_ordered:
+                valid[prefix] = False
+            else:
+                valid[: prefix[-1] + 1] = False
+
+        remaining_required = min_items - len(prefix)
+        if remaining_required > 1:
+            if is_ordered:
+                valid &= valid.sum() >= remaining_required
+            else:
+                suffix_count = valid.flip(0).cumsum(0).flip(0)
+                valid &= suffix_count >= remaining_required
+
+        if prefix_mask_fn is not None:
+            native_legality = prefix_mask_fn(prefix)
+            if isinstance(native_legality, tuple):
+                native_mask, native_can_stop = native_legality
+                can_stop = can_stop and native_can_stop
+            else:
+                native_mask = native_legality
+            valid &= native_mask.to(device=valid.device, dtype=torch.bool)
+        return valid, can_stop
 
     def evaluate_sequence(
         self,
@@ -217,7 +255,7 @@ class AutoregressivePointerHead(nn.Module):
         min_items: int,
         max_items: int,
         is_ordered: bool = False,
-        prefix_mask_fn: Callable[[list[int]], torch.Tensor] | None = None,
+        prefix_mask_fn: PrefixMaskFn | None = None,
     ) -> torch.Tensor:
         """计算单条样本上给定合法 `Set` / `Ordered` 序列的精确联合对数概率
 
@@ -229,10 +267,13 @@ class AutoregressivePointerHead(nn.Module):
             min_items: 选票要求的最少项数。
             max_items: 选票允许的最多项数。
             is_ordered: 是否为有序选票。
-            prefix_mask_fn: 可选的规则原生前缀合法掩码回调，接收已选前缀返回 `[M]` 布尔张量。
+            prefix_mask_fn: 可选原生前缀回调，返回 `[M]` 合法掩码与是否可以结束。
 
         Returns:
             标量联合对数概率 `log pi(selected | s)`。
+
+        Raises:
+            ValueError: 指定选择不满足逐步合法约束。
         """
         device = h_cls.device
         num_cands = cand_h.shape[1]
@@ -241,22 +282,20 @@ class AutoregressivePointerHead(nn.Module):
         chosen_prefix: list[int] = []
         total_logp = torch.zeros((), dtype=torch.float32, device=device)
 
-        steps = [*selected, num_cands]  # num_cands 代表 STOP
-        for step_idx, target_idx in enumerate(steps):
-            if step_idx == max_items and target_idx == num_cands:
-                # 已达上限自动停止，概率为 1（logp += 0）
-                break
-            valid = cand_mask.clone()
-            for prev in chosen_prefix:
-                valid[0, prev] = False
-            if not is_ordered and chosen_prefix:
-                # Set 规范递增序消除排列重复计数
-                last_idx = max(chosen_prefix)
-                valid[0, : last_idx + 1] = False
-            if prefix_mask_fn is not None:
-                valid = valid & prefix_mask_fn(chosen_prefix).to(device=device, dtype=torch.bool).unsqueeze(0)
-            can_stop = torch.tensor([len(chosen_prefix) >= min_items], dtype=torch.bool, device=device)
-            logits = self.step_logits(state, cand_keys, valid, can_stop, step_idx, is_ordered)
+        for step_idx in range(len(selected) + 1):
+            valid, can_stop = self._prefix_legality(
+                chosen_prefix, cand_mask, min_items, max_items, is_ordered, prefix_mask_fn
+            )
+            if step_idx == len(selected):
+                target_idx = num_cands
+                allowed = can_stop
+            else:
+                target_idx = selected[step_idx]
+                allowed = 0 <= target_idx < num_cands and bool(valid[target_idx].item())
+            if not allowed:
+                raise ValueError(f"指针动作在前缀 {chosen_prefix} 后不可选：{target_idx}")
+            stop_tensor = torch.tensor([can_stop], dtype=torch.bool, device=device)
+            logits = self.step_logits(state, cand_keys, valid.unsqueeze(0), stop_tensor, step_idx, is_ordered)
             log_probs = F.log_softmax(logits.float(), dim=-1)
             total_logp = total_logp + log_probs[0, target_idx]
             if target_idx == num_cands:
@@ -265,6 +304,122 @@ class AutoregressivePointerHead(nn.Module):
             state = self.query_gru(cand_h[:, target_idx, :], state)
 
         return total_logp
+
+    def evaluate_sequences(
+        self,
+        h_cls: torch.Tensor,
+        cand_h: torch.Tensor,
+        selected: torch.Tensor,
+        step_valid_masks: torch.Tensor,
+        step_can_stop: torch.Tensor,
+        is_ordered: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """批量重放已记录合法掩码的自回归动作
+
+        Args:
+            h_cls: 全局表示 `[B, D]`。
+            cand_h: 候选表示 `[B, M, D]`。
+            selected: 选中索引 `[B, K]`，尾部以 `-1` 填充。
+            step_valid_masks: 每步候选掩码 `[B, K+1, M]`。
+            step_can_stop: 每步原生结束掩码 `[B, K+1]`。
+            is_ordered: 是否保留选中顺序。
+
+        Returns:
+            三个 `[B]` 张量，依次为联合对数概率、选中项中心化 logit 之和、沿已选前缀的熵之和。
+        """
+        bsz, num_cands, _ = cand_h.shape
+        selected = selected.long()
+        lengths = (selected >= 0).sum(dim=-1)
+        stop_index = selected.new_full((bsz,), num_cands)
+        logp = h_cls.new_zeros(bsz, dtype=torch.float32)
+        centered = torch.zeros_like(logp)
+        entropy = torch.zeros_like(logp)
+
+        with torch.autocast(device_type=h_cls.device.type, enabled=False):
+            state = h_cls.float()
+            candidates = cand_h.float()
+            cand_keys = self.key_proj(candidates)
+            for step_idx in range(selected.shape[1] + 1):
+                active = lengths >= step_idx
+                valid = step_valid_masks[:, step_idx] & active.unsqueeze(-1)
+                can_stop = step_can_stop[:, step_idx] | ~active
+                if step_idx < selected.shape[1]:
+                    is_pick = lengths > step_idx
+                    chosen = torch.where(is_pick, selected[:, step_idx], stop_index)
+                else:
+                    chosen = stop_index
+
+                logits = self.step_logits(state, cand_keys, valid, can_stop, step_idx, is_ordered)
+                log_probs = F.log_softmax(logits, dim=-1)
+                mask = torch.cat([valid, can_stop.unsqueeze(-1)], dim=-1)
+                safe_logits = logits.masked_fill(~mask, 0.0)
+                safe_log_probs = log_probs.masked_fill(~mask, 0.0)
+                chosen_logp = log_probs.gather(1, chosen.unsqueeze(-1)).squeeze(-1)
+                chosen_logit = safe_logits.gather(1, chosen.unsqueeze(-1)).squeeze(-1)
+                logp = logp + chosen_logp
+                centered = centered + (chosen_logit - safe_logits.sum(dim=-1) / mask.sum(dim=-1))
+                entropy = entropy - (log_probs.exp() * safe_log_probs).sum(dim=-1)
+
+                if step_idx < selected.shape[1]:
+                    picked = chosen.clamp(max=num_cands - 1).view(bsz, 1, 1).expand(-1, 1, candidates.shape[-1])
+                    picked_h = candidates.gather(1, picked).squeeze(1)
+                    state = torch.where(is_pick.unsqueeze(-1), self.query_gru(picked_h, state), state)
+
+        return logp, centered, entropy
+
+    @torch.no_grad()
+    def sample_sequence(
+        self,
+        h_cls: torch.Tensor,
+        cand_h: torch.Tensor,
+        cand_mask: torch.Tensor,
+        min_items: int,
+        max_items: int,
+        temperature: float = 1.0,
+        is_ordered: bool = False,
+        prefix_mask_fn: PrefixMaskFn | None = None,
+    ) -> tuple[list[int], torch.Tensor, list[torch.Tensor], list[bool]]:
+        """按温度采样合法指针动作并保存每步掩码
+
+        Args:
+            h_cls: 单行全局表示 `[1, D]`。
+            cand_h: 候选表示 `[1, M, D]`。
+            cand_mask: 候选基础掩码 `[1, M]`。
+            min_items: 最少选择数。
+            max_items: 最多选择数。
+            temperature: 对 logits 应用的采样温度。
+            is_ordered: 是否保留选中顺序。
+            prefix_mask_fn: 可选原生前缀回调，返回合法掩码与是否可以结束。
+
+        Returns:
+            选中索引、联合采样对数概率、逐步候选掩码及结束掩码，包含最终结束步。
+
+        Raises:
+            NoLegalActionError: 规则没有任何可完成的选择。
+        """
+        num_cands = cand_h.shape[1]
+        cand_keys = self.key_proj(cand_h)
+        state = h_cls
+        prefix: list[int] = []
+        step_valid_masks: list[torch.Tensor] = []
+        step_can_stop: list[bool] = []
+        total_logp = torch.zeros((), dtype=torch.float32, device=h_cls.device)
+        for step_idx in range(max_items + 1):
+            valid, can_stop = self._prefix_legality(prefix, cand_mask, min_items, max_items, is_ordered, prefix_mask_fn)
+            if not can_stop and not bool(valid.any().item()):
+                raise NoLegalActionError(f"指针动作在前缀 {prefix} 后没有合法后续")
+            step_valid_masks.append(valid)
+            step_can_stop.append(can_stop)
+            stop_tensor = torch.tensor([can_stop], dtype=torch.bool, device=h_cls.device)
+            logits = self.step_logits(state, cand_keys, valid.unsqueeze(0), stop_tensor, step_idx, is_ordered)
+            log_probs = F.log_softmax(logits[0].float() / max(temperature, 1e-4), dim=-1)
+            selected = int(torch.multinomial(log_probs.exp(), num_samples=1).item())
+            total_logp = total_logp + log_probs[selected]
+            if selected == num_cands:
+                return prefix, total_logp, step_valid_masks, step_can_stop
+            prefix.append(selected)
+            state = self.query_gru(cand_h[:, selected, :], state)
+        raise NoLegalActionError(f"指针动作在前缀 {prefix} 后不能结束")
 
     @torch.no_grad()
     def beam_search(
@@ -276,7 +431,7 @@ class AutoregressivePointerHead(nn.Module):
         max_items: int,
         beam_width: int = 6,
         is_ordered: bool = False,
-        prefix_mask_fn: Callable[[list[int]], torch.Tensor] | None = None,
+        prefix_mask_fn: PrefixMaskFn | None = None,
     ) -> list[tuple[list[int], float]]:
         """为树搜索生成 Top-K 合法 `Set` / `Ordered` 宏动作组合（0% 非法率）
 
@@ -288,59 +443,40 @@ class AutoregressivePointerHead(nn.Module):
             max_items: 最多选择数量。
             beam_width: 束搜索宽度 `B`。
             is_ordered: 是否保留顺序。
-            prefix_mask_fn: 可选的规则原生前缀合法掩码回调。
+            prefix_mask_fn: 可选原生前缀回调，返回合法掩码与是否可以结束。
 
         Returns:
             按联合对数概率降序排列的 `(selected_indices, log_prob)` 列表，至多 `beam_width` 项。
         """
         device = h_cls.device
         num_cands = cand_h.shape[1]
-        valid_total = int(cand_mask[0].sum().item())
-        effective_max = min(max_items, valid_total)
-        effective_min = min(min_items, effective_max)
         cand_keys = self.key_proj(cand_h)
 
-        # (logp, prefix, state, finished)
-        beams: list[tuple[float, list[int], torch.Tensor, bool]] = [(0.0, [], h_cls, False)]
-        for step_idx in range(effective_max + 1):
-            next_beams: list[tuple[float, list[int], torch.Tensor, bool]] = []
-            all_done = True
-            for score, prefix, state, finished in beams:
-                if finished:
-                    next_beams.append((score, prefix, state, True))
+        beams: list[tuple[float, list[int], torch.Tensor]] = [(0.0, [], h_cls)]
+        completed: list[tuple[list[int], float]] = []
+        for step_idx in range(max_items + 1):
+            next_beams: list[tuple[float, list[int], torch.Tensor]] = []
+            for score, prefix, state in beams:
+                valid, can_stop = self._prefix_legality(
+                    prefix, cand_mask, min_items, max_items, is_ordered, prefix_mask_fn
+                )
+                if not can_stop and not bool(valid.any().item()):
                     continue
-                if len(prefix) >= effective_max:
-                    next_beams.append((score, prefix, state, True))
-                    continue
-                all_done = False
-                valid = cand_mask.clone()
-                for prev in prefix:
-                    valid[0, prev] = False
-                if not is_ordered and prefix:
-                    valid[0, : max(prefix) + 1] = False
-                if prefix_mask_fn is not None:
-                    valid = valid & prefix_mask_fn(prefix).to(device=device, dtype=torch.bool).unsqueeze(0)
-                can_stop = torch.tensor([len(prefix) >= effective_min], dtype=torch.bool, device=device)
-                logits = self.step_logits(state, cand_keys, valid, can_stop, step_idx, is_ordered)
+                stop_tensor = torch.tensor([can_stop], dtype=torch.bool, device=device)
+                logits = self.step_logits(state, cand_keys, valid.unsqueeze(0), stop_tensor, step_idx, is_ordered)
                 log_probs = F.log_softmax(logits.float(), dim=-1)[0]
-                k_take = min(beam_width, int(torch.isfinite(log_probs).sum().item()))
-                if k_take == 0:
-                    continue
-                top_vals, top_idxs = torch.topk(log_probs, k=k_take)
+                if can_stop:
+                    completed.append((prefix, score + float(log_probs[num_cands].item())))
+                k_take = min(beam_width, int(valid.sum().item()))
+                top_vals, top_idxs = torch.topk(log_probs[:num_cands], k=k_take)
                 for val, idx_t in zip(top_vals.tolist(), top_idxs.tolist(), strict=True):
-                    if idx_t == num_cands:
-                        next_beams.append((score + val, prefix, state, True))
-                    else:
-                        nxt_state = self.query_gru(cand_h[:, idx_t, :], state)
-                        next_beams.append((score + val, [*prefix, idx_t], nxt_state, False))
-            if all_done or not next_beams:
+                    nxt_state = self.query_gru(cand_h[:, idx_t, :], state)
+                    next_beams.append((score + val, [*prefix, idx_t], nxt_state))
+            if not next_beams:
                 break
             next_beams.sort(key=lambda item: item[0], reverse=True)
             beams = next_beams[:beam_width]
 
-        completed = [(prefix, score) for score, prefix, _, fin in beams if fin and len(prefix) >= effective_min]
-        if not completed:
-            completed = [(prefix, score) for score, prefix, _, _ in beams if len(prefix) >= effective_min]
         completed.sort(key=lambda item: item[1], reverse=True)
         return completed[:beam_width]
 
@@ -373,6 +509,7 @@ class AllocateHead(nn.Module):
         max_each: int,
         allow_unused: bool,
         target_allocations: list[int] | None = None,
+        greedy: bool = False,
     ) -> tuple[list[int], torch.Tensor]:
         """生成合法分配方案或计算给定分配方案的精确对数概率（确保 0% 越界）
 
@@ -385,13 +522,23 @@ class AllocateHead(nn.Module):
             max_each: 每个合法目标的最大分配量。
             allow_unused: 是否允许未用完预算提前结束。
             target_allocations: 若提供则计算该分配方案的对数概率；否则按当前策略采样。
+            greedy: 无指定分配方案时是否逐单位选取最大概率目标。
 
         Returns:
             `(allocations_per_cand, total_log_prob)` 二元组。
+
+        Raises:
+            NoLegalActionError: 目标上下界或预算使选票没有合法分配。
         """
         device = h_cls.device
         num_cands = cand_h.shape[1]
         valid_indices = torch.nonzero(cand_mask[0], as_tuple=False).flatten().tolist()
+        if (
+            not 0 <= min_each <= max_each
+            or len(valid_indices) * min_each > budget
+            or (not allow_unused and len(valid_indices) * max_each < budget)
+        ):
+            raise NoLegalActionError("分配选票的目标上下界与预算不相容")
         alloc = [0] * num_cands
         remaining = budget
 
@@ -458,6 +605,8 @@ class AllocateHead(nn.Module):
                     break
                 chosen = eval_steps[step_ptr]
                 step_ptr += 1
+            elif greedy:
+                chosen = int(torch.argmax(log_probs).item())
             else:
                 probs = log_probs.exp()
                 chosen = int(torch.multinomial(probs, num_samples=1).item())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Protocol
 
 import torch
 import torch.nn.functional as F
@@ -14,7 +15,17 @@ from tcg_ai.contracts import (
     ChoiceSchemaKind,
     PublicObsBatch,
 )
-from tcg_ai.model.network import TcgPolicyValueNet
+from tcg_ai.model.network import NoLegalActionError, TcgPolicyValueNet
+
+SetActionTrace = tuple[tuple[int, ...], tuple[tuple[bool, ...], ...], tuple[bool, ...]]
+
+
+class SetPrefixPool(Protocol):
+    """提供当前动作请求的原生前缀约束"""
+
+    def set_prefix_legality(self, slot_id: int, prefix: list[int]) -> tuple[list[bool], bool]:
+        """判断指定槽位前缀的合法后续和结束条件"""
+        ...
 
 
 def _classify_blunder(delta: float) -> str:
@@ -48,6 +59,9 @@ class PublicInferenceService:
         obs: PublicObsBatch,
         greedy: bool = False,
         temperature: float = 1.0,
+        *,
+        pool: SetPrefixPool | None = None,
+        action_trace: list[SetActionTrace | None] | None = None,
     ) -> tuple[list[tuple[str, object]], torch.Tensor, torch.Tensor]:
         """为 `RiftboundEnvPool` 批量生成符合 `ChoiceSchema` 约束的合法动作
 
@@ -55,6 +69,8 @@ class PublicInferenceService:
             obs: 公开观测批次。
             greedy: 是否采用贪心最大概率选择。
             temperature: 采样温度（仅非贪心生效）。
+            pool: 用于校验 `Set` / `Ordered` 前缀的当前环境池。
+            action_trace: 可选输出列表，按槽位保存 `Set` 动作及逐步掩码，其他槽位写入 `None`。
 
         Returns:
             `(bridge_actions, chosen_logp, public_values)` 三元组。
@@ -67,6 +83,8 @@ class PublicInferenceService:
         bsz = obs.batch_size
         actions: list[tuple[str, object]] = []
         logps: list[torch.Tensor] = []
+        if action_trace is not None:
+            action_trace[:] = [None] * bsz
 
         for i in range(bsz):
             if bool(obs.done[i].item()):
@@ -88,30 +106,94 @@ class PublicInferenceService:
                 is_ordered = kind == ChoiceSchemaKind.ORDERED
                 min_k = int(obs.choice_min_items[i].item())
                 max_k = int(obs.choice_max_items[i].item())
-                beams = self.net.pointer_head.beam_search(
-                    h_cls=h_cls[i : i + 1],
-                    cand_h=cand_h[i : i + 1],
-                    cand_mask=obs.cand_mask[i : i + 1],
-                    min_items=min_k,
-                    max_items=max_k,
-                    beam_width=4,
-                    is_ordered=is_ordered,
-                )
-                picked, lp_val = beams[0] if beams else ([], 0.0)
+                prefix_mask_fn = None
+                if pool is not None:
+
+                    def native_prefix(prefix: list[int], slot_id: int = i) -> tuple[torch.Tensor, bool]:
+                        mask, can_stop = pool.set_prefix_legality(slot_id, prefix)
+                        return torch.as_tensor(mask, dtype=torch.bool, device=self.device), can_stop
+
+                    prefix_mask_fn = native_prefix
+
+                pointer = self.net.pointer_head
+                cls_i, cand_i, mask_i = h_cls[i : i + 1], cand_h[i : i + 1], obs.cand_mask[i : i + 1]
+                valid_masks: list[torch.Tensor] = []
+                stop_masks: list[bool] = []
+                if greedy:
+                    beams = pointer.beam_search(
+                        cls_i,
+                        cand_i,
+                        mask_i,
+                        min_k,
+                        max_k,
+                        beam_width=4,
+                        is_ordered=is_ordered,
+                        prefix_mask_fn=prefix_mask_fn,
+                    )
+                    picked, lp_val = beams[0] if beams else ([], 0.0)
+                    lp = torch.tensor(lp_val, dtype=torch.float32, device=self.device)
+                    if beams and action_trace is not None and not is_ordered:
+                        for step_idx in range(len(picked) + 1):
+                            valid, can_stop = pointer._prefix_legality(
+                                picked[:step_idx],
+                                mask_i,
+                                min_k,
+                                max_k,
+                                is_ordered,
+                                prefix_mask_fn,
+                            )
+                            valid_masks.append(valid)
+                            stop_masks.append(can_stop)
+                else:
+                    try:
+                        picked, lp, valid_masks, stop_masks = pointer.sample_sequence(
+                            cls_i,
+                            cand_i,
+                            mask_i,
+                            min_k,
+                            max_k,
+                            temperature,
+                            is_ordered,
+                            prefix_mask_fn,
+                        )
+                    except NoLegalActionError:
+                        # 空合法空间时交由桥接层按槽位上报引擎错误。
+                        picked = []
+                        lp = torch.zeros((), dtype=torch.float32, device=self.device)
+                if action_trace is not None and valid_masks and not is_ordered:
+                    action_trace[i] = (
+                        tuple(picked),
+                        tuple(tuple(row) for row in torch.stack(valid_masks).tolist()),
+                        tuple(stop_masks),
+                    )
                 act_tag = "ordered" if is_ordered else "set"
                 actions.append((act_tag, picked))
-                logps.append(torch.tensor(lp_val, dtype=torch.float32, device=self.device))
+                logps.append(lp)
             else:
                 budget = int(obs.choice_budget[i].item())
-                alloc, lp = self.net.allocate_head.sample_or_evaluate(
-                    h_cls=h_cls[i : i + 1],
-                    cand_h=cand_h[i : i + 1],
-                    cand_mask=obs.cand_mask[i : i + 1],
-                    budget=max(budget, 0),
-                    min_each=0,
-                    max_each=max(budget, 1),
-                    allow_unused=False,
+                min_each = int(obs.choice_alloc_min_each[i].item()) if obs.choice_alloc_min_each is not None else 0
+                max_each = (
+                    int(obs.choice_alloc_max_each[i].item())
+                    if obs.choice_alloc_max_each is not None
+                    else max(budget, 1)
                 )
+                allow_unused = obs.choice_alloc_allow_unused is not None and bool(
+                    obs.choice_alloc_allow_unused[i].item()
+                )
+                try:
+                    alloc, lp = self.net.allocate_head.sample_or_evaluate(
+                        h_cls[i : i + 1],
+                        cand_h[i : i + 1],
+                        obs.cand_mask[i : i + 1],
+                        budget,
+                        min_each,
+                        max_each,
+                        allow_unused,
+                        greedy=greedy,
+                    )
+                except NoLegalActionError:
+                    alloc = []
+                    lp = torch.zeros((), dtype=torch.float32, device=self.device)
                 pairs = [(idx, amt) for idx, amt in enumerate(alloc) if amt > 0]
                 actions.append(("allocate", pairs))
                 logps.append(lp)

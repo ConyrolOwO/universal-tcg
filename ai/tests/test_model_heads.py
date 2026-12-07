@@ -26,7 +26,7 @@ from tcg_ai.contracts import (
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.model.network import TcgPolicyValueNet
 from tcg_ai.model.privileged import PrivilegedCriticHead
-from tcg_ai.training.rnad import compute_vtrace_targets
+from tcg_ai.training.rnad import RNaDConfig, compute_rnad_loss, compute_vtrace_targets
 
 
 def _make_synthetic_batch(batch_size: int, device: torch.device) -> tuple[PublicObsBatch, PrivilegedObsBatch]:
@@ -214,3 +214,39 @@ def test_vtrace_alternating_seat_sign_flip() -> None:
     assert torch.allclose(vs[:, 1], torch.tensor([-1.0, 1.0]), atol=1e-5)
     assert torch.allclose(adv[0, 1], torch.tensor(-1.0), atol=1e-5)
     assert torch.allclose(adv[1, 1], torch.tensor(0.8), atol=1e-5)
+
+
+def test_neurd_logit_threshold_blocks_explosion() -> None:
+    """验证 NeuRD 阈值门控在 centered_logit 超过 ±neurd_clip 时阻断继续外推梯度"""
+    # 两个合法动作，logits = [8.0, 0.0] -> centered = [+4.0, -4.0]（已超过 neurd_clip=2.0）
+    logits = torch.tensor([[[8.0, 0.0]]], requires_grad=True)
+    reg_logits = torch.zeros_like(logits)
+    actions = torch.tensor([[0]])
+    cand_mask = torch.tensor([[[True, True]]])
+    beh_logp = torch.log_softmax(logits.detach(), dim=-1)[:, :, 0]
+    raw_rewards = torch.tensor([[1.0]])
+    dones = torch.tensor([[True]])
+    v_priv = torch.tensor([[0.0]])
+    v_pub = torch.tensor([[0.0]])
+    belief_logits = torch.zeros((1, 1, OPP_BELIEF_SLOTS))
+    belief_targets = torch.zeros((1, 1, OPP_BELIEF_SLOTS))
+    belief_mask = torch.ones((1, 1, OPP_BELIEF_SLOTS), dtype=torch.bool)
+
+    bd = compute_rnad_loss(
+        logits=logits,
+        reg_logits=reg_logits,
+        actions=actions,
+        cand_mask=cand_mask,
+        behavior_logp=beh_logp,
+        raw_rewards=raw_rewards,
+        dones=dones,
+        v_priv=v_priv,
+        v_pub=v_pub,
+        terminal_outcomes=None,
+        belief_logits=belief_logits,
+        belief_targets=belief_targets,
+        belief_mask=belief_mask,
+        config=RNaDConfig(neurd_clip=2.0, entropy_coef=0.0),
+    )
+    # 优势为正（+1.0）且已选动作 centered_logit (+4.0) > +2.0，门控应拦截策略损失归零
+    assert float(bd.policy.item()) == 0.0

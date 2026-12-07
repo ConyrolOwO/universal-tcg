@@ -114,6 +114,9 @@ class PublicObsBatch:
     acting_seat: torch.Tensor
     done: torch.Tensor
     winner_code: torch.Tensor
+    choice_alloc_min_each: torch.Tensor | None = None
+    choice_alloc_max_each: torch.Tensor | None = None
+    choice_alloc_allow_unused: torch.Tensor | None = None
 
     @classmethod
     def from_bridge_dict(cls, raw: dict[str, Any], device: torch.device) -> PublicObsBatch:
@@ -126,6 +129,10 @@ class PublicObsBatch:
         Returns:
             对齐契约形状与数据类型的 `PublicObsBatch`。
         """
+        choice_budget = torch.as_tensor(raw["choice_budget"], dtype=torch.long, device=device)
+        alloc_min_each = raw.get("choice_alloc_min_each")
+        alloc_max_each = raw.get("choice_alloc_max_each")
+        alloc_allow_unused = raw.get("choice_alloc_allow_unused")
         return cls(
             global_feat=torch.as_tensor(raw["global_feat"], dtype=torch.float32, device=device),
             entity_card_id=torch.as_tensor(raw["entity_card_id"], dtype=torch.long, device=device),
@@ -146,11 +153,22 @@ class PublicObsBatch:
             choice_schema_kind=torch.as_tensor(raw["choice_schema_kind"], dtype=torch.long, device=device),
             choice_min_items=torch.as_tensor(raw["choice_min_items"], dtype=torch.long, device=device),
             choice_max_items=torch.as_tensor(raw["choice_max_items"], dtype=torch.long, device=device),
-            choice_budget=torch.as_tensor(raw["choice_budget"], dtype=torch.long, device=device),
+            choice_budget=choice_budget,
             choice_candidate_count=torch.as_tensor(raw["choice_candidate_count"], dtype=torch.long, device=device),
             acting_seat=torch.as_tensor(raw["acting_seat"], dtype=torch.long, device=device),
             done=torch.as_tensor(raw["done"], dtype=torch.bool, device=device),
             winner_code=torch.as_tensor(raw["winner_code"], dtype=torch.long, device=device),
+            choice_alloc_min_each=(
+                torch.as_tensor(alloc_min_each, dtype=torch.long, device=device) if alloc_min_each is not None else None
+            ),
+            choice_alloc_max_each=(
+                torch.as_tensor(alloc_max_each, dtype=torch.long, device=device) if alloc_max_each is not None else None
+            ),
+            choice_alloc_allow_unused=(
+                torch.as_tensor(alloc_allow_unused, dtype=torch.bool, device=device)
+                if alloc_allow_unused is not None
+                else None
+            ),
         )
 
     @property

@@ -5,15 +5,20 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+import torch.distributed as dist
 from safetensors.torch import load_file
 
-from tcg_ai.contracts import ModelConfig, PrivilegedObsBatch, PublicObsBatch
+from tcg_ai.contracts import MAX_CANDIDATES, ModelConfig, PrivilegedObsBatch, PublicObsBatch
 from tcg_ai.embeddings import CardFeatureTable, load_aligned_card_features
 from tcg_ai.model.network import TcgPolicyValueNet
+
+if TYPE_CHECKING:
+    from tcg_ai.training.runner import SetDecisions
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AI_ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +81,10 @@ PUB_KEYS: tuple[str, ...] = (
     "winner_code",
 )
 
+ALLOC_KEYS = ("choice_alloc_min_each", "choice_alloc_max_each", "choice_alloc_allow_unused")
+SET_KEYS = ("teacher_set_indices", "teacher_set_len", "set_step_valid_mask", "set_step_can_stop")
+SET_DEFAULT_WIDTH = 8
+
 PRIV_KEYS: tuple[str, ...] = (
     "priv_card_id",
     "priv_feat",
@@ -96,6 +105,42 @@ def resolve_device(device_arg: str) -> torch.device:
     if device_arg == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     return torch.device(device_arg)
+
+
+def init_distributed(device_arg: str) -> tuple[torch.device, int, int, int]:
+    """初始化单机单卡或 `torchrun` 多卡分布式通信组
+
+    Args:
+        device_arg: `auto`、`cuda` 或 `cpu`。
+
+    Returns:
+        `(device, rank, local_rank, world_size)` 四元组。
+    """
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("RANK", "0"))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    if world_size > 1:
+        use_cuda = device_arg != "cpu" and torch.cuda.is_available()
+        if use_cuda:
+            torch.cuda.set_device(local_rank)
+            device = torch.device("cuda", local_rank)
+            backend = "nccl"
+        else:
+            device = torch.device("cpu")
+            backend = "gloo"
+        if not dist.is_initialized():
+            if use_cuda:
+                dist.init_process_group(backend=backend, device_id=device)
+            else:
+                dist.init_process_group(backend=backend)
+        return device, rank, local_rank, world_size
+    return resolve_device(device_arg), 0, 0, 1
+
+
+def cleanup_distributed() -> None:
+    """安全销毁分布式通信组"""
+    if dist.is_available() and dist.is_initialized():
+        dist.destroy_process_group()
 
 
 def load_card_table(card_ids: list[str], emb_path: Path | None) -> CardFeatureTable:
@@ -155,13 +200,76 @@ def build_batches_from_arrays(
     Returns:
         `(pub_batch, priv_batch, teacher_actions, outcomes)` 四元组。
     """
-    pub_raw = {k: arrays[k][indices] for k in PUB_KEYS}
+    pub_raw = {k: arrays[k][indices] for k in (*PUB_KEYS, *ALLOC_KEYS) if k in arrays}
     priv_raw = {k: arrays[k][indices] for k in PRIV_KEYS}
     pub = PublicObsBatch.from_bridge_dict(pub_raw, device=device)
     priv = PrivilegedObsBatch.from_bridge_dict(priv_raw, device=device)
     actions = torch.as_tensor(arrays["teacher_action"][indices], dtype=torch.long, device=device)
     outcomes = torch.as_tensor(arrays["outcome"][indices], dtype=torch.float32, device=device)
     return pub, priv, actions, outcomes
+
+
+def pack_set_traces(
+    traces: list[tuple[tuple[int, ...], tuple[tuple[bool, ...], ...], tuple[bool, ...]] | None],
+    width: int = SET_DEFAULT_WIDTH,
+) -> dict[str, np.ndarray]:
+    """把原生前缀轨迹压入定宽列，较长请求自动扩展存储宽度
+
+    Args:
+        traces: 各行的选中索引、各前缀候选掩码与停止掩码。
+        width: 索引列的最小宽度。
+
+    Returns:
+        四列数组。未记录 Set 的行没有可停止标记。
+    """
+    width = max(width, max((len(trace[0]) for trace in traces if trace is not None), default=0))
+    n_rows = len(traces)
+    selected = np.full((n_rows, width), -1, dtype=np.int16)
+    lengths = np.zeros(n_rows, dtype=np.uint8)
+    next_mask = np.zeros((n_rows, width + 1, MAX_CANDIDATES), dtype=bool)
+    can_stop = np.zeros((n_rows, width + 1), dtype=bool)
+    for row, trace in enumerate(traces):
+        if trace is not None:
+            choices, masks, stops = trace
+            length = len(choices)
+            selected[row, :length] = choices
+            lengths[row] = length
+            next_mask[row, : length + 1] = masks
+            can_stop[row, : length + 1] = stops
+    return dict(zip(SET_KEYS, (selected, lengths, next_mask, can_stop), strict=True))
+
+
+def build_set_decisions(
+    arrays: dict[str, np.ndarray],
+    indices: np.ndarray,
+    device: torch.device,
+) -> SetDecisions | None:
+    """抽取微批中带完整原生前缀的 Set 行
+
+    Args:
+        arrays: 分片或 rollout 的数组列。旧分片可省略 Set 列。
+        indices: 按微批位置排列的行号。
+        device: PyTorch 设备。
+
+    Returns:
+        稀疏的 Set 序列批次，无标签时返回 None。
+    """
+    from tcg_ai.training.runner import SetDecisions
+
+    selected, lengths, next_masks, can_stop = SET_KEYS
+    if selected not in arrays:
+        return None
+    rows = np.flatnonzero(arrays[can_stop][indices, arrays[lengths][indices]])
+    if not len(rows):
+        return None
+    source = indices[rows]
+    width = int(arrays[lengths][source].max())
+    return SetDecisions(
+        rows=torch.as_tensor(rows, device=device),
+        selected=torch.as_tensor(arrays[selected][source, :width], dtype=torch.long, device=device),
+        next_mask=torch.as_tensor(arrays[next_masks][source, : width + 1], device=device),
+        can_stop=torch.as_tensor(arrays[can_stop][source, : width + 1], device=device),
+    )
 
 
 def compute_binary_roc_auc(probs: np.ndarray, targets: np.ndarray) -> float:
@@ -212,3 +320,19 @@ def append_jsonl(path: Path, row: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def save_checkpoint(path: Path, state: dict[str, Any]) -> None:
+    """先在同目录写入完整断点，再原子替换正式文件
+
+    Args:
+        path: 目标断点路径。
+        state: 可由 torch 序列化的断点状态。
+    """
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False) as temporary:
+        tmp_path = Path(temporary.name)
+    try:
+        torch.save(state, tmp_path)
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
