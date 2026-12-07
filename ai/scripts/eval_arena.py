@@ -32,6 +32,7 @@ from _common import (
 from tcg_ai.contracts import ChoiceSchemaKind, ModelConfig, PublicObsBatch
 from tcg_ai.eval.arena import build_mirror_schedule, wilson_lower_bound
 from tcg_ai.inference.service import PublicInferenceService
+from tcg_ai.search import SEARCH_BUDGETS, MctsSearchEngine
 
 
 def _sample_random_action(
@@ -100,10 +101,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-envs", type=int, default=36, help="并发评测环境数")
     parser.add_argument("--greedy", action="store_true", help="是否使用贪心最大概率选招")
     parser.add_argument("--temperature", type=float, default=0.5, help="非贪心采样温度")
+    profiles = ("none", *SEARCH_BUDGETS)
+    parser.add_argument("--search-budget", choices=profiles, default="none", help="待测模型的原生搜索预算")
+    parser.add_argument("--opponent-search-budget", choices=profiles, default="none", help="对照模型的原生搜索预算")
+    parser.add_argument("--search-worlds", type=int, help="覆写开启搜索的世界数量")
+    parser.add_argument("--search-sims", type=int, help="覆写开启搜索的逐世界模拟次数")
+    parser.add_argument("--search-deadline-ms", type=int, help="覆写开启搜索的原生阶段截止时长")
+    parser.add_argument("--search-risk-lambda", type=float, help="覆写开启搜索的风险惩罚系数")
+    parser.add_argument("--compile", action="store_true", help="使用 torch.compile 编译公开模型前向")
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--seed", type=int, default=20261206)
     parser.add_argument("--out-json", type=Path, default=None, help="可选评测报告 JSON 输出路径")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.opponent_search_budget != "none" and args.opponent in ("tactical", "random"):
+        parser.error("--opponent-search-budget 需要为 --opponent 指定模型权重")
+    return args
 
 
 def main() -> None:
@@ -111,6 +123,7 @@ def main() -> None:
     args = parse_args()
     device = resolve_device(args.device)
     rng = random.Random(args.seed)
+    search_rng = random.Random(args.seed)
 
     # 强制关闭特权观测，在运行时物理保证评测零泄露
     pool = bridge.RiftboundEnvPool(
@@ -131,16 +144,27 @@ def main() -> None:
 
     cfg_a = ModelConfig.from_yaml(args.model_config)
     net_a = load_public_net_from_weights(cfg_a, card_table, args.weights, device)
+    if args.compile:
+        net_a.enable_compile()
     svc_a = PublicInferenceService(net_a, device=device)
+    search_a = MctsSearchEngine(svc_a) if args.search_budget != "none" else None
 
     svc_b: PublicInferenceService | None = None
+    search_b: MctsSearchEngine | None = None
     opp_mode = args.opponent
     if opp_mode not in ("tactical", "random"):
         opp_path = Path(opp_mode)
         cfg_b = ModelConfig.from_yaml(args.opponent_config or args.model_config)
         net_b = load_public_net_from_weights(cfg_b, card_table, opp_path, device)
+        if args.compile:
+            net_b.enable_compile()
         svc_b = PublicInferenceService(net_b, device=device)
+        if args.opponent_search_budget != "none":
+            search_b = MctsSearchEngine(svc_b)
         opp_mode = "model"
+    search_enabled = search_a is not None or search_b is not None
+    search_times_ms: list[float] = []
+    search_simulations: list[int] = []
 
     # 生成对称镜像赛程（每对交换 candidate_seat = 0 / 1）
     schedule = build_mirror_schedule(num_decks=num_decks, num_pairs=args.num_pairs, schedule_seed=args.seed)
@@ -177,34 +201,71 @@ def main() -> None:
 
     spawn_batch(list(range(min(args.num_envs, total_games))))
 
+    def model_actions(
+        service: PublicInferenceService,
+        engine: MctsSearchEngine | None,
+        profile: str,
+        slots: list[int],
+        observations: dict[str, np.ndarray],
+    ) -> dict[int, tuple[str, Any]]:
+        if not slots:
+            return {}
+        if engine is not None:
+            started = time.perf_counter()
+            actions, results = engine.select_batch_actions_mcts(
+                pool,
+                slots,
+                profile,
+                seed=search_rng.getrandbits(64),
+                num_worlds=args.search_worlds,
+                sims_per_world=args.search_sims,
+                deadline_ms=args.search_deadline_ms,
+                risk_lambda=args.search_risk_lambda,
+            )
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            search_times_ms.extend([latency_ms] * len(results))
+            search_simulations.extend(result["simulations_completed"] for result in results)
+        else:
+            raw = {name: array[slots] for name, array in observations.items()}
+            actions, _, _ = service.select_batch_actions(
+                PublicObsBatch.from_bridge_dict(raw, device=device),
+                greedy=args.greedy,
+                temperature=args.temperature,
+                pool=pool,
+                slot_ids=slots,
+            )
+        return dict(zip(slots, actions, strict=True))
+
     while active_slots:
         pub_raw = pool.observe_public()
-        pub_batch = PublicObsBatch.from_bridge_dict(pub_raw, device=device)
         acting_seat = pub_raw["acting_seat"]
-
-        acts_a, _, _ = svc_a.select_batch_actions(
-            pub_batch, greedy=args.greedy, temperature=args.temperature, pool=pool
-        )
-        if opp_mode == "tactical":
-            acts_opp = pool.select_tactical_actions(0.0, 0.0)
-        elif opp_mode == "model" and svc_b is not None:
-            acts_opp, _, _ = svc_b.select_batch_actions(
+        own_slots = [sid for sid, (_, _, seat) in active_slots.items() if int(acting_seat[sid]) == seat]
+        opp_slots = [sid for sid, (_, _, seat) in active_slots.items() if int(acting_seat[sid]) != seat]
+        if search_enabled:
+            acts_a = model_actions(svc_a, search_a, args.search_budget, own_slots, pub_raw)
+        else:
+            pub_batch = PublicObsBatch.from_bridge_dict(pub_raw, device=device)
+            acts_a, _, _ = svc_a.select_batch_actions(
                 pub_batch, greedy=args.greedy, temperature=args.temperature, pool=pool
             )
-        else:
-            acts_opp = [_sample_random_action(pub_raw, sid, rng, pool) for sid in range(args.num_envs)]
-
-        merged_acts: list[tuple[str, Any]] = []
-        for sid in range(args.num_envs):
-            meta = active_slots.get(sid)
-            if meta is None:
-                merged_acts.append(("option", 0))
-                continue
-            _, _, m_seat = meta
-            if int(acting_seat[sid]) == m_seat:
-                merged_acts.append(acts_a[sid])
+        if opp_mode == "tactical":
+            acts_opp = pool.select_tactical_actions(0.0, 0.0)
+        elif svc_b is not None:
+            if search_enabled:
+                acts_opp = model_actions(svc_b, search_b, args.opponent_search_budget, opp_slots, pub_raw)
             else:
-                merged_acts.append(acts_opp[sid])
+                acts_opp, _, _ = svc_b.select_batch_actions(
+                    pub_batch, greedy=args.greedy, temperature=args.temperature, pool=pool
+                )
+        else:
+            slots = opp_slots if search_enabled else range(args.num_envs)
+            acts_opp = {sid: _sample_random_action(pub_raw, sid, rng, pool) for sid in slots}
+
+        merged_acts: list[tuple[str, Any]] = [("option", 0)] * args.num_envs
+        for sid in own_slots:
+            merged_acts[sid] = acts_a[sid]
+        for sid in opp_slots:
+            merged_acts[sid] = acts_opp[sid]
 
         step_out = pool.step(merged_acts)
         done_arr = np.asarray(step_out["done"], dtype=bool)
@@ -274,6 +335,15 @@ def main() -> None:
         "games_per_second": round(valid_games / max(elapsed, 1e-6), 2),
         "per_deck": per_deck,
     }
+    if search_enabled:
+        report.update(
+            search_budget=args.search_budget,
+            opponent_search_budget=args.opponent_search_budget,
+            searched_decisions=len(search_times_ms),
+            mean_search_ms=round(float(np.mean(search_times_ms)), 2) if search_times_ms else 0.0,
+            p95_search_ms=round(float(np.percentile(search_times_ms, 95)), 2) if search_times_ms else 0.0,
+            mean_search_simulations=round(float(np.mean(search_simulations)), 2) if search_simulations else 0.0,
+        )
     if args.out_json is not None:
         save_json(args.out_json, report)
 
@@ -284,6 +354,11 @@ def main() -> None:
         f"Seat1={100 * report['seat1_winrate']:.1f}% | weak(<40%)={len(weak_decks)} | "
         f"{report['games_per_second']:.2f} games/s ({elapsed:.2f}s)"
     )
+    if search_enabled:
+        print(
+            f"[MCTS] decisions={report['searched_decisions']} | mean={report['mean_search_ms']:.2f}ms | "
+            f"p95={report['p95_search_ms']:.2f}ms | mean_sims={report['mean_search_simulations']:.2f}"
+        )
 
 
 if __name__ == "__main__":

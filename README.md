@@ -89,11 +89,12 @@ python ai/scripts/collect_stage1.py \
   --num-games 40000 --num-envs 144 \
   --out-dir runs/exp01/stage1_data
 
-# Stage 1: 轻度高熵 BC 与 Belief / 双价值头预热
+# Stage 1: 轻度高熵 BC 与 Belief / 双价值头预热（默认开启双缓冲后台预取下一组 6-shard；消融可用 --ablation 预设 108 片 + 每 1000 步中途存断点）
 python ai/scripts/train_stage1_bc.py \
   --data-dir runs/exp01/stage1_data \
   --model-config ai/configs/model_v2_base.yaml \
-  --epochs 2 --out-dir runs/exp01/stage1_bc
+  --epochs 1 --shuffle-shards 6 --ablation \
+  --out-dir runs/exp01/stage1_bc
 
 # Stage 2: 非对称 R-NaD + PFSP 自博弈（前 5% 步 KL 退火断奶，可选梯度检查点）
 python ai/scripts/train_stage2_rnad.py \

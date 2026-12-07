@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import ParamSpec, TypeVar
 
 import torch
 import torch.nn as nn
@@ -15,6 +17,7 @@ from tcg_ai.contracts import (
     ENTITY_FEAT_DIM,
     GLOBAL_DIM,
     HISTORY_FEAT_DIM,
+    MAX_CANDIDATES,
     MAX_ENTITIES,
     NUM_REL_EDGE_TYPES,
     OPP_BELIEF_SLOTS,
@@ -24,6 +27,67 @@ from tcg_ai.contracts import (
 from tcg_ai.embeddings import CardFeatureTable
 
 PrefixMaskFn = Callable[[list[int]], tuple[torch.Tensor, bool] | torch.Tensor]
+_ForwardParams = ParamSpec("_ForwardParams")
+_ForwardResult = TypeVar("_ForwardResult")
+
+
+def _compile_forward(
+    fn: Callable[_ForwardParams, _ForwardResult], mode: str
+) -> Callable[_ForwardParams, _ForwardResult]:
+    from torch._dynamo import config as dynamo_config
+
+    # 同一前向函数会为 rollout、目标网络和带梯度训练分别编译，并且各自遍历不同桶。
+    key = "recompile_limit" if hasattr(dynamo_config, "recompile_limit") else "cache_size_limit"
+    compiled = torch.compile(fn, mode=mode, fullgraph=True, dynamic=True)
+
+    def run(*args: _ForwardParams.args, **kwargs: _ForwardParams.kwargs) -> _ForwardResult:
+        with dynamo_config.patch({key: max(64, getattr(dynamo_config, key))}):
+            return compiled(*args, **kwargs)
+
+    return run
+
+
+def _mask_with_first_fallback(mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    empty = ~mask.any(dim=-1)
+    return torch.cat((mask[:, :1] | empty.unsqueeze(1), mask[:, 1:]), dim=1), empty
+
+
+def _sdpa_mha(
+    attn: nn.MultiheadAttention,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    invalid_key: torch.Tensor,
+) -> torch.Tensor:
+    """用 `F.scaled_dot_product_attention` 执行标准 MHA，兼容 PyTorch 2.6 动态形状编译"""
+    dim = attn.embed_dim
+    nhead = attn.num_heads
+    head_dim = attn.head_dim
+    w = attn.in_proj_weight
+    b = attn.in_proj_bias
+    if query is key and key is value:
+        qkv = F.linear(query, w, b).unflatten(-1, (3, nhead, head_dim))
+        q, k, v = qkv.unbind(dim=-3)
+    elif key is value:
+        w_q, w_kv = w.split((dim, dim * 2), dim=0)
+        b_q, b_kv = (None, None) if b is None else b.split((dim, dim * 2), dim=0)
+        q = F.linear(query, w_q, b_q).unflatten(-1, (nhead, head_dim))
+        kv = F.linear(key, w_kv, b_kv).unflatten(-1, (2, nhead, head_dim))
+        k, v = kv.unbind(dim=-3)
+    else:
+        w_q, w_k, w_v = w.chunk(3, dim=0)
+        b_q, b_k, b_v = (None, None, None) if b is None else b.chunk(3, dim=0)
+        q = F.linear(query, w_q, b_q).unflatten(-1, (nhead, head_dim))
+        k = F.linear(key, w_k, b_k).unflatten(-1, (nhead, head_dim))
+        v = F.linear(value, w_v, b_v).unflatten(-1, (nhead, head_dim))
+    out = F.scaled_dot_product_attention(
+        q.transpose(1, 2),
+        k.transpose(1, 2),
+        v.transpose(1, 2),
+        attn_mask=(~invalid_key)[:, None, None, :],
+        dropout_p=attn.dropout if attn.training else 0.0,
+    )
+    return attn.out_proj(out.transpose(1, 2).contiguous().flatten(2))
 
 
 class NoLegalActionError(ValueError):
@@ -80,15 +144,17 @@ class GraphBiasedTransformerBlock(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        seq_mask: torch.Tensor,
+        invalid_key: torch.Tensor,
         rel_edge_type: torch.Tensor,
+        ent_len: int,
     ) -> torch.Tensor:
         """计算带实体关系偏置的多头自注意力与 SwiGLU 前馈
 
         Args:
-            x: 序列隐状态 `[B, L, D]`，其中 `1..1+MAX_ENTITIES` 为实体区块。
-            seq_mask: 有效 token 布尔掩码 `[B, L]`。
-            rel_edge_type: 实体离散关系矩阵 `[B, MAX_ENTITIES, MAX_ENTITIES]`。
+            x: 序列隐状态 `[B, L, D]`，其中 `1..1+ent_len` 为实体区块。
+            invalid_key: 共享的无效键布尔掩码 `[B, 1, 1, L]`。
+            rel_edge_type: 当前实体桶的离散关系矩阵 `[B, ent_len, ent_len]`。
+            ent_len: 实体桶长度。
 
         Returns:
             更新后的序列隐状态 `[B, L, D]`。
@@ -101,13 +167,9 @@ class GraphBiasedTransformerBlock(nn.Module):
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
 
-        attn_bias = torch.zeros((bsz, self.nhead, seq_len, seq_len), dtype=q.dtype, device=q.device)
-        ent_end = 1 + MAX_ENTITIES
         rel_b = self.rel_bias(rel_edge_type).to(dtype=q.dtype).permute(0, 3, 1, 2)
-        attn_bias[:, :, 1:ent_end, 1:ent_end] = rel_b
-
-        invalid_key = (~seq_mask).unsqueeze(1).unsqueeze(2)
-        attn_bias = attn_bias.masked_fill(invalid_key, float("-inf"))
+        suffix = seq_len - ent_len - 1
+        attn_bias = F.pad(rel_b, (1, suffix, 1, suffix)).masked_fill(invalid_key, float("-inf"))
 
         attn_out = F.scaled_dot_product_attention(
             q,
@@ -140,21 +202,17 @@ class CandidateInteractionBlock(nn.Module):
         cand_h: torch.Tensor,
         cand_mask: torch.Tensor,
         seq_h: torch.Tensor,
-        seq_mask: torch.Tensor,
+        invalid_seq_key: torch.Tensor,
+        invalid_cand_key: torch.Tensor,
     ) -> torch.Tensor:
         """执行候选与场面交叉交互及候选间横向对比"""
         q = self.norm_q(cand_h)
         kv = self.norm_kv(seq_h)
-        cross_out, _ = self.cross_attn(q, kv, kv, key_padding_mask=~seq_mask, need_weights=False)
+        cross_out = _sdpa_mha(self.cross_attn, q, kv, kv, invalid_seq_key)
         cand_h = cand_h + cross_out
 
         s = self.norm_self(cand_h)
-        # 避免整行全 mask 时触发 NaN（例如终局空槽）
-        safe_mask = cand_mask.clone()
-        empty_rows = ~safe_mask.any(dim=-1)
-        if empty_rows.any():
-            safe_mask[empty_rows, 0] = True
-        self_out, _ = self.self_attn(s, s, s, key_padding_mask=~safe_mask, need_weights=False)
+        self_out = _sdpa_mha(self.self_attn, s, s, s, invalid_cand_key)
         cand_h = cand_h + self_out * cand_mask.unsqueeze(-1).to(cand_h.dtype)
         cand_h = cand_h + self.ffn(self.norm_ffn(cand_h))
         return cand_h
@@ -499,6 +557,44 @@ class AllocateHead(nn.Module):
             nn.Linear(d_model // 2, 1),
         )
 
+    def _step_log_probs(
+        self,
+        h_cls: torch.Tensor,
+        cand_h: torch.Tensor,
+        cand_mask: torch.Tensor,
+        allocations: torch.Tensor,
+        remaining_fraction: float,
+        max_each: int,
+        allow_unused: bool,
+    ) -> torch.Tensor:
+        norm_max = max(max_each, 1)
+        active = cand_mask & (allocations < max_each)
+        feats = (
+            torch.stack(
+                (
+                    allocations / norm_max,
+                    (max_each - allocations) / norm_max,
+                    torch.full_like(allocations, remaining_fraction),
+                    torch.full_like(allocations, float(allow_unused)),
+                ),
+                dim=-1,
+            )
+            .masked_fill(~cand_mask.unsqueeze(-1), 0)
+            .to(dtype=cand_h.dtype)
+        )
+        ctx = cand_h + self.alloc_feat_proj(feats)
+        cls_exp = h_cls.unsqueeze(1).expand(-1, cand_h.shape[1], -1)
+        cand_logits = self.scorer(torch.cat([ctx, cls_exp], dim=-1)).squeeze(-1)
+        stop_ctx = torch.cat(
+            [h_cls, h_cls.new_tensor([remaining_fraction, float(allow_unused)]).expand(h_cls.shape[0], -1)],
+            dim=-1,
+        )
+        stop_logits = self.stop_scorer(stop_ctx)
+        if not allow_unused:
+            stop_logits = torch.full_like(stop_logits, float("-inf"))
+        logits = torch.cat([cand_logits.masked_fill(~active, float("-inf")), stop_logits], dim=-1)
+        return F.log_softmax(logits.float(), dim=-1)
+
     def sample_or_evaluate(
         self,
         h_cls: torch.Tensor,
@@ -553,8 +649,6 @@ class AllocateHead(nn.Module):
             return alloc, total_logp
 
         norm_budget = float(max(budget, 1))
-        norm_max = float(max(max_each, 1))
-
         # 若为求值模式，将目标增量拆成按索引递增的单位步序列
         eval_steps: list[int] | None = None
         if target_allocations is not None:
@@ -567,38 +661,18 @@ class AllocateHead(nn.Module):
 
         step_ptr = 0
         while remaining > 0:
-            step_mask = torch.zeros((num_cands,), dtype=torch.bool, device=device)
-            for idx in valid_indices:
-                if alloc[idx] < max_each:
-                    step_mask[idx] = True
-            if not step_mask.any():
+            if all(alloc[idx] >= max_each for idx in valid_indices):
                 break
 
-            alloc_feats = torch.zeros((1, num_cands, 4), dtype=cand_h.dtype, device=device)
-            for idx in valid_indices:
-                alloc_feats[0, idx, 0] = alloc[idx] / norm_max
-                alloc_feats[0, idx, 1] = (max_each - alloc[idx]) / norm_max
-                alloc_feats[0, idx, 2] = remaining / norm_budget
-                alloc_feats[0, idx, 3] = 1.0 if allow_unused else 0.0
-
-            ctx = cand_h + self.alloc_feat_proj(alloc_feats)
-            cls_exp = h_cls.unsqueeze(1).expand(-1, num_cands, -1)
-            cand_logits = self.scorer(torch.cat([ctx, cls_exp], dim=-1)).squeeze(-1)[0]
-            cand_logits = cand_logits.masked_fill(~step_mask, float("-inf"))
-
-            stop_ctx = torch.cat(
-                [
-                    h_cls[0],
-                    torch.tensor([remaining / norm_budget, float(allow_unused)], dtype=h_cls.dtype, device=device),
-                ],
-                dim=-1,
-            )
-            stop_logit = self.stop_scorer(stop_ctx)
-            if not allow_unused:
-                stop_logit = torch.full_like(stop_logit, float("-inf"))
-
-            all_logits = torch.cat([cand_logits, stop_logit], dim=-1)
-            log_probs = F.log_softmax(all_logits.float(), dim=-1)
+            log_probs = self._step_log_probs(
+                h_cls,
+                cand_h,
+                cand_mask,
+                torch.tensor([alloc], dtype=torch.float32, device=device),
+                remaining / norm_budget,
+                max_each,
+                allow_unused,
+            )[0]
 
             if eval_steps is not None:
                 if step_ptr >= len(eval_steps):
@@ -619,10 +693,98 @@ class AllocateHead(nn.Module):
 
         return alloc, total_logp
 
+    @torch.no_grad()
+    def beam_search(
+        self,
+        h_cls: torch.Tensor,
+        cand_h: torch.Tensor,
+        cand_mask: torch.Tensor,
+        budget: int,
+        min_each: int,
+        max_each: int,
+        allow_unused: bool,
+        beam_width: int = 6,
+    ) -> list[tuple[list[int], float]]:
+        """生成合法且互异的完整分配方案
+
+        Args:
+            h_cls: 单样本全局表示 `[1, D]`。
+            cand_h: 候选表示 `[1, M, D]`。
+            cand_mask: 候选掩码 `[1, M]`。
+            budget: 总可分配预算。
+            min_each: 每个合法目标的分配下界。
+            max_each: 每个合法目标的分配上界。
+            allow_unused: 是否可以提前结束分配。
+            beam_width: 中间状态和结果的最大数量。
+
+        Returns:
+            按搜索累积对数概率降序排列的 `(allocations_per_cand, log_prob)`。
+
+        Raises:
+            NoLegalActionError: 预算或上下界使选票没有合法分配。
+        """
+        valid = cand_mask[0].tolist()
+        count = sum(valid)
+        if (
+            not 0 <= min_each <= max_each
+            or count * min_each > budget
+            or (not allow_unused and count * max_each < budget)
+        ):
+            raise NoLegalActionError("分配选票的目标上下界与预算不相容")
+        initial = tuple(min_each if active else 0 for active in valid)
+        remaining = budget - count * min_each
+        if not remaining or not count or min_each == max_each:
+            return [(list(initial), 0.0)]
+
+        beams = {initial: 0.0}
+        complete: dict[tuple[int, ...], float] = {}
+
+        def add_log_probability(
+            states: dict[tuple[int, ...], float], allocation: tuple[int, ...], score: float
+        ) -> None:
+            if allocation in states:
+                low, high = sorted((states[allocation], score))
+                score = high + math.log1p(math.exp(low - high))
+            states[allocation] = score
+
+        # 已分配的总量决定各束剩余预算。同一分配可能由不同单位分配次序到达。
+        while remaining > 0:
+            entries = list(beams)
+            batch_size = len(entries)
+            log_probs = self._step_log_probs(
+                h_cls.expand(batch_size, -1),
+                cand_h.expand(batch_size, -1, -1),
+                cand_mask.expand(batch_size, -1),
+                torch.tensor(entries, dtype=torch.float32, device=cand_h.device),
+                remaining / max(budget, 1),
+                max_each,
+                allow_unused,
+            ).tolist()
+            following: dict[tuple[int, ...], float] = {}
+            for allocation, row in zip(entries, log_probs, strict=True):
+                score = beams[allocation]
+                if allow_unused:
+                    add_log_probability(complete, allocation, score + row[-1])
+                for idx, log_prob in enumerate(row[:-1]):
+                    if math.isfinite(log_prob):
+                        updated = list(allocation)
+                        updated[idx] += 1
+                        add_log_probability(following, tuple(updated), score + log_prob)
+            if not following:
+                break
+            beams = dict(sorted(following.items(), key=lambda item: item[1], reverse=True)[:beam_width])
+            remaining -= 1
+        if remaining == 0:
+            complete.update(beams)
+        return [
+            (list(allocation), score)
+            for allocation, score in sorted(complete.items(), key=lambda item: item[1], reverse=True)[:beam_width]
+        ]
+
 
 @dataclass
 class PublicForwardOutput:
-    """公开网络前向输出结果（不包含任何特权分支）"""
+    """公开网络前向输出结果（无效候选表征填零，不包含特权分支）"""
 
     h_cls: torch.Tensor
     cand_h: torch.Tensor
@@ -681,6 +843,7 @@ class TcgPolicyValueNet(nn.Module):
         self.public_value_head = nn.Sequential(nn.Linear(d, d // 2), nn.SiLU(), nn.Linear(d // 2, 1))
         self.aux_tempo_head = nn.Sequential(nn.Linear(d, d // 2), nn.SiLU(), nn.Linear(d // 2, 1))
         self.belief_head = nn.Sequential(nn.Linear(d * 2, d // 2), nn.SiLU(), nn.Linear(d // 2, 1))
+        self._packed_fn = self._forward_packed
 
     def embed_cards(self, card_ids: torch.Tensor) -> torch.Tensor:
         """按整型索引在 GPU 内部拼接冻结卡文投影、机制特征与可训练单卡残差"""
@@ -690,64 +853,136 @@ class TcgPolicyValueNet(nn.Module):
         delta = self.card_delta(safe_ids).to(dtype=frozen.dtype)
         return torch.cat([frozen, struct, delta], dim=-1)
 
-    def forward(self, obs: PublicObsBatch) -> PublicForwardOutput:
+    def enable_compile(self, mode: str = "default") -> None:
+        """编译分桶内的张量前向函数并保留原模型权重键名
+
+        Args:
+            mode: 传给 `torch.compile` 的编译模式。
+        """
+        self._packed_fn = _compile_forward(self._forward_packed, mode)
+
+    @staticmethod
+    def _bucket_sizes(obs: PublicObsBatch) -> tuple[int, int]:
+        ptr_high = torch.maximum(obs.cand_src_ptr, obs.cand_dst_ptr)
+        ent_mid = obs.entity_mask[:, 32:].any() | (ptr_high >= 32).any()
+        ent_large = obs.entity_mask[:, 64:].any() | (ptr_high >= 64).any()
+        cand_mid = obs.cand_mask[:, 16:].any()
+        cand_large = obs.cand_mask[:, 32:].any()
+        levels = torch.stack((ent_mid.long() + ent_large.long(), cand_mid.long() + cand_large.long()))
+        ent_level, cand_level = levels.tolist()
+        return (32, 64, MAX_ENTITIES)[ent_level], (16, 32, MAX_CANDIDATES)[cand_level]
+
+    def forward(self, obs: PublicObsBatch, *, force_full: bool = False) -> PublicForwardOutput:
         """执行公开主干、候选博弈层与多任务输出头前向传播
 
         Args:
             obs: 严格脱敏后的公开批量观测 `PublicObsBatch`。
+            force_full: 保留固定全长实体与候选维，用于数值核对和性能对照。
 
         Returns:
             包含 `h_cls`、`cand_h`、`option_logits`、`public_value`、`aux_tempo` 与 `belief_logits` 的结果对象。
         """
-        bsz = obs.batch_size
-        device = obs.global_feat.device
+        # 随机失活训练保留原全长形状，维持相同种子下的随机数消耗。
+        if force_full or (self.training and self.config.dropout > 0.0):
+            ent_len, cand_len = MAX_ENTITIES, MAX_CANDIDATES
+        else:
+            ent_len, cand_len = self._bucket_sizes(obs)
+        h_cls, cand_h, logits, value, tempo, belief = self._packed_fn(
+            obs.global_feat,
+            obs.entity_card_id[:, :ent_len],
+            obs.entity_num_feat[:, :ent_len],
+            obs.entity_mask[:, :ent_len],
+            obs.rel_edge_type[:, :ent_len, :ent_len],
+            obs.history_card_id,
+            obs.history_feat,
+            obs.history_mask,
+            obs.deck_tracker_card_id,
+            obs.deck_tracker_feat,
+            obs.deck_tracker_mask,
+            obs.cand_card_id[:, :cand_len],
+            obs.cand_feat[:, :cand_len],
+            obs.cand_src_ptr[:, :cand_len],
+            obs.cand_dst_ptr[:, :cand_len],
+            obs.cand_mask[:, :cand_len],
+        )
+        padding = MAX_CANDIDATES - cand_len
+        return PublicForwardOutput(
+            h_cls=h_cls,
+            cand_h=F.pad(cand_h, (0, 0, 0, padding)) if padding else cand_h,
+            option_logits=F.pad(logits, (0, padding), value=float("-inf")) if padding else logits,
+            public_value=value,
+            aux_tempo=tempo,
+            belief_logits=belief,
+        )
 
-        cls_tok = self.cls_proj(obs.global_feat).unsqueeze(1) + self.segment_embed.weight[0]
+    def _forward_packed(
+        self,
+        global_feat: torch.Tensor,
+        entity_card_id: torch.Tensor,
+        entity_num_feat: torch.Tensor,
+        entity_mask: torch.Tensor,
+        rel_edge_type: torch.Tensor,
+        history_card_id: torch.Tensor,
+        history_feat: torch.Tensor,
+        history_mask: torch.Tensor,
+        deck_tracker_card_id: torch.Tensor,
+        deck_tracker_feat: torch.Tensor,
+        deck_tracker_mask: torch.Tensor,
+        cand_card_id: torch.Tensor,
+        cand_feat: torch.Tensor,
+        cand_src_ptr: torch.Tensor,
+        cand_dst_ptr: torch.Tensor,
+        cand_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        bsz, ent_len = entity_card_id.shape
+
+        cls_tok = self.cls_proj(global_feat).unsqueeze(1) + self.segment_embed.weight[0]
         ent_tok = (
-            self.entity_proj(torch.cat([self.embed_cards(obs.entity_card_id), obs.entity_num_feat], dim=-1))
+            self.entity_proj(torch.cat([self.embed_cards(entity_card_id), entity_num_feat], dim=-1))
             + self.segment_embed.weight[1]
         )
         hist_tok = (
-            self.history_proj(torch.cat([self.embed_cards(obs.history_card_id), obs.history_feat], dim=-1))
+            self.history_proj(torch.cat([self.embed_cards(history_card_id), history_feat], dim=-1))
             + self.segment_embed.weight[2]
         )
         deck_tok = (
-            self.deck_proj(torch.cat([self.embed_cards(obs.deck_tracker_card_id), obs.deck_tracker_feat], dim=-1))
+            self.deck_proj(torch.cat([self.embed_cards(deck_tracker_card_id), deck_tracker_feat], dim=-1))
             + self.segment_embed.weight[3]
         )
 
         seq = torch.cat([cls_tok, ent_tok, hist_tok, deck_tok], dim=1)
-        cls_mask = torch.ones((bsz, 1), dtype=torch.bool, device=device)
-        seq_mask = torch.cat([cls_mask, obs.entity_mask, obs.history_mask, obs.deck_tracker_mask], dim=1)
+        cls_mask = torch.ones((bsz, 1), dtype=torch.bool, device=global_feat.device)
+        seq_mask = torch.cat([cls_mask, entity_mask, history_mask, deck_tracker_mask], dim=1)
+        invalid_seq_key = ~seq_mask
+        invalid_key = invalid_seq_key[:, None, None, :]
 
         for block in self.blocks:
-            seq = block(seq, seq_mask, obs.rel_edge_type)
+            seq = block(seq, invalid_key, rel_edge_type, ent_len)
         seq = self.final_norm(seq)
 
         h_cls = seq[:, 0, :]
-        ent_end = 1 + MAX_ENTITIES
-        ent_h = seq[:, 1:ent_end, :]
+        ent_h = seq[:, 1 : 1 + ent_len, :]
         opp_deck_h = seq[:, -OPP_BELIEF_SLOTS:, :]
 
         # 源/目标双指针 Gather 融合实体上下文
-        src_valid = obs.cand_src_ptr >= 0
-        dst_valid = obs.cand_dst_ptr >= 0
-        src_idx = obs.cand_src_ptr.clamp(0, MAX_ENTITIES - 1).unsqueeze(-1).expand(-1, -1, ent_h.shape[-1])
-        dst_idx = obs.cand_dst_ptr.clamp(0, MAX_ENTITIES - 1).unsqueeze(-1).expand(-1, -1, ent_h.shape[-1])
+        src_valid = cand_src_ptr >= 0
+        dst_valid = cand_dst_ptr >= 0
+        src_idx = cand_src_ptr.clamp(0, ent_len - 1).unsqueeze(-1).expand(-1, -1, ent_h.shape[-1])
+        dst_idx = cand_dst_ptr.clamp(0, ent_len - 1).unsqueeze(-1).expand(-1, -1, ent_h.shape[-1])
         src_ctx = torch.gather(ent_h, dim=1, index=src_idx) * src_valid.unsqueeze(-1).to(ent_h.dtype)
         dst_ctx = torch.gather(ent_h, dim=1, index=dst_idx) * dst_valid.unsqueeze(-1).to(ent_h.dtype)
 
-        cand_in = torch.cat([self.embed_cards(obs.cand_card_id), obs.cand_feat, src_ctx, dst_ctx], dim=-1)
+        cand_in = torch.cat([self.embed_cards(cand_card_id), cand_feat, src_ctx, dst_ctx], dim=-1)
         cand_h = self.cand_proj(cand_in)
+        safe_cand_mask, _ = _mask_with_first_fallback(cand_mask)
+        invalid_cand_key = ~safe_cand_mask
         for cblock in self.cand_blocks:
-            cand_h = cblock(cand_h, obs.cand_mask, seq, seq_mask)
+            cand_h = cblock(cand_h, cand_mask, seq, invalid_seq_key, invalid_cand_key)
 
         raw_opt_logits = self.option_head(cand_h).squeeze(-1)
-        safe_cand_mask = obs.cand_mask.clone()
-        empty_cands = ~safe_cand_mask.any(dim=-1)
-        if empty_cands.any():
-            safe_cand_mask[empty_cands, 0] = True
-        option_logits = raw_opt_logits.masked_fill(~safe_cand_mask, float("-inf"))
+        option_logits = raw_opt_logits.masked_fill(invalid_cand_key, float("-inf"))
+        # 终局仍保留首槽 logit，所有掩码候选表示统一为零。
+        cand_h = cand_h.masked_fill(~cand_mask.unsqueeze(-1), 0.0)
 
         public_value = torch.tanh(self.public_value_head(h_cls).squeeze(-1))
         aux_tempo = self.aux_tempo_head(h_cls).squeeze(-1)
@@ -755,14 +990,7 @@ class TcgPolicyValueNet(nn.Module):
         cls_for_belief = h_cls.unsqueeze(1).expand(-1, OPP_BELIEF_SLOTS, -1)
         belief_logits = self.belief_head(torch.cat([opp_deck_h, cls_for_belief], dim=-1)).squeeze(-1)
 
-        return PublicForwardOutput(
-            h_cls=h_cls,
-            cand_h=cand_h,
-            option_logits=option_logits,
-            public_value=public_value,
-            aux_tempo=aux_tempo,
-            belief_logits=belief_logits,
-        )
+        return h_cls, cand_h, option_logits, public_value, aux_tempo, belief_logits
 
     def parameter_count(self) -> int:
         """统计网络可训练参数总数"""

@@ -36,9 +36,9 @@ PACK_PATH = _find_pack()
 
 
 def test_inference_and_eval_never_import_privileged_module() -> None:
-    """AST 静态门禁：推理、评测与公开模型网络绝不得导入 `privileged` 子模块"""
-    checked_dirs = [AI_ROOT / "inference", AI_ROOT / "eval"]
-    checked_files = [AI_ROOT / "model" / "network.py"]
+    """在推理、搜索、评测与公开模型路径检查特权模块导入"""
+    checked_dirs = [AI_ROOT / "inference", AI_ROOT / "eval", AI_ROOT / "search"]
+    checked_files = [AI_ROOT / "model" / "network.py", AI_ROOT.parent / "scripts" / "eval_arena.py"]
     for directory in checked_dirs:
         checked_files.extend(sorted(directory.rglob("*.py")))
 

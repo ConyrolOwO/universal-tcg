@@ -7,7 +7,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from tcg_ai.contracts import PRIV_FEAT_DIM, ModelConfig, PrivilegedObsBatch
-from tcg_ai.model.network import RMSNorm, SwiGLU, TcgPolicyValueNet
+from tcg_ai.model.network import (
+    RMSNorm,
+    SwiGLU,
+    TcgPolicyValueNet,
+    _compile_forward,
+    _mask_with_first_fallback,
+    _sdpa_mha,
+)
 
 
 class PrivilegedCriticHead(nn.Module):
@@ -41,6 +48,15 @@ class PrivilegedCriticHead(nn.Module):
         self.use_public_prior = True
         nn.init.zeros_(self.value_out[-1].weight)
         nn.init.zeros_(self.value_out[-1].bias)
+        self._core_fn = self._forward_core
+
+    def enable_compile(self, mode: str = "default") -> None:
+        """编译特权 Critic 的张量前向函数并保留原权重键名
+
+        Args:
+            mode: 传给 `torch.compile` 的编译模式。
+        """
+        self._core_fn = _compile_forward(self._forward_core, mode)
 
     def forward(
         self,
@@ -59,27 +75,34 @@ class PrivilegedCriticHead(nn.Module):
             形状为 `[B]` 的低方差状态价值估计。
         """
         card_emb = backbone.embed_cards(priv.priv_card_id)
-        kv = self.priv_proj(torch.cat([card_emb, priv.priv_feat], dim=-1))
+        # 公开基线独立受胜负标签训练，特权损失不改动它的输出层。
+        prior = backbone.public_value_head(h_cls).detach().squeeze(-1).float() if self.use_public_prior else None
+        return self._core_fn(h_cls, card_emb, priv.priv_feat, priv.priv_mask, prior)
 
-        safe_mask = priv.priv_mask.clone()
-        empty_rows = ~safe_mask.any(dim=-1)
-        if empty_rows.any():
-            safe_mask[empty_rows, 0] = True
+    def _forward_core(
+        self,
+        h_cls: torch.Tensor,
+        card_emb: torch.Tensor,
+        priv_feat: torch.Tensor,
+        priv_mask: torch.Tensor,
+        prior: torch.Tensor | None,
+    ) -> torch.Tensor:
+        kv = self.priv_proj(torch.cat([card_emb, priv_feat], dim=-1))
+        safe_mask, empty_rows = _mask_with_first_fallback(priv_mask)
+        invalid_key = ~safe_mask
 
         q = h_cls.unsqueeze(1)  # [B, 1, D]
         for layer in self.cross_layers:
             qn = layer["norm_q"](q)
             kvn = layer["norm_kv"](kv)
-            out, _ = layer["attn"](qn, kvn, kvn, key_padding_mask=~safe_mask, need_weights=False)
+            out = _sdpa_mha(layer["attn"], qn, kvn, kvn, invalid_key)
             q = q + out
             q = q + layer["ffn"](layer["norm_ffn"](q))
 
         q = q.squeeze(1)
-        if not self.use_public_prior:
+        if prior is None:
             return torch.tanh(self.value_out(q).squeeze(-1))
         # 将可公开预测的部分交给公开头，只用特权观察拟合剩余误差。
-        # 公开基线独立受胜负标签训练，特权损失不改动它的输出层。
-        prior = backbone.public_value_head(h_cls).detach().squeeze(-1).float()
         effect = F.rms_norm(q.float(), (q.shape[-1],))
         effect = torch.tanh(self.value_out(effect).squeeze(-1).float()) * 0.25
         return torch.tanh(prior + torch.where(empty_rows, 0.0, effect))

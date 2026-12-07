@@ -246,7 +246,7 @@ def test_neurd_logit_threshold_blocks_explosion() -> None:
         belief_logits=belief_logits,
         belief_targets=belief_targets,
         belief_mask=belief_mask,
-        config=RNaDConfig(neurd_clip=2.0, entropy_coef=0.0),
+        config=RNaDConfig(policy_mode="neurd", neurd_clip=2.0, entropy_coef=0.0),
     )
     # 优势为正（+1.0）且已选动作 centered_logit (+4.0) > +2.0，门控应拦截策略损失归零
     assert float(bd.policy.item()) == 0.0

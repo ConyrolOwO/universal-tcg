@@ -13,8 +13,38 @@ from tcg_ai.training.rnad import RNaDConfig, compute_rnad_loss, compute_vtrace_t
 from tcg_ai.training.runner import SetDecisions, TrainingBundle
 
 
+def test_vtrace_pg_is_default_exact_and_bounded_on_rare_actions() -> None:
+    """验证默认 R-NaD + V-trace 策略梯度在极低概率动作上梯度天然有界且与精确策略梯度一致"""
+    logits = torch.tensor([[[0.0, -9.0]]], requires_grad=True)  # action 1 prob ≈ 1.2e-4
+    actions = torch.tensor([[1]])
+    behavior = torch.log_softmax(logits.detach(), dim=-1)[..., 1]
+    result = compute_rnad_loss(
+        logits=logits,
+        reg_logits=logits.detach(),
+        actions=actions,
+        cand_mask=torch.ones_like(logits, dtype=torch.bool),
+        behavior_logp=behavior,
+        raw_rewards=torch.tensor([[1.0]]),
+        dones=torch.ones_like(actions, dtype=torch.bool),
+        v_priv=torch.tensor([[-1.0]]),
+        v_pub=torch.tensor([[-1.0]]),
+        terminal_outcomes=None,
+        belief_logits=torch.zeros((1, 1, 1)),
+        belief_targets=torch.zeros((1, 1, 1)),
+        belief_mask=torch.zeros((1, 1, 1), dtype=torch.bool),
+        config=RNaDConfig(eta=0.0, entropy_coef=0.0),
+    )
+    result.policy.backward()
+    assert logits.grad is not None
+    # 优势为 +2.0，策略梯度为 (pi - e_a) * 2.0，范数严格有界（无 1/mu 20x 放大）
+    probs = torch.softmax(logits.detach(), dim=-1)
+    expected = (probs - torch.tensor([[[0.0, 1.0]]])) * 2.0
+    torch.testing.assert_close(logits.grad, expected)
+    assert logits.grad.norm().item() < 3.0
+
+
 def test_neurd_sample_correction_matches_full_action_gradient() -> None:
-    """验证频率为八比二的样本恢复全动作中心化 NeuRD 梯度"""
+    """验证 neurd 消融模式下频率为八比二的样本恢复全动作中心化 NeuRD 梯度，且乘积受裁剪保护"""
     shared_logits = torch.tensor([0.8, 0.2]).log().requires_grad_()
     logits = shared_logits.view(1, 1, 2).expand(1, 10, 2)
     actions = torch.tensor([[0] * 8 + [1] * 2])
@@ -36,7 +66,7 @@ def test_neurd_sample_correction_matches_full_action_gradient() -> None:
         belief_logits=belief,
         belief_targets=belief,
         belief_mask=belief.bool(),
-        config=RNaDConfig(eta=0.0, entropy_coef=0.0),
+        config=RNaDConfig(policy_mode="neurd", eta=0.0, entropy_coef=0.0, neurd_clip=10.0),
     )
     result.policy.backward()
     full_action_loss = -(shared_logits - shared_logits.mean()).dot(torch.tensor([0.4, -1.6]))

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, fields
 from enum import IntEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import torch
 import yaml
@@ -27,6 +28,13 @@ PRIV_FEAT_DIM = 20
 PAD_CARD_ID = 0
 HIDDEN_BACK_CARD_ID = 1
 CARD_ID_OFFSET = 2
+
+
+def _bridge_tensor(raw: Any, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    if device.type == "cuda":
+        # Keep the bridge's compact dtype on the transfer, then widen on device.
+        return torch.as_tensor(raw).to(device, non_blocking=True).to(dtype=dtype)
+    return torch.as_tensor(raw, dtype=dtype, device=device)
 
 
 class ChoiceSchemaKind(IntEnum):
@@ -119,6 +127,39 @@ class PublicObsBatch:
     choice_alloc_allow_unused: torch.Tensor | None = None
 
     @classmethod
+    def concat(cls, batches: Sequence[Self]) -> Self:
+        """沿批量维度合并公开观测，保留可选分配约束的缺省语义
+
+        Args:
+            batches: 非空的公开观测批次序列。
+        Returns:
+            合并后的公开观测批次。
+        Raises:
+            ValueError: 批次序列为空。
+        """
+        if not batches:
+            raise ValueError("至少需要一个公开观测批次")
+        allocation_fields = {"choice_alloc_min_each", "choice_alloc_max_each", "choice_alloc_allow_unused"}
+        merged: dict[str, torch.Tensor | None] = {}
+        for descriptor in fields(cls):
+            name = descriptor.name
+            parts = [getattr(batch, name) for batch in batches]
+            if name in allocation_fields:
+                if all(part is None for part in parts):
+                    merged[name] = None
+                    continue
+                for index, batch in enumerate(batches):
+                    if parts[index] is not None:
+                        continue
+                    if name == "choice_alloc_max_each":
+                        parts[index] = batch.choice_budget.clamp_min(1)
+                    else:
+                        dtype = torch.bool if name == "choice_alloc_allow_unused" else torch.long
+                        parts[index] = torch.zeros_like(batch.choice_budget, dtype=dtype)
+            merged[name] = torch.cat(parts, dim=0)
+        return cls(**merged)
+
+    @classmethod
     def from_bridge_dict(cls, raw: dict[str, Any], device: torch.device) -> PublicObsBatch:
         """将 Rust `observe_public()` 返回的 NumPy 字典转为目标设备上的 Torch 张量
 
@@ -129,45 +170,42 @@ class PublicObsBatch:
         Returns:
             对齐契约形状与数据类型的 `PublicObsBatch`。
         """
-        choice_budget = torch.as_tensor(raw["choice_budget"], dtype=torch.long, device=device)
         alloc_min_each = raw.get("choice_alloc_min_each")
         alloc_max_each = raw.get("choice_alloc_max_each")
         alloc_allow_unused = raw.get("choice_alloc_allow_unused")
         return cls(
-            global_feat=torch.as_tensor(raw["global_feat"], dtype=torch.float32, device=device),
-            entity_card_id=torch.as_tensor(raw["entity_card_id"], dtype=torch.long, device=device),
-            entity_num_feat=torch.as_tensor(raw["entity_num_feat"], dtype=torch.float32, device=device),
-            entity_mask=torch.as_tensor(raw["entity_mask"], dtype=torch.bool, device=device),
-            rel_edge_type=torch.as_tensor(raw["rel_edge_type"], dtype=torch.long, device=device),
-            history_card_id=torch.as_tensor(raw["history_card_id"], dtype=torch.long, device=device),
-            history_feat=torch.as_tensor(raw["history_feat"], dtype=torch.float32, device=device),
-            history_mask=torch.as_tensor(raw["history_mask"], dtype=torch.bool, device=device),
-            deck_tracker_card_id=torch.as_tensor(raw["deck_tracker_card_id"], dtype=torch.long, device=device),
-            deck_tracker_feat=torch.as_tensor(raw["deck_tracker_feat"], dtype=torch.float32, device=device),
-            deck_tracker_mask=torch.as_tensor(raw["deck_tracker_mask"], dtype=torch.bool, device=device),
-            cand_card_id=torch.as_tensor(raw["cand_card_id"], dtype=torch.long, device=device),
-            cand_feat=torch.as_tensor(raw["cand_feat"], dtype=torch.float32, device=device),
-            cand_src_ptr=torch.as_tensor(raw["cand_src_ptr"], dtype=torch.long, device=device),
-            cand_dst_ptr=torch.as_tensor(raw["cand_dst_ptr"], dtype=torch.long, device=device),
-            cand_mask=torch.as_tensor(raw["cand_mask"], dtype=torch.bool, device=device),
-            choice_schema_kind=torch.as_tensor(raw["choice_schema_kind"], dtype=torch.long, device=device),
-            choice_min_items=torch.as_tensor(raw["choice_min_items"], dtype=torch.long, device=device),
-            choice_max_items=torch.as_tensor(raw["choice_max_items"], dtype=torch.long, device=device),
-            choice_budget=choice_budget,
-            choice_candidate_count=torch.as_tensor(raw["choice_candidate_count"], dtype=torch.long, device=device),
-            acting_seat=torch.as_tensor(raw["acting_seat"], dtype=torch.long, device=device),
-            done=torch.as_tensor(raw["done"], dtype=torch.bool, device=device),
-            winner_code=torch.as_tensor(raw["winner_code"], dtype=torch.long, device=device),
+            global_feat=_bridge_tensor(raw["global_feat"], torch.float32, device),
+            entity_card_id=_bridge_tensor(raw["entity_card_id"], torch.long, device),
+            entity_num_feat=_bridge_tensor(raw["entity_num_feat"], torch.float32, device),
+            entity_mask=_bridge_tensor(raw["entity_mask"], torch.bool, device),
+            rel_edge_type=_bridge_tensor(raw["rel_edge_type"], torch.long, device),
+            history_card_id=_bridge_tensor(raw["history_card_id"], torch.long, device),
+            history_feat=_bridge_tensor(raw["history_feat"], torch.float32, device),
+            history_mask=_bridge_tensor(raw["history_mask"], torch.bool, device),
+            deck_tracker_card_id=_bridge_tensor(raw["deck_tracker_card_id"], torch.long, device),
+            deck_tracker_feat=_bridge_tensor(raw["deck_tracker_feat"], torch.float32, device),
+            deck_tracker_mask=_bridge_tensor(raw["deck_tracker_mask"], torch.bool, device),
+            cand_card_id=_bridge_tensor(raw["cand_card_id"], torch.long, device),
+            cand_feat=_bridge_tensor(raw["cand_feat"], torch.float32, device),
+            cand_src_ptr=_bridge_tensor(raw["cand_src_ptr"], torch.long, device),
+            cand_dst_ptr=_bridge_tensor(raw["cand_dst_ptr"], torch.long, device),
+            cand_mask=_bridge_tensor(raw["cand_mask"], torch.bool, device),
+            choice_schema_kind=_bridge_tensor(raw["choice_schema_kind"], torch.long, device),
+            choice_min_items=_bridge_tensor(raw["choice_min_items"], torch.long, device),
+            choice_max_items=_bridge_tensor(raw["choice_max_items"], torch.long, device),
+            choice_budget=_bridge_tensor(raw["choice_budget"], torch.long, device),
+            choice_candidate_count=_bridge_tensor(raw["choice_candidate_count"], torch.long, device),
+            acting_seat=_bridge_tensor(raw["acting_seat"], torch.long, device),
+            done=_bridge_tensor(raw["done"], torch.bool, device),
+            winner_code=_bridge_tensor(raw["winner_code"], torch.long, device),
             choice_alloc_min_each=(
-                torch.as_tensor(alloc_min_each, dtype=torch.long, device=device) if alloc_min_each is not None else None
+                _bridge_tensor(alloc_min_each, torch.long, device) if alloc_min_each is not None else None
             ),
             choice_alloc_max_each=(
-                torch.as_tensor(alloc_max_each, dtype=torch.long, device=device) if alloc_max_each is not None else None
+                _bridge_tensor(alloc_max_each, torch.long, device) if alloc_max_each is not None else None
             ),
             choice_alloc_allow_unused=(
-                torch.as_tensor(alloc_allow_unused, dtype=torch.bool, device=device)
-                if alloc_allow_unused is not None
-                else None
+                _bridge_tensor(alloc_allow_unused, torch.bool, device) if alloc_allow_unused is not None else None
             ),
         )
 
@@ -187,6 +225,26 @@ class PrivilegedObsBatch:
     belief_target: torch.Tensor
 
     @classmethod
+    def concat(cls, batches: Sequence[Self]) -> Self:
+        """沿批量维度合并训练期特权观测
+
+        Args:
+            batches: 非空的特权观测批次序列。
+        Returns:
+            合并后的特权观测批次。
+        Raises:
+            ValueError: 批次序列为空。
+        """
+        if not batches:
+            raise ValueError("至少需要一个特权观测批次")
+        return cls(
+            priv_card_id=torch.cat([batch.priv_card_id for batch in batches], dim=0),
+            priv_feat=torch.cat([batch.priv_feat for batch in batches], dim=0),
+            priv_mask=torch.cat([batch.priv_mask for batch in batches], dim=0),
+            belief_target=torch.cat([batch.belief_target for batch in batches], dim=0),
+        )
+
+    @classmethod
     def from_bridge_dict(cls, raw: dict[str, Any], device: torch.device) -> PrivilegedObsBatch:
         """将 Rust `observe_privileged()` 返回的 NumPy 字典转为 Torch 张量
 
@@ -198,10 +256,10 @@ class PrivilegedObsBatch:
             训练期专用的 `PrivilegedObsBatch`。
         """
         return cls(
-            priv_card_id=torch.as_tensor(raw["priv_card_id"], dtype=torch.long, device=device),
-            priv_feat=torch.as_tensor(raw["priv_feat"], dtype=torch.float32, device=device),
-            priv_mask=torch.as_tensor(raw["priv_mask"], dtype=torch.bool, device=device),
-            belief_target=torch.as_tensor(raw["belief_target"], dtype=torch.float32, device=device),
+            priv_card_id=_bridge_tensor(raw["priv_card_id"], torch.long, device),
+            priv_feat=_bridge_tensor(raw["priv_feat"], torch.float32, device),
+            priv_mask=_bridge_tensor(raw["priv_mask"], torch.bool, device),
+            belief_target=_bridge_tensor(raw["belief_target"], torch.float32, device),
         )
 
 

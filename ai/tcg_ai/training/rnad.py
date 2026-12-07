@@ -14,8 +14,10 @@ class RNaDConfig:
 
     Attributes:
         eta: R-NaD 策略正则化强度系数（控制向参考策略的拉回力度）。
-        neurd_clip: NeuRD logit 空间优势更新硬裁剪阈值。
-        neurd_p_min: 采样动作概率下限，用于截断逆概率权重。
+        policy_mode: 策略更新形式；默认 `"vtrace_pg"`（R-NaD 奖励正则 + 截断 V-trace 策略梯度，
+            梯度天然有界且兼容 `Option` / 多步 `Set`），可选 `"neurd"` 作为消融对照。
+        neurd_clip: 策略优势（及 `"neurd"` 模式下逆概率乘积与门控）的硬裁剪上限。
+        neurd_p_min: `"neurd"` 消融模式下采样动作概率下限，用于截断逆概率权重。
         vtrace_rho_bar: V-trace 重要性采样截断上限 `rho_bar`。
         vtrace_c_bar: V-trace 递归跟踪截断上限 `c_bar`。
         gamma: 折扣因子（终局胜负默认 `1.0`）。
@@ -29,6 +31,7 @@ class RNaDConfig:
     """
 
     eta: float = 0.2
+    policy_mode: str = "vtrace_pg"
     neurd_clip: float = 2.0
     neurd_p_min: float = 0.05
     vtrace_rho_bar: float = 1.0
@@ -159,6 +162,262 @@ def compute_vtrace_targets(
         return vs.detach(), torch.where(valid, advantages, 0.0).detach()
 
 
+@dataclass(frozen=True)
+class RNaDTargets:
+    """一次更新的全视界 V-trace 标签、有效样本和归一化分母
+
+    Attributes:
+        valid: 有效转移掩码。
+        policy_active: 有效 Option 或 Set 决策掩码。
+        set_active: 已记录原生前缀的有效 Set 决策掩码。
+        belief_mask: 有效转移上的可监督信念槽位。
+        priv_value: 特权 V-trace 价值目标。
+        pub_value: 公开价值目标。
+        policy_advantage: 按策略模式裁剪后的优势系数。
+        denom_policy: 全视界有效策略决策数，至少为一。
+        denom_valid: 全视界有效转移数，至少为一。
+        denom_belief: 全视界可监督信念槽位数，至少为一。
+        kl_to_reg: 全视界的参考策略 KL 监控值。
+        vtrace_clip_rate: 全视界的重要性比率裁剪率。
+    """
+
+    valid: torch.Tensor
+    policy_active: torch.Tensor
+    set_active: torch.Tensor
+    belief_mask: torch.Tensor
+    priv_value: torch.Tensor
+    pub_value: torch.Tensor
+    policy_advantage: torch.Tensor
+    denom_policy: torch.Tensor
+    denom_valid: torch.Tensor
+    denom_belief: torch.Tensor
+    kl_to_reg: torch.Tensor
+    vtrace_clip_rate: torch.Tensor
+
+    def time_slice(self, steps: slice) -> RNaDTargets:
+        """切分时间轴并沿用全视界的损失分母与诊断值
+
+        Args:
+            steps: 当前微批覆盖的时间步。
+
+        Returns:
+            当前微批使用的目标与掩码。
+        """
+        return RNaDTargets(
+            self.valid[steps],
+            self.policy_active[steps],
+            self.set_active[steps],
+            self.belief_mask[steps],
+            self.priv_value[steps],
+            self.pub_value[steps],
+            self.policy_advantage[steps],
+            self.denom_policy,
+            self.denom_valid,
+            self.denom_belief,
+            self.kl_to_reg,
+            self.vtrace_clip_rate,
+        )
+
+
+def _masked_option_logp(logits: torch.Tensor, cand_mask: torch.Tensor) -> torch.Tensor:
+    safe_logits = torch.where(cand_mask.any(-1, keepdim=True), logits.float(), 0.0)
+    return torch.where(cand_mask, F.log_softmax(safe_logits, dim=-1), 0.0)
+
+
+def _choose(
+    options: torch.Tensor, actions: torch.Tensor, set_active: torch.Tensor, set_values: torch.Tensor | None
+) -> torch.Tensor:
+    chosen = options.gather(dim=-1, index=actions.unsqueeze(-1)).squeeze(-1)
+    if set_values is not None:
+        chosen = torch.where(set_active, set_values, chosen)
+    return chosen
+
+
+@torch.no_grad()
+def prepare_rnad_targets(
+    logits: torch.Tensor,
+    reg_logits: torch.Tensor,
+    actions: torch.Tensor,
+    cand_mask: torch.Tensor,
+    behavior_logp: torch.Tensor,
+    raw_rewards: torch.Tensor,
+    dones: torch.Tensor,
+    v_priv: torch.Tensor,
+    terminal_outcomes: torch.Tensor | None,
+    belief_mask: torch.Tensor,
+    config: RNaDConfig,
+    acting_seats: torch.Tensor | None = None,
+    bootstrap_values: torch.Tensor | None = None,
+    bootstrap_seats: torch.Tensor | None = None,
+    policy_mask: torch.Tensor | None = None,
+    loss_mask: torch.Tensor | None = None,
+    set_policy: SetPolicyStats | None = None,
+) -> RNaDTargets:
+    """由完整轨迹构造奖励、V-trace 目标及损失分母
+
+    Args:
+        logits: 学习策略的 Option logits。
+        reg_logits: 参考策略的 Option logits。
+        actions: 实际 Option 索引，其他决策使用占位索引。
+        cand_mask: 合法候选掩码。
+        behavior_logp: 行为策略对实际动作的对数概率。
+        raw_rewards: 各步当前行动者的奖励。
+        dones: 各步终局掩码。
+        v_priv: 全视界特权 Critic 估值。
+        terminal_outcomes: 可选的公开价值监督标签。
+        belief_mask: 可监督信念槽位。
+        config: 损失与 V-trace 超参数。
+        acting_seats: 各步行动席位。
+        bootstrap_values: 切片末尾的下一状态估值。
+        bootstrap_seats: 下一状态的行动席位。
+        policy_mask: 有效 Option 更新掩码。
+        loss_mask: 有效转移掩码。
+        set_policy: 实际 Set 序列的学习策略与参考策略统计。
+
+    Returns:
+        与参数梯度断开的完整更新目标。
+    """
+    valid = torch.ones_like(dones) if loss_mask is None else loss_mask
+    option_policy = (cand_mask.any(-1) if policy_mask is None else policy_mask) & valid
+    set_active = torch.zeros_like(option_policy) if set_policy is None else set_policy.active & valid
+    policy_active = option_policy | set_active
+    belief_active = belief_mask & valid.unsqueeze(-1)
+
+    log_probs = _masked_option_logp(logits, cand_mask)
+    reg_log_probs = _masked_option_logp(reg_logits, cand_mask)
+    chosen_logp = _choose(log_probs, actions, set_active, None if set_policy is None else set_policy.logp)
+    chosen_reg_logp = _choose(reg_log_probs, actions, set_active, None if set_policy is None else set_policy.reg_logp)
+    log_ratio_to_reg = chosen_logp - chosen_reg_logp
+    reg_penalty = torch.where(policy_active, log_ratio_to_reg.clamp(-5.0, 5.0), 0.0)
+    shaped_rewards = torch.where(valid, raw_rewards - config.eta * reg_penalty, 0.0)
+    target_logp = torch.where(policy_active, chosen_logp, behavior_logp)
+
+    vtrace_targets, advantages = compute_vtrace_targets(
+        behavior_logp=behavior_logp,
+        target_logp=target_logp,
+        rewards=shaped_rewards,
+        values=v_priv,
+        dones=dones,
+        gamma=config.gamma,
+        rho_bar=config.vtrace_rho_bar,
+        c_bar=config.vtrace_c_bar,
+        acting_seats=acting_seats,
+        bootstrap_values=bootstrap_values,
+        bootstrap_seats=bootstrap_seats,
+        loss_mask=valid,
+    )
+    if config.policy_mode == "neurd":
+        if not 0.0 < config.neurd_p_min <= 1.0:
+            raise ValueError("neurd_p_min 必须在 (0, 1] 内")
+        inverse_behavior = behavior_logp.exp().clamp_min(config.neurd_p_min).reciprocal()
+        advantages = advantages * inverse_behavior
+    elif config.policy_mode != "vtrace_pg":
+        raise ValueError(f"不支持的 policy_mode：{config.policy_mode}")
+
+    safe_probs = torch.where(cand_mask, log_probs.exp(), 0.0)
+    option_kl = (safe_probs * (log_probs - reg_log_probs)).sum(dim=-1)
+    # Set 采用沿行为前缀的估计，重要性权重和参考比率按原公式截断。
+    behavior_ratio = (target_logp - behavior_logp).clamp(-10.0, 10.0).exp()
+    d = log_ratio_to_reg.clamp(-5.0, 5.0)
+    sample_kl = behavior_ratio.clamp(max=1.0) * (torch.expm1(-d) + d)
+    kl = _masked_mean(torch.where(set_active, sample_kl, option_kl), policy_active)
+    clip_limit = min(config.vtrace_rho_bar, config.vtrace_c_bar)
+    clip_rate = _masked_mean((behavior_ratio > clip_limit + 1e-6).float(), policy_active)
+
+    return RNaDTargets(
+        valid=valid,
+        policy_active=policy_active,
+        set_active=set_active,
+        belief_mask=belief_active,
+        priv_value=vtrace_targets.float(),
+        pub_value=(vtrace_targets if terminal_outcomes is None else terminal_outcomes).float(),
+        policy_advantage=advantages.clamp(-config.neurd_clip, config.neurd_clip),
+        denom_policy=policy_active.sum().clamp_min(1),
+        denom_valid=valid.sum().clamp_min(1),
+        denom_belief=belief_active.sum().clamp_min(1),
+        kl_to_reg=kl,
+        vtrace_clip_rate=clip_rate,
+    )
+
+
+def compute_rnad_chunk_loss(
+    logits: torch.Tensor,
+    actions: torch.Tensor,
+    cand_mask: torch.Tensor,
+    v_priv: torch.Tensor,
+    v_pub: torch.Tensor,
+    belief_logits: torch.Tensor,
+    belief_targets: torch.Tensor,
+    config: RNaDConfig,
+    targets: RNaDTargets,
+    set_policy: SetPolicyStats | None = None,
+) -> LossBreakdown:
+    """按全视界分母计算一个时间块对总损失的贡献
+
+    Args:
+        logits: 时间块的 Option logits。
+        actions: 时间块的动作索引。
+        cand_mask: 时间块的合法候选掩码。
+        v_priv: 当前特权 Critic 估值。
+        v_pub: 当前公开价值估值。
+        belief_logits: 当前信念 logits。
+        belief_targets: 当前块的信念真值。
+        config: 损失超参数。
+        targets: 已切分的目标与全视界分母。
+        set_policy: 当前块 Set 策略的可微统计量。
+
+    Returns:
+        可以逐块累加并直接反传的损失分项。
+    """
+    active = targets.policy_active
+    set_active = targets.set_active
+    advantage = targets.policy_advantage
+    log_probs = _masked_option_logp(logits, cand_mask)
+    if config.policy_mode == "vtrace_pg":
+        score = _choose(log_probs, actions, set_active, None if set_policy is None else set_policy.logp)
+        gate = active
+    else:
+        safe_logits = torch.where(cand_mask, logits.float(), 0.0)
+        mean_logit = safe_logits.sum(dim=-1, keepdim=True) / cand_mask.sum(dim=-1, keepdim=True).clamp_min(1)
+        centered = torch.where(cand_mask, safe_logits - mean_logit, 0.0)
+        score = _choose(centered, actions, set_active, None if set_policy is None else set_policy.centered)
+        detached = score.detach()
+        gate = ((advantage > 0.0) & (detached < config.neurd_clip)) | (
+            (advantage < 0.0) & (detached > -config.neurd_clip)
+        )
+
+    policy_loss = torch.where(active, -score * advantage * gate, 0.0).sum() / targets.denom_policy
+    priv_errors = (v_priv.float() - targets.priv_value).square()
+    pub_errors = (v_pub.float() - targets.pub_value).square()
+    priv_v_loss = torch.where(targets.valid, priv_errors, 0.0).sum() / targets.denom_valid
+    pub_v_loss = torch.where(targets.valid, pub_errors, 0.0).sum() / targets.denom_valid
+    belief_bce = F.binary_cross_entropy_with_logits(belief_logits.float(), belief_targets.float(), reduction="none")
+    belief_loss = torch.where(targets.belief_mask, belief_bce, 0.0).sum() / targets.denom_belief
+    safe_probs = torch.where(cand_mask, log_probs.exp(), 0.0)
+    ent_per_step = -(safe_probs * log_probs).sum(dim=-1)
+    if set_policy is not None:
+        ent_per_step = torch.where(set_active, set_policy.entropy, ent_per_step)
+    entropy = torch.where(active, ent_per_step, 0.0).sum() / targets.denom_policy
+    gate_rate = (active & gate).sum().float() / targets.denom_policy
+
+    total = (
+        config.policy_coef * policy_loss
+        + config.priv_value_coef * priv_v_loss
+        + config.pub_value_coef * pub_v_loss
+        + config.belief_coef * belief_loss
+        - config.entropy_coef * entropy
+    )
+    return LossBreakdown(
+        total=total,
+        policy=policy_loss,
+        priv_value=priv_v_loss,
+        pub_value=pub_v_loss,
+        belief=belief_loss,
+        entropy=entropy,
+        neurd_gate_rate=gate_rate,
+    )
+
+
 def compute_rnad_loss(
     logits: torch.Tensor,
     reg_logits: torch.Tensor,
@@ -208,109 +467,32 @@ def compute_rnad_loss(
     Returns:
         包含总损失及各分项的 `LossBreakdown`。
     """
-    valid = torch.ones_like(dones) if loss_mask is None else loss_mask
-    option_policy = (cand_mask.any(-1) if policy_mask is None else policy_mask) & valid
-    set_active = torch.zeros_like(option_policy) if set_policy is None else set_policy.active & valid
-    policy_active = option_policy | set_active
-    log_probs = F.log_softmax(torch.where(cand_mask.any(-1, keepdim=True), logits.float(), 0.0), dim=-1)
-    probs = log_probs.exp()
-    safe_log_probs = torch.where(cand_mask, log_probs, torch.zeros_like(log_probs))
-    safe_probs = torch.where(cand_mask, probs, torch.zeros_like(probs))
-    with torch.no_grad():
-        reg_log_probs = F.log_softmax(torch.where(cand_mask.any(-1, keepdim=True), reg_logits.float(), 0.0), dim=-1)
-        safe_reg_log_probs = torch.where(cand_mask, reg_log_probs, torch.zeros_like(reg_log_probs))
 
-    chosen_logp = safe_log_probs.gather(dim=-1, index=actions.unsqueeze(-1)).squeeze(-1)
-    chosen_reg_logp = safe_reg_log_probs.gather(dim=-1, index=actions.unsqueeze(-1)).squeeze(-1)
-    if set_policy is not None and set_policy.reg_logp is not None:
-        chosen_logp = torch.where(set_active, set_policy.logp, chosen_logp)
-        chosen_reg_logp = torch.where(set_active, set_policy.reg_logp, chosen_reg_logp)
-
-    # R-NaD 奖励正则化：r'_t = r_t - eta * (log pi(a_t|o_t) - log pi_reg(a_t|o_t))
-    log_ratio_to_reg = chosen_logp.detach() - chosen_reg_logp
-    reg_penalty = torch.where(policy_active, log_ratio_to_reg.clamp(-5.0, 5.0), 0.0)
-    shaped_rewards = torch.where(valid, raw_rewards - config.eta * reg_penalty, 0.0)
-    target_logp = torch.where(policy_active, chosen_logp.detach(), behavior_logp)
-
-    vtrace_targets, advantages = compute_vtrace_targets(
+    targets = prepare_rnad_targets(
+        logits=logits,
+        reg_logits=reg_logits,
+        actions=actions,
+        cand_mask=cand_mask,
         behavior_logp=behavior_logp,
-        target_logp=target_logp,
-        rewards=shaped_rewards,
-        values=v_priv.detach(),
+        raw_rewards=raw_rewards,
         dones=dones,
-        gamma=config.gamma,
-        rho_bar=config.vtrace_rho_bar,
-        c_bar=config.vtrace_c_bar,
+        v_priv=v_priv,
+        terminal_outcomes=terminal_outcomes,
+        belief_mask=belief_mask,
+        config=config,
         acting_seats=acting_seats,
         bootstrap_values=bootstrap_values,
         bootstrap_seats=bootstrap_seats,
-        loss_mask=valid,
+        policy_mask=policy_mask,
+        loss_mask=loss_mask,
+        set_policy=set_policy,
     )
-
-    # NeuRD（Hennes et al. ICML 2020）：在合法动作中心化 logit 空间做带阈值门控的裁剪优势更新，
-    # 防止已超过 ±neurd_clip 的 logit 被继续推向无穷大导致策略熵坍缩与损失震荡
-    clipped_adv = advantages.clamp(-config.neurd_clip, config.neurd_clip)
-    valid_f = cand_mask.to(dtype=torch.float32)
-    safe_logits = torch.where(cand_mask, logits.float(), torch.zeros_like(logits.float()))
-    mean_valid_logit = safe_logits.sum(dim=-1, keepdim=True) / valid_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
-    centered_logits = torch.where(cand_mask, safe_logits - mean_valid_logit, torch.zeros_like(safe_logits))
-    chosen_centered = centered_logits.gather(dim=-1, index=actions.unsqueeze(-1)).squeeze(-1)
-    if set_policy is not None:
-        chosen_centered = torch.where(set_active, set_policy.centered, chosen_centered)
-
-    neurd_gate = ((clipped_adv > 0.0) & (chosen_centered.detach() < config.neurd_clip)) | (
-        (clipped_adv < 0.0) & (chosen_centered.detach() > -config.neurd_clip)
+    loss = compute_rnad_chunk_loss(
+        logits, actions, cand_mask, v_priv, v_pub, belief_logits, belief_targets, config, targets, set_policy
     )
-    # 取消被采样动作本身的频率加权，低概率端截断逆权重以控制方差。
-    if not 0.0 < config.neurd_p_min <= 1.0:
-        raise ValueError("neurd_p_min 必须在 (0, 1] 内")
-    inverse_behavior = behavior_logp.detach().exp().clamp_min(config.neurd_p_min).reciprocal()
-    policy_loss = _masked_mean(-chosen_centered * clipped_adv * inverse_behavior * neurd_gate, policy_active)
-
-    priv_v_loss = _masked_mean((v_priv.float() - vtrace_targets.float()).square(), valid)
-    pub_target = vtrace_targets.float() if terminal_outcomes is None else terminal_outcomes.float()
-    pub_v_loss = _masked_mean((v_pub.float() - pub_target).square(), valid)
-
-    belief_bce = F.binary_cross_entropy_with_logits(
-        belief_logits.float(),
-        belief_targets.float(),
-        reduction="none",
-    )
-    belief_loss = _masked_mean(belief_bce, belief_mask & valid.unsqueeze(-1))
-
-    ent_per_step = -(safe_probs * safe_log_probs).sum(dim=-1)
-    if set_policy is not None:
-        ent_per_step = torch.where(set_active, set_policy.entropy, ent_per_step)
-    entropy = _masked_mean(ent_per_step, policy_active)
-    with torch.no_grad():
-        option_kl = (safe_probs * (safe_log_probs - safe_reg_log_probs)).sum(dim=-1)
-        # Set 的完整联合分布不可枚举，沿行为前缀估计并截断重要性权重。
-        behavior_ratio = (target_logp - behavior_logp).clamp(-10.0, 10.0).exp()
-        d = log_ratio_to_reg.clamp(-5.0, 5.0)
-        sample_kl = behavior_ratio.clamp(max=1.0) * (torch.expm1(-d) + d)
-        kl = _masked_mean(torch.where(set_active, sample_kl, option_kl), policy_active)
-        gate_rate = _masked_mean(neurd_gate.float(), policy_active)
-        clip_limit = min(config.vtrace_rho_bar, config.vtrace_c_bar)
-        clip_rate = _masked_mean((behavior_ratio > clip_limit + 1e-6).float(), policy_active)
-
-    total = (
-        config.policy_coef * policy_loss
-        + config.priv_value_coef * priv_v_loss
-        + config.pub_value_coef * pub_v_loss
-        + config.belief_coef * belief_loss
-        - config.entropy_coef * entropy
-    )
-    return LossBreakdown(
-        total=total,
-        policy=policy_loss,
-        priv_value=priv_v_loss,
-        pub_value=pub_v_loss,
-        belief=belief_loss,
-        entropy=entropy,
-        kl_to_reg=kl,
-        neurd_gate_rate=gate_rate,
-        vtrace_clip_rate=clip_rate,
-    )
+    loss.kl_to_reg = targets.kl_to_reg
+    loss.vtrace_clip_rate = targets.vtrace_clip_rate
+    return loss
 
 
 def compute_stage1_bc_loss(

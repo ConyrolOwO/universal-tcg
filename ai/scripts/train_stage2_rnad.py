@@ -66,16 +66,28 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--total-updates", type=int, default=50, help="总梯度更新步数")
     parser.add_argument("--lr", type=float, default=1.5e-4, help="AdamW 学习率")
     parser.add_argument("--rnad-eta", type=float, default=0.20, help="R-NaD 正则化强度 eta")
-    parser.add_argument("--neurd-p-min", type=float, default=0.05, help="NeuRD 逆行为概率权重的概率下限")
+    parser.add_argument(
+        "--policy-mode",
+        type=str,
+        default="vtrace_pg",
+        choices=["vtrace_pg", "neurd"],
+        help="策略损失形式：默认 vtrace_pg（R-NaD + 有界 V-trace 策略梯度），可选 neurd 消融",
+    )
+    parser.add_argument("--neurd-p-min", type=float, default=0.05, help="neurd 消融模式下逆行为概率权重的概率下限")
     parser.add_argument("--bc-kl-wean-frac", type=float, default=0.05, help="前 N% 步数将初始 BC KL 线性退火至 0")
     parser.add_argument("--reg-update-interval", type=int, default=20, help="滚动刷新 reg_net 正则锚点间隔")
     parser.add_argument("--snapshot-interval", type=int, default=25, help="保存联赛快照与断点间隔")
     parser.add_argument("--log-interval", type=int, default=10, help="控制台打印日志间隔步数")
     parser.add_argument("--temperature", type=float, default=1.0, help="自博弈采样温度")
     parser.add_argument("--use-checkpoint", action="store_true", help="开启时间步梯度检查点以压缩显存")
+    parser.add_argument("--learner-chunk-steps", type=int, default=2, help="批量 Learner 每个梯度分块的时间步数")
+    parser.add_argument("--compile", action="store_true", help="使用 torch.compile 编译模型张量计算")
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--seed", type=int, default=20261206)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.learner_chunk_steps < 1:
+        parser.error("--learner-chunk-steps must be at least 1")
+    return args
 
 
 def _gather_rank_state(local: dict[str, Any], rank: int, world_size: int) -> list[dict[str, Any]] | None:
@@ -125,6 +137,7 @@ def main() -> None:
         warmup_updates = args.critic_warmup_updates if args.reset_priv_critic else 0
         wean_end = int(args.total_updates * args.bc_kl_wean_frac) if has_bc_init else 0
         eta = args.rnad_eta
+        policy_mode = args.policy_mode
         reg_update_interval = max(args.reg_update_interval, 1)
         neurd_p_min = args.neurd_p_min
         temperature = args.temperature
@@ -146,6 +159,7 @@ def main() -> None:
             wean_end = int(ckpt.get("wean_end", wean_end))
             warmup_updates = int(ckpt.get("critic_warmup_updates", warmup_updates))
             eta = float(ckpt.get("rnad_eta", eta))
+            policy_mode = str(ckpt.get("policy_mode", policy_mode))
             reg_update_interval = int(ckpt.get("reg_update_interval", reg_update_interval))
             neurd_p_min = float(ckpt.get("neurd_p_min", neurd_p_min))
             temperature = float(ckpt.get("temperature", temperature))
@@ -183,6 +197,11 @@ def main() -> None:
             with torch.no_grad():
                 for param in reg_net.parameters():
                     dist.broadcast(param.data, src=0)
+
+        if args.compile:
+            bundle.policy_net.enable_compile()
+            bundle.priv_critic.enable_compile()
+            reg_net.enable_compile()
 
         infer_svc = PublicInferenceService(bundle.policy_net, device=device)
 
@@ -311,6 +330,7 @@ def main() -> None:
 
             rnad_cfg = RNaDConfig(
                 eta=cur_eta,
+                policy_mode=policy_mode,
                 neurd_p_min=neurd_p_min,
                 policy_coef=0.0 if in_critic_warmup else 1.0,
                 entropy_coef=0.0 if in_critic_warmup else 0.01,
@@ -327,6 +347,7 @@ def main() -> None:
                 rnad_cfg=rnad_cfg,
                 use_amp=True,
                 use_checkpoint=args.use_checkpoint,
+                learner_chunk_steps=args.learner_chunk_steps,
                 acting_seats=torch.stack(seat_seq, dim=0),
                 bootstrap_pub=boot_pub,
                 bootstrap_priv=boot_priv,
@@ -441,6 +462,7 @@ def main() -> None:
                             "wean_end": wean_end,
                             "critic_warmup_updates": warmup_updates,
                             "rnad_eta": eta,
+                            "policy_mode": policy_mode,
                             "reg_update_interval": reg_update_interval,
                             "neurd_p_min": neurd_p_min,
                             "temperature": temperature,

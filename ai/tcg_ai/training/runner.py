@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 import torch.distributed as dist
@@ -16,7 +17,15 @@ from tcg_ai.contracts import ModelConfig, PrivilegedObsBatch, PublicObsBatch
 from tcg_ai.embeddings import CardFeatureTable
 from tcg_ai.model.network import PublicForwardOutput, TcgPolicyValueNet
 from tcg_ai.model.privileged import PrivilegedCriticHead
-from tcg_ai.training.rnad import LossBreakdown, RNaDConfig, SetPolicyStats, compute_rnad_loss, compute_stage1_bc_loss
+from tcg_ai.training.rnad import (
+    LossBreakdown,
+    RNaDConfig,
+    SetPolicyStats,
+    compute_rnad_chunk_loss,
+    compute_rnad_loss,
+    compute_stage1_bc_loss,
+    prepare_rnad_targets,
+)
 
 
 @dataclass(frozen=True)
@@ -34,6 +43,55 @@ class SetDecisions:
     selected: torch.Tensor
     next_mask: torch.Tensor
     can_stop: torch.Tensor
+
+
+def merge_set_decisions(decisions_seq: Sequence[SetDecisions | None], batch_size: int) -> SetDecisions | None:
+    """按时序合并稀疏 Set 决策并保留实际停止前缀
+
+    Args:
+        decisions_seq: 连续时间步的稀疏 Set 决策。
+        batch_size: 单个时间步的原始批量大小。
+    Returns:
+        合批后的稀疏决策。整段没有 Set 决策时返回 None。
+    """
+    active_steps = [
+        (step, decisions)
+        for step, decisions in enumerate(decisions_seq)
+        if decisions is not None and decisions.rows.numel() > 0
+    ]
+    if not active_steps:
+        return None
+
+    width = max(decisions.selected.shape[1] for _, decisions in active_steps)
+    rows, selected, next_mask, can_stop = [], [], [], []
+    for step, decisions in active_steps:
+        padding = width - decisions.selected.shape[1]
+        rows.append(decisions.rows + step * batch_size)
+        if padding > 0:
+            selected.append(torch.nn.functional.pad(decisions.selected, (0, padding), value=-1))
+            next_mask.append(torch.nn.functional.pad(decisions.next_mask, (0, 0, 0, padding)))
+            can_stop.append(torch.nn.functional.pad(decisions.can_stop, (0, padding)))
+        else:
+            selected.append(decisions.selected)
+            next_mask.append(decisions.next_mask)
+            can_stop.append(decisions.can_stop)
+    return SetDecisions(
+        rows=torch.cat(rows, dim=0),
+        selected=torch.cat(selected, dim=0),
+        next_mask=torch.cat(next_mask, dim=0),
+        can_stop=torch.cat(can_stop, dim=0),
+    )
+
+
+class _LearnerOutput(NamedTuple):
+    logits: torch.Tensor
+    v_priv: torch.Tensor
+    v_pub: torch.Tensor
+    belief_logits: torch.Tensor
+    set_active: torch.Tensor
+    set_logp: torch.Tensor
+    set_centered: torch.Tensor
+    set_entropy: torch.Tensor
 
 
 class TrainingBundle:
@@ -127,6 +185,9 @@ class TrainingBundle:
 
     def _optimizer_step(self, loss: LossBreakdown) -> None:
         loss.total.backward()
+        self._apply_optimizer_step(loss)
+
+    def _apply_optimizer_step(self, loss: LossBreakdown) -> None:
         self._sync_distributed_grads()
         loss.pre_clip_grad_norm = torch.nn.utils.clip_grad_norm_(
             [*self.policy_net.parameters(), *self.priv_critic.parameters()],
@@ -166,6 +227,29 @@ class TrainingBundle:
             zeros.index_copy(0, rows, centered.float()),
             zeros.index_copy(0, rows, entropy.float()),
         )
+
+    def _forward_learner(
+        self, pub: PublicObsBatch, priv: PrivilegedObsBatch, decisions: SetDecisions | None
+    ) -> _LearnerOutput:
+        out = self.policy_net(pub)
+        return _LearnerOutput(
+            out.option_logits,
+            self.priv_critic(out.h_cls, priv, self.policy_net),
+            out.public_value,
+            out.belief_logits,
+            *self.evaluate_set(self.policy_net, out, decisions),
+        )
+
+    @torch.no_grad()
+    def _bootstrap(
+        self,
+        public: PublicObsBatch | None,
+        privileged: PrivilegedObsBatch | None,
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        if public is None or privileged is None:
+            return None, None
+        out = self.policy_net(public)
+        return self.priv_critic(out.h_cls, privileged, self.policy_net), public.acting_seat
 
     def stage1_bc_step(
         self,
@@ -232,6 +316,7 @@ class TrainingBundle:
         policy_mask: torch.Tensor | None = None,
         loss_mask: torch.Tensor | None = None,
         set_decisions: list[SetDecisions | None] | None = None,
+        learner_chunk_steps: int = 2,
     ) -> LossBreakdown:
         """在长度为 `T` 的并发轨迹切片上执行一次非对称 R-NaD 梯度更新"""
         self.policy_net.train()
@@ -240,34 +325,44 @@ class TrainingBundle:
         self.optimizer.zero_grad(set_to_none=True)
 
         amp_enabled = use_amp and self.device.type == "cuda"
+        per_step_decisions = [None] * len(traj_pub) if set_decisions is None else set_decisions
+        if not use_checkpoint and learner_chunk_steps > 0:
+            if self.config.dropout == 0.0:
+                return self._stage2_rnad_chunked(
+                    traj_pub,
+                    traj_priv,
+                    actions,
+                    behavior_logp,
+                    raw_rewards,
+                    dones,
+                    terminal_outcomes,
+                    reg_net,
+                    rnad_cfg,
+                    amp_enabled,
+                    acting_seats,
+                    bootstrap_pub,
+                    bootstrap_priv,
+                    policy_mask,
+                    loss_mask,
+                    per_step_decisions,
+                    learner_chunk_steps,
+                )
+            # Stochastic dropout requires the same masks in targets and gradients.
+            # Checkpointing preserves per-step RNG instead of drawing an independent prepass mask.
+            use_checkpoint = True
+
         logits_seq, reg_logits_seq = [], []
         v_priv_seq, v_pub_seq = [], []
         belief_logits_seq, belief_targets_seq, belief_mask_seq = [], [], []
         cand_mask_seq = []
         set_active_seq, set_logp_seq, set_centered_seq, set_entropy_seq, set_reg_seq = [], [], [], [], []
 
-        def _forward_step(
-            pub_ref: PublicObsBatch,
-            priv_ref: PrivilegedObsBatch,
-            decisions: SetDecisions | None,
-        ) -> tuple[torch.Tensor, ...]:
-            step_out = self.policy_net(pub_ref)
-            step_v_priv = self.priv_critic(step_out.h_cls, priv_ref, self.policy_net)
-            return (
-                step_out.option_logits,
-                step_v_priv,
-                step_out.public_value,
-                step_out.belief_logits,
-                *self.evaluate_set(self.policy_net, step_out, decisions),
-            )
-
         with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=amp_enabled):
-            per_step_decisions = [None] * len(traj_pub) if set_decisions is None else set_decisions
             for pub, priv, decisions in zip(traj_pub, traj_priv, per_step_decisions, strict=True):
                 if use_checkpoint:
-                    outputs = grad_checkpoint(_forward_step, pub, priv, decisions, use_reentrant=False)
+                    outputs = grad_checkpoint(self._forward_learner, pub, priv, decisions, use_reentrant=False)
                 else:
-                    outputs = _forward_step(pub, priv, decisions)
+                    outputs = self._forward_learner(pub, priv, decisions)
                 opt_logits, v_priv, v_pub, belief_logits, set_active, set_logp, set_centered, set_entropy = outputs
                 with torch.no_grad():
                     reg_out = reg_net(pub)
@@ -286,13 +381,7 @@ class TrainingBundle:
                 belief_mask_seq.append(pub.deck_tracker_mask[:, -24:])
                 cand_mask_seq.append(pub.cand_mask)
 
-            bootstrap_values: torch.Tensor | None = None
-            bootstrap_seats: torch.Tensor | None = None
-            if bootstrap_pub is not None and bootstrap_priv is not None:
-                with torch.no_grad():
-                    boot_out = self.policy_net(bootstrap_pub)
-                    bootstrap_values = self.priv_critic(boot_out.h_cls, bootstrap_priv, self.policy_net)
-                    bootstrap_seats = bootstrap_pub.acting_seat
+            bootstrap_values, bootstrap_seats = self._bootstrap(bootstrap_pub, bootstrap_priv)
 
             loss = compute_rnad_loss(
                 logits=torch.stack(logits_seq, dim=0),
@@ -323,6 +412,130 @@ class TrainingBundle:
                 ),
             )
         self._optimizer_step(loss)
+        return loss
+
+    def _stage2_rnad_chunked(
+        self,
+        traj_pub: list[PublicObsBatch],
+        traj_priv: list[PrivilegedObsBatch],
+        actions: torch.Tensor,
+        behavior_logp: torch.Tensor,
+        raw_rewards: torch.Tensor,
+        dones: torch.Tensor,
+        terminal_outcomes: torch.Tensor | None,
+        reg_net: TcgPolicyValueNet,
+        config: RNaDConfig,
+        amp_enabled: bool,
+        acting_seats: torch.Tensor | None,
+        bootstrap_pub: PublicObsBatch | None,
+        bootstrap_priv: PrivilegedObsBatch | None,
+        policy_mask: torch.Tensor | None,
+        loss_mask: torch.Tensor | None,
+        set_decisions: list[SetDecisions | None],
+        chunk_steps: int,
+    ) -> LossBreakdown:
+        steps, batch_size = actions.shape
+        per_step_cands = torch.stack([pub.cand_mask for pub in traj_pub])
+        per_step_beliefs = torch.stack([pub.deck_tracker_mask[:, -24:] for pub in traj_pub])
+
+        def pack(span: slice) -> tuple[PublicObsBatch, PrivilegedObsBatch, SetDecisions | None]:
+            return (
+                PublicObsBatch.concat(traj_pub[span]),
+                PrivilegedObsBatch.concat(traj_priv[span]),
+                merge_set_decisions(set_decisions[span], batch_size),
+            )
+
+        def as_trajectory(parts: list[torch.Tensor]) -> torch.Tensor:
+            return torch.cat(parts, dim=0).unflatten(0, (steps, batch_size))
+
+        # The full trajectory is needed once to compute V-trace across chunk boundaries.
+        with torch.no_grad(), torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=amp_enabled):
+            logits, refs, values, set_active, set_logp, set_ref = [], [], [], [], [], []
+            target_chunk = max(chunk_steps * 2, 4)
+            for start in range(0, steps, target_chunk):
+                pub, priv, decisions = pack(slice(start, start + target_chunk))
+                out = self._forward_learner(pub, priv, decisions)
+                reference = reg_net(pub)
+                logits.append(out.logits)
+                values.append(out.v_priv)
+                refs.append(reference.option_logits)
+                set_active.append(out.set_active)
+                set_logp.append(out.set_logp)
+                set_ref.append(self.evaluate_set(reg_net, reference, decisions)[1])
+                del out, reference, pub, priv, decisions
+            bootstrap_values, bootstrap_seats = self._bootstrap(bootstrap_pub, bootstrap_priv)
+            target_set_logp = as_trajectory(set_logp)
+            unused = torch.zeros_like(target_set_logp)
+            targets = prepare_rnad_targets(
+                logits=as_trajectory(logits),
+                reg_logits=as_trajectory(refs),
+                actions=actions,
+                cand_mask=per_step_cands,
+                behavior_logp=behavior_logp,
+                raw_rewards=raw_rewards,
+                dones=dones,
+                v_priv=as_trajectory(values),
+                terminal_outcomes=terminal_outcomes,
+                belief_mask=per_step_beliefs,
+                config=config,
+                acting_seats=acting_seats,
+                bootstrap_values=bootstrap_values,
+                bootstrap_seats=bootstrap_seats,
+                policy_mask=policy_mask,
+                loss_mask=loss_mask,
+                set_policy=SetPolicyStats(
+                    as_trajectory(set_active), target_set_logp, unused, unused, as_trajectory(set_ref)
+                ),
+            )
+
+        totals = torch.zeros(7, dtype=torch.float32, device=self.device)
+        for start in range(0, steps, chunk_steps):
+            span = slice(start, min(start + chunk_steps, steps))
+            pub, priv, decisions = pack(span)
+            chunk_shape = (span.stop - span.start, batch_size)
+            # Independent autocast scopes release each graph and its cached casts after backward.
+            with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=amp_enabled):
+                out = self._forward_learner(pub, priv, decisions)
+                loss = compute_rnad_chunk_loss(
+                    logits=out.logits.unflatten(0, chunk_shape),
+                    actions=actions[span],
+                    cand_mask=per_step_cands[span],
+                    v_priv=out.v_priv.unflatten(0, chunk_shape),
+                    v_pub=out.v_pub.unflatten(0, chunk_shape),
+                    belief_logits=out.belief_logits.unflatten(0, chunk_shape),
+                    belief_targets=priv.belief_target.unflatten(0, chunk_shape),
+                    config=config,
+                    targets=targets.time_slice(span),
+                    set_policy=SetPolicyStats(
+                        out.set_active.unflatten(0, chunk_shape),
+                        out.set_logp.unflatten(0, chunk_shape),
+                        out.set_centered.unflatten(0, chunk_shape),
+                        out.set_entropy.unflatten(0, chunk_shape),
+                    ),
+                )
+            loss.total.backward()
+            assert loss.neurd_gate_rate is not None
+            totals.add_(
+                torch.stack(
+                    [
+                        loss.total.detach(),
+                        loss.policy.detach(),
+                        loss.priv_value.detach(),
+                        loss.pub_value.detach(),
+                        loss.belief.detach(),
+                        loss.entropy.detach(),
+                        loss.neurd_gate_rate,
+                    ]
+                )
+            )
+            del out, loss, pub, priv, decisions
+        loss = LossBreakdown(
+            *totals[:6].unbind(),
+            kl_to_reg=targets.kl_to_reg,
+            neurd_gate_rate=totals[6],
+            vtrace_clip_rate=targets.vtrace_clip_rate,
+        )
+        self._apply_optimizer_step(loss)
         return loss
 
     def export_inference_weights(self, output_path: Path) -> dict[str, Any]:
