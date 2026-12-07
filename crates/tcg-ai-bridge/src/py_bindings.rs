@@ -1,8 +1,8 @@
 //! PyO3 + `rust-numpy` zero-copy Python bindings for `_tcg_ai_bridge`.
 
-use std::{path::PathBuf, sync::Mutex};
+use std::{path::PathBuf, sync::Mutex, time::Instant};
 
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
+use numpy::{IntoPyArray, PyArray1, PyArray3, PyArrayMethods};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
@@ -11,6 +11,7 @@ use pyo3::{
 
 use crate::{
     common::{
+        env_pool::PublicObsBatch,
         folding::FoldingConfig,
         schema::{
             BridgeAction, CAND_FEAT_DIM, DECK_TRACKER_FEAT_DIM, ENTITY_FEAT_DIM, GLOBAL_DIM,
@@ -18,9 +19,15 @@ use crate::{
             MAX_PRIV_TOKENS, OPP_BELIEF_SLOTS, PRIV_FEAT_DIM,
         },
     },
-    mcts::{SearchBudget, aggregate_cross_world_votes, mix_belief_with_floor},
+    mcts::{
+        ActionPrior, LeafEvaluation, MctsBatchSearch, MctsSearchOutput, RootSpec, SearchBudget,
+        aggregate_cross_world_votes, mix_belief_with_floor,
+    },
     riftbound::adapter::RiftboundEnvPoolCore,
 };
+
+type ActionWire = (String, PyObject);
+type LeafBatch<'py> = (Bound<'py, PyDict>, Vec<(usize, usize)>);
 
 /// Python-facing Rayon parallel Riftbound environment pool (`Send + Sync` via outer `Mutex`).
 #[pyclass(name = "RiftboundEnvPool")]
@@ -139,144 +146,100 @@ impl PyRiftboundEnvPool {
                 Ok::<_, String>(guard.observe_public_batch())
             })
             .map_err(PyRuntimeError::new_err)?;
-        let b = batch.batch_size;
-        let dict = PyDict::new(py);
+        public_batch_to_pydict(py, batch)
+    }
 
-        dict.set_item(
-            "global_feat",
-            PyArray2::from_vec2(
-                py,
-                &batch
-                    .global_feat
-                    .chunks(GLOBAL_DIM)
-                    .map(|c| c.to_vec())
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "entity_card_id",
-            PyArray1::from_vec(py, batch.entity_card_id)
-                .reshape([b, MAX_ENTITIES])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "entity_num_feat",
-            PyArray1::from_vec(py, batch.entity_num_feat)
-                .reshape([b, MAX_ENTITIES, ENTITY_FEAT_DIM])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "entity_mask",
-            PyArray1::from_vec(py, batch.entity_mask)
-                .reshape([b, MAX_ENTITIES])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "rel_edge_type",
-            PyArray1::from_vec(py, batch.rel_edge_type)
-                .reshape([b, MAX_ENTITIES, MAX_ENTITIES])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "history_card_id",
-            PyArray1::from_vec(py, batch.history_card_id)
-                .reshape([b, MAX_HISTORY])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "history_feat",
-            PyArray1::from_vec(py, batch.history_feat)
-                .reshape([b, MAX_HISTORY, HISTORY_FEAT_DIM])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "history_mask",
-            PyArray1::from_vec(py, batch.history_mask)
-                .reshape([b, MAX_HISTORY])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "deck_tracker_card_id",
-            PyArray1::from_vec(py, batch.deck_tracker_card_id)
-                .reshape([b, MAX_DECK_TRACKER])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "deck_tracker_feat",
-            PyArray1::from_vec(py, batch.deck_tracker_feat)
-                .reshape([b, MAX_DECK_TRACKER, DECK_TRACKER_FEAT_DIM])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "deck_tracker_mask",
-            PyArray1::from_vec(py, batch.deck_tracker_mask)
-                .reshape([b, MAX_DECK_TRACKER])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "cand_card_id",
-            PyArray1::from_vec(py, batch.cand_card_id)
-                .reshape([b, MAX_CANDIDATES])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "cand_feat",
-            PyArray1::from_vec(py, batch.cand_feat)
-                .reshape([b, MAX_CANDIDATES, CAND_FEAT_DIM])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "cand_src_ptr",
-            PyArray1::from_vec(py, batch.cand_src_ptr)
-                .reshape([b, MAX_CANDIDATES])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "cand_dst_ptr",
-            PyArray1::from_vec(py, batch.cand_dst_ptr)
-                .reshape([b, MAX_CANDIDATES])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
-        dict.set_item(
-            "cand_mask",
-            PyArray1::from_vec(py, batch.cand_mask)
-                .reshape([b, MAX_CANDIDATES])
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
-        )?;
+    /// Collect a subset of public frames in the requested order.
+    fn observe_public_slots<'py>(
+        &self,
+        py: Python<'py>,
+        slot_ids: Vec<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let batch = py
+            .allow_threads(|| {
+                self.core
+                    .lock()
+                    .map_err(|_| "EnvPool mutex poisoned".to_owned())?
+                    .observe_public_slots(&slot_ids)
+            })
+            .map_err(PyValueError::new_err)?;
+        public_batch_to_pydict(py, batch)
+    }
 
-        let schema_kind: Vec<u8> = batch.choice_meta.iter().map(|m| m.schema_kind).collect();
-        let min_items: Vec<u16> = batch.choice_meta.iter().map(|m| m.min_items).collect();
-        let max_items: Vec<u16> = batch.choice_meta.iter().map(|m| m.max_items).collect();
-        let budget: Vec<i32> = batch.choice_meta.iter().map(|m| m.budget).collect();
-        let alloc_min_each: Vec<i32> = batch.choice_meta.iter().map(|m| m.min_each).collect();
-        let alloc_max_each: Vec<i32> = batch.choice_meta.iter().map(|m| m.max_each).collect();
-        let alloc_allow_unused: Vec<bool> =
-            batch.choice_meta.iter().map(|m| m.allow_unused).collect();
-        let cand_count: Vec<u16> = batch
-            .choice_meta
-            .iter()
-            .map(|m| m.candidate_count)
-            .collect();
-        let acting_seat: Vec<u8> = batch.choice_meta.iter().map(|m| m.acting_seat).collect();
-        let done: Vec<bool> = batch.choice_meta.iter().map(|m| m.done).collect();
-        let winner_code: Vec<i8> = batch.choice_meta.iter().map(|m| m.winner_code).collect();
-
-        dict.set_item("choice_schema_kind", schema_kind.into_pyarray(py))?;
-        dict.set_item("choice_min_items", min_items.into_pyarray(py))?;
-        dict.set_item("choice_max_items", max_items.into_pyarray(py))?;
-        dict.set_item("choice_budget", budget.into_pyarray(py))?;
-        dict.set_item("choice_alloc_min_each", alloc_min_each.into_pyarray(py))?;
-        dict.set_item("choice_alloc_max_each", alloc_max_each.into_pyarray(py))?;
-        dict.set_item(
-            "choice_alloc_allow_unused",
-            alloc_allow_unused.into_pyarray(py),
-        )?;
-        dict.set_item("choice_candidate_count", cand_count.into_pyarray(py))?;
-        dict.set_item("acting_seat", acting_seat.into_pyarray(py))?;
-        dict.set_item("done", done.into_pyarray(py))?;
-        dict.set_item("winner_code", winner_code.into_pyarray(py))?;
-        Ok(dict)
+    /// Start a public-only search without retaining a lock on the live pool.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (slot_ids, root_actions, root_priors, root_values, root_beliefs, budget_profile, seed, num_worlds=None, sims_per_world=None, deadline_ms=None, risk_lambda=None))]
+    fn init_mcts_search(
+        &self,
+        py: Python<'_>,
+        slot_ids: Vec<usize>,
+        root_actions: Vec<Vec<ActionWire>>,
+        root_priors: Vec<Vec<f32>>,
+        root_values: Vec<f32>,
+        root_beliefs: Vec<Vec<f32>>,
+        budget_profile: &str,
+        seed: u64,
+        num_worlds: Option<usize>,
+        sims_per_world: Option<usize>,
+        deadline_ms: Option<u64>,
+        risk_lambda: Option<f32>,
+    ) -> PyResult<PyMctsBatchRunner> {
+        let count = slot_ids.len();
+        if [
+            root_actions.len(),
+            root_priors.len(),
+            root_values.len(),
+            root_beliefs.len(),
+        ]
+        .into_iter()
+        .any(|length| length != count)
+            || root_beliefs.iter().any(|row| row.len() != OPP_BELIEF_SLOTS)
+        {
+            return Err(PyValueError::new_err(
+                "MCTS root tensors must match the slot count and Belief width",
+            ));
+        }
+        let mut budget = match budget_profile {
+            "ex-it-train" => SearchBudget::ex_it_train(),
+            "neural-v2-fast" => SearchBudget::fast(),
+            "neural-v2-tournament" => SearchBudget::tournament(),
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown search budget: {budget_profile}"
+                )));
+            }
+        };
+        budget.num_worlds = num_worlds.unwrap_or(budget.num_worlds);
+        budget.sims_per_world = sims_per_world.unwrap_or(budget.sims_per_world);
+        budget.deadline_ms = deadline_ms.unwrap_or(budget.deadline_ms);
+        budget.risk_lambda = risk_lambda.unwrap_or(budget.risk_lambda);
+        let actions = parse_action_priors(py, root_actions, root_priors)?;
+        let search = py
+            .allow_threads(|| {
+                let started = Instant::now();
+                let positions = self
+                    .core
+                    .lock()
+                    .map_err(|_| "EnvPool mutex poisoned".to_owned())?
+                    .search_positions(&slot_ids)?;
+                let specs = positions
+                    .into_iter()
+                    .zip(actions)
+                    .zip(root_values)
+                    .zip(root_beliefs)
+                    .map(|(((position, actions), value), belief)| RootSpec {
+                        position,
+                        actions,
+                        belief,
+                        value,
+                    })
+                    .collect();
+                MctsBatchSearch::init_roots_at(specs, budget, seed, started)
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(PyMctsBatchRunner {
+            search: Mutex::new(Some(search)),
+        })
     }
 
     /// Return training-only privileged tensors (raises `RuntimeError` if disabled).
@@ -323,27 +286,11 @@ impl PyRiftboundEnvPool {
     /// - `("ordered", [i0, i1, ...])`
     /// - `("allocate", [(idx, amt), ...])`
     /// - `("amount", val)`
-    fn step<'py>(
-        &self,
-        py: Python<'py>,
-        actions: Vec<(String, PyObject)>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let mut parsed = Vec::with_capacity(actions.len());
-        for (kind, payload) in actions {
-            let act = match kind.as_str() {
-                "option" => BridgeAction::Option(payload.extract::<u16>(py)?),
-                "set" => BridgeAction::Set(payload.extract::<Vec<u16>>(py)?),
-                "ordered" => BridgeAction::Ordered(payload.extract::<Vec<u16>>(py)?),
-                "allocate" => BridgeAction::Allocate(payload.extract::<Vec<(u16, i32)>>(py)?),
-                "amount" => BridgeAction::Amount(payload.extract::<u32>(py)?),
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown action kind: {other}"
-                    )));
-                }
-            };
-            parsed.push(act);
-        }
+    fn step<'py>(&self, py: Python<'py>, actions: Vec<ActionWire>) -> PyResult<Bound<'py, PyDict>> {
+        let parsed = actions
+            .into_iter()
+            .map(|action| parse_action(py, action))
+            .collect::<PyResult<Vec<_>>>()?;
         let statuses = py
             .allow_threads(|| {
                 let mut guard = self
@@ -425,7 +372,7 @@ impl PyRiftboundEnvPool {
         py: Python<'_>,
         temperature: f32,
         epsilon: f32,
-    ) -> PyResult<Vec<(String, PyObject)>> {
+    ) -> PyResult<Vec<ActionWire>> {
         let acts = py
             .allow_threads(|| {
                 let mut guard = self
@@ -435,32 +382,9 @@ impl PyRiftboundEnvPool {
                 Ok::<_, String>(guard.select_tactical_actions(temperature, epsilon))
             })
             .map_err(PyRuntimeError::new_err)?;
-        let mut out = Vec::with_capacity(acts.len());
-        for act in acts {
-            let pair = match act {
-                BridgeAction::Option(v) => (
-                    "option".to_owned(),
-                    v.into_pyobject(py)?.into_any().unbind(),
-                ),
-                BridgeAction::Set(v) => {
-                    ("set".to_owned(), v.into_pyobject(py)?.into_any().unbind())
-                }
-                BridgeAction::Ordered(v) => (
-                    "ordered".to_owned(),
-                    v.into_pyobject(py)?.into_any().unbind(),
-                ),
-                BridgeAction::Allocate(v) => (
-                    "allocate".to_owned(),
-                    v.into_pyobject(py)?.into_any().unbind(),
-                ),
-                BridgeAction::Amount(v) => (
-                    "amount".to_owned(),
-                    v.into_pyobject(py)?.into_any().unbind(),
-                ),
-            };
-            out.push(pair);
-        }
-        Ok(out)
+        acts.into_iter()
+            .map(|action| action_to_python(py, action))
+            .collect()
     }
 
     /// Export serialized JSON trace for slot `slot_id` (requires `record_trace=True`).
@@ -474,6 +398,339 @@ impl PyRiftboundEnvPool {
     }
 }
 
+/// Python handle for one independent Rust wave-batched search.
+#[pyclass(name = "MctsBatchRunner")]
+pub struct PyMctsBatchRunner {
+    search: Mutex<Option<MctsBatchSearch>>,
+}
+
+impl PyMctsBatchRunner {
+    fn with_search<T>(
+        &self,
+        operation: impl FnOnce(&mut MctsBatchSearch) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut guard = self
+            .search
+            .lock()
+            .map_err(|_| "MCTS mutex poisoned".to_owned())?;
+        operation(guard.as_mut().ok_or("MCTS search already finished")?)
+    }
+}
+
+#[pymethods]
+impl PyMctsBatchRunner {
+    /// Advance all worlds one wave and return a single public tensor batch.
+    fn observe_leaves<'py>(&self, py: Python<'py>) -> PyResult<LeafBatch<'py>> {
+        let (batch, meta) = py
+            .allow_threads(|| self.with_search(MctsBatchSearch::collect_pending_leaves))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok((
+            public_batch_to_pydict(py, batch)?,
+            meta.into_iter()
+                .map(|row| (row.slot_id, row.world_index))
+                .collect(),
+        ))
+    }
+
+    /// Query a macro beam prefix against the native leaf ballot.
+    fn set_prefix_legality(
+        &self,
+        py: Python<'_>,
+        row_id: usize,
+        prefix: Vec<u16>,
+    ) -> PyResult<(Vec<bool>, bool)> {
+        py.allow_threads(|| {
+            self.with_search(|search| search.leaf_set_prefix_legality(row_id, &prefix))
+        })
+        .map_err(PyValueError::new_err)
+    }
+
+    /// Supply public evaluations in the order returned by observe_leaves.
+    fn apply_leaf_evaluations(
+        &self,
+        py: Python<'_>,
+        leaf_actions: Vec<Vec<ActionWire>>,
+        leaf_priors: Vec<Vec<f32>>,
+        leaf_values: Vec<f32>,
+    ) -> PyResult<bool> {
+        if leaf_actions.len() != leaf_values.len() {
+            return Err(PyValueError::new_err(
+                "leaf value count must match the action rows",
+            ));
+        }
+        let evaluated = parse_action_priors(py, leaf_actions, leaf_priors)?
+            .into_iter()
+            .zip(leaf_values)
+            .map(|(actions, value)| LeafEvaluation { actions, value })
+            .collect();
+        py.allow_threads(|| self.with_search(|search| search.apply_leaf_evaluations(evaluated)))
+            .map_err(PyRuntimeError::new_err)
+    }
+
+    fn is_done(&self, py: Python<'_>) -> PyResult<bool> {
+        py.allow_threads(|| self.with_search(|search| Ok(search.is_done())))
+            .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Consume the search and aggregate the completed simulations for each root.
+    fn finish<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let search = py
+            .allow_threads(|| {
+                let search = self
+                    .search
+                    .lock()
+                    .map_err(|_| "MCTS mutex poisoned")?
+                    .take()
+                    .ok_or("MCTS search already finished")?;
+                Ok::<_, &str>(search.finish())
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        search
+            .into_iter()
+            .map(|output| search_output_to_python(py, output))
+            .collect()
+    }
+}
+
+fn parse_action(py: Python<'_>, (kind, payload): ActionWire) -> PyResult<BridgeAction> {
+    Ok(match kind.as_str() {
+        "option" => BridgeAction::Option(payload.extract(py)?),
+        "set" => BridgeAction::Set(payload.extract(py)?),
+        "ordered" => BridgeAction::Ordered(payload.extract(py)?),
+        "allocate" => BridgeAction::Allocate(payload.extract(py)?),
+        "amount" => BridgeAction::Amount(payload.extract(py)?),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown action kind: {other}"
+            )));
+        }
+    })
+}
+
+fn parse_action_priors(
+    py: Python<'_>,
+    actions: Vec<Vec<ActionWire>>,
+    priors: Vec<Vec<f32>>,
+) -> PyResult<Vec<Vec<ActionPrior>>> {
+    if actions.len() != priors.len() {
+        return Err(PyValueError::new_err("action and prior row counts differ"));
+    }
+    actions
+        .into_iter()
+        .zip(priors)
+        .map(|(actions, priors)| {
+            if actions.len() != priors.len() {
+                return Err(PyValueError::new_err("each action must have one prior"));
+            }
+            actions
+                .into_iter()
+                .zip(priors)
+                .map(|(action, logit)| {
+                    Ok(ActionPrior {
+                        action: parse_action(py, action)?,
+                        logit,
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn action_to_python(py: Python<'_>, action: BridgeAction) -> PyResult<ActionWire> {
+    let (kind, payload) = match action {
+        BridgeAction::Option(v) => ("option", v.into_pyobject(py)?.into_any().unbind()),
+        BridgeAction::Set(v) => ("set", v.into_pyobject(py)?.into_any().unbind()),
+        BridgeAction::Ordered(v) => ("ordered", v.into_pyobject(py)?.into_any().unbind()),
+        BridgeAction::Allocate(v) => ("allocate", v.into_pyobject(py)?.into_any().unbind()),
+        BridgeAction::Amount(v) => ("amount", v.into_pyobject(py)?.into_any().unbind()),
+    };
+    Ok((kind.to_owned(), payload))
+}
+
+fn search_output_to_python(
+    py: Python<'_>,
+    output: MctsSearchOutput,
+) -> PyResult<Bound<'_, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("slot_id", output.slot_id)?;
+    dict.set_item("best_action", action_to_python(py, output.best_action)?)?;
+    let policy = output
+        .improved_policy
+        .into_iter()
+        .map(|(action, prob)| Ok((action_to_python(py, action)?, prob)))
+        .collect::<PyResult<Vec<_>>>()?;
+    dict.set_item("improved_policy", policy)?;
+    dict.set_item("search_winrate", output.search_winrate)?;
+    dict.set_item(
+        "winrate_std_across_worlds",
+        output.winrate_std_across_worlds,
+    )?;
+    dict.set_item("simulations_completed", output.simulations_completed)?;
+    dict.set_item("worlds_sampled", output.worlds_sampled)?;
+    dict.set_item("elapsed_ms", output.elapsed_ms)?;
+    dict.set_item("diagnostics", output.diagnostics)?;
+    let candidates = output
+        .top_candidates
+        .into_iter()
+        .map(|candidate| {
+            let dict = PyDict::new(py);
+            dict.set_item("candidate_index", candidate.candidate_index)?;
+            dict.set_item("action", action_to_python(py, candidate.action)?)?;
+            dict.set_item("prior_prob", candidate.prior_prob)?;
+            dict.set_item("visit_share", candidate.visit_share)?;
+            dict.set_item("q_mean", candidate.q_mean)?;
+            dict.set_item("q_std", candidate.q_std)?;
+            dict.set_item("risk_adjusted_score", candidate.risk_adjusted_score)?;
+            let variation = candidate
+                .principal_variation
+                .into_iter()
+                .map(|action| action_to_python(py, action))
+                .collect::<PyResult<Vec<_>>>()?;
+            dict.set_item("principal_variation", variation)?;
+            Ok(dict)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    dict.set_item("top_candidates", candidates)?;
+    Ok(dict)
+}
+
+fn public_batch_to_pydict<'py>(
+    py: Python<'py>,
+    batch: PublicObsBatch,
+) -> PyResult<Bound<'py, PyDict>> {
+    let b = batch.batch_size;
+    let dict = PyDict::new(py);
+
+    dict.set_item(
+        "global_feat",
+        PyArray1::from_vec(py, batch.global_feat)
+            .reshape([b, GLOBAL_DIM])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "entity_card_id",
+        PyArray1::from_vec(py, batch.entity_card_id)
+            .reshape([b, MAX_ENTITIES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "entity_num_feat",
+        PyArray1::from_vec(py, batch.entity_num_feat)
+            .reshape([b, MAX_ENTITIES, ENTITY_FEAT_DIM])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "entity_mask",
+        PyArray1::from_vec(py, batch.entity_mask)
+            .reshape([b, MAX_ENTITIES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "rel_edge_type",
+        PyArray1::from_vec(py, batch.rel_edge_type)
+            .reshape([b, MAX_ENTITIES, MAX_ENTITIES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "history_card_id",
+        PyArray1::from_vec(py, batch.history_card_id)
+            .reshape([b, MAX_HISTORY])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "history_feat",
+        PyArray1::from_vec(py, batch.history_feat)
+            .reshape([b, MAX_HISTORY, HISTORY_FEAT_DIM])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "history_mask",
+        PyArray1::from_vec(py, batch.history_mask)
+            .reshape([b, MAX_HISTORY])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "deck_tracker_card_id",
+        PyArray1::from_vec(py, batch.deck_tracker_card_id)
+            .reshape([b, MAX_DECK_TRACKER])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "deck_tracker_feat",
+        PyArray1::from_vec(py, batch.deck_tracker_feat)
+            .reshape([b, MAX_DECK_TRACKER, DECK_TRACKER_FEAT_DIM])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "deck_tracker_mask",
+        PyArray1::from_vec(py, batch.deck_tracker_mask)
+            .reshape([b, MAX_DECK_TRACKER])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "cand_card_id",
+        PyArray1::from_vec(py, batch.cand_card_id)
+            .reshape([b, MAX_CANDIDATES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "cand_feat",
+        PyArray1::from_vec(py, batch.cand_feat)
+            .reshape([b, MAX_CANDIDATES, CAND_FEAT_DIM])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "cand_src_ptr",
+        PyArray1::from_vec(py, batch.cand_src_ptr)
+            .reshape([b, MAX_CANDIDATES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "cand_dst_ptr",
+        PyArray1::from_vec(py, batch.cand_dst_ptr)
+            .reshape([b, MAX_CANDIDATES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "cand_mask",
+        PyArray1::from_vec(py, batch.cand_mask)
+            .reshape([b, MAX_CANDIDATES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+
+    let schema_kind: Vec<u8> = batch.choice_meta.iter().map(|m| m.schema_kind).collect();
+    let min_items: Vec<u16> = batch.choice_meta.iter().map(|m| m.min_items).collect();
+    let max_items: Vec<u16> = batch.choice_meta.iter().map(|m| m.max_items).collect();
+    let budget: Vec<i32> = batch.choice_meta.iter().map(|m| m.budget).collect();
+    let alloc_min_each: Vec<i32> = batch.choice_meta.iter().map(|m| m.min_each).collect();
+    let alloc_max_each: Vec<i32> = batch.choice_meta.iter().map(|m| m.max_each).collect();
+    let alloc_allow_unused: Vec<bool> = batch.choice_meta.iter().map(|m| m.allow_unused).collect();
+    let cand_count: Vec<u16> = batch
+        .choice_meta
+        .iter()
+        .map(|m| m.candidate_count)
+        .collect();
+    let acting_seat: Vec<u8> = batch.choice_meta.iter().map(|m| m.acting_seat).collect();
+    let done: Vec<bool> = batch.choice_meta.iter().map(|m| m.done).collect();
+    let winner_code: Vec<i8> = batch.choice_meta.iter().map(|m| m.winner_code).collect();
+
+    dict.set_item("choice_schema_kind", schema_kind.into_pyarray(py))?;
+    dict.set_item("choice_min_items", min_items.into_pyarray(py))?;
+    dict.set_item("choice_max_items", max_items.into_pyarray(py))?;
+    dict.set_item("choice_budget", budget.into_pyarray(py))?;
+    dict.set_item("choice_alloc_min_each", alloc_min_each.into_pyarray(py))?;
+    dict.set_item("choice_alloc_max_each", alloc_max_each.into_pyarray(py))?;
+    dict.set_item(
+        "choice_alloc_allow_unused",
+        alloc_allow_unused.into_pyarray(py),
+    )?;
+    dict.set_item("choice_candidate_count", cand_count.into_pyarray(py))?;
+    dict.set_item("acting_seat", acting_seat.into_pyarray(py))?;
+    dict.set_item("done", done.into_pyarray(py))?;
+    dict.set_item("winner_code", winner_code.into_pyarray(py))?;
+    Ok(dict)
+}
+
 /// Expose MCTS risk-averse voting helper directly to Python inference/search tests.
 #[pyfunction]
 #[pyo3(signature = (prior_logits, per_world_q, per_world_visits, risk_lambda=0.15))]
@@ -484,9 +741,23 @@ fn mcts_aggregate_votes<'py>(
     per_world_visits: Vec<Vec<u32>>,
     risk_lambda: f32,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let width = prior_logits.len();
+    if width == 0
+        || per_world_q.len() != per_world_visits.len()
+        || per_world_q.iter().any(|row| row.len() != width)
+        || per_world_visits.iter().any(|row| row.len() != width)
+        || !risk_lambda.is_finite()
+        || risk_lambda < 0.0
+    {
+        return Err(PyValueError::new_err(
+            "invalid root dimensions or risk penalty",
+        ));
+    }
     let mut budget = SearchBudget::fast();
     budget.risk_lambda = risk_lambda;
-    let res = aggregate_cross_world_votes(&prior_logits, &per_world_q, &per_world_visits, &budget);
+    let res = py.allow_threads(|| {
+        aggregate_cross_world_votes(&prior_logits, &per_world_q, &per_world_visits, &budget)
+    });
     let dict = PyDict::new(py);
     dict.set_item("best_action", res.best_action)?;
     dict.set_item("improved_policy", res.improved_policy.into_pyarray(py))?;
@@ -504,6 +775,7 @@ fn mcts_mix_belief(belief_probs: Vec<f32>, uniform_floor: f32) -> Vec<f32> {
 
 pub fn register_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRiftboundEnvPool>()?;
+    m.add_class::<PyMctsBatchRunner>()?;
     m.add_function(wrap_pyfunction!(mcts_aggregate_votes, m)?)?;
     m.add_function(wrap_pyfunction!(mcts_mix_belief, m)?)?;
     Ok(())

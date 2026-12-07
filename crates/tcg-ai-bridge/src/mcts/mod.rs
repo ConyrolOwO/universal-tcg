@@ -1,4 +1,4 @@
-//! Belief-weighted Gumbel-IS-MCTS root scheduler and risk-averse voting primitives.
+//! Belief-weighted Gumbel-IS-MCTS with batched public leaf evaluations.
 //!
 //! Implements the exact core mathematical building blocks of Stage 3 search:
 //! - Belief + uniform floor world weight mixing (`0.75 * p_belief + 0.25 * p_uniform`).
@@ -7,7 +7,14 @@
 //!   opponent counter-spells / high-variance lines.
 
 use serde::{Deserialize, Serialize};
+pub use tcg_core::mix_belief_with_floor;
 use tcg_core::random::{RngSource, uniform_below};
+
+mod batch_search;
+mod tree;
+
+pub use batch_search::{ActionPrior, LeafEvaluation, LeafMeta, MctsBatchSearch, RootSpec};
+pub use batch_search::{MctsCandidate, MctsSearchOutput};
 
 /// Search budget profile (`ex-it-train`, `neural-v2-fast`, `neural-v2-tournament`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,35 +74,6 @@ impl SearchBudget {
     }
 }
 
-/// Mix neural Belief probabilities with an explicit uniform exploration floor.
-pub fn mix_belief_with_floor(belief_probs: &[f32], uniform_floor: f32) -> Vec<f32> {
-    if belief_probs.is_empty() {
-        return Vec::new();
-    }
-    let floor = uniform_floor.clamp(0.0, 1.0);
-    let uniform = 1.0 / (belief_probs.len() as f32);
-    let mut mixed: Vec<f32> = belief_probs
-        .iter()
-        .map(|&p| {
-            let clean = if p.is_finite() {
-                p.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            (1.0 - floor) * clean + floor * uniform
-        })
-        .collect();
-    let sum: f32 = mixed.iter().sum();
-    if sum > 0.0 {
-        for v in &mut mixed {
-            *v /= sum;
-        }
-    } else {
-        mixed.fill(uniform);
-    }
-    mixed
-}
-
 /// Deterministic Gumbel(0, 1) draw derived from `RngSource` (zero `rand` dependency).
 pub fn sample_gumbel<R: RngSource>(rng: &mut R) -> f32 {
     let bits = uniform_below(rng, 1_000_000).unwrap_or(500_000);
@@ -151,12 +129,18 @@ pub fn aggregate_cross_world_votes(
     }
 
     let max_visits = total_visits.iter().copied().max().unwrap_or(0);
+    let mean_max_visits = (max_visits as f32 / worlds).round() as u32;
     let mut risk_scores = vec![0.0_f32; n];
     let mut improved_logits = vec![0.0_f32; n];
     for a in 0..n {
         risk_scores[a] = q_means[a] - budget.risk_lambda * q_stds[a];
-        improved_logits[a] =
-            prior_logits[a] + sigma_q(risk_scores[a], max_visits, budget.c_visit, budget.c_scale);
+        improved_logits[a] = prior_logits[a]
+            + sigma_q(
+                risk_scores[a],
+                mean_max_visits,
+                budget.c_visit,
+                budget.c_scale,
+            );
     }
 
     let max_logit = improved_logits
@@ -172,10 +156,16 @@ pub fn aggregate_cross_world_votes(
         *p /= z.max(1e-12);
     }
 
+    let visit_tier = max_visits.div_ceil(2);
     let best_action = risk_scores
         .iter()
         .enumerate()
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .filter(|(index, _)| total_visits[*index] >= visit_tier)
+        .max_by(|(a_idx, a), (b_idx, b)| {
+            a.total_cmp(b)
+                .then_with(|| prior_logits[*a_idx].total_cmp(&prior_logits[*b_idx]))
+                .then_with(|| b_idx.cmp(a_idx))
+        })
         .map(|(idx, _)| idx)
         .unwrap_or(0);
 
@@ -193,21 +183,23 @@ pub fn sequential_halving_schedule(k: usize, sims_per_world: usize) -> Vec<(usiz
     if k <= 1 || sims_per_world == 0 {
         return vec![(k.max(1), sims_per_world)];
     }
-    let phases = (k as f32).log2().ceil().max(1.0) as usize;
-    let mut schedule = Vec::with_capacity(phases);
-    let mut active = k;
+    let phases = (k - 1).ilog2() as usize + 1;
+    let mut schedule = Vec::with_capacity(phases + 1);
+    let mut active = k.min(sims_per_world);
     let mut remaining = sims_per_world;
     for phase in 0..phases {
         let phases_left = phases - phase;
         let phase_budget = (remaining / phases_left).max(active);
-        let visits_each = (phase_budget / active).max(1);
-        let used = (visits_each * active).min(remaining);
+        let visits_each = phase_budget / active;
         schedule.push((active, visits_each));
-        remaining = remaining.saturating_sub(used);
-        active = (active / 2).max(1);
+        remaining -= visits_each * active;
         if remaining == 0 {
             break;
         }
+        active = (active / 2).max(1).min(remaining);
+    }
+    if remaining > 0 {
+        schedule.push((1, remaining));
     }
     schedule
 }
@@ -239,5 +231,50 @@ mod tests {
         let mixed = mix_belief_with_floor(&[1.0, 0.0, 0.0, 0.0], 0.25);
         assert!(mixed[1] > 0.05);
         assert!((mixed.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn duplicating_worlds_does_not_sharpen_the_improved_policy() {
+        let mut budget = SearchBudget::fast();
+        budget.c_visit = 0.0;
+        let one =
+            aggregate_cross_world_votes(&[0.0, 0.0], &[vec![0.0, 0.25]], &[vec![6, 6]], &budget);
+        let many = aggregate_cross_world_votes(
+            &[0.0, 0.0],
+            &vec![vec![0.0, 0.25]; 16],
+            &vec![vec![6, 6]; 16],
+            &budget,
+        );
+        assert_eq!(one.improved_policy, many.improved_policy);
+        assert!(many.improved_policy[1] < 0.9);
+    }
+
+    #[test]
+    fn an_underexplored_candidate_cannot_win_the_risk_vote() {
+        let budget = SearchBudget::fast();
+        let vote = aggregate_cross_world_votes(
+            &[0.0, 0.0, 3.0],
+            &[vec![0.4, 0.38, 0.99], vec![0.4, 0.44, 0.99]],
+            &[vec![8, 4, 2], vec![8, 4, 0]],
+            &budget,
+        );
+        assert_eq!(vote.best_action, 1);
+    }
+
+    #[test]
+    fn halving_allocates_every_simulation_in_even_rounds() {
+        for actions in 1..=64 {
+            for simulations in 1..=128 {
+                let schedule = sequential_halving_schedule(actions, simulations);
+                assert_eq!(schedule[0].0, actions.min(simulations));
+                assert_eq!(
+                    schedule.iter().map(|(n, visits)| n * visits).sum::<usize>(),
+                    simulations
+                );
+                for phase in schedule.windows(2) {
+                    assert!(phase[1].0 <= (phase[0].0 / 2).max(1));
+                }
+            }
+        }
     }
 }

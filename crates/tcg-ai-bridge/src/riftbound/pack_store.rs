@@ -14,16 +14,29 @@ use tcg_pack::{
     ArchivedGamePack, DeckSpec,
     game_pack::{ArchivedBaseStatValue, ArchivedCardDef, PackBytes, PackView, read_pack},
 };
-use tcg_riftbound::{duel::DuelRules, setup::PreparedOpening};
+use tcg_riftbound::{
+    duel::DuelRules,
+    resources::{PowerRequirement, RuneDomain, RuneRules, printed_box},
+    setup::PreparedOpening,
+};
 
 /// Compact O(1) read-only card metadata extracted once when a `.tcgpak` is loaded.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CardQuickMeta {
+    pub has_printed_cost: bool,
     pub energy: u8,
+    pub power: u8,
+    /// Valid printed Power domains, in the bit order of Riftbound's `RuneDomain`.
+    pub power_domains: u8,
+    /// The single printed domain of a rune, in the same bit order.
+    pub rune_domain_mask: u8,
     pub might: u8,
     pub is_unit: bool,
     pub is_spell: bool,
     pub is_gear: bool,
+    pub is_rune: bool,
+    pub is_legend: bool,
+    pub is_battlefield: bool,
     pub is_reaction: bool,
     pub is_hidden: bool,
 }
@@ -33,8 +46,10 @@ pub struct CardQuickMeta {
 pub struct LoadedDeck {
     pub deck_id: String,
     pub spec: DeckSpec,
-    /// Card counts in active play zones (excluding `sideboard`), keyed by `CardDefId`.
+    /// Original physical copies from the main deck and chosen champion.
     pub main_counts: BTreeMap<CardDefId, u16>,
+    pub rune_counts: BTreeMap<CardDefId, u16>,
+    pub battlefield_counts: BTreeMap<CardDefId, u16>,
 }
 
 /// Immutable, process-deduplicated holder for a verified `.tcgpak` archive.
@@ -45,6 +60,12 @@ pub struct LoadedPack {
     pub card_meta: Vec<CardQuickMeta>,
     pub id_to_def: HashMap<String, CardDefId>,
     pub default_rules: Arc<DuelRules<'static>>,
+    pub might_stat: Option<u32>,
+    pub damage_counter: Option<u32>,
+    pub attached_relation: Option<u32>,
+    pub(crate) energy_resource: u32,
+    pub(crate) power_resources: [u32; 6],
+    pub(crate) wild_resource: u32,
 }
 
 impl LoadedPack {
@@ -90,9 +111,14 @@ pub fn load_pack_and_decks(
     let sym = |ns: &str, name: &str| pack_symbol(view.body, ns, name);
     let stat_energy = sym("stat", "energy");
     let stat_might = sym("stat", "might");
+    let damage_counter = sym("counter", "damage");
+    let attached_relation = sym("relation", "attached");
     let type_unit = sym("card_type", "unit");
     let type_spell = sym("card_type", "spell");
     let type_gear = sym("card_type", "gear");
+    let type_rune = sym("card_type", "rune");
+    let type_legend = sym("card_type", "legend");
+    let type_battlefield = sym("card_type", "battlefield");
     let kw_reaction = sym("keyword", "Reaction").or_else(|| sym("keyword", "reaction"));
     let kw_hidden = sym("keyword", "Hidden").or_else(|| sym("keyword", "hidden"));
 
@@ -110,12 +136,35 @@ pub fn load_pack_and_decks(
         let def = CardDefId(u32::try_from(idx).unwrap_or(0));
         id_to_def.insert(slug.clone(), def);
         card_ids.push(slug);
+        let printed = printed_box(view.body, def).ok();
+        let has_printed_cost = printed.is_some();
+        let energy = printed
+            .as_ref()
+            .and_then(|cost| u8::try_from(cost.energy).ok())
+            .or_else(|| stat_energy.and_then(|stat| read_base_u8(card, stat)))
+            .unwrap_or(0);
+        let (power, power_domains) = match printed.map(|cost| cost.power) {
+            Some(PowerRequirement::OneOf { amount, domains }) => (
+                u8::try_from(amount).unwrap_or(u8::MAX),
+                domains
+                    .into_iter()
+                    .fold(0, |mask, domain| mask | (1 << domain as usize)),
+            ),
+            _ => (0, 0),
+        };
         card_meta.push(CardQuickMeta {
-            energy: stat_energy.and_then(|s| read_base_u8(card, s)).unwrap_or(0),
+            has_printed_cost,
+            energy,
+            power,
+            power_domains,
+            rune_domain_mask: 0,
             might: stat_might.and_then(|s| read_base_u8(card, s)).unwrap_or(0),
             is_unit: type_unit.is_some_and(|t| has_card_type(card, t)),
             is_spell: type_spell.is_some_and(|t| has_card_type(card, t)),
             is_gear: type_gear.is_some_and(|t| has_card_type(card, t)),
+            is_rune: type_rune.is_some_and(|t| has_card_type(card, t)),
+            is_legend: type_legend.is_some_and(|t| has_card_type(card, t)),
+            is_battlefield: type_battlefield.is_some_and(|t| has_card_type(card, t)),
             is_reaction: kw_reaction.is_some_and(|k| has_card_keyword(card, k)),
             is_hidden: kw_hidden.is_some_and(|k| has_card_keyword(card, k)),
         });
@@ -138,6 +187,15 @@ pub fn load_pack_and_decks(
         .zones();
     let default_rules = DuelRules::prepare(&view, zones)
         .map_err(|e| format!("failed to prepare DuelRules: {e}"))?;
+    let rune_rules =
+        RuneRules::read(&view, zones).map_err(|e| format!("failed to read rune metadata: {e}"))?;
+    for (index, metadata) in card_meta.iter_mut().enumerate() {
+        if metadata.is_rune {
+            metadata.rune_domain_mask = rune_rules
+                .domain(CardDefId(u32::try_from(index).unwrap_or(0)))
+                .map_or(0, |domain| 1 << domain as usize);
+        }
+    }
 
     let holder: &'static LoadedPack = Box::leak(Box::new(LoadedPack {
         sha256: digest,
@@ -146,6 +204,12 @@ pub fn load_pack_and_decks(
         card_meta,
         id_to_def,
         default_rules,
+        might_stat: stat_might,
+        damage_counter,
+        attached_relation,
+        energy_resource: u32::from(rune_rules.energy().0),
+        power_resources: RuneDomain::ALL.map(|domain| u32::from(rune_rules.power(domain).0)),
+        wild_resource: u32::from(rune_rules.wild().0),
     }));
     guard.insert(digest, holder);
     Ok((holder, decks))
@@ -181,21 +245,30 @@ fn load_decks_from_dir(
         let spec: DeckSpec = serde_json::from_value(deck_val)
             .map_err(|e| format!("invalid DeckSpec in {}: {e}", path.display()))?;
 
-        let mut main_counts = BTreeMap::new();
-        for (section, entries) in &spec.sections {
-            if section == "sideboard" {
-                continue;
-            }
-            for entry in entries {
-                if let Some(&def) = id_to_def.get(&entry.card_id) {
-                    *main_counts.entry(def).or_insert(0) += u16::from(entry.count);
+        // Include the chosen champion as one physical copy. The tracker
+        // deducts it while visible and counts it again in a hidden hand or deck.
+        let count_sections = |sections: &[&str]| -> Result<_, String> {
+            let mut counts = BTreeMap::new();
+            for &section in sections {
+                for entry in spec.sections.get(section).into_iter().flatten() {
+                    let &def = id_to_def.get(&entry.card_id).ok_or_else(|| {
+                        format!(
+                            "unknown card {} in section {section} of deck {deck_id} ({})",
+                            entry.card_id,
+                            path.display()
+                        )
+                    })?;
+                    *counts.entry(def).or_insert(0) += u16::from(entry.count);
                 }
             }
-        }
+            Ok(counts)
+        };
         decks.push(LoadedDeck {
+            main_counts: count_sections(&["main", "chosen_champion"])?,
+            rune_counts: count_sections(&["runes"])?,
+            battlefield_counts: count_sections(&["battlefields"])?,
             deck_id,
             spec,
-            main_counts,
         });
     }
     Ok(decks)
@@ -240,4 +313,17 @@ fn read_base_u8(card: &ArchivedCardDef, stat_id: u32) -> Option<u8> {
             ArchivedBaseStatValue::Int(v) => u8::try_from(v.to_native().max(0)).ok(),
             _ => None,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_main_card_fails_deck_loading() {
+        let decks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+        let error = load_decks_from_dir(&decks, &HashMap::new()).unwrap_err();
+        assert!(error.contains("unknown card riftbound:"));
+        assert!(error.contains("in section main of deck budapest-04"));
+    }
 }

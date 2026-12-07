@@ -2,12 +2,12 @@
 //!
 //! **ZERO-LEAK INVARIANT**:
 //! `encode_public` exclusively reads seat-sanitized `DuelObservation<'_>`, public
-//! battlefield control, public turn/score/chain metadata, public recent history, and
+//! battlefield control, public resources and turn/score/chain metadata, public recent history, and
 //! public decklists minus viewer-visible cards. It NEVER touches opponent hand entities,
 //! opponent concealed faces, or unknown deck orders.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::Arc,
 };
@@ -19,7 +19,7 @@ use tcg_core::{
     observation::{CandidateAction, ObservedCard, OpaqueHandle},
     random::{RngSource, Xoshiro256PlusPlus},
 };
-use tcg_ir::vm::ChoiceAnswer;
+use tcg_ir::{eval::ExprHost, vm::ChoiceAnswer};
 use tcg_riftbound::{
     ballots::PriorityActionKind,
     duel::{
@@ -27,8 +27,10 @@ use tcg_riftbound::{
         SessionProgress, SessionRequest,
     },
     priority::Window,
-    setup::{OpeningProgress, PreparedOpening, SeatZone},
-    turn::TurnPhase,
+    resources::RuneDomain,
+    setup::{OpeningProgress, PreparedOpening, READY, SeatZone, Zones},
+    spells::SpellChainItem,
+    turn::{EXHAUSTED, TurnPhase},
 };
 
 use crate::{
@@ -43,13 +45,17 @@ use crate::{
         },
     },
     riftbound::{
-        pack_store::{LoadedDeck, LoadedPack, load_pack_and_decks},
+        pack_store::{CardQuickMeta, LoadedDeck, LoadedPack, load_pack_and_decks},
         privileged::encode_privileged,
     },
     tactical_bot::{
         PersonaSuite, TacticalPersona, select_mulligan_handles, select_tactical_action,
     },
 };
+
+mod search_position;
+
+pub use search_position::SearchPosition;
 
 /// One accepted action with separate actor-visible and shared history identities.
 #[derive(Clone, Copy, Debug)]
@@ -67,11 +73,96 @@ pub struct PublicHistoryEvent {
 /// `encode_privileged` can align `belief_target[0..24]` cleanly without coupling.
 pub type OppTrackerAlignment = [Option<CardDefId>; OPP_BELIEF_SLOTS];
 
+const RUNE_DOMAIN_COUNT: usize = RuneDomain::ALL.len();
+
+#[derive(Default)]
+struct PublicResourceSummary {
+    energy: u32,
+    power: [u32; RUNE_DOMAIN_COUNT],
+    wild_power: u32,
+    rune_totals: [u32; RUNE_DOMAIN_COUNT],
+    ready_runes: [u32; RUNE_DOMAIN_COUNT],
+}
+
+impl PublicResourceSummary {
+    // Printed box affordability using ordinary rune actions. Timing, alternate
+    // costs, discounts, Deflect and other supplemental rules may change a quote.
+    fn can_afford(&self, energy: u32, power: u32, domain_mask: u8) -> bool {
+        let available_energy = self
+            .ready_runes
+            .into_iter()
+            .fold(self.energy, u32::saturating_add);
+        if energy > available_energy {
+            return false;
+        }
+        if power == 0 {
+            return true;
+        }
+        let allowed_domains = (0..RUNE_DOMAIN_COUNT).filter(|&i| domain_mask & (1 << i) != 0);
+        let mut affordable_power = self.wild_power;
+        let mut has_domain = false;
+        for i in allowed_domains {
+            has_domain = true;
+            // Native payment produces Energy before recycling, so one ready
+            // rune can contribute to these two requirements in the same quote.
+            affordable_power = affordable_power
+                .saturating_add(self.power[i])
+                .saturating_add(self.rune_totals[i]);
+        }
+        has_domain && power <= affordable_power
+    }
+
+    fn write_runes(&self, total_start: usize, ready_start: usize, global: &mut [f32]) {
+        for d in 0..RUNE_DOMAIN_COUNT {
+            global[total_start + d] = self.rune_totals[d] as f32 / 12.0;
+            global[ready_start + d] = self.ready_runes[d] as f32 / 12.0;
+        }
+    }
+}
+
+fn public_resource_summary<R: RngSource + Clone>(
+    duel: &Duel<'_, R>,
+    pack: &LoadedPack,
+    zones: Zones,
+    view: &DuelObservation<'_>,
+    seat: SeatId,
+) -> PublicResourceSummary {
+    // Consult only ordinary public currency IDs, never rule-expression entity queries.
+    let amount = |id| ExprHost::resource_amount(duel, seat, id).unwrap_or(0);
+    let mut summary = PublicResourceSummary {
+        energy: amount(pack.energy_resource),
+        power: pack.power_resources.map(amount),
+        wild_power: amount(pack.wild_resource),
+        ..PublicResourceSummary::default()
+    };
+    if let Some(cards) = zones
+        .owned(seat, SeatZone::Runes)
+        .and_then(|zone| view.cards_in(zone))
+    {
+        for card in cards {
+            if card.owner != seat
+                || card.controller != seat
+                || !matches!(card.orientation, READY | EXHAUSTED)
+            {
+                continue;
+            }
+            let domain_mask = pack.quick_meta(card.definition).rune_domain_mask;
+            let domain = domain_mask.trailing_zeros() as usize;
+            if domain_mask.is_power_of_two() && domain < RUNE_DOMAIN_COUNT {
+                summary.rune_totals[domain] += 1;
+                summary.ready_runes[domain] += u32::from(card.orientation == READY);
+            }
+        }
+    }
+    summary
+}
+
 /// Encode strictly public, seat-sanitized observation features into `out`.
 ///
 /// Never reads hidden entities or unknown deck order!
 pub fn encode_public<R: RngSource + Clone>(
     session: &RiftboundSession<'_, R>,
+    pack: &LoadedPack,
     viewer: SeatId,
     request: Option<SessionRequest>,
     decks: [&LoadedDeck; 2],
@@ -88,6 +179,8 @@ pub fn encode_public<R: RngSource + Clone>(
     let zones = duel.zones();
     let world = duel.world();
     let opp = SeatId::new(1 - viewer.index()).unwrap_or(viewer);
+    let own_public_resources = public_resource_summary(duel, pack, zones, &view, viewer);
+    let opp_public_resources = public_resource_summary(duel, pack, zones, &view, opp);
 
     // --- 1. Global features [0..96] ---
     out.global_feat[0] = (view.turn as f32).min(40.0) / 40.0;
@@ -101,6 +194,7 @@ pub fn encode_public<R: RngSource + Clone>(
     out.global_feat[6] = (own_pts - opp_pts) / 8.0;
     out.global_feat[7] = (8.0 - own_pts).max(0.0) / 8.0;
     out.global_feat[8] = (8.0 - opp_pts).max(0.0) / 8.0;
+    out.global_feat[9] = own_public_resources.energy as f32 / 12.0;
 
     // TurnPhase one-hot [10..18]
     let phase_idx = match view.phase {
@@ -168,6 +262,12 @@ pub fn encode_public<R: RngSource + Clone>(
     // Active battlefields 1..3 control state [40..52]
     let bf_controls = duel.battlefield_control();
     let mut bf_zone_to_slot: HashMap<ZoneId, usize> = HashMap::new();
+    let score_track = duel.turn().scores();
+    let showdown_site = duel
+        .turn()
+        .priority()
+        .showdown()
+        .map(|showdown| showdown.battlefield);
     for (bf_idx, field) in bf_controls.iter().take(3).enumerate() {
         bf_zone_to_slot.insert(field.site, bf_idx);
         let base = 40 + bf_idx * 4;
@@ -177,140 +277,168 @@ pub fn encode_public<R: RngSource + Clone>(
             Some(_) => out.global_feat[base + 2] = 1.0,
             None => out.global_feat[base + 3] = 1.0,
         }
+        // Retain both per-seat score flags in one previously unused scalar.
+        let own_scored = u8::from(score_track.has_scored(viewer, field.site).unwrap_or(false));
+        let opp_scored = u8::from(score_track.has_scored(opp, field.site).unwrap_or(false));
+        out.global_feat[[30, 31, 39][bf_idx]] = f32::from(own_scored + 2 * opp_scored) / 3.0;
+        out.global_feat[52 + bf_idx] = f32::from(u8::from(showdown_site == Some(field.site)));
     }
 
-    // --- 2. Public entities [0..96] & visible-card tally for Deck Tracker ---
-    let mut handle_to_slot: HashMap<OpaqueHandle, usize> = HashMap::new();
-    let mut ent_zones: Vec<(ZoneId, SeatId, bool)> = Vec::with_capacity(MAX_ENTITIES);
-    let mut visible_counts: [BTreeMap<CardDefId, u16>; 2] = [BTreeMap::new(), BTreeMap::new()];
-    let mut ent_cursor = 0_usize;
+    // Six domains in rules order: Body, Calm, Chaos, Fury, Mind, and Order.
+    for (d, power) in own_public_resources.power.into_iter().enumerate() {
+        out.global_feat[64 + d] = power as f32 / 6.0;
+    }
+    own_public_resources.write_runes(70, 76, &mut out.global_feat);
+    opp_public_resources.write_runes(82, 88, &mut out.global_feat);
 
-    let mut push_observed = |card: &ObservedCard, zone: ZoneId, zone_cat: usize, bf_slot: i8| {
-        let owner_idx = usize::from(card.owner.index()).min(1);
-        *visible_counts[owner_idx]
-            .entry(card.definition)
-            .or_insert(0) += 1;
-        if ent_cursor >= MAX_ENTITIES {
-            return;
+    // --- 2–3. Public entities, complete deck tally, and relations ---
+    let mut listed_zones = HashSet::new();
+    let mut zone = |id: ZoneId, category, battlefield| {
+        if !listed_zones.insert(id) {
+            return None;
         }
-        let idx = ent_cursor;
-        ent_cursor += 1;
-        handle_to_slot.insert(card.handle, idx);
-        ent_zones.push((zone, card.controller, bf_slot >= 0));
-        out.entity_card_id[idx] =
-            CARD_ID_OFFSET.saturating_add(u16::try_from(card.definition.0).unwrap_or(0));
-        out.entity_mask[idx] = true;
-        let base = idx * ENTITY_FEAT_DIM;
-        out.entity_num_feat[base] = f32::from(u8::from(card.owner == viewer));
-        out.entity_num_feat[base + 1] = f32::from(u8::from(card.controller == viewer));
-        if zone_cat < 12 {
-            out.entity_num_feat[base + 2 + zone_cat] = 1.0;
+        Some(VisibleZone {
+            id,
+            category,
+            battlefield,
+            cards: view.cards_in(id)?,
+        })
+    };
+    let seats = [viewer, opp];
+    let mut ordered_zones = Vec::with_capacity(15);
+    for (slot, field) in bf_controls.iter().take(3).enumerate() {
+        ordered_zones.extend(zone(field.site, 8, Some(slot)));
+    }
+    for (kind, category) in [(SeatZone::Chain, 7), (SeatZone::Base, 1)] {
+        for seat in seats {
+            ordered_zones.extend(
+                zones
+                    .owned(seat, kind)
+                    .and_then(|id| zone(id, category, None)),
+            );
         }
-        if (0..3).contains(&bf_slot) {
-            out.entity_num_feat[base + 14 + (bf_slot as usize)] = 1.0;
+    }
+    ordered_zones.extend(
+        zones
+            .owned(viewer, SeatZone::Hand)
+            .and_then(|id| zone(id, 0, None)),
+    );
+    let before_backs = ordered_zones.len();
+    for seat in seats {
+        for (kind, category) in [(SeatZone::Legend, 3), (SeatZone::Champion, 4)] {
+            ordered_zones.extend(
+                zones
+                    .owned(seat, kind)
+                    .and_then(|id| zone(id, category, None)),
+            );
         }
-        // Orientation: 0 = ready, non-zero = exhausted/tapped
-        out.entity_num_feat[base + 18] = f32::from(u8::from(card.orientation == 0));
-        out.entity_num_feat[base + 19] = f32::from(u8::from(card.orientation != 0));
-        // Keyword presence summary bits [20..36]
-        for kw in 0..16_u8 {
-            if card.keywords.contains(kw) {
-                out.entity_num_feat[base + 20 + usize::from(kw)] = 1.0;
+    }
+    for seat in seats {
+        ordered_zones.extend(
+            zones
+                .owned(seat, SeatZone::Runes)
+                .and_then(|id| zone(id, 2, None)),
+        );
+    }
+    let discard_zones = seats.map(|seat| {
+        [(SeatZone::Trash, 5), (SeatZone::Banish, 6)].map(|(kind, category)| {
+            zones
+                .owned(seat, kind)
+                .and_then(|id| zone(id, category, None))
+        })
+    });
+    let normal_zones = ordered_zones
+        .iter()
+        .chain(discard_zones.iter().flatten().flatten());
+
+    let mut visible_counts: [BTreeMap<CardDefId, u16>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    for zone in normal_zones.clone() {
+        for card in zone.cards {
+            let owner = usize::from(card.owner.index()).min(1);
+            *visible_counts[owner].entry(card.definition).or_default() += 1;
+        }
+    }
+
+    let mut pinned = HashSet::new();
+    if let Some(candidates) = view.candidates() {
+        for candidate in candidates.iter().take(MAX_CANDIDATES) {
+            pinned.extend([candidate.subject, candidate.target].into_iter().flatten());
+        }
+    }
+    let mut entities = EntitySlots {
+        viewer,
+        frame: out,
+        locations: Vec::with_capacity(MAX_ENTITIES),
+        by_handle: HashMap::with_capacity(MAX_ENTITIES),
+    };
+    let mut overflow_faces = HashMap::new();
+    for zone in normal_zones {
+        for card in zone.cards {
+            if pinned.contains(&card.handle) {
+                entities.pin(card, *zone, &mut overflow_faces);
             }
         }
-    };
-
-    // Viewer's own hand (cat 0)
-    if let Some(z) = zones.owned(viewer, SeatZone::Hand)
-        && let Some(cards) = view.cards_in(z)
-    {
-        for c in cards {
-            push_observed(c, z, 0, -1);
-        }
     }
 
-    // Public seat zones for both viewer and opponent (Base=1, Runes=2, Legend=3, Champion=4, Trash=5, Banish=6, Chain=7)
-    let seat_order = [viewer, opp];
-    let public_zone_specs = [
-        (SeatZone::Base, 1_usize),
-        (SeatZone::Runes, 2),
-        (SeatZone::Legend, 3),
-        (SeatZone::Champion, 4),
-        (SeatZone::Trash, 5),
-        (SeatZone::Banish, 6),
-        (SeatZone::Chain, 7),
-    ];
-    for seat in seat_order {
-        for &(sz, cat) in &public_zone_specs {
-            if let Some(z) = zones.owned(seat, sz)
-                && let Some(cards) = view.cards_in(z)
-            {
-                // Cap trash/banish entities if board is very full so active units always fit.
-                let limit = if matches!(sz, SeatZone::Trash | SeatZone::Banish) {
-                    12
-                } else {
-                    MAX_ENTITIES
+    // A request can also refer to viewer-visible cards elsewhere (e.g. an inspected
+    // deck card). Include only its projected candidates, without counting the zone
+    // as a deck exit or reading any authoritative hidden card data.
+    if pinned.len() > entities.by_handle.len() + overflow_faces.len() {
+        for id in (0..world.zone_count()).map(ZoneId) {
+            if listed_zones.contains(&id) {
+                continue;
+            }
+            if let Some(cards) = view.cards_in(id) {
+                let outside = VisibleZone {
+                    id,
+                    category: 12,
+                    battlefield: None,
+                    cards,
                 };
-                for c in cards.iter().rev().take(limit) {
-                    push_observed(c, z, cat, -1);
+                for card in cards {
+                    if pinned.contains(&card.handle) {
+                        entities.pin(card, outside, &mut overflow_faces);
+                    }
                 }
             }
         }
     }
 
-    // Active battlefields 1..3 (cat 8)
-    for (bf_idx, field) in bf_controls.iter().take(3).enumerate() {
-        if let Some(cards) = view.cards_in(field.site) {
-            for c in cards {
-                push_observed(c, field.site, 8, bf_idx as i8);
+    let backs = view.hidden_backs().map(|back| {
+        (
+            back.site,
+            back.actor,
+            bf_zone_to_slot.get(&back.site).copied(),
+        )
+    });
+    entities.fill_tactical(
+        &ordered_zones[..before_backs],
+        backs,
+        &ordered_zones[before_backs..],
+    );
+
+    let mut piles = discard_zones.map(newest_pile_cards);
+    while !entities.is_full() {
+        let mut added = false;
+        for pile in &mut piles {
+            if entities.is_full() {
+                break;
+            }
+            if let Some((zone, card)) =
+                pile.find(|(_, card)| !entities.by_handle.contains_key(&card.handle))
+            {
+                entities.push(card, zone);
+                added = true;
             }
         }
-    }
-
-    // Public hidden card backs (face-down slots visible to viewer as backs, cat 9)
-    for back in view.hidden_backs() {
-        if ent_cursor >= MAX_ENTITIES {
+        if !added {
             break;
         }
-        let idx = ent_cursor;
-        ent_cursor += 1;
-        let bf_slot = bf_zone_to_slot.get(&back.site).copied();
-        ent_zones.push((back.site, back.actor, bf_slot.is_some()));
-        out.entity_card_id[idx] = HIDDEN_BACK_CARD_ID;
-        out.entity_mask[idx] = true;
-        let base = idx * ENTITY_FEAT_DIM;
-        out.entity_num_feat[base] = f32::from(u8::from(back.actor == viewer));
-        out.entity_num_feat[base + 1] = f32::from(u8::from(back.actor == viewer));
-        out.entity_num_feat[base + 2 + 9] = 1.0;
-        if let Some(slot) = bf_slot
-            && slot < 3
-        {
-            out.entity_num_feat[base + 14 + slot] = 1.0;
-        }
     }
 
-    // --- 3. Discrete entity relation matrix [MAX_ENTITIES, MAX_ENTITIES] ---
-    for i in 0..ent_zones.len() {
-        for j in 0..ent_zones.len() {
-            if i == j {
-                continue;
-            }
-            let (zi, ci, bfi) = ent_zones[i];
-            let (zj, cj, bfj) = ent_zones[j];
-            if zi == zj {
-                let edge = if bfi && bfj {
-                    if ci == cj {
-                        RelEdgeType::SameBattlefield
-                    } else {
-                        RelEdgeType::ContestOpponent
-                    }
-                } else {
-                    RelEdgeType::SameZone
-                };
-                out.rel_edge_type[i * MAX_ENTITIES + j] = edge as u8;
-            }
-        }
-    }
+    entities.write_relations();
+    entities.write_visible_details(duel, pack);
+    let handle_to_slot = entities.by_handle;
 
     // --- 4. Recent public history [0..32] ---
     for (h_idx, ev) in history.iter().rev().take(MAX_HISTORY).enumerate() {
@@ -342,19 +470,35 @@ pub fn encode_public<R: RngSource + Clone>(
                         total_unknown: u16,
                         out: &mut PublicObsFrame,
                         mut align: Option<&mut OppTrackerAlignment>| {
-        let mut remaining: Vec<(CardDefId, u16, u16)> = deck
-            .main_counts
-            .iter()
-            .filter_map(|(&def, &orig)| {
-                let vis = seen.get(&def).copied().unwrap_or(0);
-                let rem = orig.saturating_sub(vis);
-                (rem > 0).then_some((def, rem, orig))
-            })
-            .collect();
-        // Deterministic ordering: highest remaining copies first, then CardDefId ascending.
-        remaining.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let seat = if is_own { viewer } else { opp };
+        let resources = if is_own {
+            &own_public_resources
+        } else {
+            &opp_public_resources
+        };
+        let remaining = rank_tracker_cards(
+            &deck.main_counts,
+            seen,
+            |def| pack.quick_meta(def),
+            |card| {
+                card.has_printed_cost
+                    && resources.can_afford(
+                        u32::from(card.energy),
+                        u32::from(card.power),
+                        card.power_domains,
+                    )
+            },
+        );
         let denom = f32::from(total_unknown.max(1));
-        for (i, (def, rem, orig)) in remaining.into_iter().take(OPP_BELIEF_SLOTS).enumerate() {
+        let target_deck_zone = zones.owned(seat, SeatZone::Deck);
+        for (i, row) in remaining.into_iter().enumerate() {
+            let TrackerCard {
+                def,
+                rem,
+                orig,
+                card,
+                payable,
+            } = row;
             let slot = slot_offset + i;
             out.deck_tracker_card_id[slot] =
                 CARD_ID_OFFSET.saturating_add(u16::try_from(def.0).unwrap_or(0));
@@ -367,7 +511,6 @@ pub fn encode_public<R: RngSource + Clone>(
             out.deck_tracker_feat[base + 1] = f32::from(rem) / 4.0;
             out.deck_tracker_feat[base + 2] = f32::from(rem) / denom;
             out.deck_tracker_feat[base + 3] = f32::from(orig) / 4.0;
-            let target_deck_zone = zones.owned(if is_own { viewer } else { opp }, SeatZone::Deck);
             let known_pos_hit = target_deck_zone.is_some_and(|dz| {
                 known_positions.iter().any(|kp| {
                     kp.zone == dz
@@ -378,6 +521,12 @@ pub fn encode_public<R: RngSource + Clone>(
                 })
             });
             out.deck_tracker_feat[base + 4] = f32::from(u8::from(known_pos_hit));
+            out.deck_tracker_feat[base + 5] = f32::from(u8::from(card.is_reaction));
+            out.deck_tracker_feat[base + 6] = f32::from(u8::from(card.is_hidden));
+            out.deck_tracker_feat[base + 7] = f32::from(u8::from(card.is_spell));
+            out.deck_tracker_feat[base + 8] = f32::from(card.energy.min(12)) / 12.0;
+            out.deck_tracker_feat[base + 9] = f32::from(card.power.min(6)) / 6.0;
+            out.deck_tracker_feat[base + 10] = f32::from(u8::from(payable));
         }
     };
     fill_tracker(
@@ -407,10 +556,12 @@ pub fn encode_public<R: RngSource + Clone>(
     out.global_feat[61] = f32::from(out.choice_meta.max_items) / 8.0;
     out.global_feat[62] = (out.choice_meta.budget as f32) / 16.0;
     out.global_feat[63] = f32::from(u8::from(out.choice_meta.allow_unused));
+    out.global_feat[94] = (out.choice_meta.min_each as f32) / 16.0;
+    out.global_feat[95] = (out.choice_meta.max_each as f32) / 16.0;
 
     if let Some(cands) = view.candidates() {
         for (c_idx, cand) in cands.iter().take(MAX_CANDIDATES).enumerate() {
-            write_candidate(c_idx, cand, &view, &handle_to_slot, out);
+            write_candidate(c_idx, cand, &view, &handle_to_slot, &overflow_faces, out);
         }
     } else {
         // Typed option prompts (deployment payment / death replacement) without raw CandidateAction slice
@@ -422,9 +573,342 @@ pub fn encode_public<R: RngSource + Clone>(
         }
     }
 
-    // Silence unused variable warning if world isn't needed directly for public encoding
-    let _ = world;
     opp_alignment
+}
+
+struct TrackerCard {
+    def: CardDefId,
+    rem: u16,
+    orig: u16,
+    card: CardQuickMeta,
+    payable: bool,
+}
+
+fn rank_tracker_cards(
+    deck: &BTreeMap<CardDefId, u16>,
+    seen: &BTreeMap<CardDefId, u16>,
+    card_meta: impl Fn(CardDefId) -> CardQuickMeta,
+    can_pay: impl Fn(CardQuickMeta) -> bool,
+) -> Vec<TrackerCard> {
+    let mut cards: Vec<_> = deck
+        .iter()
+        .filter_map(|(&def, &orig)| {
+            let rem = orig.saturating_sub(seen.get(&def).copied().unwrap_or(0));
+            (rem > 0).then(|| {
+                let card = card_meta(def);
+                TrackerCard {
+                    def,
+                    rem,
+                    orig,
+                    card,
+                    payable: can_pay(card),
+                }
+            })
+        })
+        .collect();
+    cards.sort_unstable_by_key(|row| {
+        let priority = if row.card.is_reaction {
+            3
+        } else if row.card.is_hidden {
+            2
+        } else {
+            u8::from(row.card.is_spell)
+        };
+        (std::cmp::Reverse((priority, row.payable, row.rem)), row.def)
+    });
+    cards.truncate(OPP_BELIEF_SLOTS);
+    cards
+}
+
+#[derive(Clone, Copy)]
+struct VisibleZone<'a> {
+    id: ZoneId,
+    category: usize,
+    battlefield: Option<usize>,
+    cards: &'a [ObservedCard],
+}
+
+/// Visit the two piles for one seat in alternating order, newest first within each.
+fn newest_pile_cards<'a>(
+    piles: [Option<VisibleZone<'a>>; 2],
+) -> impl Iterator<Item = (VisibleZone<'a>, &'a ObservedCard)> {
+    let depth = piles
+        .iter()
+        .flatten()
+        .map(|pile| pile.cards.len())
+        .max()
+        .unwrap_or(0);
+    (0..depth).flat_map(move |offset| {
+        piles
+            .into_iter()
+            .flatten()
+            .filter_map(move |pile| pile.cards.iter().rev().nth(offset).map(|card| (pile, card)))
+    })
+}
+
+struct EntitySlots<'a> {
+    viewer: SeatId,
+    frame: &'a mut PublicObsFrame,
+    locations: Vec<(ZoneId, SeatId, bool)>,
+    by_handle: HashMap<OpaqueHandle, usize>,
+}
+
+#[derive(Clone, Copy)]
+struct VisibleEntity {
+    object: Option<EntityRef>,
+    owner: SeatId,
+    card: CardQuickMeta,
+}
+
+impl EntitySlots<'_> {
+    fn is_full(&self) -> bool {
+        self.locations.len() == MAX_ENTITIES
+    }
+
+    fn fill_tactical(
+        &mut self,
+        before_backs: &[VisibleZone<'_>],
+        backs: impl Iterator<Item = (ZoneId, SeatId, Option<usize>)>,
+        after_backs: &[VisibleZone<'_>],
+    ) {
+        for zone in before_backs {
+            self.fill(*zone);
+        }
+        for (site, actor, battlefield) in backs {
+            if self.is_full() {
+                break;
+            }
+            self.push_back(site, actor, battlefield);
+        }
+        for zone in after_backs {
+            self.fill(*zone);
+        }
+    }
+
+    fn fill(&mut self, zone: VisibleZone<'_>) {
+        for card in zone.cards {
+            if self.is_full() {
+                break;
+            }
+            self.push(card, zone);
+        }
+    }
+
+    fn pin(
+        &mut self,
+        card: &ObservedCard,
+        zone: VisibleZone<'_>,
+        overflow: &mut HashMap<OpaqueHandle, u16>,
+    ) {
+        if self.is_full() {
+            // The fixed frame can represent at most 96 distinct endpoints.
+            // Keep the projected face for candidates with no slot left.
+            if !self.by_handle.contains_key(&card.handle) {
+                overflow
+                    .entry(card.handle)
+                    .or_insert_with(|| encode_card_id(card.definition));
+            }
+        } else {
+            self.push(card, zone);
+        }
+    }
+
+    fn push(&mut self, card: &ObservedCard, zone: VisibleZone<'_>) {
+        let std::collections::hash_map::Entry::Vacant(handle) = self.by_handle.entry(card.handle)
+        else {
+            return;
+        };
+        let idx = self.locations.len();
+        handle.insert(idx);
+        self.locations
+            .push((zone.id, card.controller, zone.battlefield.is_some()));
+        self.frame.entity_card_id[idx] = encode_card_id(card.definition);
+        self.frame.entity_mask[idx] = true;
+        let base = idx * ENTITY_FEAT_DIM;
+        let features = &mut self.frame.entity_num_feat;
+        features[base] = f32::from(u8::from(card.owner == self.viewer));
+        features[base + 1] = f32::from(u8::from(card.controller == self.viewer));
+        if zone.category < 12 {
+            features[base + 2 + zone.category] = 1.0;
+        }
+        if let Some(slot) = zone.battlefield {
+            features[base + 14 + slot] = 1.0;
+        }
+        features[base + 18] = f32::from(u8::from(card.orientation == 0));
+        features[base + 19] = f32::from(u8::from(card.orientation != 0));
+        for kw in 0..16_u8 {
+            if card.keywords.contains(kw) {
+                features[base + 20 + usize::from(kw)] = 1.0;
+            }
+        }
+    }
+
+    fn push_back(&mut self, site: ZoneId, actor: SeatId, battlefield: Option<usize>) {
+        let idx = self.locations.len();
+        self.locations.push((site, actor, battlefield.is_some()));
+        self.frame.entity_card_id[idx] = HIDDEN_BACK_CARD_ID;
+        self.frame.entity_mask[idx] = true;
+        let base = idx * ENTITY_FEAT_DIM;
+        let features = &mut self.frame.entity_num_feat;
+        features[base] = f32::from(u8::from(actor == self.viewer));
+        features[base + 1] = f32::from(u8::from(actor == self.viewer));
+        features[base + 2 + 9] = 1.0;
+        if let Some(slot) = battlefield {
+            features[base + 14 + slot] = 1.0;
+        }
+    }
+
+    fn write_relations(&mut self) {
+        for (i, &(zi, ci, bfi)) in self.locations.iter().enumerate() {
+            for (j, &(zj, cj, bfj)) in self.locations.iter().enumerate() {
+                if i == j || zi != zj {
+                    continue;
+                }
+                let edge = if bfi && bfj {
+                    if ci == cj {
+                        RelEdgeType::SameBattlefield
+                    } else {
+                        RelEdgeType::ContestOpponent
+                    }
+                } else {
+                    RelEdgeType::SameZone
+                };
+                self.frame.rel_edge_type[i * MAX_ENTITIES + j] = edge as u8;
+            }
+        }
+    }
+
+    fn write_visible_details<R: RngSource + Clone>(
+        &mut self,
+        duel: &Duel<'_, R>,
+        pack: &LoadedPack,
+    ) {
+        let mut visible = [None; MAX_ENTITIES];
+        let opponent = SeatId::new(self.viewer.index() ^ 1).unwrap();
+        let zones = duel.zones();
+        let bases = [self.viewer, opponent].map(|seat| zones.owned(seat, SeatZone::Base));
+        let mut legends = [None; 2];
+        for (&handle, &slot) in &self.by_handle {
+            // Backs have no projected handle. Only a face already in this frame may
+            // contribute a definition or authorize object-level queries.
+            let Some(definition) = self.frame.entity_card_id[slot].checked_sub(CARD_ID_OFFSET)
+            else {
+                continue;
+            };
+            let card = pack.quick_meta(CardDefId(u32::from(definition)));
+            let features =
+                &mut self.frame.entity_num_feat[slot * ENTITY_FEAT_DIM..][..ENTITY_FEAT_DIM];
+            let owner = if features[0] == 1.0 {
+                self.viewer
+            } else {
+                opponent
+            };
+            let (zone, _, battlefield) = self.locations[slot];
+            let object = duel.visible_choice_entity(self.viewer, handle);
+            let base_might = i32::from(card.might);
+            let mut might = base_might;
+            let mut damage = 0;
+            if card.is_unit
+                && (battlefield || bases.contains(&Some(zone)))
+                && let Some(unit) = object
+            {
+                might = pack
+                    .might_stat
+                    .and_then(|stat| duel.derived_stat(unit, stat))
+                    .unwrap_or(base_might);
+                damage = pack
+                    .damage_counter
+                    .and_then(|counter| duel.counter(unit, counter))
+                    .unwrap_or(0);
+            }
+            write_entity_numbers(features, card, might, damage);
+            visible[slot] = Some(VisibleEntity {
+                object,
+                owner,
+                card,
+            });
+            if card.is_legend && zones.owned(owner, SeatZone::Legend) == Some(zone) {
+                let legend: &mut Option<usize> = &mut legends[usize::from(owner.index())];
+                *legend = Some(legend.map_or(slot, |earlier| earlier.min(slot)));
+            }
+        }
+
+        let mut by_object = HashMap::with_capacity(self.by_handle.len());
+        for (slot, entity) in visible.into_iter().enumerate() {
+            let Some(entity) = entity else {
+                continue;
+            };
+            if let Some(legend) = legends[usize::from(entity.owner.index())] {
+                self.write_edge(slot, legend, RelEdgeType::OwnerLegend);
+            }
+            if let Some(object) = entity.object {
+                by_object.insert(object, slot);
+            }
+        }
+
+        for entry in duel.turn().priority().chain() {
+            let Some(source) = entry
+                .payload
+                .physical_card()
+                .and_then(|object| by_object.get(&object))
+            else {
+                continue;
+            };
+            if let Some(item) = entry.payload.finalized(entry.id, entry.controller) {
+                for target in item.declared_objects {
+                    if let Some(&target) = by_object.get(target) {
+                        self.write_edge(*source, target, RelEdgeType::ChainTargets);
+                    }
+                }
+            }
+        }
+
+        if let Some(attached) = pack.attached_relation {
+            for (gear_slot, gear) in visible.into_iter().enumerate() {
+                let Some(gear) = gear
+                    .filter(|entity| entity.card.is_gear)
+                    .and_then(|entity| entity.object)
+                else {
+                    continue;
+                };
+                for (host_slot, host) in visible.into_iter().enumerate() {
+                    if let Some(host) = host.and_then(|entity| entity.object)
+                        && duel.related(attached, gear, host) == Some(true)
+                    {
+                        self.write_edge(gear_slot, host_slot, RelEdgeType::AttachedTo);
+                        self.write_edge(host_slot, gear_slot, RelEdgeType::AttachedTo);
+                    }
+                }
+            }
+        }
+        // Linked Banish's source-to-card ledger has no viewer-authorized projection.
+        // Its replay ballot exposes card choices, but cannot authenticate the link's source.
+    }
+
+    fn write_edge(&mut self, source: usize, target: usize, edge: RelEdgeType) {
+        if source != target {
+            self.frame.rel_edge_type[source * MAX_ENTITIES + target] = edge as u8;
+        }
+    }
+}
+
+fn write_entity_numbers(features: &mut [f32], card: CardQuickMeta, might: i32, damage: i32) {
+    if card.is_unit {
+        features[36] = might as f32 / 12.0;
+        features[37] = f32::from(card.might) / 12.0;
+        features[38] = damage as f32 / 12.0;
+        features[39] = might.saturating_sub(damage) as f32 / 12.0;
+    }
+    for (value, enabled) in features[40..46].iter_mut().zip([
+        card.is_unit,
+        card.is_spell,
+        card.is_gear,
+        card.is_rune,
+        card.is_legend,
+        card.is_battlefield,
+    ]) {
+        *value = f32::from(u8::from(enabled));
+    }
 }
 
 fn write_candidate(
@@ -432,6 +916,7 @@ fn write_candidate(
     cand: &CandidateAction,
     view: &DuelObservation<'_>,
     handle_to_slot: &HashMap<OpaqueHandle, usize>,
+    overflow_faces: &HashMap<OpaqueHandle, u16>,
     out: &mut PublicObsFrame,
 ) {
     out.cand_mask[idx] = true;
@@ -439,8 +924,18 @@ fn write_candidate(
     let dst_slot = cand.target.and_then(|h| handle_to_slot.get(&h).copied());
     out.cand_src_ptr[idx] = src_slot.map(|s| s as i16).unwrap_or(-1);
     out.cand_dst_ptr[idx] = dst_slot.map(|s| s as i16).unwrap_or(-1);
-    if let Some(s) = src_slot {
-        out.cand_card_id[idx] = out.entity_card_id[s];
+    let projected_face = |handle| {
+        handle_to_slot
+            .get(&handle)
+            .map(|&s| out.entity_card_id[s])
+            .or_else(|| overflow_faces.get(&handle).copied())
+    };
+    if let Some(face) = cand
+        .subject
+        .and_then(projected_face)
+        .or_else(|| cand.target.and_then(projected_face))
+    {
+        out.cand_card_id[idx] = face;
     }
 
     let base = idx * CAND_FEAT_DIM;
@@ -539,6 +1034,7 @@ fn to_session_input<R: RngSource + Clone>(
 }
 
 /// One stateful Riftbound match slot inside `RiftboundEnvPoolCore`.
+#[derive(Clone)]
 pub struct RiftboundEnvSlot {
     pub slot_id: usize,
     pub deck_indices: [usize; 2],
@@ -577,12 +1073,21 @@ impl RiftboundEnvSlot {
             priv_frame: PrivilegedObsFrame::default(),
         }
     }
+
+    fn set_prefix_legality(&self, prefix: &[u16]) -> (Vec<bool>, bool) {
+        if !self.done
+            && let (Some(session), Some(request)) = (&self.session, self.pending)
+        {
+            return session.set_prefix_legality(request, prefix, MAX_CANDIDATES);
+        }
+        (vec![false; MAX_CANDIDATES], false)
+    }
 }
 
 /// Rayon-parallel environment pool for Riftbound V136 tournament matches.
 pub struct RiftboundEnvPoolCore {
     pub pack: &'static LoadedPack,
-    pub decks: Vec<LoadedDeck>,
+    pub decks: Arc<[LoadedDeck]>,
     pub personas: Vec<TacticalPersona>,
     pub folding: FoldingConfig,
     pub enable_privileged: bool,
@@ -603,7 +1108,7 @@ impl RiftboundEnvPoolCore {
         let personas = PersonaSuite::default_suite().personas;
         Ok(Self {
             pack,
-            decks,
+            decks: decks.into(),
             personas,
             folding,
             enable_privileged,
@@ -749,6 +1254,7 @@ impl RiftboundEnvPoolCore {
                 actions.len()
             ));
         }
+        let pack = self.pack;
         let decks = &self.decks;
         let folding = self.folding;
         let enable_priv = self.enable_privileged;
@@ -759,7 +1265,7 @@ impl RiftboundEnvPoolCore {
             .par_iter_mut()
             .zip(actions.par_iter())
             .map(|(slot, action)| {
-                step_single_slot(slot, decks, action, folding, enable_priv, max_dec)
+                step_single_slot(slot, pack, decks, action, folding, enable_priv, max_dec)
             })
             .collect();
         Ok(statuses)
@@ -767,9 +1273,21 @@ impl RiftboundEnvPoolCore {
 
     /// Gather all public observation frames into a contiguous batch.
     pub fn observe_public_batch(&self) -> PublicObsBatch {
-        let frames: Vec<PublicObsFrame> =
-            self.slots.iter().map(|s| s.public_frame.clone()).collect();
-        PublicObsBatch::from_frames(&frames)
+        PublicObsBatch::from_frame_refs(self.slots.iter().map(|s| &s.public_frame))
+    }
+
+    /// Gather the requested public observations in caller order.
+    pub fn observe_public_slots(&self, slot_ids: &[usize]) -> Result<PublicObsBatch, String> {
+        let frames = slot_ids
+            .iter()
+            .map(|&id| {
+                self.slots
+                    .get(id)
+                    .map(|slot| &slot.public_frame)
+                    .ok_or_else(|| format!("slot index out of range: {id}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(PublicObsBatch::from_frame_refs(frames.into_iter()))
     }
 
     /// Gather training-only privileged frames (fails hard if `enable_privileged == false`).
@@ -795,13 +1313,7 @@ impl RiftboundEnvPoolCore {
             .slots
             .get(slot_id)
             .ok_or_else(|| format!("slot index out of range: {slot_id}"))?;
-        if slot.done {
-            return Ok((vec![false; MAX_CANDIDATES], false));
-        }
-        let (Some(session), Some(request)) = (&slot.session, slot.pending) else {
-            return Ok((vec![false; MAX_CANDIDATES], false));
-        };
-        Ok(session.set_prefix_legality(request, prefix, MAX_CANDIDATES))
+        Ok(slot.set_prefix_legality(prefix))
     }
 
     /// Pick actions for all active slots in parallel using the universal Rust tactical engine.
@@ -898,7 +1410,7 @@ fn reset_single_slot(
     match init_res {
         Ok(session) => {
             slot.session = Some(session);
-            let _ = advance_and_fold(slot, decks, folding, enable_priv, max_dec);
+            let _ = advance_and_fold(slot, pack, decks, folding, enable_priv, max_dec);
         }
         Err(err) => {
             slot.done = true;
@@ -942,13 +1454,13 @@ fn capture_history_event<R: RngSource + Clone>(
             .subject
             .and_then(|handle| duel.visible_choice_entity(actor, handle));
         if let Some(state) = source.and_then(|entity| duel.world().resolve_entity(entity)) {
-            event.actor_card_def_idx = encode_history_card_id(state.definition);
+            event.actor_card_def_idx = encode_card_id(state.definition);
         }
     }
     Some((event, source))
 }
 
-fn encode_history_card_id(definition: CardDefId) -> u16 {
+fn encode_card_id(definition: CardDefId) -> u16 {
     u16::try_from(definition.0)
         .ok()
         .and_then(|id| id.checked_add(CARD_ID_OFFSET))
@@ -978,12 +1490,13 @@ fn public_history_card<R: RngSource + Clone>(
             let visible = duel.visible_choice_entity(opponent, card.handle)?;
             duel.world()
                 .same_object(visible, source)
-                .then(|| encode_history_card_id(card.definition))
+                .then(|| encode_card_id(card.definition))
         })
 }
 
 fn step_single_slot(
     slot: &mut RiftboundEnvSlot,
+    pack: &LoadedPack,
     decks: &[LoadedDeck],
     action: &BridgeAction,
     folding: FoldingConfig,
@@ -1047,11 +1560,50 @@ fn step_single_slot(
     slot.total_decisions = slot.total_decisions.saturating_add(1);
     slot.pending = None;
 
-    advance_and_fold(slot, decks, folding, enable_priv, max_dec)
+    advance_and_fold(slot, pack, decks, folding, enable_priv, max_dec)
+}
+
+fn decision_cap(
+    slot: &mut RiftboundEnvSlot,
+    max_dec: u32,
+    folded_steps: u32,
+) -> Option<StepStatus> {
+    if slot.total_decisions < max_dec {
+        return None;
+    }
+    slot.done = true;
+    slot.winner_seat = None;
+    slot.public_frame.choice_meta = ChoiceMeta::terminal(None, false);
+    Some(StepStatus {
+        done: true,
+        winner_seat: None,
+        folded_steps,
+        total_decisions: slot.total_decisions,
+        reward_seat_0: 0.0,
+        reward_seat_1: 0.0,
+        error: None,
+    })
+}
+
+fn forced_action<R: RngSource + Clone>(
+    session: &RiftboundSession<'_, R>,
+    request: SessionRequest,
+) -> Option<BridgeAction> {
+    let view = session.observe(request.actor)?;
+    let (schema, len) = extract_choice_info(&view, Some(request));
+    try_fold_forced(schema, len).filter(|action| match action {
+        BridgeAction::Set(items) | BridgeAction::Ordered(items) => {
+            session
+                .set_prefix_legality(request, items, MAX_CANDIDATES)
+                .1
+        }
+        _ => true,
+    })
 }
 
 fn advance_and_fold(
     slot: &mut RiftboundEnvSlot,
+    pack: &LoadedPack,
     decks: &[LoadedDeck],
     folding: FoldingConfig,
     enable_priv: bool,
@@ -1059,19 +1611,8 @@ fn advance_and_fold(
 ) -> StepStatus {
     let mut folded_steps = 0_u32;
     loop {
-        if slot.total_decisions >= max_dec {
-            slot.done = true;
-            slot.winner_seat = None;
-            slot.public_frame.choice_meta = ChoiceMeta::terminal(None, false);
-            return StepStatus {
-                done: true,
-                winner_seat: None,
-                folded_steps,
-                total_decisions: slot.total_decisions,
-                reward_seat_0: 0.0,
-                reward_seat_1: 0.0,
-                error: None,
-            };
+        if let Some(status) = decision_cap(slot, max_dec, folded_steps) {
+            return status;
         }
 
         let Some(session) = slot.session.as_mut() else {
@@ -1102,20 +1643,10 @@ fn advance_and_fold(
             }
             Ok(SessionProgress::Choice(req)) => {
                 // Attempt white-listed forced micro-action folding
-                let folded_act =
-                    if folding.fold_forced_single && folded_steps < folding.max_consecutive_folds {
-                        session.observe(req.actor).and_then(|view| {
-                            let (schema, len) = extract_choice_info(&view, Some(req));
-                            try_fold_forced(schema, len).filter(|action| match action {
-                                BridgeAction::Set(items) | BridgeAction::Ordered(items) => {
-                                    session.set_prefix_legality(req, items, MAX_CANDIDATES).1
-                                }
-                                _ => true,
-                            })
-                        })
-                    } else {
-                        None
-                    };
+                let folded_act = (folding.fold_forced_single
+                    && folded_steps < folding.max_consecutive_folds)
+                    .then(|| forced_action(session, req))
+                    .flatten();
 
                 if let Some(act) = folded_act {
                     if folding.record_trace {
@@ -1150,6 +1681,7 @@ fn advance_and_fold(
                 let deck_pair = [&decks[slot.deck_indices[0]], &decks[slot.deck_indices[1]]];
                 let align = encode_public(
                     session,
+                    pack,
                     req.actor,
                     Some(req),
                     deck_pair,
@@ -1186,14 +1718,253 @@ fn advance_and_fold(
 }
 
 #[cfg(test)]
+mod deck_tracker_tests {
+    use super::{
+        BTreeMap, CardDefId, CardQuickMeta, ENTITY_FEAT_DIM, OPP_BELIEF_SLOTS, rank_tracker_cards,
+        write_entity_numbers,
+    };
+
+    #[test]
+    fn tracker_retains_singleton_interactions_and_breaks_ties_deterministically() {
+        let main: BTreeMap<_, _> = (0..30)
+            .rev()
+            .map(|id| (CardDefId(id), 3))
+            .chain((30..34).map(|id| (CardDefId(id), 1)))
+            .collect();
+        let seen = BTreeMap::from([(CardDefId(33), 1)]);
+        let rank = || {
+            rank_tracker_cards(
+                &main,
+                &seen,
+                |def| CardQuickMeta {
+                    energy: u8::from(def == CardDefId(0)) * 2,
+                    is_reaction: def == CardDefId(30),
+                    is_hidden: def == CardDefId(31),
+                    is_spell: matches!(def.0, 30 | 32 | 33),
+                    ..CardQuickMeta::default()
+                },
+                |card| card.energy <= 1,
+            )
+            .into_iter()
+            .map(|row| (row.def, row.rem))
+            .collect::<Vec<_>>()
+        };
+        let rows = rank();
+        assert_eq!(rows.len(), OPP_BELIEF_SLOTS);
+        assert_eq!(
+            &rows[..3],
+            &[(CardDefId(30), 1), (CardDefId(31), 1), (CardDefId(32), 1)]
+        );
+        assert_eq!(rows[3], (CardDefId(1), 3));
+        assert_eq!(rows[OPP_BELIEF_SLOTS - 1], (CardDefId(21), 3));
+        assert_eq!(rows, rank());
+    }
+
+    #[test]
+    fn visible_entity_stats_fill_only_the_reserved_channels() {
+        let mut features = [0.0; ENTITY_FEAT_DIM];
+        features[14] = 1.0;
+        write_entity_numbers(
+            &mut features,
+            CardQuickMeta {
+                might: 4,
+                is_unit: true,
+                ..CardQuickMeta::default()
+            },
+            6,
+            2,
+        );
+        assert_eq!(features[14], 1.0);
+        assert_eq!(
+            &features[36..40],
+            &[6.0 / 12.0, 4.0 / 12.0, 2.0 / 12.0, 4.0 / 12.0]
+        );
+        assert_eq!(&features[40..48], &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use super::{FoldingConfig, RiftboundEnvSlot, advance_and_fold};
+    use std::path::{Path, PathBuf};
+
+    use tcg_core::observation::SpatialAnchor;
+    use tcg_riftbound::resources::RuneActionKind;
+
+    use super::{
+        BridgeAction, CardDefId, ENTITY_FEAT_DIM, EntitySlots, FoldingConfig, HIDDEN_BACK_CARD_ID,
+        HashMap, MAX_ENTITIES, ObservedCard, OpaqueHandle, PublicObsFrame, PublicResourceSummary,
+        RelEdgeType, RiftboundEnvPoolCore, RiftboundEnvSlot, RuneDomain, SeatId, SeatZone,
+        VisibleZone, ZoneId, decision_cap, encode_card_id,
+    };
+
+    #[test]
+    fn public_printed_affordability_uses_energy_and_compatible_power() {
+        let body = RuneDomain::Body as usize;
+        let calm = RuneDomain::Calm as usize;
+        let mut resources = PublicResourceSummary {
+            energy: 1,
+            wild_power: 1,
+            ..PublicResourceSummary::default()
+        };
+        resources.power[body] = 1;
+        resources.rune_totals[body] = 2;
+        resources.ready_runes[body] = 1;
+        resources.rune_totals[calm] = 1;
+        resources.ready_runes[calm] = 1;
+
+        assert!(resources.can_afford(3, 4, 1 << body));
+        assert!(resources.can_afford(3, 5, (1 << body) | (1 << calm)));
+        assert!(!resources.can_afford(4, 0, 0));
+        assert!(!resources.can_afford(3, 3, 1 << calm));
+        assert!(!resources.can_afford(0, 1, 0));
+    }
+
+    #[test]
+    fn global_features_track_native_exhaust_and_recycle() {
+        let Some(pack_path) = std::env::var_os("TCG_PACK_PATH").map(PathBuf::from) else {
+            return;
+        };
+        let decks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+        let mut pool = RiftboundEnvPoolCore::new(
+            &pack_path,
+            &decks,
+            1,
+            false,
+            FoldingConfig {
+                fold_forced_single: false,
+                ..FoldingConfig::default()
+            },
+        )
+        .expect("signed pack loads");
+        pool.reset_all(&[(0, 1, 20261206)]).unwrap();
+        let before = pool.slots[0].public_frame.global_feat;
+        let first_actor = pool.slots[0].pending.unwrap().actor;
+        let (exhaust, handle, domain) = {
+            let session = pool.slots[0].session.as_ref().unwrap();
+            let view = session.observe(first_actor).unwrap();
+            let (index, candidate) = view
+                .candidates()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .find(|(_, candidate)| candidate.kind == RuneActionKind::Exhaust as u16)
+                .expect("the opening actor can exhaust a ready rune");
+            let handle = candidate.subject.unwrap();
+            let runes = session
+                .duel()
+                .zones()
+                .owned(first_actor, SeatZone::Runes)
+                .unwrap();
+            let card = view
+                .cards_in(runes)
+                .unwrap()
+                .iter()
+                .find(|card| card.handle == handle)
+                .unwrap();
+            let mask = pool.pack.quick_meta(card.definition).rune_domain_mask;
+            assert!(mask.is_power_of_two());
+            (
+                u16::try_from(index).unwrap(),
+                handle,
+                mask.trailing_zeros() as usize,
+            )
+        };
+        let status = pool.step_all(&[BridgeAction::Option(exhaust)]).unwrap();
+        assert!(!status[0].done && status[0].error.is_none());
+        assert_eq!(pool.slots[0].pending.unwrap().actor, first_actor);
+        let exhausted = pool.slots[0].public_frame.global_feat;
+        assert!((exhausted[9] - before[9] - 1.0 / 12.0).abs() < 1e-6);
+        assert!((exhausted[76 + domain] - before[76 + domain] + 1.0 / 12.0).abs() < 1e-6);
+        let recycle = {
+            let session = pool.slots[0].session.as_ref().unwrap();
+            let view = session.observe(first_actor).unwrap();
+            view.candidates()
+                .unwrap()
+                .iter()
+                .position(|candidate| {
+                    candidate.kind == RuneActionKind::Recycle as u16
+                        && candidate.subject == Some(handle)
+                })
+                .expect("the exhausted rune remains recyclable")
+        };
+        let status = pool
+            .step_all(&[BridgeAction::Option(u16::try_from(recycle).unwrap())])
+            .unwrap();
+        assert!(!status[0].done && status[0].error.is_none());
+        let recycled = pool.slots[0].public_frame.global_feat;
+        assert!((recycled[64 + domain] - exhausted[64 + domain] - 1.0 / 6.0).abs() < 1e-6);
+        assert!((recycled[70 + domain] - exhausted[70 + domain] + 1.0 / 12.0).abs() < 1e-6);
+        assert_eq!(recycled[9], exhausted[9]);
+    }
+
+    #[test]
+    fn tactical_slots_keep_battlefield_and_both_backs_ahead_of_overflowing_runes() {
+        let viewer = SeatId::new(0).unwrap();
+        let opponent = SeatId::new(1).unwrap();
+        let battlefield = ZoneId(3);
+        let runes = ZoneId(7);
+        let card = |id, zone, definition| ObservedCard {
+            handle: OpaqueHandle::new(id).unwrap(),
+            definition: CardDefId(definition),
+            anchor: SpatialAnchor { zone, slot: None },
+            owner: viewer,
+            controller: viewer,
+            orientation: 0,
+            keywords: Default::default(),
+        };
+        let field_cards = [card(1, battlefield, 10), card(2, battlefield, 11)];
+        let rune_cards: Vec<_> = (0..MAX_ENTITIES)
+            .map(|index| card(3 + index as u32, runes, 12))
+            .collect();
+        let mut frame = PublicObsFrame::default();
+        let mut slots = EntitySlots {
+            viewer,
+            frame: &mut frame,
+            locations: Vec::new(),
+            by_handle: HashMap::new(),
+        };
+        slots.fill_tactical(
+            &[VisibleZone {
+                id: battlefield,
+                category: 8,
+                battlefield: Some(0),
+                cards: &field_cards,
+            }],
+            [(battlefield, opponent, Some(0)); 2].into_iter(),
+            &[VisibleZone {
+                id: runes,
+                category: 2,
+                battlefield: None,
+                cards: &rune_cards,
+            }],
+        );
+        slots.write_relations();
+        assert!(slots.is_full());
+        assert_eq!(
+            &frame.entity_card_id[..4],
+            &[
+                encode_card_id(CardDefId(10)),
+                encode_card_id(CardDefId(11)),
+                HIDDEN_BACK_CARD_ID,
+                HIDDEN_BACK_CARD_ID,
+            ],
+        );
+        for index in [2, 3] {
+            assert_eq!(frame.entity_num_feat[index * ENTITY_FEAT_DIM], 0.0);
+            assert_eq!(frame.entity_num_feat[index * ENTITY_FEAT_DIM + 2 + 9], 1.0);
+            assert_eq!(frame.entity_num_feat[index * ENTITY_FEAT_DIM + 14], 1.0);
+            assert_eq!(
+                frame.rel_edge_type[index],
+                RelEdgeType::ContestOpponent as u8
+            );
+        }
+    }
 
     #[test]
     fn decision_cap_is_terminal_and_zero_sum() {
         let mut slot = RiftboundEnvSlot::new_empty(0);
         slot.total_decisions = 1;
-        let status = advance_and_fold(&mut slot, &[], FoldingConfig::default(), false, 1);
+        let status = decision_cap(&mut slot, 1, 0).expect("slot has reached the decision limit");
         assert!(status.done && slot.done);
         assert_eq!(status.winner_seat, None);
         assert_eq!(status.error, None);

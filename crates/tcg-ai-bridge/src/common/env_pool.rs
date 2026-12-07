@@ -33,6 +33,10 @@ pub struct PublicObsBatch {
 
 impl PublicObsBatch {
     pub fn from_frames(frames: &[PublicObsFrame]) -> Self {
+        Self::from_frame_refs(frames.iter())
+    }
+
+    pub fn from_frame_refs<'a>(frames: impl ExactSizeIterator<Item = &'a PublicObsFrame>) -> Self {
         let b = frames.len();
         let mut batch = Self {
             batch_size: b,
@@ -54,7 +58,7 @@ impl PublicObsBatch {
             cand_mask: vec![false; b * MAX_CANDIDATES],
             choice_meta: Vec::with_capacity(b),
         };
-        for (i, frame) in frames.iter().enumerate() {
+        for (i, frame) in frames.enumerate() {
             batch.global_feat[i * GLOBAL_DIM..(i + 1) * GLOBAL_DIM]
                 .copy_from_slice(&frame.global_feat);
             batch.entity_card_id[i * MAX_ENTITIES..(i + 1) * MAX_ENTITIES]
