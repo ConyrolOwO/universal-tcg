@@ -25,6 +25,11 @@ pub enum ResourcePasses {
 pub struct ChainId(u32);
 
 impl ChainId {
+    /// Rebind an ID already validated by a chain declaration.
+    pub(crate) const fn from_declaration(value: u32) -> Self {
+        Self(value)
+    }
+
     pub const fn get(self) -> u32 {
         self.0
     }

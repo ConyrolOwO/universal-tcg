@@ -42,7 +42,7 @@ impl InformationEvent {
 
 impl DuelObservation<'_> {
     pub fn hidden_cards_with_faces(&self) -> impl Iterator<Item = ObservedHiddenCard> + '_ {
-        self.information.observed_facedown(self.observer)
+        self.visibility.information.observed_facedown(self.observer)
     }
 
     pub fn information_events(&self) -> impl Iterator<Item = &InformationEvent> + '_ {

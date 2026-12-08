@@ -191,6 +191,10 @@ pub struct SpellRepeatTargets {
 }
 
 impl SpellRepeatTargets {
+    pub(crate) fn first_targets(&self) -> &[EntityRef] {
+        self.first.as_deref().unwrap_or_default()
+    }
+
     pub const fn request(&self) -> NonZeroU32 {
         self.ballot.request()
     }

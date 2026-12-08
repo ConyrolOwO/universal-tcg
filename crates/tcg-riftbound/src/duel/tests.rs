@@ -32,6 +32,8 @@ mod morbid_return_tests;
 mod ordinary_deflect_tests;
 #[path = "player_information_tests.rs"]
 mod player_information_tests;
+#[path = "public_projection_tests.rs"]
+pub(super) mod public_projection_tests;
 #[path = "ravenbloom_tests.rs"]
 mod ravenbloom_tests;
 #[path = "rule_receipt_tests.rs"]

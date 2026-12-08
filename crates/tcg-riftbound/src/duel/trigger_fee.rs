@@ -59,6 +59,14 @@ pub(super) struct TriggerObjectFeeBallot {
 }
 
 impl TriggerObjectFeeBallot {
+    pub(super) fn capture(&self) -> &CapturedTrigger {
+        &self.capture
+    }
+
+    pub(super) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
+        self.announcement.targets.values().flatten().copied()
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::TriggerObjectFee {
             request: self.request,
@@ -72,6 +80,10 @@ impl TriggerObjectFeeBallot {
 }
 
 impl TriggerFeeBallot {
+    pub(super) fn capture(&self) -> &CapturedTrigger {
+        &self.capture
+    }
+
     fn actor(&self) -> SeatId {
         self.capture.chooser
     }

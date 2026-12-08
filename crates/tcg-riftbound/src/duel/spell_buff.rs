@@ -18,6 +18,10 @@ pub(super) struct SpellBuffBallot {
 }
 
 impl SpellBuffBallot {
+    pub(super) const fn source(&self) -> EntityRef {
+        self.option.source
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::SpellBuff {
             request: self.request,

@@ -174,6 +174,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(applied(1, None))
     }
 
+    pub(super) fn replay_prompt_source(&self) -> Option<(ChainId, EntityRef)> {
+        let ballot = self.replay_ballot()?;
+        let (parent, replay) = self.reflexive_play.staged.as_ref()?;
+        (*parent == ballot.parent).then_some((*parent, replay.source))
+    }
+
     pub(super) fn replay_ballot(&self) -> Option<&ReplayBallot> {
         let ProjectedChoice::InstructedSpell(ballot) = &self.projected_choice else {
             return None;

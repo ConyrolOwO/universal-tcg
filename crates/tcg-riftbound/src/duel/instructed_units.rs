@@ -118,6 +118,10 @@ pub(super) struct InstructedUnits {
 }
 
 impl InstructedUnits {
+    pub(super) fn staged_source(&self) -> Option<EntityRef> {
+        self.staged.as_ref().map(|choice| choice.source)
+    }
+
     pub(super) fn choosing_source(&self) -> bool {
         self.selected.is_some()
     }

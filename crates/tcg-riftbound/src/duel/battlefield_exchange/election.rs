@@ -51,6 +51,10 @@ pub(in crate::duel) struct ExchangeElection {
 }
 
 impl ExchangeElection {
+    pub(in crate::duel) fn capture(&self) -> &CapturedTrigger {
+        &self.capture
+    }
+
     fn actor(&self) -> SeatId {
         self.capture.chooser
     }

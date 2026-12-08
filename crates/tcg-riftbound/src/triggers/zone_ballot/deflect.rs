@@ -177,6 +177,10 @@ pub struct PaidDeflect {
 }
 
 impl DeflectBallot {
+    pub(crate) const fn selection(&self) -> ZoneTargetSelection {
+        self.selection
+    }
+
     /// Run after the mandatory unit response. The caller assigns this stage a
     /// fresh request before publishing a choice and has not announced it yet.
     pub fn offer(

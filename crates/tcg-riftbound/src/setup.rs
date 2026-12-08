@@ -27,7 +27,7 @@ const EVERYONE: SeatMask = SeatMask::from_bits(3);
 const OPENING_DRAW: usize = 4;
 const MULLIGAN_SCHEMA: ChoiceSchema = ChoiceSchema::Set { min: 0, max: 2 };
 const MULLIGAN_REQUEST: u32 = 1;
-const MULLIGAN_ACTION: u16 = 1;
+pub const MULLIGAN_ACTION: u16 = 1;
 pub const READY: u8 = 0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -390,6 +390,7 @@ impl<'pack> PreparedOpening<'pack> {
     }
 }
 
+#[derive(Clone)]
 pub struct Opening<R> {
     entry: DuelEntry<R>,
     progress: OpeningProgress,
@@ -470,6 +471,31 @@ impl<R: RngSource + Clone> Opening<R> {
 
     pub const fn zones(&self) -> Zones {
         self.entry.zones
+    }
+
+    pub const fn first(&self) -> SeatId {
+        self.entry.first
+    }
+
+    pub const fn battlefields(&self) -> &[SelectedBattlefield; 2] {
+        &self.entry.battlefields
+    }
+
+    pub const fn world(&self) -> &WorldState {
+        &self.entry.world
+    }
+
+    #[doc(hidden)]
+    pub fn privacy_test_fork_with_definitions(
+        &self,
+        replacements: &[(tcg_core::EntityId, CardDefId)],
+    ) -> Result<Self, OpeningError> {
+        let mut fork = self.clone();
+        for &(entity, definition) in replacements {
+            fork.entry.world.set_definition(entity, definition)?;
+        }
+        fork.rebuild()?;
+        Ok(fork)
     }
 
     pub fn observe(&self, viewer: SeatId) -> Option<OpeningView<'_>> {

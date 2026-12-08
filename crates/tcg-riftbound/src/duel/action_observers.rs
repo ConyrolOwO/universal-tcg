@@ -63,6 +63,10 @@ pub(super) struct EquipmentDetach {
 }
 
 impl EquipmentDetach {
+    pub(super) const fn source_and_host(&self) -> (EntityRef, EntityRef) {
+        (self.gear, self.host)
+    }
+
     pub(super) fn prompt(self) -> Option<(NonZeroU32, SeatId)> {
         self.ballot.map(|(request, _)| (request, self.origin.actor))
     }

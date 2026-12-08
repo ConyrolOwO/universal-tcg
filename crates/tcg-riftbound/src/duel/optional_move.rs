@@ -19,6 +19,10 @@ pub(super) struct OptionalMove {
 }
 
 impl OptionalMove {
+    pub(super) const fn destination_and_target(&self) -> (ZoneId, EntityRef) {
+        (self.site, self.target)
+    }
+
     pub(super) fn prompt(self) -> Option<(NonZeroU32, SeatId)> {
         Some((self.prompt?.0, self.origin.actor))
     }

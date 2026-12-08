@@ -17,6 +17,10 @@ pub(super) struct SpellTargetRepairBallot {
 }
 
 impl SpellTargetRepairBallot {
+    pub(super) const fn chain_id(&self) -> ChainId {
+        self.repair.item
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::SpellTargetRepair {
             request: self.request,

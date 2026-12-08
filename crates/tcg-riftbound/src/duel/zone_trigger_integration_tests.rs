@@ -200,7 +200,16 @@ fn v136_duel_bedeviling_declares_then_pays_then_resolves() {
             panic!("the paid declaration publishes exactly one item");
         };
         assert_eq!(duel.resources.amount(A, calm), Some(0));
+        duel.rebuild_observers(None).unwrap();
         for seat in [A, B] {
+            let chain = duel.observe(seat).unwrap().public_chain_items();
+            let projected = chain.last().unwrap();
+            assert_eq!(projected.chain_id, item);
+            assert_eq!(projected.target_zone, Some(site));
+            assert_eq!(
+                projected.target_handles,
+                [super::public_projection_tests::handle(&duel, seat, taxed)]
+            );
             assert_eq!(
                 duel.observe(seat)
                     .unwrap()

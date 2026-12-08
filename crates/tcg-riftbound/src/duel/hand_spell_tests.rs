@@ -180,6 +180,8 @@ fn verify_hand_spell(
     assert_eq!(paid.paid.receipt.spent_amount(A, energy), 1);
     assert_eq!(paid.paid.receipt.spent_amount(A, body), power);
     for viewer in [A, B] {
+        let chain = duel.observe(viewer).unwrap().public_chain_items();
+        assert_eq!(chain[0].target_player, Some(B));
         assert_eq!(
             duel.observe(viewer).unwrap().declared_chain_players(),
             [(id, B)]

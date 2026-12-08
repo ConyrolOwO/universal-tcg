@@ -22,6 +22,10 @@ pub(super) struct ProducerElection {
 }
 
 impl ProducerElection {
+    pub(super) fn capture(&self) -> &CapturedTrigger {
+        &self.capture
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::TokenProducer {
             request: self.request,

@@ -56,6 +56,16 @@ struct Kills {
 }
 
 impl SplitDamage {
+    pub(super) fn committed_targets(&self) -> &[EntityRef] {
+        self.assignment
+            .as_ref()
+            .filter(|assignment| {
+                assignment.targets.len()
+                    <= usize::from(assignment.remaining) + assignment.amounts.len()
+            })
+            .map_or(&[], |assignment| assignment.targets.as_slice())
+    }
+
     pub(super) fn prompt(&self) -> Option<(NonZeroU32, SeatId)> {
         let assignment = self.assignment.as_ref()?;
         Some((

@@ -240,6 +240,8 @@ fn finish_zone_first(
     request: NonZeroU32,
     target: Option<EntityRef>,
 ) -> ChainId {
+    let (_, zone) = game.observe(A).unwrap().spell_zone_first_request().unwrap();
+    let zone = zone.expect("the field must be locked before finalizing");
     let options = target.map(|object| target_index(game, object).unwrap());
     let PrioritySubmission::Spell(id) = game
         .submit_spell_zone_first(
@@ -253,6 +255,15 @@ fn finish_zone_first(
     else {
         panic!("field-first spell finalized");
     };
+    assert_eq!(
+        game.observe(B)
+            .unwrap()
+            .public_chain_items()
+            .last()
+            .unwrap()
+            .target_zone,
+        Some(zone)
+    );
     id
 }
 

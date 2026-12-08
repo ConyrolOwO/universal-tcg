@@ -120,6 +120,10 @@ pub(super) struct GrantedAttachment {
 }
 
 impl GrantedAttachment {
+    pub(super) const fn selected_host(&self) -> Option<EntityRef> {
+        self.host
+    }
+
     pub(super) fn choosing_equipment(&self) -> bool {
         self.host.is_some()
     }

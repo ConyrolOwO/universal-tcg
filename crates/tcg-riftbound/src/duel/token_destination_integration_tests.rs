@@ -91,6 +91,13 @@ fn replay_roost(pack: &PackView<'_>, answer: Option<u16>, budget: usize) -> Roos
     else {
         panic!("Walking Roost has no optional deployment payment");
     };
+    duel.rebuild_observers(None).unwrap();
+    let chain = duel.observe(B).unwrap().public_chain_items();
+    let projected = chain.last().unwrap();
+    assert_eq!(projected.chain_id, deployment);
+    assert_eq!(projected.kind, PublicChainItemKind::Deployment);
+    assert_eq!(projected.target_zone, Some(a_base));
+    assert!(projected.physical_handle.is_some());
     let ChainProgress::CleaningUp {
         id,
         entered: Some(entered),
@@ -181,6 +188,19 @@ fn replay_roost(pack: &PackView<'_>, answer: Option<u16>, budget: usize) -> Roos
             observer.cards_in(b_chain).unwrap()[0].definition,
             bird_definition
         );
+        let mut session = RiftboundSession::new(duel.clone());
+        let SessionProgress::Choice(prompt) = session.advance().unwrap() else {
+            panic!("the session must expose the token destination choice");
+        };
+        assert!(matches!(
+            prompt.phase,
+            SessionPhase::Priority(PriorityPrompt::TokenDestination { .. })
+        ));
+        assert_eq!(session.public_prompt_context(A), None);
+        let context = session.public_prompt_context(B).unwrap();
+        assert_eq!(context.source_chain_id, Some(parent));
+        assert_eq!(context.source_card_def, Some(bird_definition));
+        assert!(context.is_effect_resolution);
         destinations.extend(
             observer
                 .candidates()
@@ -223,8 +243,21 @@ fn replay_roost(pack: &PackView<'_>, answer: Option<u16>, budget: usize) -> Roos
     );
     assert_eq!(duel.world().locate(physical).unwrap().zone, b_chain);
     assert!(duel.turn.priority().showdown().is_none());
+    duel.rebuild_observers(None).unwrap();
     for seat in [A, B] {
-        assert!(duel.observe(seat).unwrap().candidates().is_none());
+        let view = duel.observe(seat).unwrap();
+        assert!(view.candidates().is_none());
+        let chain = view.public_chain_items();
+        let projected = chain.last().unwrap();
+        assert_eq!(projected.chain_id, token);
+        assert_eq!(projected.kind, PublicChainItemKind::Token);
+        assert_eq!(projected.target_chain_ids, [parent]);
+        assert_eq!(projected.target_zone, Some(destination));
+        assert_eq!(projected.declared_card_def, Some(bird_definition));
+        assert_eq!(
+            projected.physical_handle,
+            Some(view.cards_in(b_chain).unwrap()[0].handle)
+        );
     }
     let ChainProgress::CleaningUp {
         id,

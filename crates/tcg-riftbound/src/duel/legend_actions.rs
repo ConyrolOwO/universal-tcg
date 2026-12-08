@@ -38,6 +38,16 @@ pub(super) struct DeploymentResourceBallot {
 }
 
 impl DeploymentResourceBallot {
+    pub(super) fn source_and_destination(&self) -> (EntityRef, ZoneId) {
+        match self.pending {
+            PendingPermanentResources::Deploy(pending) => {
+                let choice = pending.choice();
+                (choice.source, choice.destination)
+            }
+            PendingPermanentResources::Hide(choice) => (choice.source, choice.site),
+        }
+    }
+
     pub(super) fn actor(&self) -> SeatId {
         self.pending.actor()
     }

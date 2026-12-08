@@ -36,6 +36,14 @@ pub struct SpellModalBallot {
 }
 
 impl SpellModalBallot {
+    pub(crate) const fn option(&self) -> SpellOption {
+        self.option
+    }
+
+    pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
+        self.selected.iter().filter_map(|pick| pick.target)
+    }
+
     pub const fn request(&self) -> NonZeroU32 {
         self.request
     }

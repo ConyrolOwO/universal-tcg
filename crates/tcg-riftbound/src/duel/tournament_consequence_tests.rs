@@ -271,6 +271,15 @@ fn v136_riposte_declares_a_unit_then_counters_the_selected_spell() {
     let older = cast(&mut game, A, threat, ally).unwrap();
     assert_eq!(submit_pass(&mut game, A), Window::SpellPriority(B));
     let counter = chain_counter(&mut game, B, riposte, threat, Some(ally));
+    game.rebuild_observers(None).unwrap();
+    let projection = game.observe(A).unwrap().public_chain_items();
+    assert_eq!(projection[0].chain_id, older);
+    assert_eq!(projection[1].chain_id, counter);
+    assert_eq!(projection[1].target_chain_ids, [older]);
+    assert_eq!(
+        projection[1].target_handles,
+        [super::public_projection_tests::handle(&game, A, ally)]
+    );
     resolve(&mut game, counter);
 
     assert!(

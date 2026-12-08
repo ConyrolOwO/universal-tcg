@@ -69,6 +69,10 @@ struct LinkedDestination {
 }
 
 impl LinkedReplayBallot {
+    pub(super) const fn selected_card(&self) -> Option<EntityRef> {
+        self.source
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::LinkedReplay {
             request: self.request,

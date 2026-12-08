@@ -23,6 +23,10 @@ pub(super) struct EmpowerCostBallot {
 }
 
 impl EmpowerCostBallot {
+    pub(super) const fn source(&self) -> EntityRef {
+        self.choice.source
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::EmpowerCost {
             request: self.request,
@@ -58,6 +62,17 @@ pub(super) struct EquipmentCostSelection {
 }
 
 impl EquipmentBallot {
+    pub(super) const fn source(&self) -> EntityRef {
+        self.choice.source
+    }
+
+    pub(super) const fn selected_host(&self) -> Option<EntityRef> {
+        match self.stage {
+            EquipmentStage::Host => None,
+            EquipmentStage::Cost { target } => target,
+        }
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         if matches!(self.stage, EquipmentStage::Cost { .. }) {
             PriorityPrompt::EquipmentCost {

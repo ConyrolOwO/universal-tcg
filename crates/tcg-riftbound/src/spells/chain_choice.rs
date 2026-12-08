@@ -37,6 +37,23 @@ pub struct ChainSpellBallot {
 }
 
 impl ChainSpellBallot {
+    pub(crate) fn candidate_chain_target(&self, index: usize) -> Option<ChainId> {
+        if !matches!(self.stage, ChainSpellStage::Target { .. }) {
+            return None;
+        }
+        self.candidates
+            .get(index)
+            .map(|choice| ChainId::from_declaration(choice.item()))
+    }
+
+    pub(crate) fn preceding_target(&self) -> Option<EntityRef> {
+        self.preceding
+    }
+
+    pub(crate) fn selected_chain_targets(&self) -> &[ChainTargetChoice] {
+        &self.chosen
+    }
+
     pub(super) fn initial(
         request: NonZeroU32,
         option: SpellOption,

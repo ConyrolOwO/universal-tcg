@@ -21,6 +21,10 @@ pub(super) struct PendingDamage {
 }
 
 impl PendingDamage {
+    pub(super) fn source_and_target(&self) -> (EntityRef, EntityRef) {
+        (self.origin.source, self.election.target)
+    }
+
     pub(super) fn prompt(&self) -> Option<(NonZeroU32, SeatId)> {
         Some((self.ballot?.0, self.election.chooser))
     }

@@ -93,6 +93,10 @@ impl ChosenField {
 }
 
 impl ZoneTriggerBallot {
+    pub(crate) const fn selected_field(&self) -> Option<DeclaredField> {
+        self.field
+    }
+
     pub fn offer(
         rules: &Triggers<'_>,
         context: &ZoneTriggerContext<'_, impl ExprHost>,

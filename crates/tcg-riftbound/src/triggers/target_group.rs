@@ -40,6 +40,17 @@ struct LocationChoices {
 }
 
 impl TriggerTargetGroup {
+    pub(crate) fn locked_targets(&self) -> (Option<ZoneId>, &[EntityRef]) {
+        let Some(locations) = &self.locations else {
+            return (None, &[]);
+        };
+        let zone = self
+            .actions
+            .first()
+            .and_then(|action| u8::try_from(action.aux).ok());
+        (zone.map(ZoneId), &locations.selected)
+    }
+
     pub(crate) fn offer(
         triggers: &Triggers<'_>,
         context: &TriggerTargetContext<'_, impl ExprHost>,

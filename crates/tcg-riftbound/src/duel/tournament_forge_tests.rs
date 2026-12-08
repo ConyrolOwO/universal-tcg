@@ -18,14 +18,14 @@ fn forge_grants_current_controllers_legend_two_targets_and_keeps_the_paid_pair()
         (None, false, true),
     ] {
         let mut game = setup_duel(&pack, &DECK.replace("riftbound:ornn-s-forge", source));
-        let site = game
+        let forge = game
             .battlefield_sources()
             .find(|site| {
                 let definition = &game.pack.cards[site.definition.0 as usize];
                 game.pack.strings[definition.card_id.to_native() as usize].as_str() == source
             })
-            .unwrap()
-            .site;
+            .unwrap();
+        let site = forge.site;
         let field = game
             .fields
             .iter()
@@ -130,6 +130,15 @@ fn forge_grants_current_controllers_legend_two_targets_and_keeps_the_paid_pair()
         else {
             panic!("the actual Legend pays at finalization");
         };
+        game.rebuild_observers(None).unwrap();
+        let chain = game.observe(B).unwrap().public_chain_items();
+        let activation = chain.last().unwrap();
+        let handle = |object| super::public_projection_tests::handle(&game, B, object);
+        assert_eq!(activation.chain_id, id);
+        assert_eq!(activation.kind, PublicChainItemKind::Activation);
+        assert_eq!(activation.source_handle, Some(handle(legend)));
+        assert_eq!(activation.declared_card_def, Some(forge.definition));
+        assert_eq!(activation.target_handles, [handle(host), handle(gear)]);
         assert_ne!(
             game.world().resolve_entity(legend).unwrap().orientation,
             READY

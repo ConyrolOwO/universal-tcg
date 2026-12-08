@@ -4,7 +4,11 @@ use super::*;
 
 impl DuelObservation<'_> {
     pub const fn chain_spell_request(&self) -> Option<(NonZeroU32, ChainSpellStage)> {
-        self.chain_spell
+        if let Some(ballot) = self.chain_spell {
+            Some((ballot.request(), ballot.stage()))
+        } else {
+            None
+        }
     }
 }
 

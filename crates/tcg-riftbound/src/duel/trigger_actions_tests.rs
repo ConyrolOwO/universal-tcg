@@ -12,6 +12,7 @@ use crate::{
 };
 
 use super::*;
+use crate::duel::tests::public_projection_tests::handle as public_handle;
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
@@ -198,6 +199,22 @@ fn native_faefolk_accepts_or_declines_in_private_before_resuming_focus() {
         else {
             panic!("accept starts a separate target request")
         };
+        let mut session = RiftboundSession::new(duel.clone());
+        let SessionProgress::Choice(session_target) = session.advance().unwrap() else {
+            panic!("the session exposes the native trigger's target choice");
+        };
+        assert!(matches!(
+            session_target.phase,
+            SessionPhase::Priority(PriorityPrompt::TriggerTarget(_))
+        ));
+        let source = duel.pending_triggers()[0].donor;
+        let context = session.public_prompt_context(A).unwrap();
+        assert!(context.is_trigger_choice);
+        assert_eq!(context.source_card_def, duel.card_definition(source));
+        assert_eq!(
+            context.source_handle,
+            Some(public_handle(session.duel(), A, source))
+        );
         assert!(target > request);
         let options = duel.observe(A).unwrap().candidates().unwrap();
         assert!(
@@ -227,6 +244,15 @@ fn native_faefolk_accepts_or_declines_in_private_before_resuming_focus() {
         else {
             panic!("the selected target starts Chain priority")
         };
+        duel.rebuild_observers(None).unwrap();
+        let chain_items = duel.observe(B).unwrap().public_chain_items();
+        let trigger = chain_items.last().unwrap();
+        let handle = |object| public_handle(&duel, B, object);
+        assert_eq!(trigger.chain_id, chain);
+        assert_eq!(trigger.source_handle, Some(handle(source)));
+        assert_eq!(trigger.declared_card_def, duel.card_definition(source));
+        assert_eq!(trigger.target_handles, [handle(rival)]);
+        assert!(!trigger.is_scoring_trigger);
         duel.pass(A).unwrap();
         duel.pass(B).unwrap();
         duel.begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)

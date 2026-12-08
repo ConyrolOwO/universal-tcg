@@ -89,6 +89,17 @@ pub(super) struct Resolution {
 }
 
 impl Resolution {
+    pub(super) fn pending_card_cost(&self) -> Option<(EntityRef, EntityRef)> {
+        self.card_cost.as_ref().map(|paid| {
+            let (_, source, target) = paid.source_and_target();
+            (source, target)
+        })
+    }
+
+    pub(super) fn pending_trigger_cost(&self) -> Option<&PreparedTrigger> {
+        self.trigger_cost.as_ref().map(|cost| &cost.prepared)
+    }
+
     pub(super) fn combat_turn(&self, active: SeatId, turn: u32) -> DeathTurn<'_> {
         DeathTurn {
             active,

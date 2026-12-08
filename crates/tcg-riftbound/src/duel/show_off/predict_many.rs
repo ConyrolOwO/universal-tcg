@@ -58,6 +58,13 @@ impl ShowOff {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(in crate::duel) fn shown_prediction_zone(&self) -> Option<ZoneId> {
+        self.show_off
+            .prediction
+            .as_ref()
+            .map(|prediction| prediction.deck)
+    }
+
     pub(in crate::duel) fn shown_prediction_prompt(&self) -> Option<(NonZeroU32, SeatId)> {
         let prediction = self.show_off.prediction.as_ref()?;
         let (_, projection) = prediction.projection.as_ref()?;

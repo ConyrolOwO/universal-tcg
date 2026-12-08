@@ -130,6 +130,13 @@ pub struct PendingDeaths {
 }
 
 impl PendingDeaths {
+    pub(crate) fn destruction_source(&self) -> Option<EntityRef> {
+        match &self.origin {
+            DeathOrigin::Destroy { source, .. } => *source,
+            _ => None,
+        }
+    }
+
     pub const fn chooser(&self) -> SeatId {
         self.chooser
     }

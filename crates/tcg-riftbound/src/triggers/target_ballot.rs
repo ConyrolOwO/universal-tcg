@@ -147,6 +147,12 @@ pub struct TriggerTargetBallot {
 }
 
 impl TriggerTargetBallot {
+    pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
+        self.deflect
+            .iter()
+            .flat_map(|declaration| declaration.targets.values().flatten().copied())
+    }
+
     pub(crate) fn offer_paid(
         triggers: &Triggers<'_>,
         context: &TriggerTargetContext<'_, impl ExprHost>,

@@ -193,6 +193,9 @@ fn v136_ashe_returns_the_exact_revealed_card_on_hold_after_leaving_the_board() {
     let trigger = game
         .submit_opponent_trigger(A, OpponentResponse { request, option: 0 })
         .unwrap();
+    let chain = game.observe(B).unwrap().public_chain_items();
+    assert_eq!(chain[0].chain_id, trigger);
+    assert_eq!(chain[0].target_player, Some(B));
     assert_eq!(
         begin(&mut game, trigger),
         ChainProgress::Effect(Progress::Running)

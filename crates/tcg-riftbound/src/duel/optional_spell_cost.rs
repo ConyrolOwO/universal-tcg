@@ -23,6 +23,10 @@ pub(super) struct OptionalSpellCost {
 }
 
 impl OptionalSpellCost {
+    pub(super) fn strike(&self) -> &OrderedStrikeBallot {
+        &self.ballot
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::OptionalSpellCost {
             request: self.ballot.request(),

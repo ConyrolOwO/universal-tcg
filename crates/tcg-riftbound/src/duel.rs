@@ -45,6 +45,7 @@ mod player_information;
 mod prediction;
 #[cfg(test)]
 mod priority_tests;
+mod public_chain;
 mod reflection;
 mod reflexive_play;
 mod rule_receipts;
@@ -145,10 +146,12 @@ use linked_banish::{LinkedBanish, LinkedBanishRules, LinkedReplayBallot};
 pub use optional_move::{PERFORM_OPTIONAL_MOVE, SKIP_OPTIONAL_MOVE};
 pub use optional_spell_cost::{PAY_OPTIONAL_SPELL_COST, SKIP_OPTIONAL_SPELL_COST};
 pub use player_information::InformationEvent;
+pub use public_chain::{PublicChainItemKind, PublicChainItemView};
 pub use reflexive_play::INSTRUCTED_SPELL_TARGET;
 use reflexive_play::ReflexivePlay;
 pub use session::{
-    RiftboundSession, SessionInput, SessionPhase, SessionProgress, SessionRequest, checkpoint,
+    PublicPromptContext, RiftboundSession, SessionInput, SessionPhase, SessionProgress,
+    SessionRequest, checkpoint,
 };
 pub use show_off::{
     CHOOSE_SHOW_OFF, CHOOSE_SHOW_OFF_SECONDARY, ORDER_SHOWN_DECK_CARD, RECYCLE_SHOWN_DECK_CARD,
@@ -677,9 +680,9 @@ enum ProjectedChoice {
 pub struct DuelObservation<'a> {
     token_producer_request: Option<(NonZeroU32, bool)>,
     counter_energy_request: Option<NonZeroU32>,
-    chain_spell: Option<(NonZeroU32, crate::spells::ChainSpellStage)>,
+    chain_spell: Option<&'a crate::spells::ChainSpellBallot>,
     board: ObservationView<'a>,
-    information: crate::information::InformationView<'a, 'a>,
+    visibility: ObserverVisibility<'a, 'a>,
     information_events: &'a [InformationEvent],
     declared_chain_players: Vec<(ChainId, SeatId)>,
     chain: &'a [crate::priority::ChainEntry<Item>],
@@ -731,9 +734,9 @@ pub struct DuelObservation<'a> {
     death_replacement: Option<(NonZeroU32, &'a [DeathChoice])>,
     deck_inspection: Option<NonZeroU32>,
     prediction: Option<NonZeroU32>,
-    predict: &'a Predict,
     world: &'a WorldState,
     observer: &'a ObservationCache,
+    facts: &'a BoardFacts,
     hidden: &'a HiddenCards<'a>,
     pub turn: u32,
     pub phase: TurnPhase,
@@ -862,10 +865,12 @@ impl<'a> DuelObservation<'a> {
         self.deck_inspection
     }
     pub fn known_deck_positions(&self) -> Vec<KnownDeckPosition> {
-        self.predict.known_positions(self.world, self.observer)
+        self.visibility
+            .predict
+            .known_positions(self.world, self.observer)
     }
     pub fn predict_events(&self) -> impl Iterator<Item = &PredictEvent> {
-        self.predict.events_for(self.board.viewer)
+        self.visibility.predict.events_for(self.board.viewer)
     }
 }
 
@@ -2159,8 +2164,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .map(|(request, _)| request);
         let chain_spell = self
             .chain_spell_choice()
-            .filter(|ballot| ballot.option().actor == seat && cache.is_current(self.world()))
-            .map(|ballot| (ballot.request(), ballot.stage()));
+            .filter(|ballot| ballot.option().actor == seat && cache.is_current(self.world()));
         let enemy = SeatId::new(1 - seat.index())?;
         let board = cache.observe_view();
         let ballot = self.priority_ballot().filter(|ballot| {
@@ -2417,7 +2421,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             counter_energy_request,
             chain_spell,
             board,
-            information: self.information_view(),
+            visibility: ObserverVisibility {
+                show_off: &self.show_off,
+                inspection: self.deck_inspection.as_ref(),
+                information: self.information_view(),
+                predict: &self.predict,
+            },
             information_events: &self.information_events,
             exchange_election_request,
             exchange_restore_request,
@@ -2478,9 +2487,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             optional_spell_cost_request,
             prediction,
             deck_inspection,
-            predict: &self.predict,
             world: &self.entry.world,
             observer: cache,
+            facts: &self.facts,
             hidden: &self.hidden,
             death_replacement,
             deployment_payment,

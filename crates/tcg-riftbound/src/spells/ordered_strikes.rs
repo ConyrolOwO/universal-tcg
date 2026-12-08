@@ -79,6 +79,13 @@ pub struct OrderedStrikeBallot {
 }
 
 impl OrderedStrikeBallot {
+    pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
+        self.chosen
+            .iter()
+            .filter(|pick| !pick.skipped)
+            .map(|pick| pick.object)
+    }
+
     pub(super) fn new(
         request: NonZeroU32,
         spell: SpellOption,

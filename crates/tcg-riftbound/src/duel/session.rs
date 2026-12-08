@@ -5,6 +5,9 @@ mod choices;
 mod combat;
 #[cfg(test)]
 mod performance;
+mod public_prompt;
+
+pub use public_prompt::PublicPromptContext;
 
 pub(crate) use choices::{
     PAY_OPTIONAL_DEPLOYMENT, SELECT_DEATH_REPLACEMENT, SKIP_OPTIONAL_DEPLOYMENT,

@@ -741,6 +741,22 @@ impl ObservationCache {
         !world.has_savepoint() && self.world_key == Some(world.cache_key())
     }
 
+    /// Look up the existing seat-local handle for an exact, currently projected object.
+    pub fn projected_handle(
+        &self,
+        world: &WorldState,
+        reference: EntityRef,
+    ) -> Option<OpaqueHandle> {
+        if !self.is_current(world) {
+            return None;
+        }
+        self.projection
+            .tracked
+            .get(usize::from(reference.entity.0))?
+            .filter(|tracked| tracked.reference == reference)
+            .map(|tracked| tracked.handle)
+    }
+
     /// Resolve a response's handle only against the world revision observed.
     pub fn resolve_handle(&self, world: &WorldState, handle: OpaqueHandle) -> Option<EntityRef> {
         if !self.is_current(world) {
@@ -1427,6 +1443,12 @@ mod tests {
         cache.rebuild(&world, None, |_, _, _, _| None).unwrap();
         let old = cache.observe_view().cards[0].handle;
         assert_eq!(cache.resolve_handle(&world, old), Some(entity));
+        assert_eq!(cache.projected_handle(&world, entity), Some(old));
+        let stale_entity = EntityRef {
+            incarnation: Incarnation(entity.incarnation.0 + 1),
+            ..entity
+        };
+        assert_eq!(cache.projected_handle(&world, stale_entity), None);
         world
             .move_entity(
                 entity.entity,
@@ -1438,8 +1460,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cache.resolve_handle(&world, old), None);
+        assert_eq!(cache.projected_handle(&world, entity), None);
         cache.rebuild(&world, None, |_, _, _, _| None).unwrap();
         assert!(cache.observe_view().cards.is_empty());
+        assert_eq!(cache.projected_handle(&world, entity), None);
 
         world
             .move_entity(
@@ -1456,9 +1480,11 @@ mod tests {
         assert_ne!(old, new);
         assert_eq!(cache.resolve_handle(&world, old), None);
         assert_eq!(cache.resolve_handle(&world, new), Some(entity));
+        assert_eq!(cache.projected_handle(&world, entity), Some(new));
 
         let trial = world.begin().unwrap();
         assert_eq!(cache.resolve_handle(&world, new), None);
+        assert_eq!(cache.projected_handle(&world, entity), None);
         assert_eq!(
             cache.rebuild(&world, None, |_, _, _, _| Some(true)),
             Err(ObservationError::UncommittedWorld)

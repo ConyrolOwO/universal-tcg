@@ -30,6 +30,10 @@ pub(super) enum InspectionRoute {
 }
 
 impl DeckInspection {
+    pub(super) fn zone(&self) -> ZoneId {
+        self.captured.zone()
+    }
+
     pub(super) fn prompt(&self) -> Option<(NonZeroU32, SeatId)> {
         self.request
             .map(|(request, _)| (request, self.captured.player()))

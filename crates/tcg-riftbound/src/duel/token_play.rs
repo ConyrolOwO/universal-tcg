@@ -288,6 +288,14 @@ pub(super) struct TokenDestinationBallot {
 }
 
 impl TokenDestinationBallot {
+    pub(super) const fn producer(&self) -> ChainId {
+        self.token.producer
+    }
+
+    pub(super) const fn token(&self) -> EntityRef {
+        self.token.object
+    }
+
     pub(super) const fn actor(&self) -> SeatId {
         self.token.actor
     }

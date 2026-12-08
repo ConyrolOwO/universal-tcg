@@ -146,6 +146,40 @@ impl DisclosurePlay {
 }
 
 impl ShowOffBallot {
+    pub(super) fn source(&self) -> Option<EntityRef> {
+        match self {
+            Self::Donor { play, .. } => play.source().map(|(_, source)| source),
+            Self::Target(ballot) => Some(ballot.option().source),
+            Self::Secondary { spell, .. } => Some(spell.option().source),
+        }
+    }
+
+    pub(super) fn destination(&self) -> Option<ZoneId> {
+        match self {
+            Self::Donor {
+                play: DisclosurePlay::Priority(PriorityAction::Deploy(option)),
+                ..
+            } => Some(option.choice.destination),
+            Self::Donor {
+                play: DisclosurePlay::Priority(PriorityAction::RevealUnit(option)),
+                ..
+            } => Some(option.choice.destination),
+            Self::Donor {
+                play: DisclosurePlay::Instructed { destination, .. },
+                ..
+            } => Some(*destination),
+            _ => None,
+        }
+    }
+
+    pub(super) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
+        let targets = match self {
+            Self::Secondary { spell, .. } => spell.choice().targets,
+            Self::Donor { .. } | Self::Target(_) => &[],
+        };
+        targets.iter().flatten().copied()
+    }
+
     pub(super) fn prompt(&self) -> (NonZeroU32, SeatId, ShowOffStep) {
         match self {
             Self::Donor { selection, .. } => {
@@ -172,6 +206,7 @@ impl ShowOffBallot {
 struct Disclosure {
     actor: SeatId,
     source: EntityRef,
+    donor: EntityRef,
     power: u32,
     secondary: Vec<EntityRef>,
 }
@@ -185,6 +220,13 @@ pub(super) struct ShowOff {
 }
 
 impl ShowOff {
+    pub(super) fn selected_donor(&self, source: EntityRef) -> Option<EntityRef> {
+        self.draft
+            .as_ref()
+            .filter(|draft| draft.source == source)
+            .map(|draft| draft.donor)
+    }
+
     pub(super) fn has_private_prediction(&self) -> bool {
         self.prediction.is_some()
     }
@@ -486,6 +528,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     self.show_off.draft = Some(Disclosure {
                         actor,
                         source,
+                        donor,
                         power,
                         secondary: Vec::new(),
                     });
