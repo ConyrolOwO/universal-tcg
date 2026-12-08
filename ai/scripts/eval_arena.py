@@ -108,6 +108,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--search-sims", type=int, help="覆写开启搜索的逐世界模拟次数")
     parser.add_argument("--search-deadline-ms", type=int, help="覆写开启搜索的原生阶段截止时长")
     parser.add_argument("--search-risk-lambda", type=float, help="覆写开启搜索的风险惩罚系数")
+    parser.add_argument(
+        "--search-vote-mode",
+        choices=("improved", "visits"),
+        default=None,
+        help="覆写开启搜索的跨世界投票模式（improved=先验正则化改进策略，visits=总访问量）",
+    )
+    parser.add_argument("--search-c-scale", type=float, default=None, help="覆写开启搜索的 sigma(q) 尺度系数")
+    parser.add_argument("--search-c-puct", type=float, default=None, help="覆写开启搜索的 PUCT 探索常数")
     parser.add_argument("--compile", action="store_true", help="使用 torch.compile 编译公开模型前向")
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--seed", type=int, default=20261206)
@@ -221,6 +229,9 @@ def main() -> None:
                 sims_per_world=args.search_sims,
                 deadline_ms=args.search_deadline_ms,
                 risk_lambda=args.search_risk_lambda,
+                vote_mode=args.search_vote_mode,
+                c_scale=args.search_c_scale,
+                c_puct=args.search_c_puct,
             )
             latency_ms = (time.perf_counter() - started) * 1000.0
             search_times_ms.extend([latency_ms] * len(results))

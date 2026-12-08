@@ -21,7 +21,7 @@ use crate::{
     },
     mcts::{
         ActionPrior, LeafEvaluation, MctsBatchSearch, MctsSearchOutput, RootSpec, SearchBudget,
-        aggregate_cross_world_votes, mix_belief_with_floor,
+        VoteMode, aggregate_cross_world_votes, mix_belief_with_floor,
     },
     riftbound::adapter::RiftboundEnvPoolCore,
 };
@@ -168,7 +168,7 @@ impl PyRiftboundEnvPool {
 
     /// Start a public-only search without retaining a lock on the live pool.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (slot_ids, root_actions, root_priors, root_values, root_beliefs, budget_profile, seed, num_worlds=None, sims_per_world=None, deadline_ms=None, risk_lambda=None))]
+    #[pyo3(signature = (slot_ids, root_actions, root_priors, root_values, root_beliefs, budget_profile, seed, num_worlds=None, sims_per_world=None, deadline_ms=None, risk_lambda=None, vote_mode=None, c_scale=None, c_puct=None))]
     fn init_mcts_search(
         &self,
         py: Python<'_>,
@@ -183,6 +183,9 @@ impl PyRiftboundEnvPool {
         sims_per_world: Option<usize>,
         deadline_ms: Option<u64>,
         risk_lambda: Option<f32>,
+        vote_mode: Option<&str>,
+        c_scale: Option<f32>,
+        c_puct: Option<f32>,
     ) -> PyResult<PyMctsBatchRunner> {
         let count = slot_ids.len();
         if [
@@ -213,6 +216,19 @@ impl PyRiftboundEnvPool {
         budget.sims_per_world = sims_per_world.unwrap_or(budget.sims_per_world);
         budget.deadline_ms = deadline_ms.unwrap_or(budget.deadline_ms);
         budget.risk_lambda = risk_lambda.unwrap_or(budget.risk_lambda);
+        if let Some(mode) = vote_mode {
+            budget.vote_mode = match mode {
+                "improved" => VoteMode::ImprovedPolicy,
+                "visits" => VoteMode::TotalVisits,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown vote mode: {mode} (expected 'improved' or 'visits')"
+                    )));
+                }
+            };
+        }
+        budget.c_scale = c_scale.unwrap_or(budget.c_scale);
+        budget.c_puct = c_puct.unwrap_or(budget.c_puct);
         let actions = parse_action_priors(py, root_actions, root_priors)?;
         let search = py
             .allow_threads(|| {

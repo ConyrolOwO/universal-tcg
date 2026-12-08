@@ -14,8 +14,6 @@ use crate::{
     riftbound::adapter::SearchPosition,
 };
 
-const C_PUCT: f32 = 1.5;
-
 struct Edge {
     action: BridgeAction,
     probability: f32,
@@ -65,31 +63,79 @@ impl Node {
 }
 
 pub(super) struct RootPlan {
-    /// Root list indices in descending order of perturbed logit.
+    /// Root list indices in descending order of (optionally Gumbel-perturbed) logit.
     indices: Vec<usize>,
     perturbed_logits: Vec<f32>,
     phases: Vec<(usize, usize)>,
+    root_puct: bool,
+    sims_per_world: u32,
 }
 
 impl RootPlan {
     pub(super) fn new(actions: &[ActionPrior], budget: &SearchBudget, seed: u64) -> Self {
         let mut rng = Xoshiro256PlusPlus::from_seed(seed);
-        let logits: Vec<_> = actions
-            .iter()
-            .map(|prior| sample_gumbel(&mut rng) + prior.logit)
-            .collect();
-        let count = actions
-            .len()
-            .min(budget.top_k_actions)
-            .min(budget.sims_per_world);
+        let logits: Vec<_> = if budget.root_gumbel_scale > 0.0 {
+            actions
+                .iter()
+                .map(|prior| budget.root_gumbel_scale * sample_gumbel(&mut rng) + prior.logit)
+                .collect()
+        } else {
+            actions.iter().map(|prior| prior.logit).collect()
+        };
+        let count = if budget.root_puct {
+            actions.len().min(budget.top_k_actions)
+        } else {
+            actions
+                .len()
+                .min(budget.top_k_actions)
+                .min(budget.sims_per_world)
+        };
         let mut indices: Vec<_> = (0..actions.len()).collect();
         indices.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]).then_with(|| a.cmp(&b)));
         indices.truncate(count);
         let perturbed_logits = indices.iter().map(|&index| logits[index]).collect();
+        let phases = if budget.root_puct {
+            Vec::new()
+        } else {
+            sequential_halving_schedule(count, budget.sims_per_world)
+        };
         Self {
             indices,
             perturbed_logits,
-            phases: sequential_halving_schedule(count, budget.sims_per_world),
+            phases,
+            root_puct: budget.root_puct,
+            sims_per_world: u32::try_from(budget.sims_per_world).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+enum RootSelector {
+    Puct {
+        max_simulations: u32,
+        completed: u32,
+    },
+    Halving(RootHalving),
+}
+
+impl RootSelector {
+    fn new(plan: &RootPlan) -> Self {
+        if plan.root_puct {
+            Self::Puct {
+                max_simulations: plan.sims_per_world,
+                completed: 0,
+            }
+        } else {
+            Self::Halving(RootHalving::new(plan))
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        match self {
+            Self::Puct {
+                max_simulations,
+                completed,
+            } => *completed >= *max_simulations,
+            Self::Halving(halving) => halving.next_edge().is_none(),
         }
     }
 }
@@ -149,7 +195,7 @@ impl RootHalving {
 pub(super) struct WorldTree {
     nodes: Vec<Node>,
     indices: Vec<usize>,
-    halving: RootHalving,
+    selector: RootSelector,
     pending: Option<usize>,
 }
 
@@ -166,21 +212,35 @@ impl WorldTree {
         Self {
             nodes: vec![root],
             indices: plan.indices.clone(),
-            halving: RootHalving::new(plan),
+            selector: RootSelector::new(plan),
             pending: None,
         }
     }
 
     pub(super) fn is_done(&self) -> bool {
-        self.halving.next_edge().is_none()
+        self.selector.is_done()
     }
 
     pub(super) fn collect(
         &mut self,
         budget: &SearchBudget,
     ) -> Result<Option<PublicObsFrame>, String> {
-        let Some(root_edge) = self.halving.next_edge() else {
-            return Ok(None);
+        let root_edge = match &self.selector {
+            RootSelector::Puct {
+                max_simulations,
+                completed,
+            } => {
+                if *completed >= *max_simulations {
+                    return Ok(None);
+                }
+                self.puct_edge(0, budget.c_puct)
+            }
+            RootSelector::Halving(halving) => {
+                let Some(edge) = halving.next_edge() else {
+                    return Ok(None);
+                };
+                edge
+            }
         };
         let mut node = self.follow(0, root_edge)?;
         loop {
@@ -197,7 +257,7 @@ impl WorldTree {
                 self.pending = Some(node);
                 return Ok(Some(observation));
             }
-            let edge = self.puct_edge(node);
+            let edge = self.puct_edge(node, budget.c_puct);
             node = self.follow(node, edge)?;
         }
     }
@@ -241,9 +301,9 @@ impl WorldTree {
         Ok(child_index)
     }
 
-    fn puct_edge(&self, node: usize) -> usize {
+    fn puct_edge(&self, node: usize, c_puct: f32) -> usize {
         let source = &self.nodes[node];
-        let explore = C_PUCT * (source.visits as f32).sqrt();
+        let explore = c_puct * ((source.visits as f32) + 1.0).sqrt();
         let score = |edge: &Edge| {
             let child = edge.child.map(|index| &self.nodes[index]);
             let visits = child.map_or(0, |child| child.visits);
@@ -284,18 +344,25 @@ impl WorldTree {
     fn backup(&mut self, leaf: usize, value: f32, budget: &SearchBudget) {
         backpropagate(&mut self.nodes, leaf, value);
         let root = &self.nodes[0];
-        self.halving.complete_visit(
-            |edge| {
-                root.edges[edge].child.map_or_else(
-                    || (0, root.mean()),
-                    |index| {
-                        let child = &self.nodes[index];
-                        (child.visits, child.mean_for(root.actor))
+        match &mut self.selector {
+            RootSelector::Puct { completed, .. } => {
+                *completed = completed.saturating_add(1);
+            }
+            RootSelector::Halving(halving) => {
+                halving.complete_visit(
+                    |edge| {
+                        root.edges[edge].child.map_or_else(
+                            || (0, root.mean()),
+                            |index| {
+                                let child = &self.nodes[index];
+                                (child.visits, child.mean_for(root.actor))
+                            },
+                        )
                     },
-                )
-            },
-            budget,
-        );
+                    budget,
+                );
+            }
+        }
     }
 
     pub(super) fn simulations(&self) -> u32 {
@@ -463,6 +530,8 @@ mod tests {
             indices: vec![0, 1, 2, 3],
             perturbed_logits: vec![0.3, 0.2, 0.1, -0.2],
             phases: sequential_halving_schedule(4, 12),
+            root_puct: false,
+            sims_per_world: 12,
         };
         let mut halving = RootHalving::new(&plan);
         let mut order = Vec::new();
@@ -475,5 +544,59 @@ mod tests {
         }
         assert_eq!(order, [0, 1, 2, 3, 3, 1, 3, 1, 3, 1, 3, 1]);
         assert_eq!(visits, [1, 5, 1, 5]);
+    }
+
+    #[test]
+    fn tournament_root_plan_is_deterministic_without_gumbel_noise() {
+        let actions: Vec<_> = (0..6)
+            .map(|i| ActionPrior {
+                action: BridgeAction::Option(i),
+                logit: -(f32::from(i) * 0.2),
+            })
+            .collect();
+        let budget = SearchBudget::tournament();
+        let plan_a = RootPlan::new(&actions, &budget, 1);
+        let plan_b = RootPlan::new(&actions, &budget, 999_999);
+        assert!(plan_a.root_puct);
+        assert_eq!(plan_a.indices, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(plan_a.indices, plan_b.indices);
+        assert_eq!(plan_a.perturbed_logits, plan_b.perturbed_logits);
+    }
+
+    #[test]
+    fn root_puct_backtracks_when_initial_favorite_is_refuted() {
+        let actor = SeatId::new(0).unwrap();
+        let mut root = Node::new(None, actor, None);
+        root.public_value = 0.0;
+        root.edges = vec![
+            Edge {
+                action: BridgeAction::Option(0),
+                probability: 0.70,
+                child: Some(1),
+            },
+            Edge {
+                action: BridgeAction::Option(1),
+                probability: 0.30,
+                child: Some(2),
+            },
+        ];
+        let mut child0 = Node::new(Some(0), actor, None);
+        child0.visits = 10;
+        child0.value_sum = -4.0; // Q = -0.40 (refuted!)
+        let mut child1 = Node::new(Some(0), actor, None);
+        child1.visits = 5;
+        child1.value_sum = 1.5; // Q = +0.30 (strong!)
+        root.visits = 15;
+        root.value_sum = -2.5;
+        let tree = WorldTree {
+            nodes: vec![root, child0, child1],
+            indices: vec![0, 1],
+            selector: RootSelector::Puct {
+                max_simulations: 64,
+                completed: 15,
+            },
+            pending: None,
+        };
+        assert_eq!(tree.puct_edge(0, 1.5), 1);
     }
 }

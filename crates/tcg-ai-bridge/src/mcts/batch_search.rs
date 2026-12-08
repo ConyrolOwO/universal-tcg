@@ -378,11 +378,18 @@ fn validate_budget(budget: &SearchBudget) -> Result<(), String> {
         return Err("total search simulations exceed a 32-bit count".into());
     }
     if !(0.0..=1.0).contains(&budget.belief_uniform_floor)
-        || [budget.risk_lambda, budget.c_visit, budget.c_scale]
-            .iter()
-            .any(|&value| !value.is_finite() || value < 0.0)
+        || [
+            budget.risk_lambda,
+            budget.c_visit,
+            budget.c_scale,
+            budget.root_gumbel_scale,
+        ]
+        .iter()
+        .any(|&value| !value.is_finite() || value < 0.0)
+        || !budget.c_puct.is_finite()
+        || budget.c_puct <= 0.0
     {
-        return Err("invalid search risk, Belief floor or Gumbel scale".into());
+        return Err("invalid search risk, Belief floor, PUCT or Gumbel scale".into());
     }
     Ok(())
 }

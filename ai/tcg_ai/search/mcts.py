@@ -37,7 +37,7 @@ class SearchBudget:
     num_worlds: int
     sims_per_world: int
     deadline_ms: int
-    risk_lambda: float = 0.15
+    risk_lambda: float = 0.10
 
 
 SEARCH_BUDGETS = {
@@ -188,6 +188,9 @@ class MctsSearchEngine:
         sims_per_world: int | None = None,
         deadline_ms: int | None = None,
         risk_lambda: float | None = None,
+        vote_mode: str | None = None,
+        c_scale: float | None = None,
+        c_puct: float | None = None,
         evaluate_forced: bool = False,
     ) -> tuple[list[BridgeAction], list[MctsSearchOutput]]:
         """为指定活跃槽位合批选招，一波待估叶执行一次公开前向
@@ -201,6 +204,9 @@ class MctsSearchEngine:
             sims_per_world: 可选的逐世界模拟上限覆写。
             deadline_ms: 可选的 Rust 阶段截止时长覆写，单位为毫秒。
             risk_lambda: 可选的跨世界风险惩罚系数覆写。
+            vote_mode: 可选的跨世界投票模式覆写（`improved` 或 `visits`）。
+            c_scale: 可选的 `sigma(q)` 尺度系数覆写。
+            c_puct: 可选的 PUCT 探索常数覆写。
             evaluate_forced: 局面分析可为唯一 Option 动作计算公开估值和信念。缺省时跳过该行的神经网络计算。
 
         Returns:
@@ -270,6 +276,9 @@ class MctsSearchEngine:
             sims_per_world=simulations,
             deadline_ms=deadline,
             risk_lambda=risk,
+            vote_mode=vote_mode,
+            c_scale=c_scale,
+            c_puct=c_puct,
         )
         while not runner.is_done():
             leaf_raw, leaf_meta = runner.observe_leaves()

@@ -16,6 +16,15 @@ mod tree;
 pub use batch_search::{ActionPrior, LeafEvaluation, LeafMeta, MctsBatchSearch, RootSpec};
 pub use batch_search::{MctsCandidate, MctsSearchOutput};
 
+/// How cross-world root statistics select `best_action`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum VoteMode {
+    /// Select by prior-regularized risk-adjusted `improved_logits` among high-visit moves.
+    ImprovedPolicy,
+    /// Classic IS-MCTS voting: select by highest total visit count summed across worlds.
+    TotalVisits,
+}
+
 /// Search budget profile (`ex-it-train`, `neural-v2-fast`, `neural-v2-tournament`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchBudget {
@@ -27,6 +36,10 @@ pub struct SearchBudget {
     pub risk_lambda: f32,
     pub c_visit: f32,
     pub c_scale: f32,
+    pub c_puct: f32,
+    pub root_puct: bool,
+    pub root_gumbel_scale: f32,
+    pub vote_mode: VoteMode,
     pub deadline_ms: u64,
 }
 
@@ -38,9 +51,13 @@ impl SearchBudget {
             sims_per_world: 24,
             top_k_actions: 8,
             belief_uniform_floor: 0.25,
-            risk_lambda: 0.15,
-            c_visit: 50.0,
-            c_scale: 1.0,
+            risk_lambda: 0.10,
+            c_visit: 15.0,
+            c_scale: 0.5,
+            c_puct: 1.5,
+            root_puct: false,
+            root_gumbel_scale: 1.0,
+            vote_mode: VoteMode::ImprovedPolicy,
             deadline_ms: 500,
         }
     }
@@ -52,9 +69,13 @@ impl SearchBudget {
             sims_per_world: 32,
             top_k_actions: 12,
             belief_uniform_floor: 0.25,
-            risk_lambda: 0.15,
-            c_visit: 50.0,
-            c_scale: 1.0,
+            risk_lambda: 0.10,
+            c_visit: 15.0,
+            c_scale: 0.5,
+            c_puct: 1.5,
+            root_puct: true,
+            root_gumbel_scale: 0.0,
+            vote_mode: VoteMode::ImprovedPolicy,
             deadline_ms: 300,
         }
     }
@@ -64,11 +85,15 @@ impl SearchBudget {
             profile_name: "neural-v2-tournament".into(),
             num_worlds: 16,
             sims_per_world: 64,
-            top_k_actions: 12,
+            top_k_actions: 16,
             belief_uniform_floor: 0.25,
-            risk_lambda: 0.15,
-            c_visit: 50.0,
-            c_scale: 1.0,
+            risk_lambda: 0.10,
+            c_visit: 15.0,
+            c_scale: 0.5,
+            c_puct: 1.5,
+            root_puct: true,
+            root_gumbel_scale: 0.0,
+            vote_mode: VoteMode::ImprovedPolicy,
             deadline_ms: 2_000,
         }
     }
@@ -81,9 +106,9 @@ pub fn sample_gumbel<R: RngSource>(rng: &mut R) -> f32 {
     (-(-u.ln()).ln()) as f32
 }
 
-/// Compute Gumbel AlphaZero monotone Q transformation `sigma(q)`.
+/// Compute Gumbel AlphaZero monotone Q transformation `sigma(q)` scaled for `q in [-1, 1]`.
 pub fn sigma_q(q_value: f32, max_visits: u32, c_visit: f32, c_scale: f32) -> f32 {
-    (c_visit + max_visits as f32) * c_scale * q_value
+    (c_visit + max_visits as f32) * c_scale * (0.5 * q_value)
 }
 
 /// Per-action statistics aggregated across `M` determinized worlds.
@@ -96,7 +121,7 @@ pub struct RootVoteResult {
     pub risk_scores: Vec<f32>,
 }
 
-/// Risk-averse cross-world voting (`mean(Q) - lambda * std(Q)`) plus improved root policy.
+/// Visit-weighted cross-world risk-averse voting (`mean(Q) - lambda * std(Q)`) plus improved root policy.
 pub fn aggregate_cross_world_votes(
     prior_logits: &[f32],
     per_world_q: &[Vec<f32>],
@@ -110,22 +135,53 @@ pub fn aggregate_cross_world_votes(
     let mut q_stds = vec![0.0_f32; n];
     let mut total_visits = vec![0_u32; n];
 
+    let mut global_q_sum = 0.0_f64;
+    let mut global_visits = 0_u64;
+    for (world_q, world_v) in per_world_q.iter().zip(per_world_visits) {
+        for (&q, &v) in world_q.iter().zip(world_v) {
+            if v > 0 {
+                global_q_sum += f64::from(q) * f64::from(v);
+                global_visits = global_visits.saturating_add(u64::from(v));
+            }
+        }
+    }
+    let completed_fallback = if global_visits > 0 {
+        Some((global_q_sum / global_visits as f64) as f32)
+    } else {
+        None
+    };
+
     for a in 0..n {
-        let mut sum = 0.0_f32;
+        let mut weighted_sum = 0.0_f64;
         let mut vis = 0_u32;
         for w in 0..per_world_q.len() {
-            sum += per_world_q[w][a];
-            vis = vis.saturating_add(per_world_visits[w][a]);
+            let v = per_world_visits[w][a];
+            if v > 0 {
+                weighted_sum += f64::from(per_world_q[w][a]) * f64::from(v);
+                vis = vis.saturating_add(v);
+            }
         }
-        let mean = sum / worlds;
-        let mut var_sum = 0.0_f32;
-        for world_q in per_world_q {
-            let diff = world_q[a] - mean;
-            var_sum += diff * diff;
-        }
-        q_means[a] = mean;
-        q_stds[a] = (var_sum / worlds).sqrt();
         total_visits[a] = vis;
+        if vis > 0 {
+            let mean = (weighted_sum / f64::from(vis)) as f32;
+            let mut weighted_var = 0.0_f64;
+            for w in 0..per_world_q.len() {
+                let v = per_world_visits[w][a];
+                if v > 0 {
+                    let diff = f64::from(per_world_q[w][a] - mean);
+                    weighted_var += f64::from(v) * diff * diff;
+                }
+            }
+            q_means[a] = mean;
+            q_stds[a] = (weighted_var / f64::from(vis)).sqrt() as f32;
+        } else if let Some(v_mix) = completed_fallback {
+            q_means[a] = v_mix;
+            q_stds[a] = 0.0;
+        } else {
+            let mean = per_world_q.iter().map(|row| row[a]).sum::<f32>() / worlds;
+            q_means[a] = mean;
+            q_stds[a] = 0.0;
+        }
     }
 
     let max_visits = total_visits.iter().copied().max().unwrap_or(0);
@@ -156,18 +212,40 @@ pub fn aggregate_cross_world_votes(
         *p /= z.max(1e-12);
     }
 
-    let visit_tier = max_visits.div_ceil(2);
-    let best_action = risk_scores
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| total_visits[*index] >= visit_tier)
-        .max_by(|(a_idx, a), (b_idx, b)| {
-            a.total_cmp(b)
-                .then_with(|| prior_logits[*a_idx].total_cmp(&prior_logits[*b_idx]))
-                .then_with(|| b_idx.cmp(a_idx))
-        })
-        .map(|(idx, _)| idx)
-        .unwrap_or(0);
+    let best_action = if max_visits == 0 {
+        (0..n)
+            .max_by(|&a, &b| {
+                prior_logits[a]
+                    .total_cmp(&prior_logits[b])
+                    .then_with(|| b.cmp(&a))
+            })
+            .unwrap_or(0)
+    } else {
+        match budget.vote_mode {
+            VoteMode::TotalVisits => (0..n)
+                .max_by(|&a, &b| {
+                    total_visits[a]
+                        .cmp(&total_visits[b])
+                        .then_with(|| improved_logits[a].total_cmp(&improved_logits[b]))
+                        .then_with(|| prior_logits[a].total_cmp(&prior_logits[b]))
+                        .then_with(|| b.cmp(&a))
+                })
+                .unwrap_or(0),
+            VoteMode::ImprovedPolicy => {
+                let visit_tier = max_visits.div_ceil(2);
+                (0..n)
+                    .filter(|&index| total_visits[index] >= visit_tier)
+                    .max_by(|&a, &b| {
+                        improved_logits[a]
+                            .total_cmp(&improved_logits[b])
+                            .then_with(|| total_visits[a].cmp(&total_visits[b]))
+                            .then_with(|| prior_logits[a].total_cmp(&prior_logits[b]))
+                            .then_with(|| b.cmp(&a))
+                    })
+                    .unwrap_or(0)
+            }
+        }
+    };
 
     RootVoteResult {
         best_action,
@@ -256,6 +334,60 @@ mod tests {
             &[0.0, 0.0, 3.0],
             &[vec![0.4, 0.38, 0.99], vec![0.4, 0.44, 0.99]],
             &[vec![8, 4, 2], vec![8, 4, 0]],
+            &budget,
+        );
+        assert_eq!(vote.best_action, 1);
+    }
+
+    #[test]
+    fn high_prior_action_is_not_overridden_by_tiny_q_noise() {
+        let budget = SearchBudget::tournament();
+        // 98.9% vs 0.2% prior (~6.2 logit gap); +0.001 Q noise must not flip best_action.
+        let vote = aggregate_cross_world_votes(
+            &[6.2, 0.0],
+            &vec![vec![-0.154, -0.153]; 16],
+            &vec![vec![12, 10]; 16],
+            &budget,
+        );
+        assert_eq!(vote.best_action, 0);
+    }
+
+    #[test]
+    fn genuine_tactical_q_advantage_overrides_moderate_prior() {
+        let budget = SearchBudget::tournament();
+        // 80% vs 20% prior (~1.39 logit gap); genuine +0.25 Q gain easily overrides prior.
+        let vote = aggregate_cross_world_votes(
+            &[1.39, 0.0],
+            &vec![vec![-0.10, 0.15]; 16],
+            &vec![vec![20, 36]; 16],
+            &budget,
+        );
+        assert_eq!(vote.best_action, 1);
+    }
+
+    #[test]
+    fn visit_weighted_q_weights_deep_worlds_over_single_visit_noise() {
+        let budget = SearchBudget::tournament();
+        // World 0 ran 30 visits (Q=+0.40); World 1 ran 1 noisy visit (Q=-0.50); World 2 unvisited.
+        let vote = aggregate_cross_world_votes(
+            &[0.0, 0.0],
+            &[vec![0.40, 0.10], vec![-0.50, 0.10], vec![-0.80, 0.10]],
+            &[vec![30, 10], vec![1, 10], vec![0, 10]],
+            &budget,
+        );
+        let expected_mean = (30.0 * 0.40 + 1.0 * -0.50) / 31.0;
+        assert!((vote.q_means[0] - expected_mean).abs() < 1e-5);
+        assert_eq!(vote.best_action, 0);
+    }
+
+    #[test]
+    fn total_visits_vote_mode_selects_most_visited_action() {
+        let mut budget = SearchBudget::tournament();
+        budget.vote_mode = VoteMode::TotalVisits;
+        let vote = aggregate_cross_world_votes(
+            &[2.0, 0.0],
+            &vec![vec![0.10, 0.12]; 4],
+            &vec![vec![15, 45]; 4],
             &budget,
         );
         assert_eq!(vote.best_action, 1);
