@@ -1,25 +1,19 @@
-"""Rust `_tcg_ai_bridge` + 689 槽赛事包 + 真实 `.safetensors` + PyTorch CUDA 端到端冒烟"""
+"""v136 实包、feat3 模型与公开推理服务的端到端测试"""
 
 from __future__ import annotations
 
 import os
-import random
-import time
 from pathlib import Path
 
 import pytest
 import torch
 
-from tcg_ai.contracts import ModelConfig, PrivilegedObsBatch, PublicObsBatch
+from tcg_ai.contracts import ChoiceSchemaKind, ModelConfig, PublicObsBatch
 from tcg_ai.embeddings import load_aligned_card_features
-from tcg_ai.eval.arena import build_mirror_schedule, wilson_lower_bound
-from tcg_ai.inference.service import PublicInferenceService
-from tcg_ai.training.league import LeagueSnapshot, PFSPLeague
-from tcg_ai.training.rnad import RNaDConfig
-from tcg_ai.training.runner import TrainingBundle
+from tcg_ai.inference.service import PublicInferenceService, SetActionTrace
+from tcg_ai.model import TcgPolicyValueNetV3
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-AI_DIR = Path(__file__).resolve().parents[1]
 DECKS_DIR = REPO_ROOT / "decks" / "reference" / "tournament"
 
 
@@ -41,131 +35,67 @@ PACK_PATH = _find_asset(
 )
 EMB_PATH = _find_asset(
     "TCG_EMB_PATH",
-    "embeddings/"
-    "riftbound_95638c1a5025103f7a1cbf5510bcb6b4253d933c0ae87973fc9dc02afb23afba_"
-    "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f.safetensors",
+    "embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors",
 )
 
 
-def test_bridge_e2e_bc_rnad_analysis_and_export(tmp_path: Path) -> None:
-    """跑通真实 689 槽验证包：并行采样 -> Stage 1 BC -> Stage 2 R-NaD -> 纯净权重导出 -> Stockfish 分析"""
+@pytest.mark.parametrize("expose_mulligan", [False, True])
+def test_v3_public_inference_steps_real_v136_duels(expose_mulligan: bool) -> None:
+    """在两种开局换牌模式下从真实观测生成合法动作并执行
+
+    Args:
+        expose_mulligan: 是否把开局换牌作为 Set 选票交给公开策略。
+    """
     bridge = pytest.importorskip("_tcg_ai_bridge")
-    if not PACK_PATH.exists() or not DECKS_DIR.exists():
-        pytest.skip("缺少本地 689 槽赛事验证包或赛事牌表目录")
+    if not PACK_PATH.exists() or not DECKS_DIR.exists() or not EMB_PATH.exists():
+        pytest.skip("需要 v136 规则包、赛事牌表和 BGE-M3 卡表")
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    num_envs = 8
+    device = torch.device("cpu")
     pool = bridge.RiftboundEnvPool(
-        str(PACK_PATH),
-        str(DECKS_DIR),
-        num_envs,
-        enable_privileged=True,
-        fold_forced_single=True,
-        record_trace=True,
+        str(PACK_PATH), str(DECKS_DIR), 2, enable_privileged=False, expose_mulligan=expose_mulligan
     )
+    assert pool.expose_mulligan is expose_mulligan
+    assert pool.feat_abi_version() == "feat3"
     assert len(pool.deck_ids()) == 36
-    assert len(pool.card_ids()) > 600
 
-    # 加载全局 Stage 1 风格人格配置并验证 Rust 解析
-    personas_yaml = (AI_DIR / "configs" / "stage1_personas.yaml").read_text(encoding="utf-8")
-    persona_names = pool.load_personas_yaml(personas_yaml)
-    assert len(persona_names) == 4
-    pool.set_slot_personas([(i % 4, (i + 1) % 4) for i in range(num_envs)])
+    card_ids = pool.card_ids()
+    table = load_aligned_card_features(card_ids, safetensors_path=EMB_PATH, struct_features=pool.card_struct_features())
+    assert table.matched_count == table.total_cards == 1106
+    cfg = ModelConfig.from_yaml(REPO_ROOT / "ai" / "configs" / "model_v3_tiny.yaml")
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(39)
+        service = PublicInferenceService(TcgPolicyValueNetV3(cfg, table), device=device)
+        pool.reset([(0, 1, 71), (2, 3, 83)])
 
-    # 对齐真实外置 .safetensors 向量（要求 100% 全量命中）
-    card_table = load_aligned_card_features(pool.card_ids(), safetensors_path=EMB_PATH if EMB_PATH.exists() else None)
-    if EMB_PATH.exists():
-        assert card_table.matched_count == card_table.total_cards == 1106
-    cfg = ModelConfig.from_yaml(AI_DIR / "configs" / "model_v2_tiny.yaml")
-    bundle = TrainingBundle(cfg, card_table, device=device, lr=3e-4)
+        raw = pool.observe_public()
+        expected_schema = ChoiceSchemaKind.SET if expose_mulligan else ChoiceSchemaKind.OPTION
+        assert (raw["choice_schema_kind"] == expected_schema).all()
 
-    # 重置 8 场并发赛事对局
-    matchups = [(i, (i + 1) % 36, 1000 + i) for i in range(num_envs)]
-    pool.reset(matchups)
-
-    # 1. Stage 1 BC 冒烟（用 Rust 战术教师给出目标动作）
-    pub = PublicObsBatch.from_bridge_dict(pool.observe_public(), device=device)
-    priv = PrivilegedObsBatch.from_bridge_dict(pool.observe_privileged(), device=device)
-    tactical_acts = pool.select_tactical_actions()
-    teacher_idx = torch.tensor(
-        [int(payload) if kind == "option" else 0 for kind, payload in tactical_acts],
-        dtype=torch.long,
-        device=device,
-    )
-    outcomes = torch.ones((num_envs,), dtype=torch.float32, device=device)
-    bc_loss = bundle.stage1_bc_step(pub, priv, teacher_idx, outcomes)
-    assert torch.isfinite(bc_loss.total)
-
-    # 2. Stage 2 R-NaD 短轨迹（T=4）采样与更新冒烟
-    reg_net = bundle.policy_net.__class__(cfg, card_table).to(device)
-    reg_net.load_state_dict(bundle.policy_net.state_dict())
-    infer_svc = PublicInferenceService(bundle.policy_net, device=device)
-
-    traj_pub, traj_priv = [], []
-    act_seq, logp_seq, rew_seq, done_seq = [], [], [], []
-    t0 = time.perf_counter()
-    for _ in range(4):
-        cur_pub = PublicObsBatch.from_bridge_dict(pool.observe_public(), device=device)
-        cur_priv = PrivilegedObsBatch.from_bridge_dict(pool.observe_privileged(), device=device)
-        acts, logps, _ = infer_svc.select_batch_actions(cur_pub, greedy=False)
-        step_out = pool.step(acts)
-        traj_pub.append(cur_pub)
-        traj_priv.append(cur_priv)
-        act_seq.append(
-            torch.tensor(
-                [int(payload) if kind == "option" else 0 for kind, payload in acts],
-                dtype=torch.long,
-                device=device,
+        opening_completed = False
+        for step in range(14):
+            obs = PublicObsBatch.from_bridge_dict(raw, device=device)
+            traces: list[SetActionTrace | None] = []
+            actions, logp, value = service.select_batch_actions(
+                obs, greedy=step % 2 == 0, pool=pool, action_trace=traces
             )
-        )
-        logp_seq.append(logps.detach())
-        rew_seq.append(torch.as_tensor(step_out["reward_seat_0"], dtype=torch.float32, device=device))
-        done_seq.append(torch.as_tensor(step_out["done"], dtype=torch.bool, device=device))
-    elapsed = time.perf_counter() - t0
-    assert elapsed < 30.0
+            assert torch.isfinite(logp).all()
+            assert torch.isfinite(value).all() and value.abs().le(1).all()
+            assert len(actions) == len(traces) == 2
+            for slot, action in enumerate(actions):
+                pool.validate_public_action(slot, action)
+                if step == 0 and expose_mulligan:
+                    assert action[0] == "set" and traces[slot] is not None
 
-    rnad_loss = bundle.stage2_rnad_step(
-        traj_pub=traj_pub,
-        traj_priv=traj_priv,
-        actions=torch.stack(act_seq, dim=0),
-        behavior_logp=torch.stack(logp_seq, dim=0),
-        raw_rewards=torch.stack(rew_seq, dim=0),
-        dones=torch.stack(done_seq, dim=0),
-        terminal_outcomes=torch.zeros((4, num_envs), dtype=torch.float32, device=device),
-        reg_net=reg_net,
-        rnad_cfg=RNaDConfig(),
-    )
-    assert torch.isfinite(rnad_loss.total)
+            if not opening_completed and raw["choice_schema_kind"][0] == ChoiceSchemaKind.OPTION:
+                single = PublicObsBatch.from_bridge_dict(pool.observe_public_slots([0]), device=device)
+                analysis = service.analyze_position(single, request_id="feat3-v136", card_id_lookup=card_ids)
+                assert 0.0 <= analysis.public_winrate <= 1.0
+                assert analysis.budget_profile == "neural-v3-fast"
+                assert analysis.top_candidates
+                opening_completed = True
 
-    # 3. 剥离特权头导出纯净推理权重
-    export_path = tmp_path / "v2_tiny.inference.safetensors"
-    meta = bundle.export_inference_weights(export_path)
-    assert export_path.exists()
-    assert meta["param_count"] > 1_000_000
+            step_out = pool.step(actions)
+            assert step_out["errors"] == [None, None]
+            raw = pool.observe_public()
 
-    # 4. Stockfish 风格复盘分析协议与 Rust MCTS 投票接口验证
-    single_pub = PublicObsBatch.from_bridge_dict(
-        {k: v[:1] for k, v in pool.observe_public().items()},
-        device=device,
-    )
-    analysis = infer_svc.analyze_position(single_pub, request_id="smoke-req-1", card_id_lookup=pool.card_ids())
-    assert 0.0 <= analysis.public_winrate <= 1.0
-    assert len(analysis.top_candidates) >= 1
-
-    vote = bridge.mcts_aggregate_votes(
-        [0.0, 0.0],
-        [[0.55, 0.90], [0.55, 0.90], [0.55, 0.22], [0.55, 0.22]],
-        [[8, 8]] * 4,
-        0.15,
-    )
-    assert vote["best_action"] == 0
-
-    # 5. PFSP League 与 400 局固定镜像赛程验证
-    league = PFSPLeague()
-    league.register(LeagueSnapshot("m1", "main", 10000, "m1.safetensors"))
-    league.record_result("m1", main_won=False)
-    assert league.sample_opponent(random.Random(42)) in ("self", "m1")
-
-    sched = build_mirror_schedule(num_decks=36, num_pairs=200)
-    assert len(sched) == 400
-    assert wilson_lower_bound(44, 72, z=1.645) > 0.50
+        assert opening_completed

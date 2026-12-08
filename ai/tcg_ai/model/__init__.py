@@ -1,5 +1,5 @@
-"""神经网络模型包"""
+"""公开神经网络模型接口"""
 
-from tcg_ai.model.network import PublicForwardOutput, TcgPolicyValueNet
+from tcg_ai.model.network import PublicForwardOutput, TcgPolicyValueNet, TcgPolicyValueNetV3
 
-__all__ = ["PublicForwardOutput", "TcgPolicyValueNet"]
+__all__ = ["PublicForwardOutput", "TcgPolicyValueNet", "TcgPolicyValueNetV3"]

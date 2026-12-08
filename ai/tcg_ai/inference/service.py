@@ -1,4 +1,4 @@
-"""纯公开推理引擎与面向 `tcg-ui` 的 Stockfish 风格 `AnalyzePosition` 分析服务"""
+"""纯公开推理引擎与面向 `tcg-ui` 的 `AnalyzePosition` 分析服务"""
 
 from __future__ import annotations
 
@@ -16,13 +16,14 @@ from tcg_ai.contracts import (
     CandidateAnalysis,
     CardBelief,
     ChoiceSchemaKind,
-    PublicObsBatch,
 )
-from tcg_ai.model.network import NoLegalActionError, TcgPolicyValueNet
+from tcg_ai.model.network import NoLegalActionError
 
 if TYPE_CHECKING:
     from _tcg_ai_bridge import RiftboundEnvPool
 
+    from tcg_ai.contracts import PublicObsBatch
+    from tcg_ai.model.network import TcgPolicyValueNet
     from tcg_ai.search.mcts import BridgeAction, MctsSearchEngine
 
 SetActionTrace = tuple[tuple[int, ...], tuple[tuple[bool, ...], ...], tuple[bool, ...]]
@@ -32,7 +33,15 @@ class SetPrefixPool(Protocol):
     """提供当前动作请求的原生前缀约束"""
 
     def set_prefix_legality(self, slot_id: int, prefix: list[int]) -> tuple[list[bool], bool]:
-        """判断指定槽位前缀的合法后续和结束条件"""
+        """判断当前选票前缀的合法后续和结束条件
+
+        Args:
+            slot_id: 环境槽位编号。
+            prefix: 已选的候选索引序列。
+
+        Returns:
+            合法后续的掩码和前缀能否直接提交的标记。
+        """
         ...
 
 
@@ -73,6 +82,12 @@ class PublicInferenceService:
     """
 
     def __init__(self, net: TcgPolicyValueNet, device: torch.device) -> None:
+        """初始化纯公开推理服务
+
+        Args:
+            net: 训练或加载完成的公开模型。
+            device: 用于前向推理的设备。
+        """
         self.net = net.to(device).eval()
         self.device = device
 
@@ -95,7 +110,8 @@ class PublicInferenceService:
             temperature: Option 和指针动作的采样温度，也用于贪心 Option 的对数概率。
             pool: 用于校验 `Set` / `Ordered` 前缀的当前环境池。
             slot_ids: 子批次各行对应的环境槽位 ID。缺省时按行号查找槽位。
-            action_trace: 可选输出列表，按槽位保存 `Set` 动作及逐步掩码，其他槽位写入 `None`。
+            action_trace: 可选输出列表，记录 `Set` 和 `Ordered` 的索引序列及逐步掩码。
+                Option、Allocate 和终局槽位写入 `None`。Allocate 的精确对数概率由返回张量提供。
 
         Returns:
             `(bridge_actions, chosen_logp, public_values)` 三元组。
@@ -104,7 +120,7 @@ class PublicInferenceService:
             批量抽样保留各 Option 槽位的原有采样分布。相同随机种子的轨迹可能与逐槽抽样不同。
 
         Raises:
-            ValueError: 子批次槽位数与观测行数不一致。
+            ValueError: 子批次槽位数与观测行数不一致，或 Allocate 缺少原始整数选票约束。
         """
         if slot_ids is not None and len(slot_ids) != obs.done.shape[0]:
             raise ValueError("公开观测行数与槽位 ID 数量不一致")
@@ -136,6 +152,12 @@ class PublicInferenceService:
         if not structured_slots:
             return actions, opt_chosen_logp, out.public_value
 
+        if any(action_rows[i][1] == ChoiceSchemaKind.ALLOCATE for i in structured_slots) and (
+            obs.choice_alloc_min_each is None
+            or obs.choice_alloc_max_each is None
+            or obs.choice_alloc_allow_unused is None
+        ):
+            raise ValueError("Allocate 需要原始的 min_each、max_each 与 allow_unused")
         device_slots = torch.as_tensor(structured_slots, dtype=torch.long, device=opt_idx.device)
         budget = obs.choice_budget
         min_each = obs.choice_alloc_min_each if obs.choice_alloc_min_each is not None else torch.zeros_like(budget)
@@ -186,7 +208,7 @@ class PublicInferenceService:
                     )
                     picked, lp_val = beams[0] if beams else ([], 0.0)
                     lp = torch.tensor(lp_val, dtype=torch.float32, device=self.device)
-                    if beams and action_trace is not None and not is_ordered:
+                    if beams and action_trace is not None:
                         for step_idx in range(len(picked) + 1):
                             valid, can_stop = pointer._prefix_legality(
                                 picked[:step_idx],
@@ -214,7 +236,7 @@ class PublicInferenceService:
                         # 空合法空间时交由桥接层按槽位上报引擎错误。
                         picked = []
                         lp = torch.zeros((), dtype=torch.float32, device=self.device)
-                if action_trace is not None and valid_masks and not is_ordered:
+                if action_trace is not None and valid_masks:
                     action_trace[i] = (
                         tuple(picked),
                         tuple(tuple(row) for row in torch.stack(valid_masks).tolist()),
@@ -252,13 +274,13 @@ class PublicInferenceService:
         card_id_lookup: list[str],
         top_k: int = 5,
         played_index: int | None = None,
-        budget_profile: str = "neural-v2-fast",
+        budget_profile: str = "neural-v3-fast",
         *,
         pool: RiftboundEnvPool | None = None,
         slot_id: int | None = None,
         search_engine: MctsSearchEngine | None = None,
     ) -> AnalyzePositionResponse:
-        """对单个公开局面输出 Stockfish 风格分析快照（胜率、Top-K 候选与对手读牌热力图）
+        """对单个公开局面输出胜率、Top-K 候选与对手读牌热力图
 
         Args:
             obs: 批大小为 1 的公开观测批次。启用搜索时使用 `pool` 当前槽位的观测。
@@ -321,9 +343,10 @@ class PublicInferenceService:
 
         out = self.net(obs)
         pub_winrate = float((out.public_value[0].item() + 1.0) * 0.5)
-        probs = F.softmax(out.option_logits[0].float(), dim=-1)
         valid_count = int(obs.cand_mask[0].sum().item())
-        k_take = min(top_k, max(valid_count, 1))
+        logits = out.option_logits[0].float()
+        probs = F.softmax(logits, dim=-1) if valid_count else torch.zeros_like(logits)
+        k_take = min(max(top_k, 0), valid_count)
         top_probs, top_idxs = torch.topk(probs, k=k_take)
 
         top_cands: list[CandidateAnalysis] = []
@@ -355,7 +378,7 @@ class PublicInferenceService:
 
         delta: float | None = None
         grade: str | None = None
-        if played_index is not None and valid_count > 0:
+        if played_index is not None and k_take > 0:
             played_prob = float(probs[played_index].item())
             best_prob = float(top_probs[0].item())
             delta = round(played_prob - best_prob, 4)

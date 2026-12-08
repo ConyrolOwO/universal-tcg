@@ -39,7 +39,14 @@ def test_inference_and_eval_never_import_privileged_module() -> None:
     """在推理、搜索、评测、公开模型与 ExIt 采集路径检查特权模块导入"""
     checked_dirs = [AI_ROOT / "inference", AI_ROOT / "eval", AI_ROOT / "search"]
     scripts = AI_ROOT.parent / "scripts"
-    checked_files = [AI_ROOT / "model" / "network.py", scripts / "eval_arena.py", scripts / "collect_stage3_exit.py"]
+    checked_files = [
+        AI_ROOT / "contracts.py",
+        AI_ROOT / "embeddings.py",
+        AI_ROOT / "model" / "__init__.py",
+        AI_ROOT / "model" / "network.py",
+        scripts / "eval_arena.py",
+        scripts / "collect_stage3_exit.py",
+    ]
     for directory in checked_dirs:
         checked_files.extend(sorted(directory.rglob("*.py")))
 
@@ -63,7 +70,7 @@ def test_env_pool_blocks_privileged_observation_in_inference_mode() -> None:
     """推理模式（`enable_privileged=False`）下 Rust 桥必须硬拒绝特权观测请求"""
     bridge = pytest.importorskip("_tcg_ai_bridge")
     if not PACK_PATH.exists() or not DECKS_DIR.exists():
-        pytest.skip("缺少本地 689 槽赛事验证包或赛事牌表目录")
+        pytest.skip("缺少 v136 赛事验证包或赛事牌表目录")
 
     pool = bridge.RiftboundEnvPool(str(PACK_PATH), str(DECKS_DIR), 2, enable_privileged=False)
     pool.reset([(0, 1, 7), (2, 3, 9)])
@@ -72,8 +79,8 @@ def test_env_pool_blocks_privileged_observation_in_inference_mode() -> None:
 
     raw_pub = pool.observe_public()
     obs = PublicObsBatch.from_bridge_dict(raw_pub, device=torch.device("cpu"))
-    cfg = ModelConfig(name="v2-tiny")
-    table = load_aligned_card_features(pool.card_ids())
+    cfg = ModelConfig(name="v3-tiny")
+    table = load_aligned_card_features(pool.card_ids(), struct_features=pool.card_struct_features())
     net = TcgPolicyValueNet(cfg, table).eval()
     with torch.no_grad():
         out1 = net(obs)
@@ -102,7 +109,7 @@ def test_hide_history_redacts_the_opponent_card_identity() -> None:
         actor = int(obs["acting_seat"][0])
         if hidden is not None and hidden[0] != actor:
             _, card_id = hidden
-            history_kinds = np.rint(obs["history_feat"][0, :, 2] * 1024).astype(int)
+            history_kinds = obs["history_action_kind"][0]
             opponent_hide = (history_kinds == hide_kind) & (obs["history_feat"][0, :, 0] == 0)
             opponent_hide &= obs["history_mask"][0]
             assert opponent_hide.any()
@@ -113,7 +120,7 @@ def test_hide_history_redacts_the_opponent_card_identity() -> None:
 
         actions = pool.select_tactical_actions(temperature=0.4, epsilon=0.15)
         if hidden is None and int(obs["choice_schema_kind"][0]) == 0:
-            kinds = np.rint(obs["cand_feat"][0, :, 4] * 1024).astype(int)
+            kinds = obs["cand_action_kind"][0]
             card_ids = obs["cand_card_id"][0]
             choices = np.flatnonzero(obs["cand_mask"][0] & (kinds == hide_kind) & (card_ids > HIDDEN_BACK_CARD_ID))
             if choices.size:

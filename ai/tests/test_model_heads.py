@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
 import torch
+import torch.nn.functional as F
 
 from tcg_ai.contracts import (
+    AUX_TEMPO_DIM,
     CAND_FEAT_DIM,
+    CHOICE_META_DIM,
     DECK_TRACKER_FEAT_DIM,
     ENTITY_FEAT_DIM,
     GLOBAL_DIM,
@@ -17,6 +22,8 @@ from tcg_ai.contracts import (
     MAX_ENTITIES,
     MAX_HISTORY,
     MAX_PRIV_TOKENS,
+    NUM_ACTION_KINDS,
+    NUM_REL_EDGE_TYPES,
     OPP_BELIEF_SLOTS,
     PRIV_FEAT_DIM,
     ModelConfig,
@@ -24,8 +31,8 @@ from tcg_ai.contracts import (
     PublicObsBatch,
 )
 from tcg_ai.embeddings import load_aligned_card_features
-from tcg_ai.model.network import TcgPolicyValueNet
-from tcg_ai.model.privileged import PrivilegedCriticHead
+from tcg_ai.model.network import TcgPolicyValueNet, TcgPolicyValueNetV3
+from tcg_ai.model.privileged import PrivilegedCriticHeadV3
 from tcg_ai.training.rnad import RNaDConfig, compute_rnad_loss, compute_vtrace_targets
 
 
@@ -48,17 +55,22 @@ def _make_synthetic_batch(batch_size: int, device: torch.device) -> tuple[Public
 
     pub = PublicObsBatch(
         global_feat=torch.randn((batch_size, GLOBAL_DIM), device=device),
+        choice_meta_feat=torch.randn((batch_size, CHOICE_META_DIM), device=device),
+        prompt_source_card_id=torch.full((batch_size,), 3, dtype=torch.long, device=device),
+        prompt_source_ptr=torch.full((batch_size,), 4, dtype=torch.long, device=device),
         entity_card_id=torch.randint(0, 50, (batch_size, MAX_ENTITIES), device=device),
         entity_num_feat=torch.randn((batch_size, MAX_ENTITIES, ENTITY_FEAT_DIM), device=device),
         entity_mask=entity_mask,
-        rel_edge_type=torch.randint(0, 8, (batch_size, MAX_ENTITIES, MAX_ENTITIES), device=device),
+        rel_edge_type=torch.randint(0, NUM_REL_EDGE_TYPES, (batch_size, MAX_ENTITIES, MAX_ENTITIES), device=device),
         history_card_id=torch.randint(0, 50, (batch_size, MAX_HISTORY), device=device),
+        history_action_kind=torch.randint(0, NUM_ACTION_KINDS, (batch_size, MAX_HISTORY), device=device),
         history_feat=torch.randn((batch_size, MAX_HISTORY, HISTORY_FEAT_DIM), device=device),
         history_mask=history_mask,
         deck_tracker_card_id=torch.randint(0, 50, (batch_size, MAX_DECK_TRACKER), device=device),
         deck_tracker_feat=torch.randn((batch_size, MAX_DECK_TRACKER, DECK_TRACKER_FEAT_DIM), device=device),
         deck_tracker_mask=deck_mask,
         cand_card_id=torch.randint(0, 50, (batch_size, MAX_CANDIDATES), device=device),
+        cand_action_kind=torch.randint(0, NUM_ACTION_KINDS, (batch_size, MAX_CANDIDATES), device=device),
         cand_feat=torch.randn((batch_size, MAX_CANDIDATES, CAND_FEAT_DIM), device=device),
         cand_src_ptr=cand_src,
         cand_dst_ptr=cand_dst,
@@ -87,20 +99,25 @@ def _make_synthetic_batch(batch_size: int, device: torch.device) -> tuple[Public
 def test_all_four_choice_heads_legality_and_gradients() -> None:
     """验证 Option / Set(+前缀硬掩码+Beam) / Ordered / Allocate 四头 0% 非法率与精确梯度"""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cfg = ModelConfig(name="v2-tiny")
+    cfg = ModelConfig(d_model=32, nhead=4, d_ff=64, num_layers=1, card_proj_dim=16)
     table = load_aligned_card_features([f"card-{i}" for i in range(64)])
-    net = TcgPolicyValueNet(cfg, table).to(device)
+    net = TcgPolicyValueNetV3(cfg, table).to(device)
     card_fused = cfg.card_proj_dim + 64 + cfg.card_delta_dim
-    priv_critic = PrivilegedCriticHead(cfg, card_fused).to(device)
+    priv_critic = PrivilegedCriticHeadV3(cfg, card_fused).to(device)
 
     pub, priv = _make_synthetic_batch(4, device)
     out = net(pub)
-    v_priv = priv_critic(out.h_cls, priv, net)
+    v_priv = priv_critic(out, priv, net, entity_mask=pub.entity_mask)
 
     # 1. Option 头：非法位必须为 -inf，合法位有限
     assert torch.isfinite(out.option_logits[:, :6]).all()
     assert torch.isneginf(out.option_logits[:, 6:]).all()
     assert out.public_value.shape == (4,)
+    assert out.public_value_logit.shape == (4,)
+    torch.testing.assert_close(out.public_value, out.public_value_logit.sigmoid() * 2 - 1)
+    assert out.aux_tempo.shape == (4, AUX_TEMPO_DIM)
+    assert out.aux_search_value is None
+    assert out.aux_search_value_logit is None
     assert out.belief_logits.shape == (4, OPP_BELIEF_SLOTS)
     assert v_priv.shape == (4,)
 
@@ -161,22 +178,196 @@ def test_all_four_choice_heads_legality_and_gradients() -> None:
     grads = [p.grad for p in net.parameters() if p.grad is not None]
     assert len(grads) > 10
     assert all(torch.isfinite(g).all() for g in grads)
+    for gradient in (
+        net.option_head[0].weight.grad,
+        net.pointer_head.ordered_embed.weight.grad,
+        net.allocate_head.alloc_state_proj.weight.grad,
+    ):
+        assert gradient is not None and gradient.count_nonzero() > 0
 
 
-def test_v2_base_parameter_scale_and_bf16_forward() -> None:
-    """验证主力档 `v2-base` 参数量符合 15M–30M 预期且 BF16 前向无 NaN"""
+def test_v3_base_parameter_scale_and_bf16_forward() -> None:
+    """验证 V3 主力档模型的参数规模和 BF16 前向"""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cfg = ModelConfig.from_yaml(Path(__file__).resolve().parents[1] / "configs" / "model_v2_base.yaml")
+    cfg = ModelConfig.from_yaml(Path(__file__).resolve().parents[1] / "configs" / "model_v3_base.yaml")
     table = load_aligned_card_features([f"card-{i}" for i in range(1106)])
-    net = TcgPolicyValueNet(cfg, table).to(device).eval()
+    net = TcgPolicyValueNetV3(cfg, table).to(device).eval()
     n_params = net.parameter_count()
-    assert 12_000_000 <= n_params <= 35_000_000, f"v2-base 参数量异常: {n_params}"
+    assert 12_000_000 <= n_params <= 35_000_000, f"v3-base 参数量异常: {n_params}"
 
     pub, _ = _make_synthetic_batch(2, device)
     with torch.no_grad(), torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         out = net(pub)
     assert torch.isfinite(out.public_value).all()
     assert torch.isfinite(out.belief_logits).all()
+
+
+def test_mixed_pointer_replay_updates_both_schema_embeddings() -> None:
+    """同批重放 Set 与非递增 Ordered，核对单行概率和两个类型嵌入的梯度"""
+    cfg = ModelConfig(d_model=16, nhead=2, d_ff=32, num_layers=1, card_proj_dim=8)
+    table = load_aligned_card_features([f"card-{i}" for i in range(64)])
+    net = TcgPolicyValueNetV3(cfg, table)
+    pub, _ = _make_synthetic_batch(2, torch.device("cpu"))
+    out = net(pub)
+    pointer = net.pointer_head
+    choices = [[0, 2], [2, 0]]
+    order_flags = [False, True]
+    masks, stops, expected = [], [], []
+    for row, (picks, is_ordered) in enumerate(zip(choices, order_flags, strict=True)):
+        valid, can_stop = zip(
+            *[
+                pointer._prefix_legality(picks[:step], pub.cand_mask[row : row + 1], 1, 2, is_ordered, None)
+                for step in range(3)
+            ],
+            strict=True,
+        )
+        masks.append(torch.stack(valid))
+        stops.append(can_stop)
+        expected.append(
+            pointer.evaluate_sequence(
+                out.h_cls[row : row + 1],
+                out.cand_h[row : row + 1],
+                pub.cand_mask[row : row + 1],
+                picks,
+                1,
+                2,
+                is_ordered,
+            )
+        )
+    logp, centered, entropy = pointer.evaluate_sequences(
+        out.h_cls,
+        out.cand_h,
+        torch.tensor(choices),
+        torch.stack(masks),
+        torch.tensor(stops),
+        is_ordered=torch.tensor(order_flags),
+    )
+    torch.testing.assert_close(logp, torch.stack(expected), atol=1e-6, rtol=0)
+    assert torch.isfinite(centered).all() and (entropy > 0).all()
+    (-logp.sum()).backward()
+    assert (pointer.ordered_embed.weight.grad.abs().sum(dim=1) > 0).all()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_v3_model_switches_and_directed_outputs(enabled: bool) -> None:
+    """对照 C1、C2、C3 与独立搜索值头的前向和反向行为"""
+    cfg = ModelConfig(
+        d_model=32,
+        nhead=4,
+        num_layers=1,
+        d_ff=64,
+        card_proj_dim=16,
+        option_logit_cap=3.0 if enabled else None,
+        embed_init_std=0.02 if enabled else None,
+        concat_choice_meta_to_cls=enabled,
+        value_use_cand_summary=enabled,
+        use_aux_search_value_head=enabled,
+    )
+    table = load_aligned_card_features([f"card-{i}" for i in range(64)])
+    torch.manual_seed(703)
+    net = TcgPolicyValueNetV3(cfg, table)
+    assert TcgPolicyValueNetV3 is TcgPolicyValueNet
+    for embedding in (
+        net.segment_embed,
+        net.history_pos_embed,
+        net.pointer_head.ordered_embed,
+        net.pointer_head.step_pos_embed,
+        net.action_kind_embed,
+    ):
+        scale = embedding.weight.std().item()
+        if enabled:
+            assert 0.012 < scale < 0.029
+        else:
+            assert scale > 0.5
+
+    pub, _ = _make_synthetic_batch(2, torch.device("cpu"))
+    with torch.no_grad():
+        net.option_head[-1].bias.fill_(7.0)
+        if net.aux_search_value_head is not None:
+            net.aux_search_value_head[-1].bias.fill_(30.0)
+    out = net(pub)
+    legal_logits = out.option_logits[pub.cand_mask]
+    if enabled:
+        assert legal_logits.abs().max() < cfg.option_logit_cap
+        assert out.aux_search_value is not None and out.aux_search_value.shape == (2,)
+        assert out.aux_search_value_logit is not None and out.aux_search_value_logit.shape == (2,)
+        assert (out.aux_search_value_logit > 20.0).all()
+        torch.testing.assert_close(out.aux_search_value, 2 * out.aux_search_value_logit.sigmoid() - 1)
+    else:
+        assert legal_logits.min() > 3.0
+        assert out.aux_search_value is None
+        assert out.aux_search_value_logit is None
+    assert torch.isneginf(out.option_logits[~pub.cand_mask]).all()
+    with torch.no_grad():
+        mixed_cls = net(replace(pub, choice_meta_feat=-pub.choice_meta_feat))
+        mixed_value = net(replace(pub, cand_feat=-pub.cand_feat))
+    assert bool((out.h_cls - mixed_cls.h_cls).abs().max() > 1e-4) is enabled
+    assert bool((out.public_value_logit - mixed_value.public_value_logit).abs().max() > 1e-4) is enabled
+
+    loss = legal_logits.mean() + out.public_value_logit.mean() + out.aux_tempo.square().mean()
+    if out.aux_search_value_logit is not None:
+        search_value = out.aux_search_value_logit.new_tensor([-0.5, 0.5])
+        search_loss = F.binary_cross_entropy_with_logits(out.aux_search_value_logit, (search_value + 1) / 2)
+        assert torch.isfinite(search_loss)
+        (skip_grad,) = torch.autograd.grad(search_loss, net.global_skip_proj.weight, retain_graph=True)
+        assert skip_grad.count_nonzero() > 0
+        loss = loss + search_loss
+    loss.backward()
+    for weight in (net.global_skip_proj.weight, net.cand_final_norm.weight, net.action_kind_embed.weight):
+        assert weight.grad is not None and weight.grad.count_nonzero() > 0
+    if net.aux_search_value_head is not None:
+        assert net.aux_search_value_head[-1].weight.grad.count_nonzero() > 0
+
+
+@pytest.mark.parametrize(("value", "target"), [(0.99, -0.99), (-0.99, 0.99), (0.0, -1.5), (0.0, 1.5)])
+def test_critic_additive_returns_and_prior_stop_grad(value: float, target: float) -> None:
+    """验证零残差、强优劣符号翻转和无饱和回报尺度"""
+    cfg = ModelConfig(d_model=16, nhead=2, d_ff=32, num_layers=1, card_proj_dim=8)
+    table = load_aligned_card_features([f"card-{i}" for i in range(64)])
+    net = TcgPolicyValueNetV3(cfg, table)
+    critic = PrivilegedCriticHeadV3(cfg, cfg.card_proj_dim + cfg.card_struct_dim + cfg.card_delta_dim)
+    pub, priv = _make_synthetic_batch(2, torch.device("cpu"))
+    prior = torch.full((2,), value, requires_grad=True)
+    out = replace(net(pub), public_value=prior)
+    torch.testing.assert_close(critic(out, priv, net, entity_mask=pub.entity_mask), prior, atol=0, rtol=0)
+    with torch.no_grad():
+        critic.value_out[-1].bias.fill_(target - value)
+    actual = critic(out, priv, net, entity_mask=pub.entity_mask)
+    torch.testing.assert_close(actual, torch.full_like(actual, target), atol=1e-6, rtol=0)
+    actual.sum().backward()
+    assert prior.grad is None
+    torch.testing.assert_close(critic.value_out[-1].bias.grad, torch.tensor([2.0]))
+
+
+@pytest.mark.parametrize("detach", [False, True])
+def test_critic_entity_context_masks_and_backbone_detach(detach: bool) -> None:
+    """验证实体交叉注意力、空实体安全回退和主干梯度开关"""
+    cfg = ModelConfig(d_model=16, nhead=2, d_ff=32, num_layers=1, card_proj_dim=8, detach_backbone_for_priv=detach)
+    table = load_aligned_card_features([f"card-{i}" for i in range(64)])
+    net = TcgPolicyValueNetV3(cfg, table)
+    critic = PrivilegedCriticHeadV3(cfg, cfg.card_proj_dim + cfg.card_struct_dim + cfg.card_delta_dim)
+    pub, priv = _make_synthetic_batch(2, torch.device("cpu"))
+    with torch.no_grad():
+        critic.value_out[-1].weight.normal_(std=0.2)
+        encoded = net(pub)
+    h_cls = encoded.h_cls.detach().requires_grad_()
+    ent_h = encoded.ent_h.detach().requires_grad_()
+    prior = encoded.public_value.detach().requires_grad_()
+    out = replace(encoded, h_cls=h_cls, ent_h=ent_h, public_value=prior)
+    pub.entity_mask[1].zero_()
+    actual = critic(out, priv, net, entity_mask=pub.entity_mask)
+    changed = replace(out, ent_h=-ent_h)
+    compared = critic(changed, priv, net, entity_mask=pub.entity_mask)
+    assert torch.isfinite(actual).all()
+    assert (actual[0] - compared[0]).abs() > 1e-4
+    torch.testing.assert_close(actual[1], compared[1], atol=0, rtol=0)
+    actual.sum().backward()
+    assert prior.grad is None
+    for activation in (h_cls, ent_h):
+        if detach:
+            assert activation.grad is None
+        else:
+            assert activation.grad is not None and activation.grad.count_nonzero() > 0
 
 
 def test_vtrace_alternating_seat_sign_flip() -> None:

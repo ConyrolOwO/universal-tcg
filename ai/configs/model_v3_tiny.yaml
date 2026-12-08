@@ -1,0 +1,17 @@
+name: v3-tiny
+d_model: 192
+nhead: 4
+num_layers: 3
+d_ff: 512
+cand_layers: 2
+priv_layers: 2
+card_proj_dim: 96
+card_struct_dim: 64
+card_delta_dim: 32
+dropout: 0.0
+option_logit_cap: null
+embed_init_std: 0.02
+concat_choice_meta_to_cls: false
+value_use_cand_summary: false
+detach_backbone_for_priv: false
+use_aux_search_value_head: false
