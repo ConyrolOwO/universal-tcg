@@ -36,9 +36,10 @@ PACK_PATH = _find_pack()
 
 
 def test_inference_and_eval_never_import_privileged_module() -> None:
-    """在推理、搜索、评测与公开模型路径检查特权模块导入"""
+    """在推理、搜索、评测、公开模型与 ExIt 采集路径检查特权模块导入"""
     checked_dirs = [AI_ROOT / "inference", AI_ROOT / "eval", AI_ROOT / "search"]
-    checked_files = [AI_ROOT / "model" / "network.py", AI_ROOT.parent / "scripts" / "eval_arena.py"]
+    scripts = AI_ROOT.parent / "scripts"
+    checked_files = [AI_ROOT / "model" / "network.py", scripts / "eval_arena.py", scripts / "collect_stage3_exit.py"]
     for directory in checked_dirs:
         checked_files.extend(sorted(directory.rglob("*.py")))
 
