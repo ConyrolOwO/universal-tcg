@@ -1,10 +1,12 @@
 //! Owned public-only search forks that advance through the live slot adapter.
 
+use std::collections::BTreeMap;
+
 use tcg_riftbound::duel::DeterminizationDeck;
 
 use super::{
-    Arc, BTreeMap, BridgeAction, CARD_ID_OFFSET, CardDefId, ChoiceSchema, FoldingConfig, HashSet,
-    LoadedDeck, LoadedPack, MAX_HISTORY, OPP_BELIEF_SLOTS, OppTrackerAlignment, PublicHistoryEvent,
+    Arc, BridgeAction, CARD_ID_OFFSET, CardDefId, ChoiceSchema, FoldingConfig, HashSet, LoadedDeck,
+    LoadedPack, MAX_HISTORY, OPP_BELIEF_SLOTS, OppTrackerAlignment, PublicHistoryEvent,
     PublicObsFrame, RiftboundEnvPoolCore, RiftboundEnvSlot, SeatId, StepStatus,
     extract_choice_info, forced_action, step_single_slot,
 };
@@ -37,6 +39,11 @@ impl RiftboundEnvPoolCore {
                     .slots
                     .get(id)
                     .ok_or_else(|| format!("slot index out of range: {id}"))?;
+                if live.opening.is_some() {
+                    return Err(format!(
+                        "slot {id} is in opening mulligan; use direct policy instead of MCTS"
+                    ));
+                }
                 let (Some(session), Some(request), false) =
                     (&live.session, live.pending, live.done)
                 else {
@@ -44,8 +51,10 @@ impl RiftboundEnvPoolCore {
                 };
                 let mut slot = RiftboundEnvSlot::new_empty(id);
                 slot.deck_indices = live.deck_indices;
+                slot.starting_seat = live.starting_seat;
                 slot.session = Some(session.clone());
                 slot.pending = Some(request);
+                slot.cand_to_native.clone_from(&live.cand_to_native);
                 slot.done = false;
                 slot.total_decisions = live.total_decisions;
                 slot.public_frame.clone_from(&live.public_frame);
@@ -158,7 +167,18 @@ impl SearchPosition {
     }
 
     pub fn forced_action(&self) -> Option<BridgeAction> {
+        if self.slot.public_frame.choice_meta.schema_kind == 0 {
+            return (self.slot.cand_to_native.len() == 1).then_some(BridgeAction::Option(0));
+        }
         forced_action(self.slot.session.as_ref()?, self.slot.pending?)
+    }
+
+    /// Return the native kind associated with a published candidate index.
+    pub fn candidate_kind(&self, index: usize) -> Option<u16> {
+        let native = usize::from(*self.slot.cand_to_native.get(index)?);
+        let request = self.slot.pending?;
+        let view = self.slot.session.as_ref()?.observe(request.actor)?;
+        Some(view.candidates()?.get(native)?.kind)
     }
 
     pub fn accepts_action(&self, action: &BridgeAction) -> bool {
@@ -168,16 +188,17 @@ impl SearchPosition {
         let Some(view) = session.observe(request.actor) else {
             return false;
         };
-        let (schema, count) = extract_choice_info(&view, Some(request));
+        let (schema, _) = extract_choice_info(&view, Some(request));
         match (schema, action) {
-            (ChoiceSchema::Option, BridgeAction::Option(index)) => usize::from(*index) < count,
+            (ChoiceSchema::Option, BridgeAction::Option(index)) => {
+                usize::from(*index) < self.slot.cand_to_native.len()
+            }
             (ChoiceSchema::Set { .. }, BridgeAction::Set(items))
             | (ChoiceSchema::Ordered { .. }, BridgeAction::Ordered(items)) => {
                 self.slot.set_prefix_legality(items).1
             }
             (ChoiceSchema::Allocate { .. }, BridgeAction::Allocate(items)) => {
-                let candidates: Vec<_> = (0..count).filter_map(|i| u16::try_from(i).ok()).collect();
-                schema.accepts_allocation(&candidates, items)
+                schema.accepts_allocation(&self.slot.cand_to_native, items)
             }
             _ => false,
         }

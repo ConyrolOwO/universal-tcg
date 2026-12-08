@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Mutex, time::Instant};
 
-use numpy::{IntoPyArray, PyArray1, PyArray3, PyArrayMethods};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
@@ -14,20 +14,26 @@ use crate::{
         env_pool::PublicObsBatch,
         folding::FoldingConfig,
         schema::{
-            BridgeAction, CAND_FEAT_DIM, DECK_TRACKER_FEAT_DIM, ENTITY_FEAT_DIM, GLOBAL_DIM,
-            HISTORY_FEAT_DIM, MAX_CANDIDATES, MAX_DECK_TRACKER, MAX_ENTITIES, MAX_HISTORY,
-            MAX_PRIV_TOKENS, OPP_BELIEF_SLOTS, PRIV_FEAT_DIM,
+            BridgeAction, CAND_FEAT_DIM, CARD_STRUCT_DIM, CHOICE_META_DIM, DECK_TRACKER_FEAT_DIM,
+            ENTITY_FEAT_DIM, FEAT_ABI_VERSION, GLOBAL_DIM, HISTORY_FEAT_DIM, MAX_CANDIDATES,
+            MAX_DECK_TRACKER, MAX_ENTITIES, MAX_HISTORY, MAX_PRIV_TOKENS, NUM_ACTION_KINDS,
+            NUM_REL_EDGE_TYPES, OPP_BELIEF_SLOTS, PRIV_FEAT_DIM,
         },
     },
     mcts::{
-        ActionPrior, LeafEvaluation, MctsBatchSearch, MctsSearchOutput, RootSpec, SearchBudget,
-        VoteMode, aggregate_cross_world_votes, mix_belief_with_floor,
+        ActionPrior, FpuMode, LeafEvaluation, MctsBatchSearch, MctsSearchOutput, RootSpec,
+        SearchBudget, VoteMode, aggregate_cross_world_votes, mix_belief_with_floor,
     },
     riftbound::adapter::RiftboundEnvPoolCore,
 };
 
 type ActionWire = (String, PyObject);
 type LeafBatch<'py> = (Bound<'py, PyDict>, Vec<(usize, usize)>);
+type TacticalBatch<'py> = (
+    Vec<ActionWire>,
+    Bound<'py, PyArray2<f32>>,
+    Bound<'py, PyArray1<bool>>,
+);
 
 /// Python-facing Rayon parallel Riftbound environment pool (`Send + Sync` via outer `Mutex`).
 #[pyclass(name = "RiftboundEnvPool")]
@@ -46,7 +52,8 @@ impl PyRiftboundEnvPool {
 #[pymethods]
 impl PyRiftboundEnvPool {
     #[new]
-    #[pyo3(signature = (pack_path, decks_dir, num_envs, enable_privileged=false, fold_forced_single=true, record_trace=false))]
+    #[pyo3(signature = (pack_path, decks_dir, num_envs, enable_privileged=false, fold_forced_single=true, record_trace=false, fold_equivalent_runes=true, expose_mulligan=false))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         pack_path: String,
         decks_dir: String,
@@ -54,10 +61,14 @@ impl PyRiftboundEnvPool {
         enable_privileged: bool,
         fold_forced_single: bool,
         record_trace: bool,
+        fold_equivalent_runes: bool,
+        expose_mulligan: bool,
     ) -> PyResult<Self> {
         let folding = FoldingConfig {
             fold_forced_single,
             record_trace,
+            fold_equivalent_runes,
+            expose_mulligan,
             ..FoldingConfig::default()
         };
         let core = RiftboundEnvPoolCore::new(
@@ -83,8 +94,25 @@ impl PyRiftboundEnvPool {
         Ok(self.lock_core()?.enable_privileged)
     }
 
+    #[getter]
+    fn expose_mulligan(&self) -> PyResult<bool> {
+        Ok(self.lock_core()?.folding.expose_mulligan)
+    }
+
     fn card_ids(&self) -> PyResult<Vec<String>> {
         Ok(self.lock_core()?.card_ids().to_vec())
+    }
+
+    fn card_struct_features<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        let features = self.lock_core()?.card_struct_features().to_vec();
+        let rows = features.len() / CARD_STRUCT_DIM;
+        PyArray1::from_vec(py, features)
+            .reshape([rows, CARD_STRUCT_DIM])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    fn feat_abi_version(&self) -> &'static str {
+        FEAT_ABI_VERSION
     }
 
     fn deck_ids(&self) -> PyResult<Vec<String>> {
@@ -108,13 +136,27 @@ impl PyRiftboundEnvPool {
     }
 
     /// Reset all slots in parallel (releases Python GIL during Rayon execution).
-    fn reset(&self, py: Python<'_>, matchups: Vec<(usize, usize, u64)>) -> PyResult<()> {
+    #[pyo3(signature = (matchups, *, first_seat=None))]
+    fn reset(
+        &self,
+        py: Python<'_>,
+        matchups: Vec<(usize, usize, u64)>,
+        first_seat: Option<u8>,
+    ) -> PyResult<()> {
+        let first = first_seat
+            .map(|seat| {
+                (seat < 2)
+                    .then(|| tcg_core::SeatId::new(seat))
+                    .flatten()
+                    .ok_or_else(|| PyValueError::new_err("first_seat must be 0 or 1"))
+            })
+            .transpose()?;
         py.allow_threads(|| {
             let mut guard = self
                 .core
                 .lock()
                 .map_err(|_| "EnvPool mutex poisoned".to_owned())?;
-            guard.reset_all(&matchups)
+            guard.reset_all_with_first(&matchups, first)
         })
         .map_err(PyRuntimeError::new_err)
     }
@@ -168,7 +210,7 @@ impl PyRiftboundEnvPool {
 
     /// Start a public-only search without retaining a lock on the live pool.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (slot_ids, root_actions, root_priors, root_values, root_beliefs, budget_profile, seed, num_worlds=None, sims_per_world=None, deadline_ms=None, risk_lambda=None, vote_mode=None, c_scale=None, c_puct=None))]
+    #[pyo3(signature = (slot_ids, root_actions, root_priors, root_values, root_beliefs, budget_profile, seed, num_worlds=None, sims_per_world=None, deadline_ms=None, risk_lambda=None, vote_mode=None, c_scale=None, c_puct=None, *, fpu_mode=None, root_fpu_reduction=None, child_fpu_reduction=None, min_key_action_visits_per_world=None, key_action_coverage_width=None, root_puct=None, root_gumbel_scale=None))]
     fn init_mcts_search(
         &self,
         py: Python<'_>,
@@ -186,6 +228,13 @@ impl PyRiftboundEnvPool {
         vote_mode: Option<&str>,
         c_scale: Option<f32>,
         c_puct: Option<f32>,
+        fpu_mode: Option<&str>,
+        root_fpu_reduction: Option<f32>,
+        child_fpu_reduction: Option<f32>,
+        min_key_action_visits_per_world: Option<u32>,
+        key_action_coverage_width: Option<usize>,
+        root_puct: Option<bool>,
+        root_gumbel_scale: Option<f32>,
     ) -> PyResult<PyMctsBatchRunner> {
         let count = slot_ids.len();
         if [
@@ -204,8 +253,8 @@ impl PyRiftboundEnvPool {
         }
         let mut budget = match budget_profile {
             "ex-it-train" => SearchBudget::ex_it_train(),
-            "neural-v2-fast" => SearchBudget::fast(),
-            "neural-v2-tournament" => SearchBudget::tournament(),
+            "neural-v3-fast" | "neural-v2-fast" => SearchBudget::fast(),
+            "neural-v3-tournament" | "neural-v2-tournament" => SearchBudget::tournament(),
             _ => {
                 return Err(PyValueError::new_err(format!(
                     "unknown search budget: {budget_profile}"
@@ -229,6 +278,26 @@ impl PyRiftboundEnvPool {
         }
         budget.c_scale = c_scale.unwrap_or(budget.c_scale);
         budget.c_puct = c_puct.unwrap_or(budget.c_puct);
+        if let Some(mode) = fpu_mode {
+            budget.fpu_mode = match mode {
+                "public_value" | "PublicValue" => FpuMode::PublicValue,
+                "katago" | "KataGo" => FpuMode::KataGo,
+                "parent_mean" | "ParentMean" => FpuMode::ParentMean,
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "fpu_mode must be 'public_value', 'katago', or 'parent_mean'",
+                    ));
+                }
+            };
+        }
+        budget.root_fpu_reduction = root_fpu_reduction.unwrap_or(budget.root_fpu_reduction);
+        budget.child_fpu_reduction = child_fpu_reduction.unwrap_or(budget.child_fpu_reduction);
+        budget.min_key_action_visits_per_world =
+            min_key_action_visits_per_world.unwrap_or(budget.min_key_action_visits_per_world);
+        budget.key_action_coverage_width =
+            key_action_coverage_width.unwrap_or(budget.key_action_coverage_width);
+        budget.root_puct = root_puct.unwrap_or(budget.root_puct);
+        budget.root_gumbel_scale = root_gumbel_scale.unwrap_or(budget.root_gumbel_scale);
         let actions = parse_action_priors(py, root_actions, root_priors)?;
         let search = py
             .allow_threads(|| {
@@ -365,6 +434,25 @@ impl PyRiftboundEnvPool {
         Ok(dict)
     }
 
+    /// Return only the current actor's public state and ballot as structured JSON.
+    fn describe_public_slot(&self, slot_id: usize) -> PyResult<String> {
+        self.lock_core()?
+            .describe_public_slot(slot_id)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Check an action against the current projected ballot without applying it.
+    fn validate_public_action(
+        &self,
+        py: Python<'_>,
+        slot_id: usize,
+        action: ActionWire,
+    ) -> PyResult<()> {
+        self.lock_core()?
+            .validate_public_action(slot_id, &parse_action(py, action)?)
+            .map_err(PyValueError::new_err)
+    }
+
     /// Return the native next-candidate mask and stop flag for the current request.
     fn set_prefix_legality(
         &self,
@@ -401,6 +489,34 @@ impl PyRiftboundEnvPool {
         acts.into_iter()
             .map(|action| action_to_python(py, action))
             .collect()
+    }
+
+    /// Return the actions, the teacher distribution, and the epsilon exploration mask.
+    #[pyo3(signature = (temperature=0.0, epsilon=0.0))]
+    fn select_tactical_actions_with_policy<'py>(
+        &self,
+        py: Python<'py>,
+        temperature: f32,
+        epsilon: f32,
+    ) -> PyResult<TacticalBatch<'py>> {
+        let (actions, policy, explored) = py
+            .allow_threads(|| {
+                let mut core = self
+                    .core
+                    .lock()
+                    .map_err(|_| "EnvPool mutex poisoned".to_owned())?;
+                Ok::<_, String>(core.select_tactical_actions_with_policy(temperature, epsilon))
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        let batch = actions.len();
+        let actions = actions
+            .into_iter()
+            .map(|action| action_to_python(py, action))
+            .collect::<PyResult<_>>()?;
+        let policy = PyArray1::from_vec(py, policy.into_flattened())
+            .reshape([batch, MAX_CANDIDATES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok((actions, policy, explored.into_pyarray(py)))
     }
 
     /// Export serialized JSON trace for slot `slot_id` (requires `record_trace=True`).
@@ -597,6 +713,10 @@ fn search_output_to_python(
             dict.set_item("q_mean", candidate.q_mean)?;
             dict.set_item("q_std", candidate.q_std)?;
             dict.set_item("risk_adjusted_score", candidate.risk_adjusted_score)?;
+            dict.set_item("raw_prior_rank", candidate.raw_prior_rank)?;
+            dict.set_item("protected_root_admitted", candidate.protected_root_admitted)?;
+            dict.set_item("worlds_visited", candidate.worlds_visited)?;
+            dict.set_item("world_coverage", candidate.world_coverage)?;
             let variation = candidate
                 .principal_variation
                 .into_iter()
@@ -616,12 +736,27 @@ fn public_batch_to_pydict<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let b = batch.batch_size;
     let dict = PyDict::new(py);
+    dict.set_item("feat_abi_version", FEAT_ABI_VERSION)?;
 
     dict.set_item(
         "global_feat",
         PyArray1::from_vec(py, batch.global_feat)
             .reshape([b, GLOBAL_DIM])
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "choice_meta_feat",
+        PyArray1::from_vec(py, batch.choice_meta_feat)
+            .reshape([b, CHOICE_META_DIM])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "prompt_source_card_id",
+        batch.prompt_source_card_id.into_pyarray(py),
+    )?;
+    dict.set_item(
+        "prompt_source_ptr",
+        batch.prompt_source_ptr.into_pyarray(py),
     )?;
     dict.set_item(
         "entity_card_id",
@@ -650,6 +785,12 @@ fn public_batch_to_pydict<'py>(
     dict.set_item(
         "history_card_id",
         PyArray1::from_vec(py, batch.history_card_id)
+            .reshape([b, MAX_HISTORY])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "history_action_kind",
+        PyArray1::from_vec(py, batch.history_action_kind)
             .reshape([b, MAX_HISTORY])
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
     )?;
@@ -686,6 +827,12 @@ fn public_batch_to_pydict<'py>(
     dict.set_item(
         "cand_card_id",
         PyArray1::from_vec(py, batch.cand_card_id)
+            .reshape([b, MAX_CANDIDATES])
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+    )?;
+    dict.set_item(
+        "cand_action_kind",
+        PyArray1::from_vec(py, batch.cand_action_kind)
             .reshape([b, MAX_CANDIDATES])
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
     )?;
@@ -749,13 +896,14 @@ fn public_batch_to_pydict<'py>(
 
 /// Expose MCTS risk-averse voting helper directly to Python inference/search tests.
 #[pyfunction]
-#[pyo3(signature = (prior_logits, per_world_q, per_world_visits, risk_lambda=0.15))]
+#[pyo3(signature = (prior_logits, per_world_q, per_world_visits, risk_lambda=0.15, world_weights=None))]
 fn mcts_aggregate_votes<'py>(
     py: Python<'py>,
     prior_logits: Vec<f32>,
     per_world_q: Vec<Vec<f32>>,
     per_world_visits: Vec<Vec<u32>>,
     risk_lambda: f32,
+    world_weights: Option<Vec<f32>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let width = prior_logits.len();
     if width == 0
@@ -771,9 +919,17 @@ fn mcts_aggregate_votes<'py>(
     }
     let mut budget = SearchBudget::fast();
     budget.risk_lambda = risk_lambda;
-    let res = py.allow_threads(|| {
-        aggregate_cross_world_votes(&prior_logits, &per_world_q, &per_world_visits, &budget)
-    });
+    let res = py
+        .allow_threads(|| {
+            aggregate_cross_world_votes(
+                &prior_logits,
+                &per_world_q,
+                &per_world_visits,
+                &budget,
+                world_weights.as_deref(),
+            )
+        })
+        .map_err(PyValueError::new_err)?;
     let dict = PyDict::new(py);
     dict.set_item("best_action", res.best_action)?;
     dict.set_item("improved_policy", res.improved_policy.into_pyarray(py))?;
@@ -790,6 +946,27 @@ fn mcts_mix_belief(belief_probs: Vec<f32>, uniform_floor: f32) -> Vec<f32> {
 }
 
 pub fn register_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("FEAT_ABI_VERSION", FEAT_ABI_VERSION)?;
+    m.add("NUM_REL_EDGE_TYPES", NUM_REL_EDGE_TYPES)?;
+    for (name, value) in [
+        ("GLOBAL_DIM", GLOBAL_DIM),
+        ("CHOICE_META_DIM", CHOICE_META_DIM),
+        ("ENTITY_FEAT_DIM", ENTITY_FEAT_DIM),
+        ("CAND_FEAT_DIM", CAND_FEAT_DIM),
+        ("HISTORY_FEAT_DIM", HISTORY_FEAT_DIM),
+        ("CARD_STRUCT_DIM", CARD_STRUCT_DIM),
+        ("NUM_ACTION_KINDS", NUM_ACTION_KINDS),
+        ("MAX_ENTITIES", MAX_ENTITIES),
+        ("MAX_HISTORY", MAX_HISTORY),
+        ("MAX_DECK_TRACKER", MAX_DECK_TRACKER),
+        ("OPP_BELIEF_SLOTS", OPP_BELIEF_SLOTS),
+        ("DECK_TRACKER_FEAT_DIM", DECK_TRACKER_FEAT_DIM),
+        ("MAX_CANDIDATES", MAX_CANDIDATES),
+        ("MAX_PRIV_TOKENS", MAX_PRIV_TOKENS),
+        ("PRIV_FEAT_DIM", PRIV_FEAT_DIM),
+    ] {
+        m.add(name, value)?;
+    }
     m.add_class::<PyRiftboundEnvPool>()?;
     m.add_class::<PyMctsBatchRunner>()?;
     m.add_function(wrap_pyfunction!(mcts_aggregate_votes, m)?)?;

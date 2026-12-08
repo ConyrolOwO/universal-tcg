@@ -1,23 +1,30 @@
 //! Fixed-shape public and training-only privileged observation contracts.
 //!
-//! Tensor dimensions strictly match the V2 architecture specification in
-//! `TCG AI/设计/Rust 加速桥与零拷贝特征工程设计.md`.
+//! Tensor dimensions match the frozen V3 feature-engineering specification.
 
 use serde::{Deserialize, Serialize};
 use tcg_core::choice::ChoiceSchema;
 
 /// Global scalar feature dimension per decision frame.
-pub const GLOBAL_DIM: usize = 96;
+pub const GLOBAL_DIM: usize = 136;
+/// Version identifier for the observation tensors and static card table.
+pub const FEAT_ABI_VERSION: &str = "feat3";
+/// Numeric feature dimension of the current ballot metadata.
+pub const CHOICE_META_DIM: usize = 16;
+/// Numeric feature dimension per static card definition.
+pub const CARD_STRUCT_DIM: usize = 64;
+/// Size of the discrete action-kind vocabulary.
+pub const NUM_ACTION_KINDS: usize = 1024;
 /// Maximum number of public entity tokens per decision frame.
 pub const MAX_ENTITIES: usize = 96;
 /// Numeric feature dimension per public entity token.
-pub const ENTITY_FEAT_DIM: usize = 48;
+pub const ENTITY_FEAT_DIM: usize = 80;
 /// Number of discrete relation edge types injected into Graph-Biased Attention.
-pub const NUM_REL_EDGE_TYPES: u8 = 8;
+pub const NUM_REL_EDGE_TYPES: u8 = 11;
 /// Maximum number of recent public history event tokens.
 pub const MAX_HISTORY: usize = 32;
 /// Numeric feature dimension per history event token.
-pub const HISTORY_FEAT_DIM: usize = 24;
+pub const HISTORY_FEAT_DIM: usize = 16;
 /// Maximum number of public deck-tracker slots (24 own + 24 opponent unknown pool).
 pub const MAX_DECK_TRACKER: usize = 48;
 /// Opponent unknown pool slots tracked for Belief supervision.
@@ -27,7 +34,7 @@ pub const DECK_TRACKER_FEAT_DIM: usize = 16;
 /// Maximum number of legal candidate tokens per ballot.
 pub const MAX_CANDIDATES: usize = 64;
 /// Numeric feature dimension per candidate token.
-pub const CAND_FEAT_DIM: usize = 40;
+pub const CAND_FEAT_DIM: usize = 32;
 /// Maximum number of training-only privileged tokens (opp hand + concealed + top-4 decks).
 pub const MAX_PRIV_TOKENS: usize = 32;
 /// Numeric feature dimension per privileged token.
@@ -52,6 +59,9 @@ pub enum RelEdgeType {
     ContestOpponent = 5,
     OwnerLegend = 6,
     LinkedExile = 7,
+    ChainSource = 8,
+    ChainTargetSecondary = 9,
+    TargetedByChain = 10,
 }
 
 /// Numeric encoding of `tcg_core::choice::ChoiceSchema` for Python/PyTorch heads.
@@ -158,17 +168,22 @@ impl ChoiceMeta {
 #[derive(Clone, Debug)]
 pub struct PublicObsFrame {
     pub global_feat: [f32; GLOBAL_DIM],
+    pub choice_meta_feat: [f32; CHOICE_META_DIM],
+    pub prompt_source_card_id: u16,
+    pub prompt_source_ptr: i16,
     pub entity_card_id: [u16; MAX_ENTITIES],
     pub entity_num_feat: Vec<f32>, // MAX_ENTITIES * ENTITY_FEAT_DIM
     pub entity_mask: [bool; MAX_ENTITIES],
     pub rel_edge_type: Vec<u8>, // MAX_ENTITIES * MAX_ENTITIES
     pub history_card_id: [u16; MAX_HISTORY],
+    pub history_action_kind: [u16; MAX_HISTORY],
     pub history_feat: Vec<f32>, // MAX_HISTORY * HISTORY_FEAT_DIM
     pub history_mask: [bool; MAX_HISTORY],
     pub deck_tracker_card_id: [u16; MAX_DECK_TRACKER],
     pub deck_tracker_feat: Vec<f32>, // MAX_DECK_TRACKER * DECK_TRACKER_FEAT_DIM
     pub deck_tracker_mask: [bool; MAX_DECK_TRACKER],
     pub cand_card_id: [u16; MAX_CANDIDATES],
+    pub cand_action_kind: [u16; MAX_CANDIDATES],
     pub cand_feat: Vec<f32>, // MAX_CANDIDATES * CAND_FEAT_DIM
     pub cand_src_ptr: [i16; MAX_CANDIDATES],
     pub cand_dst_ptr: [i16; MAX_CANDIDATES],
@@ -180,17 +195,22 @@ impl Default for PublicObsFrame {
     fn default() -> Self {
         Self {
             global_feat: [0.0; GLOBAL_DIM],
+            choice_meta_feat: [0.0; CHOICE_META_DIM],
+            prompt_source_card_id: PAD_CARD_ID,
+            prompt_source_ptr: -1,
             entity_card_id: [PAD_CARD_ID; MAX_ENTITIES],
             entity_num_feat: vec![0.0; MAX_ENTITIES * ENTITY_FEAT_DIM],
             entity_mask: [false; MAX_ENTITIES],
             rel_edge_type: vec![RelEdgeType::None as u8; MAX_ENTITIES * MAX_ENTITIES],
             history_card_id: [PAD_CARD_ID; MAX_HISTORY],
+            history_action_kind: [0; MAX_HISTORY],
             history_feat: vec![0.0; MAX_HISTORY * HISTORY_FEAT_DIM],
             history_mask: [false; MAX_HISTORY],
             deck_tracker_card_id: [PAD_CARD_ID; MAX_DECK_TRACKER],
             deck_tracker_feat: vec![0.0; MAX_DECK_TRACKER * DECK_TRACKER_FEAT_DIM],
             deck_tracker_mask: [false; MAX_DECK_TRACKER],
             cand_card_id: [PAD_CARD_ID; MAX_CANDIDATES],
+            cand_action_kind: [0; MAX_CANDIDATES],
             cand_feat: vec![0.0; MAX_CANDIDATES * CAND_FEAT_DIM],
             cand_src_ptr: [-1; MAX_CANDIDATES],
             cand_dst_ptr: [-1; MAX_CANDIDATES],
@@ -204,17 +224,22 @@ impl PublicObsFrame {
     /// Reset all buffers in place without reallocating heap storage.
     pub fn clear(&mut self) {
         self.global_feat.fill(0.0);
+        self.choice_meta_feat.fill(0.0);
+        self.prompt_source_card_id = PAD_CARD_ID;
+        self.prompt_source_ptr = -1;
         self.entity_card_id.fill(PAD_CARD_ID);
         self.entity_num_feat.fill(0.0);
         self.entity_mask.fill(false);
         self.rel_edge_type.fill(RelEdgeType::None as u8);
         self.history_card_id.fill(PAD_CARD_ID);
+        self.history_action_kind.fill(0);
         self.history_feat.fill(0.0);
         self.history_mask.fill(false);
         self.deck_tracker_card_id.fill(PAD_CARD_ID);
         self.deck_tracker_feat.fill(0.0);
         self.deck_tracker_mask.fill(false);
         self.cand_card_id.fill(PAD_CARD_ID);
+        self.cand_action_kind.fill(0);
         self.cand_feat.fill(0.0);
         self.cand_src_ptr.fill(-1);
         self.cand_dst_ptr.fill(-1);
@@ -223,11 +248,13 @@ impl PublicObsFrame {
     }
 
     /// Serialize all public tensor bytes deterministically for byte-for-byte zero-leak audits.
-    pub fn digest_bytes(&self) -> Vec<u8> {
+    pub fn to_audit_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(32_768);
-        for &v in &self.global_feat {
+        for &v in self.global_feat.iter().chain(&self.choice_meta_feat) {
             out.extend_from_slice(&v.to_bits().to_le_bytes());
         }
+        out.extend_from_slice(&self.prompt_source_card_id.to_le_bytes());
+        out.extend_from_slice(&self.prompt_source_ptr.to_le_bytes());
         for &v in &self.entity_card_id {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -238,7 +265,7 @@ impl PublicObsFrame {
             out.push(u8::from(v));
         }
         out.extend_from_slice(&self.rel_edge_type);
-        for &v in &self.history_card_id {
+        for &v in self.history_card_id.iter().chain(&self.history_action_kind) {
             out.extend_from_slice(&v.to_le_bytes());
         }
         for &v in &self.history_feat {
@@ -256,7 +283,7 @@ impl PublicObsFrame {
         for &v in &self.deck_tracker_mask {
             out.push(u8::from(v));
         }
-        for &v in &self.cand_card_id {
+        for &v in self.cand_card_id.iter().chain(&self.cand_action_kind) {
             out.extend_from_slice(&v.to_le_bytes());
         }
         for &v in &self.cand_feat {
@@ -280,7 +307,14 @@ impl PublicObsFrame {
         out.push(u8::from(self.choice_meta.allow_unused));
         out.extend_from_slice(&self.choice_meta.candidate_count.to_le_bytes());
         out.push(self.choice_meta.acting_seat);
+        out.push(u8::from(self.choice_meta.done));
+        out.extend_from_slice(&self.choice_meta.winner_code.to_le_bytes());
         out
+    }
+
+    /// Serialize the public observation for existing audit callers.
+    pub fn digest_bytes(&self) -> Vec<u8> {
+        self.to_audit_bytes()
     }
 }
 

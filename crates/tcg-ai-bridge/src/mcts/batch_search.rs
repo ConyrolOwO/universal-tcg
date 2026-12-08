@@ -9,10 +9,12 @@ use std::{
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tcg_core::random::{RngSource, Xoshiro256PlusPlus};
+use tcg_riftbound::ballots::PriorityActionKind;
 
 use super::{
-    SearchBudget, aggregate_cross_world_votes,
+    SearchBudget,
     tree::{RootPlan, WorldTree, compare_statistics, prior_probabilities, ranked_legal_actions},
+    vote_sampled_worlds,
 };
 use crate::{
     common::{
@@ -65,6 +67,14 @@ pub struct MctsCandidate {
     pub q_std: f32,
     pub risk_adjusted_score: f32,
     pub principal_variation: Vec<BridgeAction>,
+    /// One-based rank under the original public priors, before Top-K and Gumbel.
+    pub raw_prior_rank: usize,
+    /// A protected option displaced an ordinary action at the Top-K cutoff.
+    pub protected_root_admitted: bool,
+    /// Number of successfully sampled worlds with a completed visit to this action.
+    pub worlds_visited: u32,
+    /// Fraction of successfully sampled worlds that visited the action.
+    pub world_coverage: f32,
 }
 
 /// Search decision and diagnostics for one root, in the caller's slot order.
@@ -86,6 +96,7 @@ struct Root {
     slot_id: usize,
     actions: Vec<ActionPrior>,
     public_value: f32,
+    plan: RootPlan,
     worlds: Range<usize>,
     elapsed_ms: Option<u64>,
 }
@@ -126,7 +137,7 @@ impl MctsBatchSearch {
 
     /// Include the caller's snapshot preparation time in the search deadline.
     pub fn init_roots_at(
-        specs: Vec<RootSpec>,
+        mut specs: Vec<RootSpec>,
         budget: SearchBudget,
         seed: u64,
         started_at: Instant,
@@ -137,7 +148,7 @@ impl MctsBatchSearch {
             .ok_or("search deadline out of range")?;
         let mut slots = HashSet::with_capacity(specs.len());
         let mut roots = Vec::with_capacity(specs.len());
-        for spec in &specs {
+        for spec in &mut specs {
             let slot_id = spec.position.slot_id();
             if !slots.insert(slot_id) {
                 return Err(format!("duplicate search slot {slot_id}"));
@@ -145,14 +156,21 @@ impl MctsBatchSearch {
             if !spec.value.is_finite() {
                 return Err(format!("search slot {slot_id} has a non-finite root value"));
             }
+            let protected = protected_options(&spec.position);
+            add_protected_actions(&mut spec.actions, &protected);
             let actions = ranked_legal_actions(&spec.position, &spec.actions, MAX_CANDIDATES);
             if actions.is_empty() {
                 return Err(format!("search slot {slot_id} has no legal root action"));
             }
+            let slot_seed = root_seed(seed, slot_id);
+            let plan = RootPlan::new(&actions, &budget, slot_seed, |index| {
+                protected.contains(&actions[index].action)
+            });
             roots.push(Root {
                 slot_id,
                 actions,
                 public_value: spec.value.clamp(-1.0, 1.0),
+                plan,
                 worlds: 0..0,
                 elapsed_ms: None,
             });
@@ -307,6 +325,41 @@ impl MctsBatchSearch {
     }
 }
 
+fn root_seed(seed: u64, slot_id: usize) -> u64 {
+    seed ^ (slot_id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+fn protected_options(position: &SearchPosition) -> Vec<BridgeAction> {
+    (0..MAX_CANDIDATES)
+        .filter_map(|index| {
+            let kind = position.candidate_kind(index)?;
+            let action = BridgeAction::Option(index as u16);
+            ((kind == PriorityActionKind::Pass as u16
+                || kind == PriorityActionKind::EndTurn as u16)
+                && position.accepts_action(&action))
+            .then_some(action)
+        })
+        .collect()
+}
+
+fn add_protected_actions(actions: &mut Vec<ActionPrior>, protected: &[BridgeAction]) {
+    let missing_logit = actions
+        .iter()
+        .map(|prior| prior.logit)
+        .filter(|logit| logit.is_finite())
+        .fold(-80.0_f32, f32::min)
+        .next_down()
+        .max(-f32::MAX);
+    for action in protected {
+        if !actions.iter().any(|prior| prior.action == *action) {
+            actions.push(ActionPrior {
+                action: action.clone(),
+                logit: missing_logit,
+            });
+        }
+    }
+}
+
 fn init_worlds(
     root_index: usize,
     root: &Root,
@@ -318,8 +371,7 @@ fn init_worlds(
     if root.actions.len() == 1 || Instant::now() >= deadline {
         return Vec::new();
     }
-    let slot_seed = seed ^ (root.slot_id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    let plan = RootPlan::new(&root.actions, budget, slot_seed);
+    let slot_seed = root_seed(seed, root.slot_id);
     let mut rng = Xoshiro256PlusPlus::from_seed(slot_seed ^ 0x5186_8547_7d08_4883);
     // Sessions can move between threads. Their derived board caches are local.
     let sources: Vec<_> = (0..budget.num_worlds)
@@ -352,7 +404,7 @@ fn init_worlds(
                         world.tree = Some(WorldTree::new(
                             position,
                             &root.actions,
-                            &plan,
+                            &root.plan,
                             root.public_value,
                         ));
                         return world;
@@ -383,13 +435,18 @@ fn validate_budget(budget: &SearchBudget) -> Result<(), String> {
             budget.c_visit,
             budget.c_scale,
             budget.root_gumbel_scale,
+            budget.root_fpu_reduction,
+            budget.child_fpu_reduction,
         ]
         .iter()
         .any(|&value| !value.is_finite() || value < 0.0)
         || !budget.c_puct.is_finite()
         || budget.c_puct <= 0.0
+        || (budget.min_key_action_visits_per_world > 0 && budget.key_action_coverage_width == 0)
     {
-        return Err("invalid search risk, Belief floor, PUCT or Gumbel scale".into());
+        return Err(
+            "invalid search risk, Belief floor, PUCT, Gumbel, FPU or coverage settings".into(),
+        );
     }
     Ok(())
 }
@@ -405,28 +462,26 @@ fn finish_root(
         .iter()
         .filter_map(|world| world.tree.as_ref())
         .collect();
-    let evaluated: Vec<_> = sampled
-        .iter()
-        .copied()
-        .filter(|world| world.simulations() > 0)
-        .collect();
-    let (mut q, mut visits): (Vec<_>, Vec<_>) = evaluated
+    // A sampled world without completed simulations still has a public root
+    // estimate and contributes its share of the world distribution.
+    let (mut q, mut visits): (Vec<_>, Vec<_>) = sampled
         .iter()
         .map(|world| world.root_statistics(root.actions.len()))
         .unzip();
-    let simulations: u32 = evaluated.iter().map(|world| world.simulations()).sum();
-    if simulations == 0 {
+    let simulations: u32 = sampled.iter().map(|world| world.simulations()).sum();
+    if sampled.is_empty() {
         q.push(vec![root.public_value; root.actions.len()]);
         visits.push(vec![0; root.actions.len()]);
     }
     let logits: Vec<_> = root.actions.iter().map(|action| action.logit).collect();
     let priors = prior_probabilities(&logits);
-    let vote = aggregate_cross_world_votes(&logits, &q, &visits, budget);
+    let vote = vote_sampled_worlds(&logits, &q, &visits, budget);
     let best = vote.best_action;
     let (mut candidates, mut diagnostics) = (Vec::with_capacity(root.actions.len()), Vec::new());
     for (index, (prior, prior_prob)) in root.actions.iter().zip(priors).enumerate() {
         let action_visits: u32 = visits.iter().map(|row| row[index]).sum();
-        let representative_world = evaluated
+        let worlds_visited = visits.iter().filter(|row| row[index] > 0).count() as u32;
+        let representative_world = sampled
             .iter()
             .enumerate()
             .filter(|&(world, _)| visits[world][index] > 0)
@@ -452,6 +507,10 @@ fn finish_root(
             risk_adjusted_score: vote.risk_scores[index],
             principal_variation: representative_world
                 .map_or_else(Vec::new, |(_, world)| world.principal_variation(index)),
+            raw_prior_rank: index + 1,
+            protected_root_admitted: root.plan.protected_admitted[index],
+            worlds_visited,
+            world_coverage: worlds_visited as f32 / sampled.len().max(1) as f32,
         });
     }
     for error in worlds.iter().filter_map(|world| world.diagnostic.as_ref()) {
@@ -590,6 +649,8 @@ mod tests {
             num_worlds: 3,
             sims_per_world: 8,
             deadline_ms: 10_000,
+            min_key_action_visits_per_world: 1,
+            key_action_coverage_width: 2,
             ..SearchBudget::fast()
         };
         let mut search = MctsBatchSearch::init_roots(root_specs(), budget.clone(), 93).unwrap();
@@ -628,6 +689,15 @@ mod tests {
             assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
             assert_eq!(output.simulations_completed, 24);
             assert_eq!(output.worlds_sampled, 3);
+            for rank in 1..=2 {
+                let candidate = output
+                    .top_candidates
+                    .iter()
+                    .find(|item| item.raw_prior_rank == rank)
+                    .unwrap();
+                assert_eq!(candidate.worlds_visited, 3);
+                assert_eq!(candidate.world_coverage, 1.0);
+            }
             assert_eq!(output.best_action, output.top_candidates[0].action);
             assert_eq!(
                 output.top_candidates[0].principal_variation.first(),
@@ -679,24 +749,26 @@ mod tests {
 
     #[test]
     fn expired_search_uses_a_legal_prior_and_keeps_a_normalized_policy() {
+        let mut budget = SearchBudget::fast();
+        budget.deadline_ms = 1;
+        let actions = vec![
+            ActionPrior {
+                action: BridgeAction::Option(7),
+                logit: 0.0,
+            },
+            ActionPrior {
+                action: BridgeAction::Option(2),
+                logit: -1.0,
+            },
+        ];
         let root = Root {
             slot_id: 4,
-            actions: vec![
-                ActionPrior {
-                    action: BridgeAction::Option(2),
-                    logit: -1.0,
-                },
-                ActionPrior {
-                    action: BridgeAction::Option(7),
-                    logit: 0.0,
-                },
-            ],
+            plan: RootPlan::new(&actions, &budget, 0, |_| false),
+            actions,
             public_value: 0.25,
             worlds: 0..0,
             elapsed_ms: None,
         };
-        let mut budget = SearchBudget::fast();
-        budget.deadline_ms = 1;
         let started_at = Instant::now() - Duration::from_millis(2);
         let mut search = MctsBatchSearch {
             roots: vec![root],
@@ -717,5 +789,78 @@ mod tests {
         assert_eq!(output.simulations_completed, 0);
         assert_eq!(output.search_winrate, 0.625);
         assert!((output.improved_policy.iter().map(|(_, p)| p).sum::<f32>() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn omitted_legal_end_turn_is_restored_and_hard_admitted_in_a_real_root() {
+        let Some((pack, decks)) = real_pack_and_decks() else {
+            return;
+        };
+        let mut pool = RiftboundEnvPoolCore::new(&pack, &decks, 1, false, FoldingConfig::default())
+            .expect("load real pack");
+        pool.reset_all(&[(0, 1, 103)]).expect("start live game");
+        let position = pool.search_positions(&[0]).unwrap().pop().unwrap();
+        let protected = protected_options(&position);
+        let [BridgeAction::Option(end)] = protected.as_slice() else {
+            panic!("opening root should expose exactly one accepted EndTurn option");
+        };
+        assert_eq!(
+            position.candidate_kind(usize::from(*end)),
+            Some(PriorityActionKind::EndTurn as u16)
+        );
+        let meta = pool.slots[0].public_frame.choice_meta;
+        let actions: Vec<_> = (0..meta.candidate_count)
+            .filter(|index| index != end)
+            .map(|index| ActionPrior {
+                action: BridgeAction::Option(index),
+                logit: -f32::from(index),
+            })
+            .collect();
+        assert!(actions.len() >= 2);
+        let raw_rank = actions.len() + 1;
+        let budget = SearchBudget {
+            top_k_actions: 2,
+            deadline_ms: 1,
+            ..SearchBudget::fast()
+        };
+        let root = RootSpec {
+            position,
+            actions,
+            belief: Vec::new(),
+            value: 0.0,
+        };
+        let output = MctsBatchSearch::init_roots_at(
+            vec![root],
+            budget,
+            45,
+            Instant::now() - Duration::from_secs(1),
+        )
+        .unwrap()
+        .finish()
+        .pop()
+        .unwrap();
+        let end_turn = output
+            .top_candidates
+            .iter()
+            .find(|item| item.action == protected[0])
+            .unwrap();
+        assert_eq!(end_turn.raw_prior_rank, raw_rank);
+        assert!(end_turn.protected_root_admitted);
+        assert_eq!(end_turn.worlds_visited, 0);
+        assert_eq!(end_turn.world_coverage, 0.0);
+    }
+
+    #[test]
+    fn rejects_invalid_fpu_reductions_and_enabled_empty_key_coverage() {
+        let mut budget = SearchBudget::fast();
+        budget.root_fpu_reduction = -0.01;
+        assert!(validate_budget(&budget).is_err());
+        budget.root_fpu_reduction = 0.0;
+        budget.child_fpu_reduction = f32::INFINITY;
+        assert!(validate_budget(&budget).is_err());
+        budget.child_fpu_reduction = 0.15;
+        budget.key_action_coverage_width = 0;
+        budget.min_key_action_visits_per_world = 1;
+        assert!(validate_budget(&budget).is_err());
     }
 }

@@ -9,20 +9,29 @@
 
 use serde::{Deserialize, Serialize};
 use tcg_core::{
-    SeatId,
+    SeatId, ZoneId,
     choice::ChoiceSchema,
     observation::{CandidateAction, OpaqueHandle},
     random::{RngSource, Xoshiro256PlusPlus},
 };
+use tcg_ir::eval::ExprHost;
 use tcg_riftbound::{
     ballots::{PriorityActionKind, PriorityResponse},
-    duel::{Duel, PriorityPrompt, RiftboundSession, SessionPhase, SessionRequest},
+    duel::{Duel, DuelObservation, PriorityPrompt, RiftboundSession, SessionPhase, SessionRequest},
     legend_resources::LEGEND_RESOURCE_ACTION,
     movement::RouteRule,
     priority::Window,
     resources::RuneActionKind,
-    setup::{OpeningView, SeatZone},
+    setup::{OpeningView, READY, SeatZone},
 };
+
+mod heuristics;
+use heuristics::Board;
+
+#[cfg(test)]
+pub(crate) mod baseline;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     common::schema::{BridgeAction, MAX_CANDIDATES},
@@ -173,66 +182,32 @@ pub fn public_board_score<R: RngSource + Clone>(
     if let Some(winner) = duel.turn().winner() {
         return if winner == viewer { 1000.0 } else { -1000.0 };
     }
-    let opp = SeatId::new(1 - viewer.index()).unwrap_or(viewer);
-    let scores = duel.turn().scores();
-    let own_pts = scores.points(viewer).unwrap_or(0) as f32;
-    let opp_pts = scores.points(opp).unwrap_or(0) as f32;
-
-    let mut bf_delta = 0.0_f32;
-    for field in duel.battlefield_control() {
-        match field.controller {
-            Some(c) if c == viewer => bf_delta += 1.0,
-            Some(_) => bf_delta -= 1.0,
-            None => {}
-        }
-    }
-
-    let mut might_delta = 0.0_f32;
-    let mut unit_delta = 0.0_f32;
-    let mut rune_delta = 0.0_f32;
-    let mut hand_cnt = 0.0_f32;
-    if let Some(view) = duel.observe(viewer) {
-        let zones = duel.zones();
-        if let Some(hz) = zones.owned(viewer, SeatZone::Hand) {
-            hand_cnt = f32::from(view.zone_total(hz).unwrap_or(0));
-        }
-        for seat in [viewer, opp] {
-            let sign = if seat == viewer { 1.0 } else { -1.0 };
-            if let Some(rz) = zones.owned(seat, SeatZone::Runes) {
-                rune_delta += sign * f32::from(view.zone_total(rz).unwrap_or(0));
-            }
-            if let Some(bz) = zones.owned(seat, SeatZone::Base)
-                && let Some(cards) = view.cards_in(bz)
-            {
-                for c in cards {
-                    let meta = pack.quick_meta(c.definition);
-                    if meta.is_unit {
-                        unit_delta += sign;
-                        might_delta += sign * f32::from(meta.might);
-                    }
-                }
-            }
-        }
-        for field in duel.battlefield_control() {
-            if let Some(cards) = view.cards_in(field.site) {
-                for c in cards {
-                    let sign = if c.controller == viewer { 1.0 } else { -1.0 };
-                    let meta = pack.quick_meta(c.definition);
-                    if meta.is_unit {
-                        unit_delta += sign * 1.15;
-                        might_delta += sign * f32::from(meta.might) * 1.15;
-                    }
-                }
-            }
-        }
-    }
-
-    (own_pts - opp_pts) * 6.0
-        + bf_delta * 2.2
-        + might_delta * 0.35
-        + unit_delta * 0.45
+    let Some(view) = duel.observe(viewer) else {
+        return 0.0;
+    };
+    let board = Board::new(duel, pack, viewer, &view);
+    let unit_score: f32 = board
+        .fighters
+        .iter()
+        .filter(|unit| unit.health > 0)
+        .map(|unit| {
+            let sign = if unit.controller == viewer { 1.0 } else { -1.0 };
+            sign * (0.45 + 0.23 * unit.might as f32 + 0.16 * unit.health as f32)
+        })
+        .sum();
+    let zones = duel.zones();
+    let count = |seat, zone| {
+        zones
+            .owned(seat, zone)
+            .and_then(|z| view.zone_total(z))
+            .map_or(0.0, f32::from)
+    };
+    let rune_delta = count(viewer, SeatZone::Runes) - count(board.opponent, SeatZone::Runes);
+    (board.points[0] as f32 - board.points[1] as f32) * 6.0
+        + (board.held[0] as f32 - board.held[1] as f32) * 2.2
+        + unit_score
         + rune_delta * 0.65
-        + hand_cnt * 0.20
+        + count(viewer, SeatZone::Hand) * 0.20
 }
 
 /// Universal curve-based mulligan: replace up to 2 opening cards above `max_cost` energy.
@@ -261,8 +236,7 @@ pub fn select_mulligan_handles(
     ranked.into_iter().take(2).map(|(_, h)| h).collect()
 }
 
-/// Choose a legal `BridgeAction` using universal Riftbound heuristics modulated by `persona`,
-/// optional 1-ply `Duel::clone()` lookahead, and optional softmax temperature / ε exploration.
+/// Choose a legal action in the native candidate index space.
 pub fn select_tactical_action<R: RngSource + Clone>(
     session: &RiftboundSession<'_, R>,
     pack: &LoadedPack,
@@ -272,258 +246,393 @@ pub fn select_tactical_action<R: RngSource + Clone>(
     epsilon: f32,
     bot_rng: &mut Xoshiro256PlusPlus,
 ) -> BridgeAction {
+    let count = session
+        .observe(request.actor)
+        .map_or(0, |view| extract_choice_info(&view, Some(request)).1)
+        .min(MAX_CANDIDATES);
+    let native: [u16; MAX_CANDIDATES] = std::array::from_fn(|i| i as u16);
+    select_tactical_action_with_policy(
+        session,
+        pack,
+        request,
+        persona,
+        temperature,
+        epsilon,
+        bot_rng,
+        &native[..count],
+    )
+    .action
+}
+
+pub(crate) struct TacticalSelection {
+    pub action: BridgeAction,
+    pub policy_probs: [f32; MAX_CANDIDATES],
+    pub is_random_explore: bool,
+}
+
+impl TacticalSelection {
+    fn without_policy(action: BridgeAction) -> Self {
+        Self {
+            action,
+            policy_probs: [0.0; MAX_CANDIDATES],
+            is_random_explore: false,
+        }
+    }
+}
+
+/// Label options in the representative index space before applying ε exploration.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_tactical_action_with_policy<R: RngSource + Clone>(
+    session: &RiftboundSession<'_, R>,
+    pack: &LoadedPack,
+    request: SessionRequest,
+    persona: &TacticalPersona,
+    temperature: f32,
+    epsilon: f32,
+    bot_rng: &mut Xoshiro256PlusPlus,
+    cand_to_native: &[u16],
+) -> TacticalSelection {
     let Some(view) = session.observe(request.actor) else {
-        return BridgeAction::Option(0);
+        return TacticalSelection::without_policy(BridgeAction::Option(0));
     };
     let (schema, len) = extract_choice_info(&view, Some(request));
-    if len == 0 {
-        return match schema {
-            ChoiceSchema::Set { .. } => BridgeAction::Set(Vec::new()),
-            ChoiceSchema::Ordered { .. } => BridgeAction::Ordered(Vec::new()),
-            ChoiceSchema::Allocate { .. } => BridgeAction::Allocate(Vec::new()),
-            ChoiceSchema::Option => BridgeAction::Option(0),
-        };
-    }
-
-    match schema {
+    let candidates = view.candidates().unwrap_or_default();
+    let duel = session.duel();
+    let board = Board::new(duel, pack, request.actor, &view);
+    let selected = session.public_prompt_context(request.actor);
+    let action = match schema {
         ChoiceSchema::Option => {
-            let Some(cands) = view.candidates() else {
-                return BridgeAction::Option(0);
-            };
-            let n = cands.len();
-            if n <= 1 {
-                return BridgeAction::Option(0);
+            let count = cand_to_native.len().min(MAX_CANDIDATES);
+            if count == 0 {
+                return TacticalSelection::without_policy(BridgeAction::Option(0));
             }
-
-            // ε-uniform exploration for Stage 1 diversity
-            if epsilon > 0.0 && rand_unit_f32(bot_rng) < epsilon {
-                let idx = (bot_rng.next_u64().unwrap_or(0) as usize) % n;
-                return BridgeAction::Option(u16::try_from(idx).unwrap_or(0));
-            }
-
-            let in_priority = matches!(request.phase, SessionPhase::Priority(_));
-            let window = session.duel().turn().priority().window();
-            let in_main = in_priority && matches!(window, Window::Main(_));
-            let holds_reaction = in_main
-                && persona.hold_reaction_bonus > 0.0
-                && has_reaction_in_hand(session.duel(), pack, request.actor, &view);
-
-            let mut scores: Vec<f32> = cands
-                .iter()
-                .map(|c| {
-                    score_option_candidate(
-                        session.duel(),
-                        pack,
-                        request.actor,
-                        c,
-                        &view,
-                        persona,
-                        in_priority,
-                        in_main,
-                        holds_reaction,
-                    )
-                })
-                .collect();
-
-            // Optional 1-ply `Duel::clone()` lookahead (`~1 µs/clone`) on main/showdown priority choices.
-            if persona.use_clone_lookahead
-                && persona.lookahead_weight > 0.0
-                && let SessionPhase::Priority(PriorityPrompt::Choice {
-                    request: prio_req, ..
-                }) = request.phase
-            {
-                let base_board = public_board_score(session.duel(), pack, request.actor);
-                let mut order: Vec<usize> = (0..n).collect();
-                order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-                for &idx in order.iter().take(12) {
-                    let mut probe = session.duel().clone();
-                    let resp = PriorityResponse {
-                        request: prio_req,
-                        option: u16::try_from(idx).unwrap_or(0),
-                    };
-                    if probe
-                        .submit_priority(request.actor, resp, |_, _| RouteRule::default())
-                        .is_ok()
-                    {
-                        let delta = public_board_score(&probe, pack, request.actor) - base_board;
-                        scores[idx] += delta.clamp(-8.0, 20.0) * persona.lookahead_weight;
-                    }
-                }
-            }
-
-            let chosen = if temperature > 1e-4 {
-                sample_softmax(&scores, temperature, bot_rng)
-            } else {
-                scores
-                    .iter()
-                    .enumerate()
-                    .max_by(|(_, a), (_, b)| a.total_cmp(b))
-                    .map(|(i, _)| i)
-                    .unwrap_or(0)
-            };
-            BridgeAction::Option(u16::try_from(chosen).unwrap_or(0))
+            let scores = option_scores(
+                duel,
+                pack,
+                &view,
+                request,
+                persona,
+                &board,
+                &cand_to_native[..count],
+            );
+            return choose_option(&scores, temperature, epsilon, bot_rng);
         }
-        ChoiceSchema::Set { .. } => BridgeAction::Set(select_group(
-            session,
-            request,
-            matches!(request.phase, SessionPhase::Move),
-        )),
-        ChoiceSchema::Ordered { .. } => {
-            BridgeAction::Ordered(select_group(session, request, false))
+        ChoiceSchema::Set { .. } if request.phase == SessionPhase::Move => {
+            let picks = selected
+                .as_ref()
+                .and_then(|prompt| prompt.target_zone)
+                .and_then(|target| board.choose_move(session, request, target, candidates))
+                .unwrap_or_else(|| select_group(session, request));
+            BridgeAction::Set(picks)
         }
+        ChoiceSchema::Set { .. } => BridgeAction::Set(select_group(session, request)),
+        ChoiceSchema::Ordered { .. } => BridgeAction::Ordered(select_group(session, request)),
         ChoiceSchema::Allocate {
             budget,
             min_each,
             max_each,
-            ..
+            allow_unused,
         } => {
-            let mut remaining = budget.saturating_sub(min_each.saturating_mul(len as i32));
-            let mut pairs = Vec::with_capacity(len);
-            let span = max_each.saturating_sub(min_each).max(0);
-            for i in 0..len {
-                let extra = remaining.clamp(0, span);
-                remaining = remaining.saturating_sub(extra);
-                pairs.push((u16::try_from(i).unwrap_or(0), min_each + extra));
-            }
-            BridgeAction::Allocate(pairs)
+            let targets: Vec<_> = (0..len.min(MAX_CANDIDATES))
+                .map(|i| {
+                    let handle = candidates.get(i)?.subject?;
+                    board
+                        .fighters
+                        .iter()
+                        .find(|fighter| fighter.handle == handle)
+                        .copied()
+                })
+                .collect();
+            BridgeAction::Allocate(heuristics::allocate(
+                &targets,
+                budget,
+                min_each,
+                max_each,
+                allow_unused,
+                request.actor,
+            ))
         }
-    }
+    };
+    TacticalSelection::without_policy(action)
 }
 
 fn select_group<R: RngSource + Clone>(
     session: &RiftboundSession<'_, R>,
     request: SessionRequest,
-    prefer_more: bool,
 ) -> Vec<u16> {
     let mut picked = Vec::new();
     loop {
         let (mask, can_stop) = session.set_prefix_legality(request, &picked, MAX_CANDIDATES);
-        if can_stop && !prefer_more {
+        if can_stop {
             return picked;
         }
         let Some(index) = mask.iter().position(|&legal| legal) else {
-            return if can_stop { picked } else { Vec::new() };
+            return Vec::new();
         };
-        picked.push(u16::try_from(index).expect("candidate limit fits in u16"));
+        picked.push(index as u16);
     }
 }
 
-fn has_reaction_in_hand<R: RngSource + Clone>(
+fn reaction_energy<R: RngSource + Clone>(
     duel: &Duel<'_, R>,
     pack: &LoadedPack,
     actor: SeatId,
-    view: &tcg_riftbound::duel::DuelObservation<'_>,
-) -> bool {
-    let Some(hz) = duel.zones().owned(actor, SeatZone::Hand) else {
-        return false;
-    };
-    view.cards_in(hz).is_some_and(|cards| {
-        cards
-            .iter()
-            .any(|c| pack.quick_meta(c.definition).is_reaction)
-    })
+    view: &DuelObservation<'_>,
+) -> Option<u32> {
+    let hand = duel.zones().owned(actor, SeatZone::Hand)?;
+    view.cards_in(hand)?
+        .iter()
+        .filter_map(|card| {
+            let meta = pack.quick_meta(card.definition);
+            (meta.is_reaction && meta.has_printed_cost).then_some(u32::from(meta.energy))
+        })
+        .min()
 }
 
-#[allow(clippy::too_many_arguments)]
+fn option_scores<R: RngSource + Clone>(
+    duel: &Duel<'_, R>,
+    pack: &LoadedPack,
+    view: &DuelObservation<'_>,
+    request: SessionRequest,
+    persona: &TacticalPersona,
+    board: &Board<'_>,
+    indices: &[u16],
+) -> Vec<f32> {
+    let actor = request.actor;
+    let window = duel.turn().priority().window();
+    let in_priority = matches!(
+        request.phase,
+        SessionPhase::Priority(PriorityPrompt::Choice { .. })
+    );
+    let in_main = in_priority && matches!(window, Window::Main(_));
+    let reaction = reaction_energy(duel, pack, actor, view);
+    let ready_energy = duel
+        .zones()
+        .owned(actor, SeatZone::Runes)
+        .and_then(|zone| view.cards_in(zone))
+        .unwrap_or_default()
+        .iter()
+        .filter(|rune| rune.orientation == READY && rune.controller == actor)
+        .count() as u32;
+    let energy = duel
+        .resource_amount(actor, pack.energy_resource)
+        .unwrap_or(0)
+        .saturating_add(ready_energy);
+    let scoring = OptionScoring {
+        board,
+        in_priority,
+        in_main,
+        reaction,
+        energy,
+    };
+    let observed = view.candidates().unwrap_or_default();
+    let mut scores: Vec<_> = indices
+        .iter()
+        .map(|&index| {
+            observed.get(usize::from(index)).map_or(0.0, |cand| {
+                score_option_candidate(duel, pack, view, request, persona, &scoring, cand)
+            })
+        })
+        .collect();
+    // Lookahead stops after announcing a public deploy or move. No VM, draw,
+    // opponent information or hidden-order simulation runs inside this probe.
+    if persona.use_clone_lookahead
+        && persona.lookahead_weight > 0.0
+        && let SessionPhase::Priority(PriorityPrompt::Choice {
+            request: native, ..
+        }) = request.phase
+    {
+        let base_board = public_board_score(duel, pack, actor);
+        let mut order: Vec<usize> = (0..indices.len()).collect();
+        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+        for &i in order.iter().take(12) {
+            let index = indices[i];
+            let Some(candidate) = observed.get(usize::from(index)) else {
+                continue;
+            };
+            if candidate.kind != PriorityActionKind::Move as u16
+                && candidate.kind != PriorityActionKind::PlayUnit as u16
+            {
+                continue;
+            }
+            let mut probe = duel.clone();
+            let response = PriorityResponse {
+                request: native,
+                option: index,
+            };
+            if probe
+                .submit_priority(actor, response, |_, _| RouteRule::default())
+                .is_ok()
+                && probe.project(None).is_ok()
+            {
+                let delta = public_board_score(&probe, pack, actor) - base_board;
+                scores[i] += delta.clamp(-3.0, 5.0) * persona.lookahead_weight;
+            }
+        }
+    }
+    scores
+}
+
+struct OptionScoring<'a> {
+    board: &'a Board<'a>,
+    in_priority: bool,
+    in_main: bool,
+    reaction: Option<u32>,
+    energy: u32,
+}
+
 fn score_option_candidate<R: RngSource + Clone>(
     duel: &Duel<'_, R>,
     pack: &LoadedPack,
-    actor: SeatId,
-    cand: &CandidateAction,
-    view: &tcg_riftbound::duel::DuelObservation<'_>,
+    view: &DuelObservation<'_>,
+    request: SessionRequest,
     persona: &TacticalPersona,
-    in_priority: bool,
-    in_main: bool,
-    holds_reaction: bool,
+    ctx: &OptionScoring<'_>,
+    cand: &CandidateAction,
 ) -> f32 {
-    let subject_meta = cand
+    let actor = request.actor;
+    let meta = cand
         .subject
         .and_then(|h| duel.visible_choice_entity(actor, h))
-        .and_then(|e| duel.world().resolve_entity(e))
-        .map(|st| pack.quick_meta(st.definition));
-
+        .and_then(|entity| duel.world().resolve_entity(entity))
+        .map(|state| pack.quick_meta(state.definition));
+    let destination = |aux| u8::try_from(aux).ok().map(ZoneId);
+    let board = ctx.board;
+    let own_hold = board.points[0] + board.held[0] >= 8;
+    let opponent_hold = board.points[1] + board.held[1] >= 8;
+    let holds_reaction = ctx.reaction.is_some_and(|cost| cost <= ctx.energy);
+    let tags = PriorityActionKind::Move as u16;
     let mut score = match cand.kind {
-        k if k == PriorityActionKind::Move as u16 => {
-            let mut base = 5.4 * persona.move_weight;
-            // Bonus when moving toward an uncontrolled or opponent-controlled battlefield.
-            if let Some(field) = duel
-                .battlefield_control()
-                .iter()
-                .find(|f| u16::from(f.site.0) == cand.aux)
-            {
-                if field.controller != Some(actor) {
-                    base += 1.4;
-                } else {
-                    base -= 0.4;
-                }
-            }
-            base
+        kind if kind == tags => {
+            let bonus = destination(cand.aux).map_or(0.0, |zone| board.move_bonus(duel, zone));
+            4.6 * persona.move_weight + bonus
         }
-        k if k == PriorityActionKind::PlayUnit as u16 => {
-            let might_bonus = subject_meta.map_or(0.0, |m| f32::from(m.might) * 0.20);
-            4.8 * persona.unit_weight + might_bonus
+        kind if kind == PriorityActionKind::PlayUnit as u16 => {
+            let value = meta.map_or(0.0, |m| {
+                let might = f32::from(m.might).min(16.0);
+                might * 0.26 - f32::from(m.energy) * 0.10
+            });
+            4.9 * persona.unit_weight
+                + value
+                + destination(cand.aux).map_or(0.0, |zone| board.deploy_bonus(zone))
         }
-        k if k == PriorityActionKind::PlayGear as u16 => 4.4 * persona.gear_weight,
-        k if k == PriorityActionKind::ActivateGear as u16 => 4.0 * persona.gear_weight,
-        k if k == PriorityActionKind::PlaySpell as u16 => {
-            let mut s = 3.8 * persona.spell_weight;
-            // Universal reaction restraint: avoid burning pure Reaction spells in empty Main Phase.
-            if in_main && subject_meta.is_some_and(|m| m.is_reaction) {
-                s -= 1.8;
-            }
-            s
-        }
-        k if k == PriorityActionKind::Hide as u16 => 3.1 * persona.hide_weight,
-        // Cards auto-pay from live runes & legend resources when cast; never proactively
-        // float or self-recycle runes above Pass/EndTurn inside normal Priority windows!
-        k if k == LEGEND_RESOURCE_ACTION => {
-            if in_priority {
-                -0.8
+        kind if kind == PriorityActionKind::PlayGear as u16 => 4.0 * persona.gear_weight,
+        kind if kind == PriorityActionKind::ActivateGear as u16 => 4.2 * persona.gear_weight,
+        kind if kind == PriorityActionKind::PlaySpell as u16 => {
+            let early_reaction = ctx.in_main && meta.is_some_and(|m| m.is_reaction);
+            let contest_bonus = if ctx.in_priority && !ctx.in_main {
+                0.8
             } else {
-                1.6 * persona.legend_weight
-            }
+                0.0
+            };
+            4.0 * persona.spell_weight + contest_bonus - if early_reaction { 2.1 } else { 0.0 }
         }
-        k if k == RuneActionKind::Exhaust as u16 => {
-            if in_priority {
+        kind if kind == PriorityActionKind::Hide as u16 => 3.0 * persona.hide_weight,
+        LEGEND_RESOURCE_ACTION if !ctx.in_priority => 1.6 * persona.legend_weight,
+        LEGEND_RESOURCE_ACTION => -0.8,
+        kind if kind == RuneActionKind::Exhaust as u16 => {
+            if ctx.in_priority {
                 -0.5
             } else {
                 2.5
             }
         }
-        k if k == RuneActionKind::Recycle as u16 => {
-            if in_priority {
-                -3.5
+        kind if kind == RuneActionKind::Recycle as u16 => {
+            if ctx.in_priority {
+                -4.0
             } else {
                 0.6
             }
         }
-        k if k == PriorityActionKind::Pass as u16 => {
-            let mut s = 1.1 * persona.pass_weight;
-            if holds_reaction {
-                s += persona.hold_reaction_bonus;
-            }
-            s
+        kind if kind == PriorityActionKind::Pass as u16 => {
+            1.35 * persona.pass_weight
+                + if holds_reaction && ctx.in_main {
+                    persona.hold_reaction_bonus
+                } else {
+                    0.0
+                }
         }
-        k if k == PriorityActionKind::EndTurn as u16 => {
-            let mut s = 0.6 * persona.pass_weight;
-            if holds_reaction {
-                s += persona.hold_reaction_bonus * 0.85;
-            }
-            s
+        kind if kind == PriorityActionKind::EndTurn as u16 => {
+            let pressure = if opponent_hold {
+                -2.8
+            } else if own_hold {
+                2.4
+            } else {
+                0.0
+            };
+            0.8 * persona.pass_weight
+                + pressure
+                + if holds_reaction {
+                    persona.hold_reaction_bonus
+                } else {
+                    0.0
+                }
         }
-        _ => 2.0,
+        _ => score_followup(request, cand, board),
     };
-
-    // Mild cost-efficiency preference when playing on-curve cards.
-    if let Some(cost) = view.priority_cost(cand.cost_ref)
-        && (cand.kind == PriorityActionKind::PlayUnit as u16
-            || cand.kind == PriorityActionKind::PlaySpell as u16
-            || cand.kind == PriorityActionKind::PlayGear as u16)
+    if ctx.in_main
+        && let Some(cost) = view.priority_cost(cand.cost_ref)
     {
-        score += (cost.energy as f32).min(6.0) * 0.12;
+        // Leave an affordable response on public boards that are already contested.
+        if holds_reaction
+            && board.held[1] > 0
+            && ctx
+                .reaction
+                .is_some_and(|keep| ctx.energy.saturating_sub(cost.energy) < keep)
+        {
+            score -= 0.35 + persona.hold_reaction_bonus * 0.55;
+        }
     }
-
     score
+}
+
+fn score_followup(request: SessionRequest, action: &CandidateAction, board: &Board<'_>) -> f32 {
+    let combat = request.phase == SessionPhase::Combat;
+    let targets_unit = matches!(
+        request.phase,
+        SessionPhase::Priority(
+            PriorityPrompt::SpellTarget { .. }
+                | PriorityPrompt::SpellRepeatTarget { .. }
+                | PriorityPrompt::OrderedStrike { .. }
+                | PriorityPrompt::TriggerTarget(_)
+                | PriorityPrompt::TriggerZone(_)
+        )
+    );
+    if let Some(unit) = board
+        .fighters
+        .iter()
+        .find(|unit| Some(unit.handle) == action.subject)
+    {
+        if combat && unit.controller != board.viewer {
+            // Combat amount choices publish the proposed amount in aux.
+            let amount = i32::from(action.aux);
+            let lethal_bonus = if amount > 0 && amount >= unit.health {
+                3.0 + unit.might as f32 * 0.30
+            } else {
+                0.0
+            };
+            return 2.0
+                + unit.might as f32 * 0.16
+                + lethal_bonus
+                + amount.min(unit.health) as f32 * 0.24
+                - amount.saturating_sub(unit.health).max(0) as f32 * 0.35;
+        }
+        if targets_unit {
+            return if unit.controller == board.viewer {
+                2.1 + unit.might as f32 * 0.10
+            } else {
+                2.8 + unit.might as f32 * 0.22
+                    - unit.health as f32 * 0.12
+                    - f32::from(action.cost_ref) * 0.14
+            };
+        }
+    }
+    // Native accept/decline labels are shared by triggers, including plain optional ones.
+    if matches!(action.kind, 0x270 | 0x342) {
+        2.15
+    } else {
+        2.0
+    }
 }
 
 fn rand_unit_f32(rng: &mut Xoshiro256PlusPlus) -> f32 {
@@ -531,25 +640,53 @@ fn rand_unit_f32(rng: &mut Xoshiro256PlusPlus) -> f32 {
     (bits as f32) / ((1_u32 << 24) as f32)
 }
 
-fn sample_softmax(scores: &[f32], temperature: f32, rng: &mut Xoshiro256PlusPlus) -> usize {
-    let inv_t = 1.0 / temperature.max(1e-4);
-    let max_s = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut weights = Vec::with_capacity(scores.len());
-    let mut sum = 0.0_f32;
-    for &s in scores {
-        let w = ((s - max_s) * inv_t).clamp(-30.0, 0.0).exp();
-        sum += w;
-        weights.push(w);
-    }
-    if sum <= 0.0 || !sum.is_finite() {
-        return 0;
-    }
-    let mut r = rand_unit_f32(rng) * sum;
-    for (i, w) in weights.into_iter().enumerate() {
-        r -= w;
-        if r <= 0.0 {
-            return i;
+fn choose_option(
+    scores: &[f32],
+    temperature: f32,
+    epsilon: f32,
+    rng: &mut Xoshiro256PlusPlus,
+) -> TacticalSelection {
+    let n = scores.len().min(MAX_CANDIDATES);
+    let mut probs = [0.0; MAX_CANDIDATES];
+    let finite_score = |score: f32| if score.is_finite() { score } else { 0.0 };
+    let (best, &max_score) = scores[..n]
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| finite_score(**a).total_cmp(&finite_score(**b)))
+        .expect("option scores cannot be empty");
+    let stochastic = temperature.is_finite() && temperature > 1e-4;
+    if stochastic {
+        let mut sum = 0.0;
+        for (p, &score) in probs[..n].iter_mut().zip(scores) {
+            *p = ((finite_score(score) - finite_score(max_score)) / temperature)
+                .clamp(-30.0, 0.0)
+                .exp();
+            sum += *p;
         }
+        for p in &mut probs[..n] {
+            *p /= sum;
+        }
+    } else {
+        probs[best] = 1.0;
     }
-    scores.len().saturating_sub(1)
+    let explore = n > 1 && epsilon > 0.0 && rand_unit_f32(rng) < epsilon;
+    let index = if explore {
+        (rng.next_u64().unwrap_or(0) as usize) % n
+    } else if stochastic && n > 1 {
+        let mut draw = rand_unit_f32(rng);
+        probs[..n]
+            .iter()
+            .position(|&p| {
+                draw -= p;
+                draw < 0.0
+            })
+            .unwrap_or(n - 1)
+    } else {
+        best
+    };
+    TacticalSelection {
+        action: BridgeAction::Option(index as u16),
+        policy_probs: probs,
+        is_random_explore: explore,
+    }
 }

@@ -19,6 +19,9 @@ fn _tcg_ai_bridge(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 #[cfg(test)]
+mod raw_trace_tests;
+
+#[cfg(test)]
 mod tests {
     use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -44,7 +47,7 @@ mod tests {
             },
         },
         riftbound::{
-            adapter::{RiftboundEnvPoolCore, RiftboundEnvSlot, encode_public},
+            adapter::{PublicMatchContext, RiftboundEnvPoolCore, RiftboundEnvSlot, encode_public},
             pack_store::{LoadedDeck, LoadedPack, load_pack_and_decks},
         },
         tactical_bot::PersonaSuite,
@@ -156,6 +159,7 @@ personas:
         entry: DuelEntry<Xoshiro256PlusPlus>,
         viewer: SeatId,
     ) -> PublicObsFrame {
+        let starting_seat = Some(entry.first);
         let mut duel =
             Duel::from_prepared(&pack.view, entry, Arc::clone(&pack.default_rules)).unwrap();
         duel.project(None).unwrap();
@@ -165,7 +169,10 @@ personas:
             pack,
             viewer,
             None,
-            decks,
+            PublicMatchContext {
+                starting_seat,
+                decks,
+            },
             &[],
             &mut frame,
         );
@@ -438,7 +445,10 @@ personas:
             pack,
             viewer,
             None,
-            [viewer_deck, opponent_deck],
+            PublicMatchContext {
+                starting_seat: Some(viewer),
+                decks: [viewer_deck, opponent_deck],
+            },
             &[],
             &mut frame,
         );
@@ -509,12 +519,13 @@ personas:
     }
 
     #[test]
-    fn public_encoder_is_byte_identical_under_hidden_zone_perturbation() {
+    fn public_encoder_is_byte_identical_under_36_hidden_zone_perturbations() {
         let Some((pack_path, decks_dir)) = real_pack_and_decks() else {
             return;
         };
         let (pack, decks) = load_pack_and_decks(&pack_path, &decks_dir).expect("load pack+decks");
-        let start_session = |seed: u64, permute_opp_hidden: bool| {
+        assert_eq!(decks.len(), 36);
+        let start_session = |decks: [&LoadedDeck; 2], seed, viewer: SeatId, permute_opp_hidden| {
             let prepared = PreparedOpening::new(&pack.view, [&decks[0].spec, &decks[1].spec])
                 .expect("prepare");
             let mut opening = prepared
@@ -528,33 +539,32 @@ personas:
                 }
             }
             let mut entry = opening.into_beginning().expect("beginning");
+            let starting_seat = entry.first;
             if permute_opp_hidden {
-                // Directly mutate opponent's hidden deck & hand card definitions in WorldState
-                // to verify the public encoder never reads a single byte of opponent hidden zones.
-                let opp = SeatId::new(1).unwrap();
-                if let Some(hand_z) = entry.zones.owned(opp, SeatZone::Hand)
-                    && let Some(members) = entry.world.members(hand_z).map(|m| m.to_vec())
-                {
-                    let alt_defs: Vec<_> = members
-                        .iter()
-                        .rev()
-                        .filter_map(|&e| entry.world.entity(e).map(|s| s.definition))
-                        .collect();
-                    for (eid, new_def) in members.into_iter().zip(alt_defs) {
-                        let _ = entry.world.set_definition(eid, new_def);
-                    }
-                }
-                if let Some(deck_z) = entry.zones.owned(opp, SeatZone::Deck)
-                    && let Some(members) = entry.world.members(deck_z).map(|m| m.to_vec())
-                {
-                    let alt_defs: Vec<_> = members
-                        .iter()
-                        .rev()
-                        .filter_map(|&e| entry.world.entity(e).map(|s| s.definition))
-                        .collect();
-                    for (eid, new_def) in members.into_iter().zip(alt_defs) {
-                        let _ = entry.world.set_definition(eid, new_def);
-                    }
+                let opponent = SeatId::new(1 - viewer.index()).unwrap();
+                let entities: Vec<_> = [SeatZone::Hand, SeatZone::Deck]
+                    .into_iter()
+                    .flat_map(|role| {
+                        entry
+                            .world
+                            .members(entry.zones.owned(opponent, role).unwrap())
+                            .unwrap()
+                    })
+                    .copied()
+                    .collect();
+                let original: Vec<_> = entities
+                    .iter()
+                    .map(|&entity| entry.world.entity(entity).unwrap().definition)
+                    .collect();
+                let mut permuted = original.clone();
+                shuffle(
+                    &mut permuted,
+                    &mut Xoshiro256PlusPlus::from_seed(seed + 100),
+                )
+                .unwrap();
+                assert_ne!(permuted, original);
+                for (entity, definition) in entities.into_iter().zip(permuted) {
+                    entry.world.set_definition(entity, definition).unwrap();
                 }
             }
             let duel = Duel::from_prepared(
@@ -575,21 +585,35 @@ personas:
             encode_public(
                 &session,
                 pack,
-                SeatId::new(0).unwrap(),
-                Some(req),
-                [&decks[0], &decks[1]],
+                viewer,
+                (req.actor == viewer).then_some(req),
+                PublicMatchContext {
+                    starting_seat: Some(starting_seat),
+                    decks,
+                },
                 &[],
                 &mut frame,
             );
-            frame.digest_bytes()
+            assert_eq!(frame.global_feat[3], f32::from(viewer == starting_seat));
+            (frame.to_audit_bytes(), starting_seat)
         };
 
-        let baseline = start_session(42, false);
-        let perturbed = start_session(42, true);
-        assert_eq!(
-            baseline, perturbed,
-            "PRIVACY LEAK: PublicObsFrame changed when opponent hidden hand/deck was perturbed!"
-        );
+        let mut starters = [false; 2];
+        for (index, deck) in decks.iter().enumerate() {
+            let pair = [deck, &decks[(index + 1) % decks.len()]];
+            let seed = (index + 1) as u64;
+            for viewer in [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()] {
+                let (baseline, starting_seat) = start_session(pair, seed, viewer, false);
+                let (perturbed, _) = start_session(pair, seed, viewer, true);
+                starters[usize::from(starting_seat.index())] = true;
+                assert!(
+                    baseline == perturbed,
+                    "public bytes differ for deck {}, seed {seed}, viewer {viewer:?}",
+                    deck.deck_id,
+                );
+            }
+        }
+        assert_eq!(starters, [true, true]);
     }
 
     #[test]
@@ -597,9 +621,17 @@ personas:
         let Some((pack_path, decks_dir)) = real_pack_and_decks() else {
             return;
         };
-        let mut pool =
-            RiftboundEnvPoolCore::new(&pack_path, &decks_dir, 1, false, FoldingConfig::default())
-                .expect("pool init");
+        let mut pool = RiftboundEnvPoolCore::new(
+            &pack_path,
+            &decks_dir,
+            1,
+            false,
+            FoldingConfig {
+                fold_equivalent_runes: false,
+                ..FoldingConfig::default()
+            },
+        )
+        .expect("pool init");
         let deck_ids = pool.deck_ids();
         let deck = |id| deck_ids.iter().position(|name| name == id).unwrap();
         let personas = include_str!("../../../ai/configs/stage1_personas.yaml");
@@ -631,9 +663,20 @@ personas:
         let mut hide_event = None;
         let mut reveal_event = None;
         let mut checked_frames = 0;
+        let mut checked_hider = false;
 
         for step in 0..256 {
-            let mut actions = pool.select_tactical_actions(0.4, 0.15);
+            // Keep this seeded history fixture independent of changes to the tactical teacher.
+            let slot = &mut pool.slots[0];
+            let mut actions = [crate::tactical_bot::baseline::select_tactical_action(
+                slot.session.as_ref().unwrap(),
+                pool.pack,
+                slot.pending.expect("duel still active"),
+                &pool.personas[persona],
+                0.4,
+                0.15,
+                &mut slot.bot_rng,
+            )];
             let slot = &pool.slots[0];
             let req = slot.pending.expect("duel still active");
             let session = slot.session.as_ref().unwrap();
@@ -662,14 +705,24 @@ personas:
                     assert_history_card(slot, index, pyke_id, false);
                     assert_history_card(slot, hide_event.unwrap(), PAD_CARD_ID, false);
                     assert!(slot.public_frame.entity_card_id.contains(&pyke_id));
+                    assert!(checked_hider, "exercise the hider's own concealed slot");
                     return;
                 }
             } else if let Some(index) = hide_event {
+                let mass = slot
+                    .public_frame
+                    .deck_tracker_feat
+                    .as_chunks::<DECK_TRACKER_FEAT_DIM>()
+                    .0[OPP_BELIEF_SLOTS..]
+                    .iter()
+                    .map(|row| row[2])
+                    .sum::<f32>();
+                assert!((0.0..=1.0 + 1e-6).contains(&mass), "{req:?}: {mass}");
                 let hidden_back = view
                     .hidden_cards_with_faces()
                     .find(|hidden| hidden.back.actor == hider);
                 if req.actor == opponent && view.priority_request().is_some() {
-                    let hidden = hidden_back.expect("unrevealed face down card");
+                    let hidden = hidden_back.as_ref().expect("unrevealed face down card");
                     assert_eq!(hidden.face, None);
                     assert_history_card(slot, index, PAD_CARD_ID, false);
                     let site_slot = duel
@@ -693,11 +746,33 @@ personas:
                                     && card == HIDDEN_BACK_CARD_ID
                                     && features[0] == 0.0
                                     && features[2 + 9] == 1.0
-                                    && features[14 + site_slot] == 1.0
+                                    && features[16 + site_slot] == 1.0
                             }),
                         "retain an anonymous opponent back at the correct battlefield"
                     );
                     assert!(!slot.public_frame.entity_card_id.contains(&pyke_id));
+                    assert_eq!(
+                        slot.public_frame.global_feat[135],
+                        view.hidden_backs().count().min(4) as f32 / 4.0
+                    );
+                    let description: serde_json::Value =
+                        serde_json::from_str(&pool.describe_public_slot(0).unwrap()).unwrap();
+                    let matching: Vec<_> = description["board"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|row| {
+                            row["hidden_back"] == true
+                                && row["owner"] == hider.index()
+                                && row["zone_id"] == hidden.back.site.0
+                        })
+                        .collect();
+                    assert_eq!(
+                        matching.len(),
+                        1,
+                        "one opponent back in the public description"
+                    );
+                    assert!(matching[0].get("card_id").is_none());
                     assert_hidden_permutation_invariance(
                         slot,
                         &pool,
@@ -709,6 +784,73 @@ personas:
                 }
                 if req.actor == hider {
                     assert_history_card(slot, index, pyke_id, true);
+                    let zones = duel.zones();
+                    let extra = zones
+                        .additional_battlefield(duel.world())
+                        .map(|site| (site, ZoneId(site.0 + 1)));
+                    let own_concealed = zones
+                        .fields
+                        .into_iter()
+                        .zip(zones.concealed)
+                        .chain(extra)
+                        .find(|&(_, concealed)| {
+                            view.cards_in(concealed)
+                                .into_iter()
+                                .flatten()
+                                .any(|card| card.controller == hider && is_pyke(card.definition))
+                        });
+                    if let Some((site, _)) = own_concealed {
+                        let own_count = zones
+                            .concealed
+                            .into_iter()
+                            .chain(extra.map(|(_, zone)| zone))
+                            .flat_map(|zone| view.cards_in(zone).into_iter().flatten())
+                            .filter(|card| card.controller == hider)
+                            .count();
+                        assert_eq!(
+                            slot.public_frame.global_feat[129],
+                            own_count.min(4) as f32 / 4.0
+                        );
+                        let site_slot = duel
+                            .battlefield_control()
+                            .iter()
+                            .position(|field| field.site == site)
+                            .unwrap();
+                        let concealed_count = slot
+                            .public_frame
+                            .entity_card_id
+                            .iter()
+                            .zip(
+                                slot.public_frame
+                                    .entity_num_feat
+                                    .as_chunks::<ENTITY_FEAT_DIM>()
+                                    .0,
+                            )
+                            .filter(|&(&card, features)| {
+                                card == pyke_id
+                                    && features[13] == 1.0
+                                    && features[16 + site_slot] == 1.0
+                            })
+                            .count();
+                        assert_eq!(concealed_count, 1, "one own concealed card token");
+                        let description: serde_json::Value =
+                            serde_json::from_str(&pool.describe_public_slot(0).unwrap()).unwrap();
+                        let board_backs = description["board"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|row| {
+                                row["hidden_back"] == true
+                                    && row["owner"] == hider.index()
+                                    && row["zone_id"] == site.0
+                            })
+                            .count();
+                        assert_eq!(
+                            board_backs, 1,
+                            "one own concealed card in the public description"
+                        );
+                        checked_hider = true;
+                    }
                     if let Some(option) =
                         pyke_action(PriorityActionKind::PlayUnit as u16, REVEALED_UNIT)
                     {
@@ -749,6 +891,18 @@ personas:
             frame.history_feat[offset * HISTORY_FEAT_DIM],
             f32::from(u8::from(own))
         );
+        if slot.history[index].action_kind == PriorityActionKind::Hide as u16 {
+            assert_eq!(
+                frame.history_action_kind[offset],
+                PriorityActionKind::Hide as u16
+            );
+            let row = &frame.history_feat[offset * HISTORY_FEAT_DIM..][..HISTORY_FEAT_DIM];
+            assert_eq!(
+                &row[3..5],
+                &[0.0, 0.0],
+                "Hide fees stay out of public history"
+            );
+        }
     }
 
     fn assert_hidden_permutation_invariance(
@@ -808,11 +962,36 @@ personas:
             pool.pack,
             req.actor,
             Some(req),
-            slot.deck_indices.map(|index| &pool.decks[index]),
+            PublicMatchContext {
+                starting_seat: slot.starting_seat,
+                decks: slot.deck_indices.map(|index| &pool.decks[index]),
+            },
             &history,
             &mut frame,
         );
-        assert_eq!(slot.public_frame.digest_bytes(), frame.digest_bytes());
+        assert_eq!(slot.public_frame.to_audit_bytes(), frame.to_audit_bytes());
+
+        let persona = crate::tactical_bot::TacticalPersona {
+            use_clone_lookahead: true,
+            lookahead_weight: 1.0,
+            ..pool.personas[slot.seat_personas[usize::from(req.actor.index())]].clone()
+        };
+        let choose = |position| {
+            crate::tactical_bot::select_tactical_action_with_policy(
+                position,
+                pool.pack,
+                req,
+                &persona,
+                0.6,
+                0.0,
+                &mut Xoshiro256PlusPlus::from_seed(seed),
+                &slot.cand_to_native,
+            )
+        };
+        let before = choose(session);
+        let after = choose(&perturbed);
+        assert_eq!(before.action, after.action);
+        assert_eq!(before.policy_probs, after.policy_probs);
     }
 
     #[test]
@@ -829,6 +1008,7 @@ personas:
                 fold_forced_single: true,
                 record_trace: true,
                 max_consecutive_folds: 32,
+                ..FoldingConfig::default()
             },
         )
         .expect("pool init");
