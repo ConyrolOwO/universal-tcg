@@ -9,9 +9,11 @@
 from __future__ import annotations
 
 import argparse
+import random
 import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 
 import _tcg_ai_bridge as bridge
@@ -29,21 +31,47 @@ from _common import (
     PUB_KEYS,
     SET_KEYS,
     append_jsonl,
+    build_allocate_decisions,
     build_batches_from_arrays,
-    build_set_decisions,
+    build_pointer_decisions,
+    capture_rng_state,
     cleanup_distributed,
     compute_binary_roc_auc,
     init_distributed,
     load_card_table,
-    pack_set_traces,
+    make_artifact_metadata,
+    make_lr_scheduler,
+    restore_rng_state,
     save_checkpoint,
     save_json,
 )
 
-from tcg_ai.contracts import ModelConfig
+from tcg_ai.contracts import (
+    OPP_BELIEF_SLOTS,
+    ArtifactAbiMetadata,
+    ChoiceSchemaKind,
+    ModelConfig,
+    validate_abi_metadata,
+)
 from tcg_ai.training.runner import TrainingBundle
 
-SHARD_KEYS: tuple[str, ...] = (*PUB_KEYS, *PRIV_KEYS, "teacher_action", "outcome")
+SHARD_KEYS: tuple[str, ...] = (
+    *PUB_KEYS,
+    *PRIV_KEYS,
+    *ALLOC_KEYS,
+    *SET_KEYS,
+    "teacher_action",
+    "teacher_policy",
+    "is_random_explore",
+    "pointer_is_ordered",
+    "teacher_alloc_target",
+    "outcome",
+    "outcome_valid",
+    "terminal_status",
+    "aux_tempo_target",
+    "aux_tempo_mask",
+)
+SHARD_ABI_KEYS = ("feat_abi_version", "pack_sha256", "card_ids_sha256")
 ABLATION_MAX_SHARDS = 108
 ABLATION_CHECKPOINT_EVERY_STEPS = 1000
 
@@ -61,12 +89,13 @@ def _discover_shards(data_dir: Path, max_shards: int | None = None) -> list[Path
 def _load_shard_group(
     train_entries: list[tuple[Path, np.ndarray | None]],
     group: np.ndarray,
+    abi: ArtifactAbiMetadata,
 ) -> tuple[list[dict[str, np.ndarray]], np.ndarray]:
     """加载单个混洗缓冲分片组并返回各分片张量与长度数组"""
     shards: list[dict[str, np.ndarray]] = []
     for shard_ord in group:
         shard_path, subset_idx = train_entries[int(shard_ord)]
-        arrays = _load_single_shard(shard_path)
+        arrays = _load_single_shard(shard_path, abi)
         shards.append(arrays if subset_idx is None else {k: v[subset_idx] for k, v in arrays.items()})
     sizes = np.asarray([len(shard["teacher_action"]) for shard in shards])
     return shards, sizes
@@ -75,6 +104,7 @@ def _load_shard_group(
 def _iter_prefetched_groups(
     train_entries: list[tuple[Path, np.ndarray | None]],
     groups: list[np.ndarray],
+    abi: ArtifactAbiMetadata,
     *,
     enabled: bool = True,
 ) -> Iterator[tuple[np.ndarray, list[dict[str, np.ndarray]], np.ndarray]]:
@@ -83,59 +113,92 @@ def _iter_prefetched_groups(
         return
     if not enabled or len(groups) == 1:
         for group in groups:
-            shards, sizes = _load_shard_group(train_entries, group)
+            shards, sizes = _load_shard_group(train_entries, group, abi)
             yield group, shards, sizes
         return
 
     with ThreadPoolExecutor(max_workers=1) as loader:
         pending: Future[tuple[list[dict[str, np.ndarray]], np.ndarray]] = loader.submit(
-            _load_shard_group, train_entries, groups[0]
+            _load_shard_group, train_entries, groups[0], abi
         )
         for idx, group in enumerate(groups):
             shards, sizes = pending.result()
             if idx + 1 < len(groups):
-                pending = loader.submit(_load_shard_group, train_entries, groups[idx + 1])
+                pending = loader.submit(_load_shard_group, train_entries, groups[idx + 1], abi)
             yield group, shards, sizes
 
 
 def _save_bc_checkpoint(
     out_dir: Path,
     bundle: TrainingBundle,
-    model_config: Path,
+    abi: ArtifactAbiMetadata,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
     *,
+    device: torch.device,
     epoch: int,
     step: int,
+    epoch_step: int,
+    epoch_complete: bool,
+    shuffle_seed: int,
     tag: str | None = None,
-) -> dict[str, object]:
+) -> dict[str, object] | None:
     """原子落盘当前 BC 断点，并在指定标签时同步导出纯净推理权重"""
+    rng = capture_rng_state(device)
+    all_rng = [rng]
+    if dist.is_initialized():
+        all_rng = [None] * dist.get_world_size()
+        dist.all_gather_object(all_rng, rng)
+        if dist.get_rank() != 0:
+            return None
     payload = {
         "epoch": epoch,
         "step": step,
-        "critic_public_prior": bundle.priv_critic.use_public_prior,
+        "epoch_step": epoch_step,
+        "epoch_complete": epoch_complete,
+        "shuffle_seed": shuffle_seed,
+        "abi_metadata": asdict(abi),
         "policy_net": bundle.policy_net.state_dict(),
         "priv_critic": bundle.priv_critic.state_dict(),
         "optimizer": bundle.optimizer.state_dict(),
-        "model_config": str(model_config),
+        "scheduler": scheduler.state_dict(),
+        "rng_states": all_rng,
         "stage": "stage1_bc",
     }
     save_checkpoint(out_dir / "stage1_bc.pt", payload)
     if tag is not None:
         save_checkpoint(out_dir / f"stage1_bc_{tag}.pt", payload)
-        return bundle.export_inference_weights(out_dir / f"stage1_bc_{tag}.inference.safetensors")
-    return bundle.export_inference_weights(out_dir / "stage1_bc.inference.safetensors")
+        return bundle.export_inference_weights(out_dir / f"stage1_bc_{tag}.inference.safetensors", abi)
+    return bundle.export_inference_weights(out_dir / "stage1_bc.inference.safetensors", abi)
 
 
-def _load_single_shard(path: Path) -> dict[str, np.ndarray]:
-    """加载单个 `.npz` 分片并保持原始紧凑浮点精度（float16），降低宿主内存占用"""
-    with np.load(path) as data:
-        arrays = {k: data[k] for k in (*SHARD_KEYS, *ALLOC_KEYS, *SET_KEYS) if k in data}
-    n_rows = len(arrays["teacher_action"])
-    if "teacher_set_indices" not in arrays:
-        arrays.update(pack_set_traces([None] * n_rows, width=0))
-    arrays.setdefault("choice_alloc_min_each", np.zeros(n_rows, dtype=np.uint16))
-    arrays.setdefault("choice_alloc_max_each", arrays["choice_budget"])
-    arrays.setdefault("choice_alloc_allow_unused", np.zeros(n_rows, dtype=bool))
-    return arrays
+def _validate_shard_header(data: np.lib.npyio.NpzFile, path: Path, abi: ArtifactAbiMetadata) -> None:
+    for key in SHARD_ABI_KEYS:
+        if key not in data or data[key].shape != () or data[key].item() != getattr(abi, key):
+            raise ValueError(f"{path} 的分片 ABI {key} 与当前训练资产不符")
+
+
+def _load_single_shard(path: Path, abi: ArtifactAbiMetadata) -> dict[str, np.ndarray]:
+    """校验 feat3 分片身份后读取监督列并保留原始 dtype"""
+    with np.load(path, allow_pickle=False) as data:
+        _validate_shard_header(data, path, abi)
+        if missing := set(SHARD_KEYS).difference(data.files):
+            raise ValueError(f"{path} 缺少 feat3 监督列 {sorted(missing)}")
+        return {key: data[key] for key in SHARD_KEYS}
+
+
+def _epoch_plan(
+    seed: int,
+    epoch: int,
+    n_shards: int,
+    group_size: int,
+) -> tuple[np.random.Generator, list[np.ndarray]]:
+    rng = np.random.default_rng(seed + epoch * 9973)
+    order = rng.permutation(n_shards)
+    return rng, [order[offset : offset + group_size] for offset in range(0, len(order), group_size)]
+
+
+def _count_epoch_steps(groups: list[np.ndarray], sizes: np.ndarray, world_size: int, batch_size: int) -> int:
+    return sum((int(sizes[group].sum()) // world_size + batch_size - 1) // batch_size for group in groups)
 
 
 def _mixed_batch(
@@ -168,6 +231,9 @@ def _evaluate_validation_shards(
     batch_size: int,
     device: torch.device,
     max_val_samples: int,
+    abi: ArtifactAbiMetadata,
+    *,
+    skip_random_explore: bool,
 ) -> dict[str, float]:
     """在留出验证分片上流式计算策略准确度、策略熵、Belief ROC-AUC 与双价值头 Brier 指标"""
     bundle.policy_net.eval()
@@ -175,10 +241,10 @@ def _evaluate_validation_shards(
     amp_enabled = device.type == "cuda"
 
     correct = 0
-    option_count = 0
-    set_count = 0
-    set_nll_sum = 0.0
+    schema_counts = dict.fromkeys(ChoiceSchemaKind, 0)
+    schema_nll = dict.fromkeys(ChoiceSchemaKind, 0.0)
     total = 0
+    outcome_count = 0
     entropy_sum = 0.0
     priv_brier_sum = 0.0
     pub_brier_sum = 0.0
@@ -188,7 +254,7 @@ def _evaluate_validation_shards(
     for shard_path, subset_idx in val_entries:
         if total >= max_val_samples:
             break
-        arrays = _load_single_shard(shard_path)
+        arrays = _load_single_shard(shard_path, abi)
         n_shard = len(arrays["teacher_action"])
         val_indices = subset_idx if subset_idx is not None else np.arange(n_shard, dtype=np.int64)
         remain = max_val_samples - total
@@ -197,45 +263,57 @@ def _evaluate_validation_shards(
 
         for start in range(0, len(val_indices), batch_size):
             idx = val_indices[start : start + batch_size]
-            pub, priv, actions, outcomes = build_batches_from_arrays(arrays, idx, device)
-            decisions = build_set_decisions(arrays, idx, device)
+            pub, priv, _actions, outcomes = build_batches_from_arrays(arrays, idx, device)
+            pointer = build_pointer_decisions(arrays, idx, device)
+            allocate = build_allocate_decisions(arrays, idx, device)
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp_enabled):
                 out = bundle.policy_net(pub)
-                v_priv = bundle.priv_critic(out.h_cls, priv, bundle.policy_net)
-                active, set_logp, _, set_entropy = bundle.evaluate_set(bundle.policy_net, out, decisions)
+                v_priv = bundle.priv_critic(out, priv, bundle.policy_net, entity_mask=pub.entity_mask)
+                structured, structured_logp, _, structured_entropy = bundle.evaluate_structured(
+                    bundle.policy_net,
+                    out,
+                    pointer,
+                    allocate,
+                    cand_mask=pub.cand_mask,
+                )
 
             logits = out.option_logits.float()
-            log_p = F.log_softmax(logits, dim=-1)
+            log_p = F.log_softmax(torch.where(pub.cand_mask.any(-1, keepdim=True), logits, 0.0), dim=-1)
             probs = log_p.exp()
             safe_log_p = torch.where(pub.cand_mask, log_p, torch.zeros_like(log_p))
             safe_p = torch.where(pub.cand_mask, probs, torch.zeros_like(probs))
             ent = -(safe_p * safe_log_p).sum(dim=-1)
 
-            preds = logits.argmax(dim=-1)
-            option = actions >= 0
-            correct += int(((preds == actions) & option).sum().item())
-            option_count += int(option.sum().item())
-            set_count += int(active.sum().item())
-            set_nll_sum -= float(set_logp.sum().item())
-            total += int(actions.numel())
-            entropy_sum += float((torch.where(option, ent, set_entropy)).sum().item())
+            teacher_policy = torch.as_tensor(arrays["teacher_policy"][idx], device=device)
+            option = pub.choice_schema_kind == ChoiceSchemaKind.OPTION
+            if skip_random_explore:
+                option &= ~torch.as_tensor(arrays["is_random_explore"][idx], device=device)
+            correct += int(((logits.argmax(dim=-1) == teacher_policy.argmax(dim=-1)) & option).sum().item())
+            schema_counts[ChoiceSchemaKind.OPTION] += int(option.sum().item())
+            schema_nll[ChoiceSchemaKind.OPTION] -= float((teacher_policy[option] * safe_log_p[option]).sum().item())
+            for schema in (ChoiceSchemaKind.SET, ChoiceSchemaKind.ORDERED, ChoiceSchemaKind.ALLOCATE):
+                active = structured & (pub.choice_schema_kind == schema)
+                schema_counts[schema] += int(active.sum().item())
+                schema_nll[schema] -= float(structured_logp[active].sum().item())
+            total += len(idx)
+            entropy_sum += float((ent[option].sum() + structured_entropy[structured].sum()).item())
 
-            y_win = ((outcomes + 1.0) * 0.5).clamp(0.0, 1.0)
+            valid = torch.as_tensor(arrays["outcome_valid"][idx], device=device)
             p_priv = ((v_priv.float() + 1.0) * 0.5).clamp(0.0, 1.0)
             p_pub = ((out.public_value.float() + 1.0) * 0.5).clamp(0.0, 1.0)
-            priv_brier_sum += float(((p_priv - y_win) ** 2).sum().item())
-            pub_brier_sum += float(((p_pub - y_win) ** 2).sum().item())
+            priv_brier_sum += float(((p_priv[valid] - outcomes[valid]) ** 2).sum().item())
+            pub_brier_sum += float(((p_pub[valid] - outcomes[valid]) ** 2).sum().item())
+            outcome_count += int(valid.sum().item())
 
-            b_mask = pub.deck_tracker_mask[:, -24:]
+            b_mask = pub.deck_tracker_mask[:, -OPP_BELIEF_SLOTS:]
             if b_mask.any():
                 b_prob = torch.sigmoid(out.belief_logits.float())[b_mask].cpu().numpy()
                 b_tgt = priv.belief_target.float()[b_mask].cpu().numpy()
                 belief_probs_all.append(b_prob)
                 belief_targets_all.append(b_tgt)
 
-    denom = max(total, 1)
-    priv_brier = priv_brier_sum / denom
-    pub_brier = pub_brier_sum / denom
+    denom = max(outcome_count, 1)
+    priv_brier, pub_brier = priv_brier_sum / denom, pub_brier_sum / denom
     if belief_probs_all:
         roc_auc = compute_binary_roc_auc(
             np.concatenate(belief_probs_all, axis=0),
@@ -244,31 +322,41 @@ def _evaluate_validation_shards(
     else:
         roc_auc = 0.5
 
-    return {
+    metrics = {
         "val_samples": float(total),
-        "val_top1_acc": round(correct / max(option_count, 1), 4),
-        "val_set_samples": float(set_count),
-        "val_set_nll": round(set_nll_sum / max(set_count, 1), 4),
-        "val_policy_entropy": round(entropy_sum / denom, 4),
+        "val_top1_acc": round(correct / max(schema_counts[ChoiceSchemaKind.OPTION], 1), 4),
+        "val_outcome_samples": float(outcome_count),
+        "val_policy_entropy": round(entropy_sum / max(sum(schema_counts.values()), 1), 4),
         "val_belief_roc_auc": round(roc_auc, 4),
         "val_priv_brier": round(priv_brier, 4),
         "val_pub_brier": round(pub_brier, 4),
         "val_brier_gap": round(pub_brier - priv_brier, 4),
     }
+    for schema, count in schema_counts.items():
+        prefix = f"val_{schema.name.lower()}"
+        metrics[f"{prefix}_samples"] = float(count)
+        if count:
+            metrics[f"{prefix}_nll"] = round(schema_nll[schema] / count, 4)
+    return metrics
 
 
 def parse_args() -> argparse.Namespace:
     """解析 Stage 1 轻度 BC 训练命令行参数"""
-    parser = argparse.ArgumentParser(description="Stage 1 轻度高熵 BC 与三头预热训练（支持多卡 DDP）")
+    parser = argparse.ArgumentParser(description="Stage 1 轻度高熵 BC 与 feat3 多头预热训练（支持多卡 DDP）")
     parser.add_argument("--data-dir", type=Path, required=True, help="Stage 1 分片目录（支持递归扫描子目录）")
     parser.add_argument("--out-dir", type=Path, required=True, help="断点、日志与推理权重输出目录")
-    parser.add_argument("--model-config", type=Path, default=AI_ROOT / "configs" / "model_v2_tiny.yaml")
+    parser.add_argument("--model-config", type=Path, default=AI_ROOT / "configs" / "model_v3_tiny.yaml")
     parser.add_argument("--pack-path", type=Path, default=DEFAULT_PACK_PATH)
     parser.add_argument("--decks-dir", type=Path, default=DEFAULT_DECKS_DIR)
     parser.add_argument("--emb-path", type=Path, default=DEFAULT_EMB_PATH)
     parser.add_argument("--epochs", type=int, default=2, help="轻度 BC 轮数（建议 1–2）")
     parser.add_argument("--batch-size", type=int, default=128, help="每卡训练微批大小")
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW 学习率")
+    parser.add_argument("--warmup-frac", type=float, default=0.05, help="线性学习率预热的训练步占比")
+    parser.add_argument("--min-lr-ratio", type=float, default=0.1, help="余弦衰减结束时的最小学习率比例")
+    parser.add_argument("--label-smoothing", type=float, default=0.05, help="教师软标签在合法动作上的平滑比例")
+    parser.add_argument("--skip-random-explore", action="store_true", help="跳过 ε 探索步的 Option 策略监督")
+    parser.add_argument("--resume", type=Path, help="恢复已保存的 Stage 1 断点")
     parser.add_argument("--val-ratio", type=float, default=0.10, help="尾部留出验证分片/样本占比")
     parser.add_argument("--max-val-samples", type=int, default=65536, help="单轮留出验证评估上限样本数")
     parser.add_argument(
@@ -298,7 +386,7 @@ def parse_args() -> argparse.Namespace:
         help="关闭双缓冲后台线程预取下一组混洗分片（默认开启以隐藏 CPU 解压耗时）",
     )
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int, default=42, help="训练随机种子，续训的分片混洗沿用断点中的种子")
     return parser.parse_args()
 
 
@@ -319,9 +407,50 @@ def _resolve_run_options(args: argparse.Namespace) -> tuple[int | None, int, boo
     return max_shards, ckpt_every, not args.no_prefetch
 
 
+def _split_shards(
+    paths: list[Path],
+    abi: ArtifactAbiMetadata,
+    val_ratio: float,
+) -> tuple[
+    list[tuple[Path, np.ndarray | None]],
+    list[tuple[Path, np.ndarray | None]],
+    np.ndarray,
+]:
+    sizes = []
+    game_ids = None
+    for path in paths:
+        with np.load(path, allow_pickle=False) as shard:
+            _validate_shard_header(shard, path, abi)
+            sizes.append(len(shard["teacher_action"]))
+            if len(paths) == 1 and "game_id" in shard:
+                game_ids = shard["game_id"]
+    if val_ratio == 0:
+        return [(path, None) for path in paths], [], np.asarray(sizes)
+    if len(paths) > 1:
+        split = max(1, min(len(paths) - 1, len(paths) - int(round(len(paths) * val_ratio))))
+        return (
+            [(path, None) for path in paths[:split]],
+            [(path, None) for path in paths[split:]],
+            np.asarray(sizes[:split]),
+        )
+    size = sizes[0]
+    split = max(1, size - max(1, int(size * val_ratio)))
+    if game_ids is not None:
+        # 采集分片始终按整局排列。单分片也优先按局划分，避免同局出现在训练与验证集。
+        boundaries = np.flatnonzero(game_ids[1:] != game_ids[:-1]) + 1
+        if not len(boundaries):
+            return [(paths[0], None)], [], np.asarray(sizes)
+        split = int(boundaries[np.argmin(np.abs(boundaries - split))])
+    return [(paths[0], np.arange(split))], [(paths[0], np.arange(split, size))], np.asarray([split])
+
+
 def main() -> None:
     """运行 Stage 1 轻度 BC 流式分片训练、验证门禁统计并导出断点与纯净推理权重"""
     args = parse_args()
+    if min(args.epochs, args.batch_size) <= 0 or not 0.0 <= args.val_ratio < 1.0:
+        raise ValueError("--epochs/--batch-size 必须为正数，--val-ratio 必须位于 [0, 1)")
+    if not 0.0 <= args.label_smoothing <= 1.0:
+        raise ValueError("--label-smoothing 必须位于 [0, 1]")
     max_shards, checkpoint_every_steps, prefetch = _resolve_run_options(args)
     device, rank, _local_rank, world_size = init_distributed(args.device)
     is_main = rank == 0
@@ -332,35 +461,36 @@ def main() -> None:
         if world_size > 1:
             dist.barrier()
 
+        random.seed(args.seed + rank)
+        np.random.seed((args.seed + rank) % (2**32))
         torch.manual_seed(args.seed)
         shard_paths = _discover_shards(args.data_dir, max_shards=max_shards)
 
-        # 按分片切分训练与留出验证（多于 1 个分片时独立留出尾部完整分片，彻底杜绝同局跨集泄露）
-        train_entries: list[tuple[Path, np.ndarray | None]] = []
-        val_entries: list[tuple[Path, np.ndarray | None]] = []
-        if len(shard_paths) == 1:
-            only_arr = _load_single_shard(shard_paths[0])
-            n_only = len(only_arr["teacher_action"])
-            n_val = max(1, int(n_only * args.val_ratio))
-            n_tr = n_only - n_val
-            if n_tr < world_size * 2:
-                raise ValueError(f"单分片样本总数过少（{n_only}），无法切分训练/验证集")
-            train_entries.append((shard_paths[0], np.arange(0, n_tr, dtype=np.int64)))
-            val_entries.append((shard_paths[0], np.arange(n_tr, n_only, dtype=np.int64)))
-        else:
-            n_val_shards = max(1, int(round(len(shard_paths) * args.val_ratio)))
-            n_val_shards = min(n_val_shards, len(shard_paths) - 1)
-            for p in shard_paths[:-n_val_shards]:
-                train_entries.append((p, None))
-            for p in shard_paths[-n_val_shards:]:
-                val_entries.append((p, None))
-
-        pool = bridge.RiftboundEnvPool(str(args.pack_path), str(args.decks_dir), 1, enable_privileged=False)
-        card_table = load_card_table(pool.card_ids(), args.emb_path)
-        del pool
-
         cfg = ModelConfig.from_yaml(args.model_config)
+        pool = bridge.RiftboundEnvPool(str(args.pack_path), str(args.decks_dir), 1, enable_privileged=False)
+        card_ids = pool.card_ids()
+        card_table = load_card_table(card_ids, args.emb_path, struct_features=pool.card_struct_features())
+        abi = make_artifact_metadata(cfg, card_table, args.pack_path, card_ids=card_ids)
+        del pool
+        resumed = None
+        if args.resume is not None:
+            resumed = torch.load(args.resume, map_location="cpu", weights_only=True)
+            validate_abi_metadata(resumed.get("abi_metadata", {}), abi)
+        shuffle_seed = args.seed if resumed is None else int(resumed["shuffle_seed"])
+        train_entries, val_entries, train_sizes = _split_shards(shard_paths, abi, args.val_ratio)
+        epoch_counts = [
+            _count_epoch_steps(
+                _epoch_plan(shuffle_seed, epoch, len(train_entries), args.shuffle_shards)[1],
+                train_sizes,
+                world_size,
+                args.batch_size,
+            )
+            for epoch in range(1, args.epochs + 1)
+        ]
+        if not all(epoch_counts):
+            raise ValueError("至少一个训练轮次无法为每个 rank 分配训练步")
         bundle = TrainingBundle(cfg, card_table, device=device, lr=args.lr)
+        scheduler = make_lr_scheduler(bundle.optimizer, sum(epoch_counts), args.warmup_frac, args.min_lr_ratio)
         bundle.broadcast_parameters(src=0)
 
         metrics_path = args.out_dir / "metrics.jsonl"
@@ -370,33 +500,79 @@ def main() -> None:
         final_val: dict[str, float] = {}
         total_train_samples_seen = 0
         global_steps = 0
+        first_epoch = 1
+        resume_epoch_step = 0
+        if resumed is not None:
+            epoch, epoch_step = int(resumed["epoch"]), int(resumed["epoch_step"])
+            global_steps = int(resumed["step"])
+            complete = bool(resumed["epoch_complete"])
+            if (
+                resumed.get("stage") != "stage1_bc"
+                or not 1 <= epoch <= args.epochs
+                or not 0 <= epoch_step <= epoch_counts[epoch - 1]
+                or (complete and epoch_step != epoch_counts[epoch - 1])
+                or global_steps != sum(epoch_counts[: epoch - 1]) + epoch_step
+                or len(resumed["rng_states"]) != world_size
+            ):
+                raise ValueError("Stage 1 断点进度与当前轮次、分片步数或 rank 数量不兼容")
+            bundle.policy_net.load_state_dict(resumed["policy_net"])
+            bundle.priv_critic.load_state_dict(resumed["priv_critic"])
+            bundle.optimizer.load_state_dict(resumed["optimizer"])
+            scheduler.load_state_dict(resumed["scheduler"])
+            restore_rng_state(resumed["rng_states"][rank], device)
+            first_epoch = epoch + int(complete)
+            resume_epoch_step = 0 if complete else epoch_step
+            if is_main:
+                print(f"[Stage1 BC] 恢复 {args.resume}，epoch={first_epoch}, step={global_steps}", flush=True)
         t_all = time.perf_counter()
 
-        for epoch in range(1, args.epochs + 1):
+        for epoch in range(first_epoch, args.epochs + 1):
             # 所有 rank 使用相同 epoch 种子打乱分片顺序与片内排列，保证多卡同步步数完全一致
-            ep_rng = np.random.default_rng(args.seed + epoch * 9973)
-            order = ep_rng.permutation(len(train_entries))
-            groups = [
-                order[offset : offset + args.shuffle_shards] for offset in range(0, len(order), args.shuffle_shards)
-            ]
+            ep_rng, groups = _epoch_plan(shuffle_seed, epoch, len(train_entries), args.shuffle_shards)
             t_ep = time.perf_counter()
-            loss_acc = {"total": 0.0, "policy": 0.0, "v_priv": 0.0, "v_pub": 0.0, "belief": 0.0, "entropy": 0.0}
+            loss_acc = {
+                "total": 0.0,
+                "policy": 0.0,
+                "v_priv": 0.0,
+                "v_pub": 0.0,
+                "belief": 0.0,
+                "entropy": 0.0,
+            }
             steps = 0
+            epoch_step = 0
             epoch_global_samples = 0
             shard_i = 0
 
-            for group, shards, sizes in _iter_prefetched_groups(train_entries, groups, enabled=prefetch):
+            for group, shards, sizes in _iter_prefetched_groups(train_entries, groups, abi, enabled=prefetch):
                 perm = ep_rng.permutation(int(sizes.sum()))
                 usable = (len(perm) // world_size) * world_size
                 rank_idx = perm[rank:usable:world_size]
                 epoch_global_samples += usable
 
                 for start in range(0, len(rank_idx), args.batch_size):
+                    epoch_step += 1
+                    if epoch == first_epoch and epoch_step <= resume_epoch_step:
+                        continue
                     batch = _mixed_batch(shards, sizes, rank_idx[start : start + args.batch_size])
                     idx = np.arange(len(batch["teacher_action"]))
                     pub, priv, actions, outcomes = build_batches_from_arrays(batch, idx, device)
-                    decisions = build_set_decisions(batch, idx, device)
-                    bd = bundle.stage1_bc_step(pub, priv, actions, outcomes, use_amp=True, set_decisions=decisions)
+                    bd = bundle.stage1_bc_step(
+                        pub,
+                        priv,
+                        actions,
+                        outcomes,
+                        use_amp=True,
+                        pointer_decisions=build_pointer_decisions(batch, idx, device),
+                        allocate_decisions=build_allocate_decisions(batch, idx, device),
+                        teacher_policy=torch.as_tensor(batch["teacher_policy"], device=device),
+                        is_random_explore=torch.as_tensor(batch["is_random_explore"], device=device),
+                        skip_random_explore=args.skip_random_explore,
+                        outcome_valid=torch.as_tensor(batch["outcome_valid"], device=device),
+                        aux_tempo_target=torch.as_tensor(batch["aux_tempo_target"], device=device),
+                        aux_tempo_mask=torch.as_tensor(batch["aux_tempo_mask"], device=device),
+                        label_smoothing=args.label_smoothing,
+                    )
+                    scheduler.step()
                     loss_acc["total"] += float(bd.total.item())
                     loss_acc["policy"] += float(bd.policy.item())
                     loss_acc["v_priv"] += float(bd.priv_value.item())
@@ -409,15 +585,20 @@ def main() -> None:
                     if checkpoint_every_steps > 0 and global_steps % checkpoint_every_steps == 0:
                         if device.type == "cuda":
                             torch.cuda.synchronize()
+                        _save_bc_checkpoint(
+                            args.out_dir,
+                            bundle,
+                            abi,
+                            scheduler,
+                            device=device,
+                            epoch=epoch,
+                            step=global_steps,
+                            epoch_step=epoch_step,
+                            epoch_complete=False,
+                            shuffle_seed=shuffle_seed,
+                            tag=f"step{global_steps:06d}",
+                        )
                         if is_main:
-                            _save_bc_checkpoint(
-                                args.out_dir,
-                                bundle,
-                                args.model_config,
-                                epoch=epoch,
-                                step=global_steps,
-                                tag=f"step{global_steps:06d}",
-                            )
                             print(
                                 f"[Stage1 BC][epoch {epoch}/{args.epochs}][step {global_steps}] "
                                 f"已中途落盘断点 stage1_bc_step{global_steps:06d}.pt",
@@ -431,7 +612,7 @@ def main() -> None:
                 if is_main:
                     dt_ep = max(time.perf_counter() - t_ep, 1e-6)
                     print(
-                        f"[Stage1 BC][epoch {epoch}/{args.epochs}] shard={shard_i}/{len(order)} "
+                        f"[Stage1 BC][epoch {epoch}/{args.epochs}] shard={shard_i}/{len(train_entries)} "
                         f"loss={loss_acc['total'] / max(steps, 1):.4f} "
                         f"({epoch_global_samples / dt_ep:.1f} samp/s)",
                         flush=True,
@@ -451,6 +632,8 @@ def main() -> None:
                     args.batch_size,
                     device,
                     max_val_samples=args.max_val_samples,
+                    abi=abi,
+                    skip_random_explore=args.skip_random_explore,
                 )
                 final_val = val_stats
                 row = {
@@ -460,6 +643,7 @@ def main() -> None:
                     "train_shards": len(train_entries),
                     "train_samples": epoch_global_samples,
                     "train_steps": steps,
+                    "lr": bundle.optimizer.param_groups[0]["lr"],
                     "train_samples_per_sec": round(epoch_global_samples / max(ep_sec, 1e-6), 1),
                     **{f"train_{k}": round(v / max(steps, 1), 4) for k, v in loss_acc.items()},
                     **val_stats,
@@ -473,28 +657,38 @@ def main() -> None:
                     f"{row['val_brier_gap']:+.4f} ({row['train_samples_per_sec']:.1f} samp/s)",
                     flush=True,
                 )
-                # 每轮结束即刻落盘分轮断点与最新断点，防止后续轮次中断丢失
-                _save_bc_checkpoint(
-                    args.out_dir,
-                    bundle,
-                    args.model_config,
-                    epoch=epoch,
-                    step=global_steps,
-                    tag=f"e{epoch}",
-                )
+            # 所有 rank 的 RNG 随本轮断点一起保存。
+            _save_bc_checkpoint(
+                args.out_dir,
+                bundle,
+                abi,
+                scheduler,
+                device=device,
+                epoch=epoch,
+                step=global_steps,
+                epoch_step=epoch_step,
+                epoch_complete=True,
+                shuffle_seed=shuffle_seed,
+                tag=f"e{epoch}",
+            )
             if world_size > 1:
                 dist.barrier()
 
+        infer_meta = _save_bc_checkpoint(
+            args.out_dir,
+            bundle,
+            abi,
+            scheduler,
+            device=device,
+            epoch=args.epochs,
+            step=global_steps,
+            epoch_step=epoch_counts[-1],
+            epoch_complete=True,
+            shuffle_seed=shuffle_seed,
+        )
         if is_main:
+            assert infer_meta is not None
             ckpt_path = args.out_dir / "stage1_bc.pt"
-            infer_meta = _save_bc_checkpoint(
-                args.out_dir,
-                bundle,
-                args.model_config,
-                epoch=args.epochs,
-                step=global_steps,
-                tag=None,
-            )
             peak_vram = (torch.cuda.max_memory_allocated() / (1024**3)) if device.type == "cuda" else 0.0
             summary = {
                 "world_size": world_size,

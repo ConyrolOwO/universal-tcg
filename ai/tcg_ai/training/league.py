@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
+from typing import Any
 
 
 @dataclass
@@ -13,7 +15,7 @@ class LeagueSnapshot:
     Attributes:
         snapshot_id: 唯一检查点标识。
         role: 角色标签（`main` 或 `exploiter`）。
-        step: 冻结时的累计对局数。
+        step: 冻结时的训练步数。
         checkpoint_path: 权重文件路径。
         wins_against_main: 当前主战体对该快照的胜场数（滑动统计）。
         games_against_main: 当前主战体对该快照的总场数。
@@ -34,28 +36,79 @@ class LeagueSnapshot:
 
 @dataclass
 class PFSPLeague:
-    """面向 36 套赛事构筑自博弈的 PFSP 对手池（50% 自身 / 35% 难易加权历史 / 15% 克星）"""
+    """按角色抽样冻结对手并管理在线克星的重置周期
+
+    Attributes:
+        max_history: 主线历史池容量。
+        self_play_prob: 使用当前主战体作为对手的概率。
+        history_prob: 抽样历史主战体的概率。
+        exploiter_prob: 抽样冻结克星的概率。
+        snapshots: 已注册的主线和克星快照。
+        max_exploiters: 冻结克星池容量。
+        exploiter_reset_interval: 在线克星达到此训练步数后冻结并重置。
+        exploiter_reset_winrate: 达到该胜率后可提前冻结。
+        exploiter_min_games: 胜率触发重置所需的最少对局数。
+        exploiter_steps: 在线克星本周期内的训练步数。
+        exploiter_wins: 在线克星本周期内的期望胜场数。
+        exploiter_games: 在线克星本周期内的有效对局数。
+        exploiter_generation: 已冻结重置的周期数。
+    """
 
     max_history: int = 80
     self_play_prob: float = 0.50
     history_prob: float = 0.35
     exploiter_prob: float = 0.15
     snapshots: list[LeagueSnapshot] = field(default_factory=list)
+    max_exploiters: int = 8
+    exploiter_reset_interval: int = 100
+    exploiter_reset_winrate: float = 0.65
+    exploiter_min_games: int = 20
+    exploiter_steps: int = 0
+    exploiter_wins: float = 0.0
+    exploiter_games: int = 0
+    exploiter_generation: int = 0
+
+    def __post_init__(self) -> None:
+        probabilities = (self.self_play_prob, self.history_prob, self.exploiter_prob)
+        if any(not 0 <= p <= 1 for p in probabilities) or not math.isclose(sum(probabilities), 1.0):
+            raise ValueError("PFSP 三个分支的概率须非负且和为 1")
+        if min(self.max_history, self.max_exploiters, self.exploiter_reset_interval, self.exploiter_min_games) < 1:
+            raise ValueError("联赛容量、克星重置间隔和最小场数必须为正")
+        if not 0.0 <= self.exploiter_reset_winrate <= 1.0:
+            raise ValueError("克星重置胜率必须在 [0, 1] 内")
 
     def register(self, snap: LeagueSnapshot) -> None:
-        """注册新冻结快照并在超出容量时淘汰最旧且已碾压的历史条目"""
-        self.snapshots.append(snap)
-        if len(self.snapshots) > self.max_history:
-            main_snaps = [s for s in self.snapshots if s.role == "main"]
-            if len(main_snaps) > 10:
-                victim = max(main_snaps[:-5], key=lambda s: s.main_winrate)
-                self.snapshots.remove(victim)
+        """注册冻结快照并在超出角色容量时淘汰旧快照
 
-    def record_result(self, snapshot_id: str, main_won: bool, decay: float = 0.98) -> None:
-        """以指数滑动窗口更新主战体对指定历史快照的胜率"""
+        Args:
+            snap: 待归入主线或克星池的唯一快照。
+
+        Raises:
+            ValueError: 角色无效或标识已经存在。
+        """
+        if snap.role not in {"main", "exploiter"}:
+            raise ValueError(f"未知的联赛快照角色 {snap.role!r}")
+        if snap.snapshot_id == "self" or any(known.snapshot_id == snap.snapshot_id for known in self.snapshots):
+            raise ValueError(f"重复或预留的联赛快照标识 {snap.snapshot_id!r}")
+        self.snapshots.append(snap)
+        role_pool = [s for s in self.snapshots if s.role == snap.role]
+        if snap.role == "exploiter" and len(role_pool) > self.max_exploiters:
+            self.snapshots.remove(role_pool[0])
+        elif snap.role == "main" and len(role_pool) > self.max_history:
+            older_snaps = role_pool[: -min(self.max_history, 5)]
+            self.snapshots.remove(max(older_snaps, key=lambda s: s.main_winrate))
+
+    def record_result(self, snapshot_id: str, main_won: bool | float, decay: float = 0.98) -> None:
+        """以指数滑动窗口记录主战体对冻结快照的结果
+
+        Args:
+            snapshot_id: 本局开局锁定的对手标识。当前自身或已退池的对手可无条目。
+            main_won: 主战体的胜负布尔值或期望得分，规则和局为 0.5。
+            decay: 滑动窗口的保留系数。
+        """
         for snap in self.snapshots:
             if snap.snapshot_id == snapshot_id:
-                snap.wins_against_main = snap.wins_against_main * decay + (1.0 if main_won else 0.0)
+                snap.wins_against_main = snap.wins_against_main * decay + float(main_won)
                 snap.games_against_main = snap.games_against_main * decay + 1.0
                 return
 
@@ -67,18 +120,65 @@ class PFSPLeague:
 
         Returns:
             对手标识符。
+
+        Notes:
+            历史池为空时历史分支回退自身。克星池为空时克星分支先回退历史池，
+            历史池也为空则使用自身。存在克星时历史分支仍只抽取主线历史。
         """
         u = rng.random()
-        if u < self.self_play_prob or not self.snapshots:
+        if u < self.self_play_prob:
             return "self"
 
-        exploiters = [s for s in self.snapshots if s.role == "exploiter"]
-        if u >= self.self_play_prob + self.history_prob and exploiters:
-            weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in exploiters]
-            return rng.choices(exploiters, weights=weights, k=1)[0].snapshot_id
+        main_snaps = [s for s in self.snapshots if s.role == "main"]
+        pool = main_snaps
+        if u >= self.self_play_prob + self.history_prob:
+            pool = [s for s in self.snapshots if s.role == "exploiter"] or main_snaps
+        if not pool:
+            return "self"
+        weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in pool]
+        return rng.choices(pool, weights=weights, k=1)[0].snapshot_id
 
-        weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in self.snapshots]
-        return rng.choices(self.snapshots, weights=weights, k=1)[0].snapshot_id
+    @property
+    def exploiter_winrate(self) -> float:
+        """返回在线克星本周期对主战体的胜率"""
+        return self.exploiter_wins / max(self.exploiter_games, 1)
+
+    def record_exploiter_update(self, scores: list[float]) -> None:
+        """累加在线克星的训练步数与对局统计
+
+        Args:
+            scores: 本步各 rank 完成的有效对局，按克星席位给出 0、0.5 或 1。
+        """
+        self.exploiter_steps += 1
+        self.exploiter_wins += sum(scores)
+        self.exploiter_games += len(scores)
+
+    def should_reset_exploiter(self) -> bool:
+        """判断克星是否达到训练步数上限或提前冻结胜率"""
+        return self.exploiter_steps >= self.exploiter_reset_interval or (
+            self.exploiter_games >= self.exploiter_min_games and self.exploiter_winrate >= self.exploiter_reset_winrate
+        )
+
+    def reset_exploiter(self) -> None:
+        """开启下一克星周期并清空在线克星统计"""
+        self.exploiter_generation += 1
+        self.exploiter_steps = 0
+        self.exploiter_wins = 0.0
+        self.exploiter_games = 0
+
+    def state_dict(self) -> dict[str, Any]:
+        """返回可随训练断点序列化的完整联赛状态"""
+        return asdict(self)
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """恢复角色池、滑动胜率、超参和在线克星统计
+
+        Args:
+            state: `state_dict()` 返回的联赛状态。
+        """
+        league = PFSPLeague(**{**state, "snapshots": [LeagueSnapshot(**snap) for snap in state["snapshots"]]})
+        for descriptor in fields(self):
+            setattr(self, descriptor.name, getattr(league, descriptor.name))
 
 
 def sample_balanced_matchups(

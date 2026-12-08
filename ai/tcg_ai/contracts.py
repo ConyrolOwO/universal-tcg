@@ -66,6 +66,19 @@ class ChoiceSchemaKind(IntEnum):
     """ 预算分配选票（如战斗分伤、资源分配） """
 
 
+class TerminalStatus(IntEnum):
+    """终局原因及其监督有效性编码"""
+
+    DECISIVE = 0
+    """ 正常结束且有胜负，可用于价值监督 """
+    RULE_DRAW = 1
+    """ 规则和局，可按半分用于价值监督 """
+    DECISION_CAP = 2
+    """ 达到决策步数上限，屏蔽终局监督 """
+    ENGINE_ERROR = 3
+    """ 引擎异常中止，屏蔽终局监督 """
+
+
 @dataclass(frozen=True)
 class ModelConfig:
     """V3 策略价值信念网络规格配置
