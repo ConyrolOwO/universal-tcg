@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use tcg_core::{
     HiddenCard, KeywordBitset, SamplingError, determinize, mix_belief_with_floor,
     observation::{ActionSpec, ObservationError, ObservationView, entity_visible_to},
-    random::{RngError, Xoshiro256PlusPlus},
+    random::{RngError, Xoshiro256PlusPlus, uniform_below},
 };
 
 use super::*;
@@ -410,8 +410,10 @@ fn assign_slots<'a>(
             },
         ));
     }
-    // Fill constrained facedown slots first, then weighted hand slots. The core
-    // sampler independently shuffles cards within each region's unknown slots.
+    // Fill constrained facedown slots first (uniformly across remaining Hidden
+    // copies, independent of opp-hand belief weights), then belief-weighted
+    // hand slots. The core sampler independently shuffles cards within each
+    // region's unknown slots.
     zones.sort_by_key(|zone| match zone.placement {
         HiddenPlacement::Concealed => 0,
         HiddenPlacement::Hand => 1,
@@ -422,7 +424,11 @@ fn assign_slots<'a>(
         for _ in 0..zone.slots {
             let chosen = match zone.placement {
                 HiddenPlacement::Concealed => {
-                    let index = sample_one(&pool, &config, rng, |card| {
+                    // `belief_weights` models P(card in opponent's HAND). A card
+                    // placed facedown into Concealed has left the hand, so its
+                    // hand belief can be ~0; sample uniformly across remaining
+                    // eligible Hidden physical copies instead.
+                    let index = sample_one_uniform(&pool, rng, |card| {
                         config
                             .hidden_keyword
                             .is_some_and(|bit| card.keywords.contains(bit))
@@ -446,6 +452,24 @@ fn assign_slots<'a>(
         assignments.insert(zone.zone, cards);
     }
     Ok(())
+}
+
+fn sample_one_uniform(
+    pool: &[HiddenCard],
+    rng: &mut impl RngSource,
+    eligible: impl Fn(&HiddenCard) -> bool,
+) -> SampleResult<Option<usize>> {
+    let candidates: Vec<_> = pool
+        .iter()
+        .enumerate()
+        .filter_map(|(index, card)| eligible(card).then_some(index))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let choice = uniform_below(rng, candidates.len() as u64).map_err(SamplingError::Random)?
+        as usize;
+    Ok(Some(candidates[choice]))
 }
 
 fn sample_one(
@@ -578,6 +602,105 @@ mod tests {
         assert!((f64::from(first_a) / f64::from(DRAWS) - 2.0 / 3.0).abs() < 0.012);
         assert!((f64::from(second_a) / f64::from(DRAWS) - 3.0 / 4.0).abs() < 0.012);
         assert!((f64::from(both_a) / f64::from(DRAWS) - 5.0 / 12.0).abs() < 0.012);
+    }
+
+    #[test]
+    fn concealed_samples_uniformly_by_remaining_hidden_copies_ignoring_hand_belief() {
+        const C: CardDefId = CardDefId(2);
+        const HIDDEN_BIT: u8 = 5;
+        let hidden_kw = KeywordBitset::from_words([1_u64 << HIDDEN_BIT, 0]);
+        let cards = vec![
+            HiddenCard {
+                definition: A,
+                keywords: hidden_kw,
+                ..HiddenCard::default()
+            },
+            HiddenCard {
+                definition: A,
+                keywords: hidden_kw,
+                ..HiddenCard::default()
+            },
+            HiddenCard {
+                definition: B,
+                keywords: hidden_kw,
+                ..HiddenCard::default()
+            },
+            HiddenCard {
+                definition: C,
+                ..HiddenCard::default()
+            },
+        ];
+        // A has 0.0 opp-hand belief (e.g. opponent just hid it), while B/C have 1.0,
+        // and uniform_floor = 0.0. Concealed must still sample [A, A, B] uniformly
+        // (2/3 A, 1/3 B, 0 C), while Hand must still obey belief_weights.
+        let beliefs = BTreeMap::from([(A, 0.0), (B, 1.0), (C, 1.0)]);
+        let seat = SeatId::new(1).unwrap();
+        let config = DrawConfig {
+            seat,
+            partition: Partition::Main,
+            belief_weights: &beliefs,
+            uniform_floor: 0.0,
+            hidden_keyword: Some(HIDDEN_BIT),
+        };
+        let concealed_zone = ZoneId(10);
+        let hand_zone = ZoneId(11);
+        let deck_zone = ZoneId(12);
+        let open_zones = [
+            OpenZone {
+                zone: concealed_zone,
+                seat,
+                placement: HiddenPlacement::Concealed,
+                slots: 1,
+            },
+            OpenZone {
+                zone: hand_zone,
+                seat,
+                placement: HiddenPlacement::Hand,
+                slots: 1,
+            },
+            OpenZone {
+                zone: deck_zone,
+                seat,
+                placement: HiddenPlacement::Deck,
+                slots: 2,
+            },
+        ];
+        let mut rng = Xoshiro256PlusPlus::from_seed(20261208);
+        const DRAWS: u32 = 18_000;
+        let mut concealed_a = 0;
+        let mut concealed_b = 0;
+        let mut hand_a = 0;
+        for _ in 0..DRAWS {
+            let mut assignments = BTreeMap::new();
+            assign_slots(
+                &mut assignments,
+                cards.clone(),
+                open_zones.iter(),
+                DrawConfig {
+                    seat: config.seat,
+                    partition: config.partition,
+                    belief_weights: config.belief_weights,
+                    uniform_floor: config.uniform_floor,
+                    hidden_keyword: config.hidden_keyword,
+                },
+                &mut rng,
+            )
+            .unwrap();
+            let concealed_card = &assignments[&concealed_zone][0];
+            assert_eq!(concealed_card.orientation, FACE_DOWN);
+            assert!(concealed_card.keywords.contains(HIDDEN_BIT));
+            match concealed_card.definition {
+                A => concealed_a += 1,
+                B => concealed_b += 1,
+                other => panic!("non-hidden card {other:?} placed in Concealed"),
+            }
+            if assignments[&hand_zone][0].definition == A {
+                hand_a += 1;
+            }
+        }
+        assert!((f64::from(concealed_a) / f64::from(DRAWS) - 2.0 / 3.0).abs() < 0.015);
+        assert!((f64::from(concealed_b) / f64::from(DRAWS) - 1.0 / 3.0).abs() < 0.015);
+        assert_eq!(hand_a, 0, "hand draw with floor=0 must still respect A=0.0 hand belief");
     }
 
     #[test]
