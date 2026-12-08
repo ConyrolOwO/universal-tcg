@@ -93,9 +93,17 @@ def test_vectorized_sampling_preserves_mixed_actions_and_trace(greedy: bool) -> 
     assert actions[2] == ("set", list(picks))
     assert stops == (False, False, True)
     assert masks == tuple(tuple(native.set_prefix_legality(2, list(picks[:i]))[0]) for i in range(3))
-    assert len(trace) == 6 and all(item is None for i, item in enumerate(trace) if i != 2)
+    ordered_trace = trace[4]
+    assert ordered_trace is not None
+    ord_picks, ord_masks, ord_stops = ordered_trace
+    assert ord_picks in native.ordered
+    assert actions[4] == ("ordered", list(ord_picks))
+    assert ord_stops == (False, False, True)
+    assert ord_masks == tuple(tuple(native.set_prefix_legality(4, list(ord_picks[:i]))[0]) for i in range(3))
+    assert len(trace) == 6 and all(item is None for i, item in enumerate(trace) if i not in (2, 4))
 
-    target_logps = torch.tensor([0.0, 0.0, -math.log(2), -math.log(2), 0.0, 0.0])
+    # 槽位 3 预算 4、两候选上限各 2，唯一合法分配为 (2, 2)，单调游标双射下精确 logp=0.0。
+    target_logps = torch.tensor([0.0, 0.0, -math.log(2), 0.0, 0.0, 0.0])
     target_logps[1] = F.log_softmax(logits[1] / temperature, dim=-1)[option_idx]
     torch.testing.assert_close(logps, target_logps)
     torch.testing.assert_close(values, net.values)

@@ -14,6 +14,7 @@ from tcg_ai.inference.service import PublicInferenceService, SetActionTrace
 from tcg_ai.model import TcgPolicyValueNetV3
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+AI_DIR = REPO_ROOT / "ai"
 DECKS_DIR = REPO_ROOT / "decks" / "reference" / "tournament"
 
 

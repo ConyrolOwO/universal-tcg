@@ -367,10 +367,13 @@ class PublicInferenceService:
         belief_probs = torch.sigmoid(out.belief_logits[0].float()).tolist()
         opp_tracker_ids = obs.deck_tracker_card_id[0, -OPP_BELIEF_SLOTS:].tolist()
         opp_tracker_mask = obs.deck_tracker_mask[0, -OPP_BELIEF_SLOTS:].tolist()
+        opp_payable = (obs.deck_tracker_feat[0, -OPP_BELIEF_SLOTS:, 14] > 0.5).tolist()
         beliefs = _hand_beliefs(
             (
-                (cid, prob, True)
-                for cid, prob, active in zip(opp_tracker_ids, belief_probs, opp_tracker_mask, strict=True)
+                (cid, prob, bool(affordable))
+                for cid, prob, active, affordable in zip(
+                    opp_tracker_ids, belief_probs, opp_tracker_mask, opp_payable, strict=True
+                )
                 if active
             ),
             card_id_lookup,

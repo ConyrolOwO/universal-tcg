@@ -61,15 +61,20 @@ def test_bridge_transfers_keep_signed_indices_full_uint16_values_and_output_dtyp
     """验证桥接导入保留有符号指针、完整卡牌编号及输出数据类型"""
     source_pub, source_priv = _make_synthetic_batch(2, torch.device("cpu"))
     source_pub.entity_card_id[0, 0] = 65_535
+    source_pub.prompt_source_card_id[0] = 65_535
     source_pub.cand_src_ptr[0, 0] = -1
+    source_pub.prompt_source_ptr[0] = -1
     source_pub.choice_alloc_min_each = torch.tensor([0, 1])
     source_pub.choice_alloc_max_each = torch.tensor([2, 3])
     source_pub.choice_alloc_allow_unused = torch.tensor([True, False])
     unsigned16 = {
+        "prompt_source_card_id",
         "entity_card_id",
         "history_card_id",
+        "history_action_kind",
         "deck_tracker_card_id",
         "cand_card_id",
+        "cand_action_kind",
         "choice_min_items",
         "choice_max_items",
         "choice_candidate_count",
@@ -85,7 +90,7 @@ def test_bridge_transfers_keep_signed_indices_full_uint16_values_and_output_dtyp
                 value = value.astype(np.uint16)
             elif field.name in unsigned8:
                 value = value.astype(np.uint8)
-            elif field.name in {"cand_src_ptr", "cand_dst_ptr"}:
+            elif field.name in {"cand_src_ptr", "cand_dst_ptr", "prompt_source_ptr"}:
                 value = value.astype(np.int16)
             elif field.name == "winner_code":
                 value = value.astype(np.int8)

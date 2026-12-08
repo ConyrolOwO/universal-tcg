@@ -7,7 +7,7 @@ import json
 import math
 import os
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from operator import index as integer_index
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -29,6 +29,7 @@ from tcg_ai.contracts import (
     compute_card_ids_sha256,
     compute_file_sha256,
     load_inference_safetensors,
+    validate_abi_metadata,
 )
 from tcg_ai.embeddings import CardFeatureTable, load_aligned_card_features
 from tcg_ai.model.network import TcgPolicyValueNet
@@ -301,6 +302,34 @@ def make_artifact_metadata(
     )
 
 
+def _is_training_only_public_key(name: str) -> bool:
+    return any(
+        part in {"priv", "aux_search_value_head"} or part.startswith(("priv_", "privileged"))
+        for part in name.lower().split(".")
+    )
+
+
+def _validate_inference_compatible_abi(
+    actual_metadata: dict[str, Any] | ArtifactAbiMetadata,
+    expected_metadata: ArtifactAbiMetadata,
+) -> None:
+    raw = actual_metadata if isinstance(actual_metadata, dict) else actual_metadata.__dict__
+    if not isinstance(raw, dict) or "model_config_json" not in raw:
+        validate_abi_metadata(raw if isinstance(raw, dict) else {}, expected_metadata)
+        return
+    try:
+        actual_cfg = ModelConfig(**json.loads(str(raw["model_config_json"])))
+        actual_canonical = actual_cfg.to_canonical_json()
+        expected_cfg = ModelConfig(**json.loads(expected_metadata.model_config_json))
+    except (TypeError, ValueError) as error:
+        raise ValueError("产物 ABI 字段 model_config_json 必须是完整的规范模型配置 JSON") from error
+    if actual_canonical != str(raw["model_config_json"]):
+        raise ValueError("产物 ABI 字段 model_config_json 必须是完整的规范模型配置 JSON")
+    normalized_actual = {**raw, "model_config_json": actual_cfg.for_inference().to_canonical_json()}
+    normalized_expected = replace(expected_metadata, model_config_json=expected_cfg.for_inference().to_canonical_json())
+    validate_abi_metadata(normalized_actual, normalized_expected)
+
+
 def load_public_net_from_weights(
     config: ModelConfig,
     card_table: CardFeatureTable,
@@ -318,30 +347,97 @@ def load_public_net_from_weights(
         weights_path: 权重文件路径（`.safetensors` 或 `.pt`）。
         device: 目标运行设备。
         pack_path: 实际规则包路径，用于推理产物 ABI 校验。
-        expected_metadata: 已计算的完整 ABI 标识。缺省时根据当前资产计算。
+        expected_metadata: 已计算的完整 ABI 标识。提供时强制校验 `.safetensors` 与 `.pt` 的 feat3 ABI。
 
     Returns:
         已加载权重并设为 `eval()` 的公开网络。
     """
-    inference_config = config
-    if weights_path.name.endswith(".inference.safetensors"):
-        inference_config = config.for_inference()
+    inference_config = (
+        config.for_inference()
+        if (expected_metadata is not None or weights_path.name.endswith(".inference.safetensors"))
+        else config
+    )
+    if weights_path.name.endswith(".inference.safetensors") or (
+        weights_path.suffix == ".safetensors" and expected_metadata is not None
+    ):
         metadata = expected_metadata or make_artifact_metadata(config, card_table, pack_path)
-        try:
-            metadata_config = ModelConfig(**json.loads(metadata.model_config_json)).for_inference()
-        except (TypeError, ValueError) as error:
-            raise ValueError("预期 ABI 元数据的 model_config_json 无效") from error
-        if metadata_config.to_canonical_json() != inference_config.to_canonical_json():
-            raise ValueError("预期 ABI 元数据的 model_config_json 与推理模型配置不匹配")
-        state = load_inference_safetensors(weights_path, expected_metadata=metadata)
+        _validate_inference_compatible_abi(
+            metadata, replace(metadata, model_config_json=inference_config.to_canonical_json())
+        )
+        state = load_inference_safetensors(
+            weights_path,
+            expected_metadata=replace(metadata, model_config_json=inference_config.to_canonical_json()),
+        )
     elif weights_path.suffix == ".safetensors":
         state = load_file(str(weights_path), device=str(device))
     else:
         ckpt = torch.load(weights_path, map_location=device, weights_only=True)
+        if expected_metadata is not None:
+            if not isinstance(ckpt, dict):
+                raise ValueError("训练断点必须为包含 abi_metadata 与 policy_net 的字典")
+            _validate_inference_compatible_abi(ckpt.get("abi_metadata", {}), expected_metadata)
         state = ckpt["policy_net"] if isinstance(ckpt, dict) and "policy_net" in ckpt else ckpt
+    if not inference_config.use_aux_search_value_head:
+        state = {name: tensor for name, tensor in state.items() if not _is_training_only_public_key(name)}
     net = TcgPolicyValueNet(inference_config, card_table).to(device)
     net.load_state_dict(state, strict=True)
     return net.eval()
+
+
+def load_warmstart_public_net(
+    config: ModelConfig,
+    card_table: CardFeatureTable,
+    weights_path: Path,
+    device: torch.device,
+    *,
+    expected_metadata: ArtifactAbiMetadata,
+) -> TcgPolicyValueNet:
+    """加载 Stage 3 ExIt 热启动网络，支持为纯公开权重按需挂载新初始化的 `aux_search_value_head`
+
+    Args:
+        config: Stage 3 训练使用的模型配置（可启用 `use_aux_search_value_head=True`）。
+        card_table: 已与规则包对齐的卡牌特征表。
+        weights_path: 热启动权重路径（`.inference.safetensors` 或 `.pt`）。
+        device: 目标训练设备。
+        expected_metadata: 当前训练资产对应的完整 `feat3` ABI 标识。
+
+    Returns:
+        已完成 ABI 强校验并载入主干及公开头参数的 `TcgPolicyValueNet`。
+
+    Raises:
+        ValueError: 热启动产物缺失/不匹配 `feat3` ABI，或存在意外键及非辅助头缺失键。
+    """
+    if weights_path.suffix == ".safetensors":
+        state = load_inference_safetensors(
+            weights_path,
+            expected_metadata=replace(expected_metadata, model_config_json=config.for_inference().to_canonical_json()),
+        )
+    else:
+        ckpt = torch.load(weights_path, map_location="cpu", weights_only=True)
+        if not isinstance(ckpt, dict) or "policy_net" not in ckpt:
+            raise ValueError("Stage 3 热启动 .pt 断点必须包含 abi_metadata 与 policy_net")
+        _validate_inference_compatible_abi(ckpt.get("abi_metadata", {}), expected_metadata)
+        state = ckpt["policy_net"]
+
+    filtered = {
+        name: tensor
+        for name, tensor in state.items()
+        if not name.lower().startswith(("priv_", "privileged"))
+        and (config.use_aux_search_value_head or not name.startswith("aux_search_value_head."))
+    }
+    net = TcgPolicyValueNet(config, card_table).to(device)
+    if config.use_aux_search_value_head and not any(k.startswith("aux_search_value_head.") for k in filtered):
+        incompatible = net.load_state_dict(filtered, strict=False)
+        if incompatible.unexpected_keys or any(
+            not key.startswith("aux_search_value_head.") for key in incompatible.missing_keys
+        ):
+            raise ValueError(
+                f"Stage 3 热启动权重键不匹配：missing={incompatible.missing_keys}, "
+                f"unexpected={incompatible.unexpected_keys}"
+            )
+    else:
+        net.load_state_dict(filtered, strict=True)
+    return net
 
 
 def build_batches_from_arrays(
@@ -519,6 +615,8 @@ def build_allocate_decisions(
     selected = arrays["choice_schema_kind"][indices] == ChoiceSchemaKind.ALLOCATE
     if "done" in arrays:
         selected &= ~arrays["done"][indices].astype(bool)
+    if "search_allocate_valid" in arrays:
+        selected &= arrays["search_allocate_valid"][indices].astype(bool)
     rows = np.flatnonzero(selected)
     if not len(rows):
         return None
