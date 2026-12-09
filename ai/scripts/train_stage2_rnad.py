@@ -64,8 +64,8 @@ if TYPE_CHECKING:
 
 _DEFAULT_LR = 1.5e-4
 _COMPLETED_SAMPLES_PER_GAME = 16
-_SNAPSHOT_CACHE_SIZE = 16
-_SNAPSHOT_CPU_CACHE_SIZE = 64
+_SNAPSHOT_CACHE_SIZE = 32
+_SNAPSHOT_CPU_CACHE_SIZE = 96
 
 
 def parse_args() -> argparse.Namespace:
@@ -103,6 +103,18 @@ def parse_args() -> argparse.Namespace:
     league_mode.add_argument("--disable-league", dest="enable_league", action="store_false")
     parser.add_argument("--exploiter-update-ratio", type=float)
     parser.add_argument("--exploiter-reset-interval", type=int, default=100)
+    parser.add_argument(
+        "--active-history-opponents",
+        type=int,
+        default=2,
+        help="每卡同时驻留的活跃历史对手槽位数（0 表示不限每槽独立抽样，默认 2 以消除多快照微批碎片）",
+    )
+    parser.add_argument(
+        "--active-opponent-refresh-games",
+        type=int,
+        default=16,
+        help="每个角色累计开局多少场后按 PFSP 分布轮换一个活跃对手槽位",
+    )
     parser.add_argument("--pub-vtrace-mix", type=float)
     parser.add_argument("--z-loss-weight", type=float)
     parser.add_argument("--logit-l2-weight", type=float)
@@ -123,8 +135,10 @@ def parse_args() -> argparse.Namespace:
             args.log_interval,
             args.learner_chunk_steps,
             args.exploiter_reset_interval,
+            args.active_opponent_refresh_games,
         )
         < 1
+        or args.active_history_opponents < 0
     ):
         parser.error("环境数、步数与更新间隔必须为正数")
     if not all(
@@ -217,36 +231,151 @@ class _CompletedPublic:
 
 
 class _SnapshotCache:
+    """单编译推理槽位 + 双层 GPU/CPU 权重张量缓存（0.08ms 级热切快照，全冻结对手复用同一编译图）"""
+
     def __init__(
-        self, config: ModelConfig, card_table: CardFeatureTable, metadata: ArtifactAbiMetadata, device: torch.device
+        self,
+        config: ModelConfig,
+        card_table: CardFeatureTable,
+        metadata: ArtifactAbiMetadata,
+        device: torch.device,
+        *,
+        compile_net: bool = False,
     ) -> None:
         self.config = config
         self.card_table = card_table
         self.metadata = metadata
         self.device = device
-        self.cache: OrderedDict[str, PublicInferenceService] = OrderedDict()
-        self.cpu_states: OrderedDict[str, dict[str, torch.Tensor]] = OrderedDict()
+        self.runner_net = TcgPolicyValueNet(config.for_inference(), card_table).to(device).eval()
+        if compile_net:
+            self.runner_net.enable_compile()
+        self.runner_service = PublicInferenceService(self.runner_net, device)
+        state = self.runner_net.state_dict()
+        self._state_keys = tuple(state.keys())
+        self._dst_tensors = tuple(state.values())
+        self._loaded_path: str | None = None
+        self.gpu_states: OrderedDict[str, tuple[torch.Tensor, ...]] = OrderedDict()
+        self.cpu_states: OrderedDict[str, tuple[torch.Tensor, ...]] = OrderedDict()
+
+    def _apply_tensors(self, src: tuple[torch.Tensor, ...]) -> None:
+        with torch.no_grad():
+            if self.device.type == "cuda":
+                torch._foreach_copy_(self._dst_tensors, src)
+            else:
+                for dst_t, src_t in zip(self._dst_tensors, src, strict=True):
+                    dst_t.copy_(src_t)
 
     def get(self, path: str) -> PublicInferenceService:
-        if path in self.cache:
-            self.cache.move_to_end(path)
-            return self.cache[path]
-        if len(self.cache) >= _SNAPSHOT_CACHE_SIZE:
-            self.cache.popitem(last=False)
+        if path == self._loaded_path:
+            if path in self.gpu_states:
+                self.gpu_states.move_to_end(path)
+            return self.runner_service
+
+        if path in self.gpu_states:
+            self.gpu_states.move_to_end(path)
+            self._apply_tensors(self.gpu_states[path])
+            self._loaded_path = path
+            return self.runner_service
+
         if path in self.cpu_states:
             self.cpu_states.move_to_end(path)
-            net = TcgPolicyValueNet(self.config.for_inference(), self.card_table)
-            net.load_state_dict(self.cpu_states[path], strict=True)
-            net = net.to(self.device).eval()
+            gpu_tensors = tuple(t.to(self.device, non_blocking=True) for t in self.cpu_states[path])
         else:
-            net = load_public_net_from_weights(
+            loaded = load_public_net_from_weights(
                 self.config, self.card_table, Path(path), self.device, expected_metadata=self.metadata
             )
+            loaded_state = loaded.state_dict()
+            if tuple(loaded_state.keys()) != self._state_keys:
+                raise RuntimeError(f"冻结快照状态字典键集合与推理槽位不一致: {path}")
+            gpu_tensors = tuple(t.detach().to(self.device) for t in loaded_state.values())
+            cpu_tensors = tuple(t.detach().cpu() for t in gpu_tensors)
             if len(self.cpu_states) >= _SNAPSHOT_CPU_CACHE_SIZE:
                 self.cpu_states.popitem(last=False)
-            self.cpu_states[path] = {k: v.detach().cpu() for k, v in net.state_dict().items()}
-        self.cache[path] = PublicInferenceService(net, self.device)
-        return self.cache[path]
+            self.cpu_states[path] = cpu_tensors
+
+        if len(self.gpu_states) >= _SNAPSHOT_CACHE_SIZE:
+            self.gpu_states.popitem(last=False)
+        self.gpu_states[path] = gpu_tensors
+        self._apply_tensors(gpu_tensors)
+        self._loaded_path = path
+        return self.runner_service
+
+
+class _ActiveOpponentPool:
+    """按 rank 池化活跃冻结对手槽位：严格保持 PFSP 边际概率的同时避免每步数十路微型前向"""
+
+    def __init__(self, max_history: int, refresh_games: int) -> None:
+        self.max_history = max_history
+        self.refresh_games = max(1, refresh_games)
+        self.history_slots: list[LeagueSnapshot] = []
+        self.exploiter_slot: LeagueSnapshot | None = None
+        self._history_matches = 0
+        self._exploiter_matches = 0
+        self._history_cursor = 0
+
+    def sample_match(self, league: PFSPLeague, rng: random.Random) -> _Match:
+        main_seat = rng.randrange(2)
+        if self.max_history <= 0:
+            opponent_id = league.sample_opponent(rng)
+            if opponent_id == "self":
+                return _Match("self", main_seat)
+            snap = next(s for s in league.snapshots if s.snapshot_id == opponent_id)
+            return _Match(opponent_id, main_seat, snap.checkpoint_path)
+
+        u = rng.random()
+        if u < league.self_play_prob:
+            return _Match("self", main_seat)
+
+        live_by_id = {s.snapshot_id: s for s in league.snapshots}
+        if u >= league.self_play_prob + league.history_prob:
+            snap = self._pick_exploiter(league, live_by_id, rng)
+            if snap is not None:
+                return _Match(snap.snapshot_id, main_seat, snap.checkpoint_path)
+
+        snap = self._pick_history(league, live_by_id, rng)
+        if snap is None:
+            return _Match("self", main_seat)
+        return _Match(snap.snapshot_id, main_seat, snap.checkpoint_path)
+
+    def _pick_history(
+        self,
+        league: PFSPLeague,
+        live_by_id: dict[str, LeagueSnapshot],
+        rng: random.Random,
+    ) -> LeagueSnapshot | None:
+        self.history_slots = [live_by_id[s.snapshot_id] for s in self.history_slots if s.snapshot_id in live_by_id]
+        while len(self.history_slots) < self.max_history:
+            drawn = league.sample_role_opponent("main", rng)
+            if drawn is None:
+                return None
+            self.history_slots.append(drawn)
+        self._history_matches += 1
+        if self._history_matches % self.refresh_games == 0:
+            drawn = league.sample_role_opponent("main", rng)
+            if drawn is not None:
+                slot = self._history_cursor % len(self.history_slots)
+                self.history_slots[slot] = drawn
+                self._history_cursor += 1
+        return rng.choice(self.history_slots)
+
+    def _pick_exploiter(
+        self,
+        league: PFSPLeague,
+        live_by_id: dict[str, LeagueSnapshot],
+        rng: random.Random,
+    ) -> LeagueSnapshot | None:
+        if self.exploiter_slot is not None and self.exploiter_slot.snapshot_id not in live_by_id:
+            self.exploiter_slot = None
+        if self.exploiter_slot is None:
+            self.exploiter_slot = league.sample_role_opponent("exploiter", rng)
+            if self.exploiter_slot is None:
+                return None
+        self._exploiter_matches += 1
+        if self._exploiter_matches % self.refresh_games == 0:
+            drawn = league.sample_role_opponent("exploiter", rng)
+            if drawn is not None:
+                self.exploiter_slot = drawn
+        return self.exploiter_slot
 
 
 def _choose_opponents(
@@ -637,7 +766,7 @@ def _train(args: argparse.Namespace, device: torch.device, rank: int, world_size
         reg_net.enable_compile()
 
     infer = PublicInferenceService(bundle.policy_net, device)
-    cache = _SnapshotCache(cfg, card_table, metadata, device)
+    cache = _SnapshotCache(cfg, card_table, metadata, device, compile_net=args.compile)
     exploit_opponent = (
         PublicInferenceService(bundle.policy_net.__class__(cfg, card_table), device) if exploiter is not None else None
     )
@@ -648,13 +777,15 @@ def _train(args: argparse.Namespace, device: torch.device, rank: int, world_size
     if is_main:
         print(f"[Stage2 RNaD] 学习率 {bundle.optimizer.param_groups[0]['lr']:.8g} (base={base_lr:.8g})", flush=True)
 
+    active_opponents = _ActiveOpponentPool(
+        max_history=args.active_history_opponents,
+        refresh_games=args.active_opponent_refresh_games,
+    )
+
     def pick_match() -> _Match:
-        opponent_id = league.sample_opponent(rng) if league_enabled else "self"
-        main_seat = rng.randrange(2)
-        if opponent_id == "self":
-            return _Match(opponent_id, main_seat)
-        snap = next(s for s in league.snapshots if s.snapshot_id == opponent_id)
-        return _Match(opponent_id, main_seat, snap.checkpoint_path)
+        if not league_enabled:
+            return _Match("self", rng.randrange(2))
+        return active_opponents.sample_match(league, rng)
 
     def frozen_opponent(match: _Match) -> PublicInferenceService:
         if match.checkpoint is None:
@@ -685,6 +816,9 @@ def _train(args: argparse.Namespace, device: torch.device, rank: int, world_size
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     t_all = time.perf_counter()
+    session_transitions = 0
+    log_window_started = t_all
+    log_window_transitions = 0
     global_games = int(rank_state.get("global_games", 0))
     global_errors = int(rank_state.get("global_errors", 0))
     global_caps = int(rank_state.get("global_caps", 0))
@@ -762,6 +896,8 @@ def _train(args: argparse.Namespace, device: torch.device, rank: int, world_size
             torch.cuda.synchronize(device)
         transitions = args.unroll_steps * args.num_envs * world_size
         total_transitions += transitions
+        session_transitions += transitions
+        log_window_transitions += transitions
         losses = {
             "loss_total": loss.total,
             "loss_policy": loss.policy,
@@ -851,12 +987,18 @@ def _train(args: argparse.Namespace, device: torch.device, rank: int, world_size
             )
             append_jsonl(metrics_path, row)
             if update in {start_update, args.total_updates} or update % args.log_interval == 0:
+                now = time.perf_counter()
+                interval_sps = log_window_transitions / max(now - log_window_started, 1e-6)
+                avg_sps = session_transitions / max(now - t_all, 1e-6)
                 print(
                     f"[Stage2 RNaD][{update}/{args.total_updates}][{phase}] "
                     f"loss={row['loss_total']:.4f} eta={cur_eta:.3f} lr={lr_used:.8g} "
-                    f"games={global_games} public={completed_rows} league={len(league.snapshots)}",
+                    f"games={global_games} public={completed_rows} league={len(league.snapshots)} "
+                    f"sps={interval_sps:.1f} avg_sps={avg_sps:.1f}",
                     flush=True,
                 )
+                log_window_transitions = 0
+                log_window_started = now
             if save_snapshot:
                 save_checkpoint(
                     args.out_dir / "latest.pt",

@@ -112,6 +112,22 @@ class PFSPLeague:
                 snap.games_against_main = snap.games_against_main * decay + 1.0
                 return
 
+    def sample_role_opponent(self, role: str, rng: random.Random) -> LeagueSnapshot | None:
+        """按 PFSP 权重从指定角色池中抽样单个冻结快照
+
+        Args:
+            role: 目标角色（`main` 或 `exploiter`）。
+            rng: 确定性随机数发生器。
+
+        Returns:
+            被抽中的冻结快照；对应池为空时返回 `None`。
+        """
+        pool = [s for s in self.snapshots if s.role == role]
+        if not pool:
+            return None
+        weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in pool]
+        return rng.choices(pool, weights=weights, k=1)[0]
+
     def sample_opponent(self, rng: random.Random) -> str:
         """按 PFSP 分布抽样下一局对手标识（返回 `self` 或具体 `snapshot_id`）
 
@@ -129,14 +145,12 @@ class PFSPLeague:
         if u < self.self_play_prob:
             return "self"
 
-        main_snaps = [s for s in self.snapshots if s.role == "main"]
-        pool = main_snaps
+        snap: LeagueSnapshot | None = None
         if u >= self.self_play_prob + self.history_prob:
-            pool = [s for s in self.snapshots if s.role == "exploiter"] or main_snaps
-        if not pool:
-            return "self"
-        weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in pool]
-        return rng.choices(pool, weights=weights, k=1)[0].snapshot_id
+            snap = self.sample_role_opponent("exploiter", rng)
+        if snap is None:
+            snap = self.sample_role_opponent("main", rng)
+        return "self" if snap is None else snap.snapshot_id
 
     @property
     def exploiter_winrate(self) -> float:
