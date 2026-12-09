@@ -1,7 +1,8 @@
 """400 局（可配对数）固定镜像离线评测竞技场（严格纯公开 `enable_privileged=False`）
 
-支持三种零泄露纯公开对手模式：
-- `--opponent tactical`：待测模型 vs 通用 Rust 确定性启发式教师；
+支持四种零泄露纯公开对手模式：
+- `--opponent tactical`：待测模型 vs 升级版 V3 通用 Rust 确定性启发式教师；
+- `--opponent legacy_tactical`：待测模型 vs 冻结旧版 V2 1-ply 启发式教师（Gate 2 L1 基准对齐）；
 - `--opponent random`：待测模型 vs 均匀随机合法基线；
 - `--opponent <path.inference.safetensors|.pt>`：待测模型 A vs 对照模型 B 镜像对打。
 输出总胜率、Wilson 95% 单侧置信下界、先后手胜率、规则和局/限步截断分离计数、36 套逐卡组短板榜与搜索诊断指标。
@@ -96,7 +97,7 @@ def parse_args() -> argparse.Namespace:
         "--opponent",
         type=str,
         default="tactical",
-        help="对手类型：tactical / random / 另一份权重路径（.inference.safetensors 或 .pt）",
+        help="对手类型：tactical / legacy_tactical / random / 另一份权重路径（.inference.safetensors 或 .pt）",
     )
     parser.add_argument("--opponent-config", type=Path, default=None, help="当对手为神经网络时的模型配置路径")
     parser.add_argument("--pack-path", type=Path, default=DEFAULT_PACK_PATH)
@@ -143,7 +144,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=20261206)
     parser.add_argument("--out-json", type=Path, default=None, help="可选评测报告 JSON 输出路径")
     args = parser.parse_args()
-    if args.opponent_search_budget != "none" and args.opponent in ("tactical", "random"):
+    if args.opponent_search_budget != "none" and args.opponent in ("tactical", "legacy_tactical", "random"):
         parser.error("--opponent-search-budget 需要为 --opponent 指定模型权重")
     if min(args.num_pairs, args.num_envs, args.search_beam_width, args.search_leaf_beam_width) < 1:
         parser.error("--num-pairs、--num-envs 及搜索束宽必须为正整数")
@@ -198,7 +199,7 @@ def main() -> None:
     svc_b: PublicInferenceService | None = None
     search_b: MctsSearchEngine | None = None
     opp_mode = args.opponent
-    if opp_mode not in ("tactical", "random"):
+    if opp_mode not in ("tactical", "legacy_tactical", "random"):
         opp_path = Path(opp_mode)
         cfg_b = ModelConfig.from_yaml(args.opponent_config or args.model_config)
         meta_b = make_artifact_metadata(cfg_b, card_table, args.pack_path, card_ids=card_ids)
@@ -356,6 +357,9 @@ def main() -> None:
 
         if opp_mode == "tactical":
             acts_opp_list = pool.select_tactical_actions(0.0, 0.0)
+            acts_opp = dict(enumerate(acts_opp_list))
+        elif opp_mode == "legacy_tactical":
+            acts_opp_list = pool.select_legacy_tactical_actions(0.0, 0.0)
             acts_opp = dict(enumerate(acts_opp_list))
         elif svc_b is not None:
             if search_enabled:

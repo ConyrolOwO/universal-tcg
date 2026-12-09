@@ -212,6 +212,50 @@ fn tactical_bot_completes_a_mirrored_pair_against_frozen_baseline() {
 }
 
 #[test]
+fn env_pool_legacy_tactical_actions_complete_clean_games_with_rune_folding() {
+    let Some((pack, decks)) = real_pack_and_decks() else {
+        return;
+    };
+    let mut pool = crate::riftbound::adapter::RiftboundEnvPoolCore::new(
+        &pack,
+        &decks,
+        2,
+        false,
+        crate::common::folding::FoldingConfig {
+            fold_forced_single: true,
+            fold_equivalent_runes: true,
+            expose_mulligan: true,
+            record_trace: false,
+            max_consecutive_folds: 64,
+        },
+    )
+    .expect("construct pool with rune folding and mulligan");
+    pool.reset_all(&[(0, 1, 2026120901), (1, 0, 2026120902)])
+        .expect("reset pool");
+    let mut finished = [false; 2];
+    for step in 0..1600 {
+        let actions = pool.select_legacy_tactical_actions(0.0, 0.0);
+        let statuses = pool
+            .step_all(&actions)
+            .unwrap_or_else(|err| panic!("step {step} failed: {err}"));
+        for (idx, status) in statuses.iter().enumerate() {
+            assert!(
+                status.error.is_none(),
+                "slot {idx} step {step} error: {:?}",
+                status.error
+            );
+            if status.done {
+                finished[idx] = true;
+            }
+        }
+        if finished.iter().all(|&done| done) {
+            break;
+        }
+    }
+    assert!(finished.iter().all(|&done| done), "{finished:?}");
+}
+
+#[test]
 #[ignore = "plays 400 native v136 games, 200 paired seeds with seats swapped"]
 fn tactical_bot_400_game_mirrored_release_benchmark() {
     let (pack, decks) = assets().expect("set TCG_PACK_PATH to the v136 tournament archive");

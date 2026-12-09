@@ -28,7 +28,6 @@ use tcg_riftbound::{
 mod heuristics;
 use heuristics::Board;
 
-#[cfg(test)]
 pub(crate) mod baseline;
 #[cfg(test)]
 mod tests;

@@ -91,8 +91,8 @@ pub fn public_board_score<R: RngSource + Clone>(
         + hand_cnt * 0.20
 }
 
-/// Choose a legal `BridgeAction` using universal Riftbound heuristics modulated by `persona`,
-/// optional 1-ply `Duel::clone()` lookahead, and optional softmax temperature / ε exploration.
+/// Choose a legal `BridgeAction` in native candidate index space using the frozen V2 1-ply teacher.
+#[cfg(test)]
 pub fn select_tactical_action<R: RngSource + Clone>(
     session: &RiftboundSession<'_, R>,
     pack: &LoadedPack,
@@ -101,6 +101,36 @@ pub fn select_tactical_action<R: RngSource + Clone>(
     temperature: f32,
     epsilon: f32,
     bot_rng: &mut Xoshiro256PlusPlus,
+) -> BridgeAction {
+    let count = session
+        .observe(request.actor)
+        .map_or(0, |view| extract_choice_info(&view, Some(request)).1)
+        .min(MAX_CANDIDATES);
+    let native: [u16; MAX_CANDIDATES] = std::array::from_fn(|i| i as u16);
+    select_tactical_action_public(
+        session,
+        pack,
+        request,
+        persona,
+        temperature,
+        epsilon,
+        bot_rng,
+        &native[..count],
+    )
+}
+
+/// Choose a legal `BridgeAction` in the slot's public candidate index space (`cand_to_native`)
+/// using the frozen V2 heuristics and 1-ply `Duel::clone()` lookahead.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_tactical_action_public<R: RngSource + Clone>(
+    session: &RiftboundSession<'_, R>,
+    pack: &LoadedPack,
+    request: SessionRequest,
+    persona: &TacticalPersona,
+    temperature: f32,
+    epsilon: f32,
+    bot_rng: &mut Xoshiro256PlusPlus,
+    cand_to_native: &[u16],
 ) -> BridgeAction {
     let Some(view) = session.observe(request.actor) else {
         return BridgeAction::Option(0);
@@ -120,14 +150,14 @@ pub fn select_tactical_action<R: RngSource + Clone>(
             let Some(cands) = view.candidates() else {
                 return BridgeAction::Option(0);
             };
-            let n = cands.len();
-            if n <= 1 {
+            let public_len = cand_to_native.len().min(MAX_CANDIDATES);
+            if public_len <= 1 {
                 return BridgeAction::Option(0);
             }
 
             // ε-uniform exploration for Stage 1 diversity
             if epsilon > 0.0 && rand_unit_f32(bot_rng) < epsilon {
-                let idx = (bot_rng.next_u64().unwrap_or(0) as usize) % n;
+                let idx = (bot_rng.next_u64().unwrap_or(0) as usize) % public_len;
                 return BridgeAction::Option(u16::try_from(idx).unwrap_or(0));
             }
 
@@ -138,20 +168,24 @@ pub fn select_tactical_action<R: RngSource + Clone>(
                 && persona.hold_reaction_bonus > 0.0
                 && has_reaction_in_hand(session.duel(), pack, request.actor, &view);
 
-            let mut scores: Vec<f32> = cands
+            let mut scores: Vec<f32> = cand_to_native[..public_len]
                 .iter()
-                .map(|c| {
-                    score_option_candidate(
-                        session.duel(),
-                        pack,
-                        request.actor,
-                        c,
-                        &view,
-                        persona,
-                        in_priority,
-                        in_main,
-                        holds_reaction,
-                    )
+                .map(|&native_idx| {
+                    cands
+                        .get(usize::from(native_idx))
+                        .map_or(f32::NEG_INFINITY, |c| {
+                            score_option_candidate(
+                                session.duel(),
+                                pack,
+                                request.actor,
+                                c,
+                                &view,
+                                persona,
+                                in_priority,
+                                in_main,
+                                holds_reaction,
+                            )
+                        })
                 })
                 .collect();
 
@@ -163,20 +197,21 @@ pub fn select_tactical_action<R: RngSource + Clone>(
                 }) = request.phase
             {
                 let base_board = public_board_score(session.duel(), pack, request.actor);
-                let mut order: Vec<usize> = (0..n).collect();
+                let mut order: Vec<usize> = (0..public_len).collect();
                 order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-                for &idx in order.iter().take(12) {
+                for &pub_idx in order.iter().take(12) {
+                    let native_idx = cand_to_native[pub_idx];
                     let mut probe = session.duel().clone();
                     let resp = PriorityResponse {
                         request: prio_req,
-                        option: u16::try_from(idx).unwrap_or(0),
+                        option: native_idx,
                     };
                     if probe
                         .submit_priority(request.actor, resp, |_, _| RouteRule::default())
                         .is_ok()
                     {
                         let delta = public_board_score(&probe, pack, request.actor) - base_board;
-                        scores[idx] += delta.clamp(-8.0, 20.0) * persona.lookahead_weight;
+                        scores[pub_idx] += delta.clamp(-8.0, 20.0) * persona.lookahead_weight;
                     }
                 }
             }

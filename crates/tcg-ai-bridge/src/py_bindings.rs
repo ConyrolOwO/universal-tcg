@@ -491,6 +491,28 @@ impl PyRiftboundEnvPool {
             .collect()
     }
 
+    /// Ask the frozen legacy V2 1-ply tactical baseline for actions across all active slots.
+    #[pyo3(signature = (temperature=0.0, epsilon=0.0))]
+    fn select_legacy_tactical_actions(
+        &self,
+        py: Python<'_>,
+        temperature: f32,
+        epsilon: f32,
+    ) -> PyResult<Vec<ActionWire>> {
+        let acts = py
+            .allow_threads(|| {
+                let mut guard = self
+                    .core
+                    .lock()
+                    .map_err(|_| "EnvPool mutex poisoned".to_owned())?;
+                Ok::<_, String>(guard.select_legacy_tactical_actions(temperature, epsilon))
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        acts.into_iter()
+            .map(|action| action_to_python(py, action))
+            .collect()
+    }
+
     /// Return the actions, the teacher distribution, and the epsilon exploration mask.
     #[pyo3(signature = (temperature=0.0, epsilon=0.0))]
     fn select_tactical_actions_with_policy<'py>(

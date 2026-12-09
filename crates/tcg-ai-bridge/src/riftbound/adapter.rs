@@ -712,6 +712,48 @@ impl RiftboundEnvPoolCore {
             .0
     }
 
+    /// Pick actions for all active slots in parallel using the frozen legacy V2 1-ply tactical baseline.
+    pub fn select_legacy_tactical_actions(
+        &mut self,
+        temperature: f32,
+        epsilon: f32,
+    ) -> Vec<BridgeAction> {
+        let pack = self.pack;
+        let personas = &self.personas;
+        let fallback = TacticalPersona::default();
+        self.slots
+            .par_iter_mut()
+            .map(|slot| {
+                if slot.done {
+                    return BridgeAction::Option(0);
+                }
+                if let (Some(opening), Some((actor, _))) = (&slot.opening, slot.pending_mulligan) {
+                    let seat_idx = usize::from(actor.index()).min(1);
+                    let max_cost = personas
+                        .get(slot.seat_personas[seat_idx])
+                        .map_or(3, |p| p.mulligan_max_cost);
+                    return opening::select_tactical_mulligan(opening, pack, actor, max_cost);
+                }
+                let (Some(session), Some(req)) = (&slot.session, slot.pending) else {
+                    return BridgeAction::Option(0);
+                };
+                let seat_idx = usize::from(req.actor.index()).min(1);
+                let p_idx = slot.seat_personas[seat_idx];
+                let persona = personas.get(p_idx).unwrap_or(&fallback);
+                crate::tactical_bot::baseline::select_tactical_action_public(
+                    session,
+                    pack,
+                    req,
+                    persona,
+                    temperature,
+                    epsilon,
+                    &mut slot.bot_rng,
+                    &slot.cand_to_native,
+                )
+            })
+            .collect()
+    }
+
     /// Pick actions and return the scoring policy in each active slot's public index space.
     pub fn select_tactical_actions_with_policy(
         &mut self,
