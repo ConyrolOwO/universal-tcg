@@ -149,6 +149,25 @@ def test_gate2_calibration_and_counterfactual_helpers(monkeypatch: pytest.Monkey
     assert int(zero_chain["rel_edge_type"][0, 0, 0]) == 2
     assert float(zero_chain["global_feat"][0, 36]) == 0.0
 
+    # 严格链顶校验（引擎按链底到链顶输出）：压在链下的星落必须被过滤，只有 chain[-1] 为对手星落才命中
+    desc_buried = {
+        "board": [{"handle": 42, "controller": 0, "card_types": ["unit"], "card_id": "riftbound:dummy"}],
+        "chain": [
+            {"card_id": mod.FALLING_STAR_CARD_ID, "controller": 1, "targets": [{"handle": 42}]},
+            {"card_id": "riftbound:battle-preparations", "controller": 1, "targets": [{"handle": 42}]},
+        ],
+    }
+    assert mod._extract_strict_chain_top_falling_star(desc_buried, actor=0) == set()
+    desc_top = {
+        "board": [{"handle": 42, "controller": 0, "card_types": ["unit"], "card_id": "riftbound:dummy"}],
+        "chain": [
+            {"card_id": "riftbound:battle-preparations", "controller": 1, "targets": [{"handle": 42}]},
+            {"card_id": mod.FALLING_STAR_CARD_ID, "controller": 1, "targets": [{"handle": 42}]},
+        ],
+    }
+    assert mod._extract_strict_chain_top_falling_star(desc_top, actor=0) == {42}
+    assert mod._extract_strict_chain_top_falling_star(desc_top, actor=1) == set()
+
 
 def test_eval_arena_legacy_tactical_baseline_and_gate2_probes_e2e(tmp_path: Path) -> None:
     """在真实 v136 规则包与 36 套牌表上端到端验证旧版 1-ply 教师竞技场与 Gate 2 探针"""
@@ -221,7 +240,11 @@ def test_eval_arena_legacy_tactical_baseline_and_gate2_probes_e2e(tmp_path: Path
             "--cal-legacy-games",
             "2",
             "--belief-games",
-            "4",
+            "2",
+            "--belief-tactical-games",
+            "2",
+            "--belief-legacy-games",
+            "2",
             "--num-envs",
             "4",
             "--fs-main-frames",
@@ -229,7 +252,7 @@ def test_eval_arena_legacy_tactical_baseline_and_gate2_probes_e2e(tmp_path: Path
             "--fs-chain-frames",
             "4",
             "--fs-max-steps",
-            "800",
+            "1600",
             "--device",
             device,
             "--out-json",
@@ -249,10 +272,14 @@ def test_eval_arena_legacy_tactical_baseline_and_gate2_probes_e2e(tmp_path: Path
 
     bel = probe["belief_calibration"]
     assert bel["available"] is True
-    assert bel["completed_games"] == 4
+    assert bel["completed_games"] == 6
     assert bel["exact_whole_hand_hypergeom_auc"] is not None
     assert bel["within_frame_games"] >= 1
     assert bel["within_frame_delta_ci95_pp"]["ci95_low"] is not None
+    assert bel["by_opponent"]["selfplay"]["completed_games"] == 2
+    assert bel["by_opponent"]["tactical"]["completed_games"] == 2
+    assert bel["by_opponent"]["legacy_tactical"]["completed_games"] == 2
+    assert "belief_cross_opponent_within_frame_beats_hypergeom_ci95" in probe["gate2_checks"]
 
     hist = probe["historical_regressions"]
     r1_g2 = REPO_ROOT / "runs" / "local_vs_codex_u16k_r1_mcts" / "game_02_state.json"
@@ -277,6 +304,7 @@ def test_eval_arena_legacy_tactical_baseline_and_gate2_probes_e2e(tmp_path: Path
     assert fs["end_turn_hold_2_mana"]["deconfounded_ci95_pp"]["ci95_low"] is not None
     assert fs["end_turn_hold_2_mana"]["combined_ci95_pp"]["ci95_low"] is not None
     ch = fs["chain_top_falling_star_response"]
+    assert ch["strict_chain_top"] is True
     assert ch["frames"] >= 1
     assert ch["delta_p_react_ci95_pp"]["ci95_low"] is not None
     assert 0.0 <= ch["survival_rate_model"] <= 1.0
