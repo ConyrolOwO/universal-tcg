@@ -256,6 +256,152 @@ fn env_pool_legacy_tactical_actions_complete_clean_games_with_rune_folding() {
 }
 
 #[test]
+fn session_move_into_showdown_reenters_trigger_placement_without_pending_error() {
+    let Some((pack, decks)) = assets() else {
+        return;
+    };
+    let a = SeatId::new(0).unwrap();
+    let b = SeatId::new(1).unwrap();
+    let mut entry = opening_entry(pack, [&decks[0], &decks[1]], 20263808, a).unwrap();
+    let fields = entry.zones.fields;
+    let a_base = entry.zones.owned(a, SeatZone::Base).unwrap();
+    let a_hand = entry.zones.owned(a, SeatZone::Hand).unwrap();
+    let a_deck = entry.zones.owned(a, SeatZone::Deck).unwrap();
+
+    // Clear A's hand and swap battlefields to Abandoned Hall so moving onto any field
+    // captures an unpayable Abandoned Hall trigger alongside Faefolk's optional trigger.
+    for card in entry.world.members(a_hand).unwrap().to_vec() {
+        let slot = entry.world.members(a_deck).unwrap().len() as u16;
+        entry
+            .world
+            .move_entity(
+                card,
+                Location { zone: a_deck, slot },
+                tcg_core::IncarnationChange::Advance,
+            )
+            .unwrap();
+    }
+    let add_card =
+        |world: &mut tcg_core::WorldState, slug: &str, owner: SeatId, zone: ZoneId| {
+            let definition = pack.id_to_def[slug];
+            let slot = world.members(zone).unwrap().len() as u16;
+            let id = world
+                .add_entity(
+                    EntityState {
+                        definition,
+                        owner,
+                        controller: owner,
+                        orientation: READY,
+                        ..EntityState::default()
+                    },
+                    Location { zone, slot },
+                )
+                .unwrap();
+            world.bind_entity(id).unwrap()
+        };
+    for field in fields {
+        for existing in entry.world.members(field).unwrap().to_vec() {
+            let slot = entry.world.members(a_deck).unwrap().len() as u16;
+            entry
+                .world
+                .move_entity(
+                    existing,
+                    Location { zone: a_deck, slot },
+                    tcg_core::IncarnationChange::Advance,
+                )
+                .unwrap();
+        }
+        add_card(&mut entry.world, "riftbound:abandoned-hall", a, field);
+    }
+    add_card(&mut entry.world, "riftbound:mask-of-foresight", a, a_base);
+    add_card(&mut entry.world, "riftbound:irresistible-faefolk", a, a_base);
+    for field in fields {
+        add_card(&mut entry.world, "riftbound:veteran-poro", b, field);
+    }
+
+    let duel = Duel::from_prepared(&pack.view, entry, Arc::clone(&pack.default_rules)).unwrap();
+    let mut session = RiftboundSession::new(duel);
+    let mut moved_to_field = false;
+    let mut saw_showdown_chain = false;
+    let mut saw_showdown_window = false;
+    for step in 0..32 {
+        let progress = session
+            .advance()
+            .unwrap_or_else(|err| panic!("advance failed at step {step}: {err}"));
+        let SessionProgress::Choice(request) = progress else {
+            break;
+        };
+        let (schema, cands) = {
+            let view = session.duel().observe(request.actor).unwrap();
+            let (schema, _) = extract_choice_info(&view, Some(request));
+            let cands = view.candidates().unwrap().to_vec();
+            (schema, cands)
+        };
+        if !moved_to_field {
+            if matches!(request.phase, SessionPhase::Move) {
+                session
+                    .submit(
+                        request.actor,
+                        request.request,
+                        &tcg_riftbound::duel::SessionInput::Set(vec![0]),
+                    )
+                    .unwrap();
+                moved_to_field = true;
+                continue;
+            }
+            if matches!(session.duel().turn().priority().window(), Window::Main(_))
+                && let Some(move_idx) = cands
+                    .iter()
+                    .position(|c| c.kind == PriorityActionKind::Move as u16)
+            {
+                session
+                    .submit(
+                        request.actor,
+                        request.request,
+                        &tcg_riftbound::duel::SessionInput::Option(move_idx as u16),
+                    )
+                    .unwrap();
+                continue;
+            }
+        } else if matches!(
+            session.duel().turn().priority().window(),
+            Window::ShowdownFocus(_) | Window::ShowdownPriority(_) | Window::SpellPriority(_)
+        ) {
+            saw_showdown_window = true;
+            if !session.duel().turn().priority().chain().is_empty() {
+                saw_showdown_chain = true;
+                break;
+            }
+        }
+        // Decline optional triggers or pick first legal option so placement finishes into queued Showdown.
+        let opt = cands
+            .iter()
+            .position(|c| {
+                c.kind == tcg_riftbound::triggers::target_ballot::TriggerActionKind::Decline as u16
+            })
+            .or_else(|| {
+                cands
+                    .iter()
+                    .position(|c| c.kind == PriorityActionKind::Pass as u16)
+            })
+            .unwrap_or(0) as u16;
+        let input = match schema {
+            ChoiceSchema::Option => tcg_riftbound::duel::SessionInput::Option(opt),
+            ChoiceSchema::Set { min, .. } => {
+                tcg_riftbound::duel::SessionInput::Set((0..min).collect())
+            }
+            _ => tcg_riftbound::duel::SessionInput::Option(0),
+        };
+        session.submit(request.actor, request.request, &input).unwrap();
+    }
+    assert!(moved_to_field, "must execute the move onto Abandoned Hall");
+    assert!(
+        saw_showdown_window && saw_showdown_chain,
+        "must transition cleanly into Showdown and place Mask of Foresight trigger without PendingTriggers error"
+    );
+}
+
+#[test]
 #[ignore = "plays 400 native v136 games, 200 paired seeds with seats swapped"]
 fn tactical_bot_400_game_mirrored_release_benchmark() {
     let (pack, decks) = assets().expect("set TCG_PACK_PATH to the v136 tournament archive");

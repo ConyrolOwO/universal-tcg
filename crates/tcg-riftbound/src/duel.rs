@@ -1945,19 +1945,22 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 actor: pending.option().actor,
             });
         }
+        let pre_existing_unplaced = !self.pending_triggers.is_empty()
+            && self.turn.priority().window() != Window::PlacingTriggers;
         self.open_queued_move_contest()?;
-        if self.capture_mighty_crossings()? > 0
-            && matches!(
-                self.turn.priority().window(),
-                Window::Main(_)
-                    | Window::ShowdownFocus(_)
-                    | Window::ShowdownPriority(_)
-                    | Window::SpellPriority(_)
-            )
-        {
-            self.begin_trigger_placement()?;
-        }
-        if self.turn.priority().window() == Window::PlacingTriggers {
+        let mighty_captured = self.capture_mighty_crossings()? > 0;
+        let mut can_begin_placement = !pre_existing_unplaced || mighty_captured;
+        loop {
+            if can_begin_placement
+                && !self.pending_triggers.is_empty()
+                && self.turn.priority().window().seat().is_some()
+            {
+                self.begin_trigger_placement()?;
+            }
+            if self.turn.priority().window() != Window::PlacingTriggers {
+                break;
+            }
+            can_begin_placement = true;
             let reflexive = {
                 let mut options = self.trigger_placement_options();
                 match (options.next(), options.next()) {
@@ -1987,25 +1990,28 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     self.finish_targeted_trigger(chain)?;
                 }
             }
-            if self.turn.priority().window() == Window::PlacingTriggers
-                && let Some(prompt) = self.open_sole_exchange_trigger()?
-            {
-                return Ok(prompt);
+            if self.turn.priority().window() == Window::PlacingTriggers {
+                if let Some(prompt) = self.open_sole_exchange_trigger()? {
+                    return Ok(prompt);
+                }
+                if let Some(prompt) = self.open_sole_zone_trigger()? {
+                    return Ok(prompt);
+                }
+                if let Some(prompt) = self.open_sole_trigger_fee()? {
+                    return Ok(prompt);
+                }
+                if let Some(prompt) = self.open_sole_token_producer()? {
+                    return Ok(prompt);
+                }
+                if let Some(prompt) = self.open_sole_opponent_trigger()? {
+                    return Ok(prompt);
+                }
+                if let Some(prompt) = self.open_sole_trigger_target()? {
+                    return Ok(prompt);
+                }
             }
-            if let Some(prompt) = self.open_sole_zone_trigger()? {
-                return Ok(prompt);
-            }
-            if let Some(prompt) = self.open_sole_trigger_fee()? {
-                return Ok(prompt);
-            }
-            if let Some(prompt) = self.open_sole_token_producer()? {
-                return Ok(prompt);
-            }
-            if let Some(prompt) = self.open_sole_opponent_trigger()? {
-                return Ok(prompt);
-            }
-            if let Some(prompt) = self.open_sole_trigger_target()? {
-                return Ok(prompt);
+            if self.turn.priority().window() == Window::PlacingTriggers {
+                break;
             }
         }
         let window = self.turn.priority().window();
