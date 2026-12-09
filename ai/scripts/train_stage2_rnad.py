@@ -49,6 +49,7 @@ from tcg_ai.contracts import (
     validate_abi_metadata,
 )
 from tcg_ai.inference.service import PublicInferenceService
+from tcg_ai.model.network import TcgPolicyValueNet
 from tcg_ai.training.league import LeagueSnapshot, PFSPLeague
 from tcg_ai.training.rnad import RNaDConfig
 from tcg_ai.training.runner import TrainingBundle
@@ -63,7 +64,8 @@ if TYPE_CHECKING:
 
 _DEFAULT_LR = 1.5e-4
 _COMPLETED_SAMPLES_PER_GAME = 16
-_SNAPSHOT_CACHE_SIZE = 2
+_SNAPSHOT_CACHE_SIZE = 16
+_SNAPSHOT_CPU_CACHE_SIZE = 64
 
 
 def parse_args() -> argparse.Namespace:
@@ -223,17 +225,27 @@ class _SnapshotCache:
         self.metadata = metadata
         self.device = device
         self.cache: OrderedDict[str, PublicInferenceService] = OrderedDict()
+        self.cpu_states: OrderedDict[str, dict[str, torch.Tensor]] = OrderedDict()
 
     def get(self, path: str) -> PublicInferenceService:
         if path in self.cache:
             self.cache.move_to_end(path)
+            return self.cache[path]
+        if len(self.cache) >= _SNAPSHOT_CACHE_SIZE:
+            self.cache.popitem(last=False)
+        if path in self.cpu_states:
+            self.cpu_states.move_to_end(path)
+            net = TcgPolicyValueNet(self.config.for_inference(), self.card_table)
+            net.load_state_dict(self.cpu_states[path], strict=True)
+            net = net.to(self.device).eval()
         else:
-            if len(self.cache) >= _SNAPSHOT_CACHE_SIZE:
-                self.cache.popitem(last=False)
             net = load_public_net_from_weights(
                 self.config, self.card_table, Path(path), self.device, expected_metadata=self.metadata
             )
-            self.cache[path] = PublicInferenceService(net, self.device)
+            if len(self.cpu_states) >= _SNAPSHOT_CPU_CACHE_SIZE:
+                self.cpu_states.popitem(last=False)
+            self.cpu_states[path] = {k: v.detach().cpu() for k, v in net.state_dict().items()}
+        self.cache[path] = PublicInferenceService(net, self.device)
         return self.cache[path]
 
 
