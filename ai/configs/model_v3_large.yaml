@@ -9,6 +9,7 @@ card_proj_dim: 256
 card_struct_dim: 64
 card_delta_dim: 64
 dropout: 0.0
+# Gate 1 (V3.3.1, 2026-12-09) 同步锁定 C1-C3 主训开关（Stage 2 配套 C4 logit_l2_weight=1e-4）
 option_logit_cap: null
 embed_init_std: 0.02
 concat_choice_meta_to_cls: false

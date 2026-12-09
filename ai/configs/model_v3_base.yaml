@@ -9,6 +9,10 @@ card_proj_dim: 192
 card_struct_dim: 64
 card_delta_dim: 64
 dropout: 0.0
+# Gate 1 (V3.3.1, 2026-12-09) 108-shard BC + u2000 Stage 2 PFSP 消融锁定开关：
+# - C1: option_logit_cap=null（仅保留 cand_final_norm；15.0 软封顶掉胜率 -7.39pp 且恶化 Set NLL）
+# - C2: embed_init_std=0.02（相比默认 1.0 提升 BC 胜率 +4.39pp、Set NLL 降 21%、8x32 根访问覆盖 53.2% vs 35.1%）
+# - C3: concat_choice_meta_to_cls=false, value_use_cand_summary=false（保持 CLS/公开价值头纯状态条件化；Stage 2 配套 C4 logit_l2_weight=1e-4）
 option_logit_cap: null
 embed_init_std: 0.02
 concat_choice_meta_to_cls: false
