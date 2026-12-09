@@ -1,12 +1,15 @@
-"""Gate 2（V3.3.4）全量校准、历史病灶重放与防星落高阶反事实探针评测器
+"""Gate 2（V3.3.4）全量校准、Belief 整手超几何诊断、历史病灶重放与防星落高阶反事实探针评测器
 
-严格遵循纯公开零泄露推理协议（模型前向全程 `enable_privileged=False`），覆盖 Gate 2 三大核心诊断：
+严格遵循纯公开零泄露推理协议（模型前向全程仅接收 `PublicObsBatch`，绝不向模型暴露特权张量），覆盖 Gate 2 四大诊断：
 1. 整局留出真实终局分层校准：跨越纯自博弈、新版 V3 教师与冻结旧版 V2 1-ply 教师三类对手，
-   按对手类型、镜像/异构构筑、实际先后手、回合阶段与赛点输出真实终局 Brier、10-bin ECE、V_MSE、V_SIGN 与样本数；
-2. 历史病灶 `feat3` 原生重放回归：精确重放 R0 五局（含 G3 S80/S167/S181）与 R1 G2（S156/S166 得分触发必败锚点），
+   按对手（含单对手最大 ECE）、镜像/异构、实际先后手、回合阶段与赛点输出真实终局 Brier、10-bin ECE、V_MSE、V_SIGN；
+2. 真实留出对局 Belief 校准与帧内 AUC：以精确整手超几何基线 `1 - C(N-k, H) / C(N, H)` 对比模型 `Belief`，
+   同时报告汇总 AUC 与按对局配对 bootstrap 95% 置信区间的帧内每局 AUC 增益；
+3. 历史病灶 `feat3` 原生重放回归：精确重放 R0 五局（含 G3 S80/S167/S181）与 R1 G2（S156/S166 得分触发必败锚点），
    量化验证 G2 S156 必败识别与 G3 失分/撤军盲区消除；
-3. 防星落（Falling Star）高阶博弈反事实探针：从真实 v136 引擎采样受控局面，
-   分别检验高威胁 vs 零威胁下的 `Belief(星落)`、`P(EndTurn 留 2 费)` 与链顶星落响应概率及真实引擎保活率。
+4. 防星落（Falling Star）高阶博弈反事实探针：从真实 v136 引擎采样受控局面，
+   分别检验 `Belief(星落)`、固定对手手牌与开放费用下的纯去混杂 `P(EndTurn 留 2 费)` 与链顶星落响应概率、
+   Oracle 合法可救上界（可救子集模型救活率）及成对 bootstrap 95% 置信区间。
 """
 
 from __future__ import annotations
@@ -122,6 +125,121 @@ def compute_ece_10(probs: np.ndarray, targets: np.ndarray, num_bins: int = 10) -
         if np.any(mask):
             ece += float(np.abs(probs[mask].sum() - targets[mask].sum()))
     return ece / len(probs)
+
+
+def compute_whole_hand_hypergeom_prob(
+    rem: np.ndarray,
+    total_unknown: np.ndarray,
+    opp_hand: np.ndarray,
+) -> np.ndarray:
+    """计算对手整手至少持有一张目标牌的精确超几何概率 `1 - C(N-k, H) / C(N, H)`
+
+    Args:
+        rem: 目标牌种的未知剩余副本数 `k`。
+        total_unknown: 对手未知牌池总张数 `N`。
+        opp_hand: 对手当前手牌张数 `H`。
+
+    Returns:
+        与广播输入同形状的 `float32` 精确概率数组。
+    """
+    k = np.rint(np.asarray(rem, dtype=np.float64)).astype(np.int64)
+    n = np.rint(np.asarray(total_unknown, dtype=np.float64)).astype(np.int64)
+    h = np.rint(np.asarray(opp_hand, dtype=np.float64)).astype(np.int64)
+    k, n, h = np.broadcast_arrays(k, n, h)
+    out = np.zeros(k.shape, dtype=np.float64)
+    valid = (k > 0) & (n > 0) & (h > 0)
+    certain = valid & ((n - k) < h)
+    out[certain] = 1.0
+    active = valid & (~certain)
+    if np.any(active):
+        ka = k[active].astype(np.float64)
+        na = n[active].astype(np.float64)
+        ha = h[active]
+        max_h = int(np.max(ha))
+        p_none = np.ones_like(ka, dtype=np.float64)
+        for draw_idx in range(max_h):
+            draw_mask = ha > draw_idx
+            p_none[draw_mask] *= (na[draw_mask] - ka[draw_mask] - draw_idx) / (na[draw_mask] - draw_idx)
+        out[active] = np.clip(1.0 - p_none, 0.0, 1.0)
+    return out.astype(np.float32)
+
+
+def compute_roc_auc(scores: np.ndarray, labels: np.ndarray) -> float | None:
+    """使用含平秩（average rank）处理的 Mann-Whitney U 精确计算二分类 ROC-AUC
+
+    Args:
+        scores: 预测分数数组 `[N]`。
+        labels: 二值真值标签数组（`> 0.5` 为正例）。
+
+    Returns:
+        ROC-AUC 标量；若全正或全负则返回 `None`。
+    """
+    s = np.asarray(scores, dtype=np.float64).reshape(-1)
+    y = (np.asarray(labels, dtype=np.float64).reshape(-1) > 0.5).astype(np.int64)
+    n_pos = int(np.sum(y == 1))
+    n_neg = int(len(y) - n_pos)
+    if n_pos == 0 or n_neg == 0:
+        return None
+    order = np.argsort(s, kind="mergesort")
+    sorted_s = s[order]
+    sorted_y = y[order]
+    n = len(sorted_s)
+    ranks = np.empty(n, dtype=np.float64)
+    idx = 0
+    while idx < n:
+        end = idx + 1
+        while end < n and sorted_s[end] == sorted_s[idx]:
+            end += 1
+        avg_rank = 0.5 * (idx + 1 + end)
+        ranks[idx:end] = avg_rank
+        idx = end
+    pos_rank_sum = float(np.sum(ranks[sorted_y == 1]))
+    auc = (pos_rank_sum - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg)
+    return float(np.clip(auc, 0.0, 1.0))
+
+
+def paired_bootstrap_mean_diff_ci95(
+    high: np.ndarray,
+    low: np.ndarray,
+    *,
+    scale: float = 1.0,
+    n_boot: int = 2000,
+    seed: int = 20261209,
+) -> dict[str, float | None]:
+    """对成对样本差值 `scale * (high - low)` 计算均值与 95% 百分位 bootstrap 置信区间
+
+    Args:
+        high: 高威胁或模型组数组 `[N]`。
+        low: 对照或基线组数组 `[N]`。
+        scale: 输出放大系数（例如转为百分点时传 `100.0`）。
+        n_boot: bootstrap 重采样次数，默认 `2000`。
+        seed: 固定随机种子，确保复现一致。
+
+    Returns:
+        包含 `mean`、`ci95_low`、`ci95_high` 与 `p_gt_zero` 的字典。
+    """
+    diff = (np.asarray(high, dtype=np.float64) - np.asarray(low, dtype=np.float64)) * scale
+    n = len(diff)
+    if n == 0:
+        return {"mean": None, "ci95_low": None, "ci95_high": None, "p_gt_zero": None}
+    mean_val = float(np.mean(diff))
+    if n == 1:
+        return {
+            "mean": round(mean_val, 4),
+            "ci95_low": round(mean_val, 4),
+            "ci95_high": round(mean_val, 4),
+            "p_gt_zero": 1.0 if mean_val > 0.0 else 0.0,
+        }
+    rng = np.random.default_rng(seed)
+    indices = rng.integers(0, n, size=(n_boot, n))
+    boot_means = diff[indices].mean(axis=1)
+    lo, hi = np.percentile(boot_means, [2.5, 97.5])
+    return {
+        "mean": round(mean_val, 4),
+        "ci95_low": round(float(lo), 4),
+        "ci95_high": round(float(hi), 4),
+        "p_gt_zero": round(float(np.mean(boot_means > 0.0)), 4),
+    }
 
 
 def summarize_calibration(probs: np.ndarray, targets: np.ndarray, *, games: int | None = None) -> dict[str, Any]:
@@ -405,14 +523,18 @@ def evaluate_stratified_calibration(
     mp_arr = np.asarray(records_mp, dtype=bool)
     total_games = sum(completed_by_opp.values())
 
+    by_opponent = {
+        tag: summarize_calibration(p_arr[opp_arr == tag], t_arr[opp_arr == tag], games=completed_by_opp[tag])
+        for tag in ("selfplay", "tactical", "legacy_tactical")
+    }
+    opp_eces = [entry["ece_10"] for entry in by_opponent.values() if entry["ece_10"] is not None]
+
     return {
         "completed_games": total_games,
         "skipped_error_or_cap_games": skipped_games,
         "overall": summarize_calibration(p_arr, t_arr, games=total_games),
-        "by_opponent": {
-            tag: summarize_calibration(p_arr[opp_arr == tag], t_arr[opp_arr == tag], games=completed_by_opp[tag])
-            for tag in ("selfplay", "tactical", "legacy_tactical")
-        },
+        "per_opponent_max_ece_10": round(float(max(opp_eces)), 6) if opp_eces else None,
+        "by_opponent": by_opponent,
         "by_matchup": {
             "mirror": summarize_calibration(p_arr[mir_arr], t_arr[mir_arr]),
             "heterogeneous": summarize_calibration(p_arr[~mir_arr], t_arr[~mir_arr]),
@@ -431,6 +553,215 @@ def evaluate_stratified_calibration(
             "match_point": summarize_calibration(p_arr[mp_arr], t_arr[mp_arr]),
             "heterogeneous_match_point": summarize_calibration(p_arr[mp_arr & (~mir_arr)], t_arr[mp_arr & (~mir_arr)]),
         },
+    }
+
+
+def evaluate_belief_calibration(
+    net: TcgPolicyValueNet,
+    pack_path: Path,
+    decks_dir: Path,
+    personas_path: Path,
+    device: torch.device,
+    *,
+    num_games: int,
+    num_envs: int,
+    seed: int,
+) -> dict[str, Any]:
+    """在真实留出对局上以精确整手超几何基线与帧内每局 AUC 评估 Belief 头的去偏判别力
+
+    注意：环境池仅开启特权接口以读取真值标签 `belief_target`，模型前向严格仅接收 `PublicObsBatch`。
+
+    Args:
+        net: 待测公开网络。
+        pack_path: 规则包路径。
+        decks_dir: 36 套赛事牌表目录。
+        personas_path: 教师人格配置文件。
+        device: 推理设备。
+        num_games: 留出实局评测局数（纯自博弈温度 `1.0`）。
+        num_envs: 并发评测环境数。
+        seed: 独立随机种子起点。
+
+    Returns:
+        包含全牌表/条件集汇总 AUC、精确整手超几何基线、帧内每局 AUC 及配对 bootstrap 95% CI 的报告字典。
+    """
+    if num_games <= 0:
+        return {"available": False, "completed_games": 0}
+
+    svc = PublicInferenceService(net, device=device)
+    pool = bridge.RiftboundEnvPool(
+        str(pack_path),
+        str(decks_dir),
+        max(1, min(num_envs, num_games)),
+        enable_privileged=True,
+        fold_forced_single=True,
+        fold_equivalent_runes=True,
+        record_trace=False,
+    )
+    if personas_path.exists():
+        pool.load_personas_yaml(personas_path.read_text(encoding="utf-8"))
+    pnames = list(pool.persona_names())
+    p_balanced = pnames.index("balanced_lookahead") if "balanced_lookahead" in pnames else 0
+    num_decks = len(pool.deck_ids())
+    n_slots = max(1, min(num_envs, num_games))
+    rng = random.Random(seed)
+
+    schedule: list[tuple[int, int, int]] = []
+    for idx in range(num_games):
+        d0 = (idx * 7 + rng.randrange(num_decks)) % num_decks
+        d1 = (d0 + 1 + (idx % max(1, num_decks - 1))) % num_decks
+        schedule.append((d0, d1, seed + 1 + idx))
+
+    cursor = 0
+    # 每槽位缓存单局帧内统计：[(model_frame_aucs, hyper_frame_aucs), pooled_chunks]
+    active: dict[
+        int,
+        tuple[
+            list[float],
+            list[float],
+            list[np.ndarray],
+            list[np.ndarray],
+            list[np.ndarray],
+            list[np.ndarray],
+            list[np.ndarray],
+            list[np.ndarray],
+        ],
+    ] = {}
+
+    def spawn(slot_ids: list[int]) -> None:
+        nonlocal cursor
+        updates = []
+        for sid in slot_ids:
+            if cursor >= len(schedule):
+                break
+            da, db, gseed = schedule[cursor]
+            cursor += 1
+            active[sid] = ([], [], [], [], [], [], [], [])
+            updates.append((sid, da, db, gseed, p_balanced, p_balanced))
+        if updates:
+            pool.reset_slots(updates)
+
+    spawn(list(range(n_slots)))
+
+    completed_games = 0
+    total_frames = 0
+    within_frame_frames = 0
+    game_model_aucs: list[float] = []
+    game_hyper_aucs: list[float] = []
+    full_preds: list[np.ndarray] = []
+    full_tgts: list[np.ndarray] = []
+    cond_preds: list[np.ndarray] = []
+    cond_hyper: list[np.ndarray] = []
+    cond_ratio: list[np.ndarray] = []
+    cond_tgts: list[np.ndarray] = []
+
+    while active:
+        pub = pool.observe_public()
+        priv = pool.observe_privileged()
+        pub_batch = PublicObsBatch.from_bridge_dict(pub, device=device)
+        acts, _, _ = svc.select_batch_actions(pub_batch, greedy=False, temperature=1.0, pool=pool)
+        with (
+            torch.no_grad(),
+            torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"),
+        ):
+            bel_all = torch.sigmoid(net(pub_batch).belief_logits.float()).cpu().numpy()
+
+        opp_mask_all = np.asarray(pub["deck_tracker_mask"][:, OPP_BELIEF_SLOTS:], dtype=bool)
+        opp_feat_all = np.asarray(pub["deck_tracker_feat"][:, OPP_BELIEF_SLOTS:, :], dtype=np.float32)
+        target_all = np.asarray(priv["belief_target"], dtype=np.float32)
+
+        for sid, buf in active.items():
+            opp_mask = opp_mask_all[sid]
+            if not np.any(opp_mask):
+                continue
+            opp_hand = int(round(float(pub["global_feat"][sid, 130]) * 12.0))
+            if opp_hand <= 0:
+                continue
+            rem = np.rint(opp_feat_all[sid, :, 1] * 4.0)
+            ratio = np.clip(opp_feat_all[sid, :, 2], 0.0, 1.0)
+            pos_rem = opp_mask & (rem >= 1.0)
+            if np.any(pos_rem):
+                valid_n = rem[pos_rem] / np.maximum(ratio[pos_rem], 1e-6)
+                total_unknown = np.full_like(rem, float(np.rint(np.median(valid_n))))
+                total_unknown = np.maximum(total_unknown, np.maximum(rem, float(opp_hand)))
+            else:
+                opp_deck = int(round(float(pub["global_feat"][sid, 131]) * 40.0))
+                opp_conc = int(round(float(pub["global_feat"][sid, 135]) * 4.0))
+                total_unknown = np.full_like(rem, float(max(opp_hand + opp_deck + opp_conc, opp_hand)))
+
+            hyper = compute_whole_hand_hypergeom_prob(rem, total_unknown, np.full_like(rem, float(opp_hand)))
+            preds = bel_all[sid]
+            tgts = target_all[sid]
+
+            m_aucs, h_aucs, fp, ft, cp, ch, cr, ct = buf
+            fp.append(preds[opp_mask].copy())
+            ft.append(tgts[opp_mask].copy())
+            if np.any(pos_rem):
+                cp.append(preds[pos_rem].copy())
+                ch.append(hyper[pos_rem].copy())
+                cr.append(ratio[pos_rem].copy())
+                ct.append(tgts[pos_rem].copy())
+                m_auc = compute_roc_auc(preds[pos_rem], tgts[pos_rem])
+                h_auc = compute_roc_auc(hyper[pos_rem], tgts[pos_rem])
+                if m_auc is not None and h_auc is not None:
+                    m_aucs.append(m_auc)
+                    h_aucs.append(h_auc)
+
+        out = pool.step(acts)
+        done_arr = np.asarray(out["done"], dtype=bool)
+        r0 = np.asarray(out["reward_seat_0"], dtype=np.float32)
+        r1 = np.asarray(out["reward_seat_1"], dtype=np.float32)
+        decs = np.asarray(out["total_decisions"], dtype=np.int64)
+        errs = out["errors"]
+
+        finished: list[int] = []
+        for sid in list(active.keys()):
+            if not bool(done_arr[sid]):
+                continue
+            m_aucs, h_aucs, fp, ft, cp, ch, cr, ct = active.pop(sid)
+            finished.append(sid)
+            status, _ = classify_terminal(True, errs[sid], float(r0[sid]), float(r1[sid]), int(decs[sid]))
+            if status not in (TerminalStatus.DECISIVE, TerminalStatus.RULE_DRAW):
+                continue
+            completed_games += 1
+            total_frames += len(fp)
+            full_preds.extend(fp)
+            full_tgts.extend(ft)
+            cond_preds.extend(cp)
+            cond_hyper.extend(ch)
+            cond_ratio.extend(cr)
+            cond_tgts.extend(ct)
+            if m_aucs:
+                within_frame_frames += len(m_aucs)
+                game_model_aucs.append(float(np.mean(m_aucs)))
+                game_hyper_aucs.append(float(np.mean(h_aucs)))
+        if finished:
+            spawn(finished)
+
+    full_auc = compute_roc_auc(np.concatenate(full_preds), np.concatenate(full_tgts)) if full_preds else None
+    cond_auc = compute_roc_auc(np.concatenate(cond_preds), np.concatenate(cond_tgts)) if cond_preds else None
+    hyper_auc = compute_roc_auc(np.concatenate(cond_hyper), np.concatenate(cond_tgts)) if cond_hyper else None
+    ratio_auc = compute_roc_auc(np.concatenate(cond_ratio), np.concatenate(cond_tgts)) if cond_ratio else None
+    gm_arr = np.asarray(game_model_aucs, dtype=np.float64)
+    gh_arr = np.asarray(game_hyper_aucs, dtype=np.float64)
+    wf_ci = paired_bootstrap_mean_diff_ci95(gm_arr, gh_arr, scale=100.0, seed=seed + 17)
+
+    return {
+        "available": completed_games > 0,
+        "completed_games": completed_games,
+        "total_frames": total_frames,
+        "full_decklist_auc": round(full_auc, 6) if full_auc is not None else None,
+        "cond_rem_gt0_auc": round(cond_auc, 6) if cond_auc is not None else None,
+        "exact_whole_hand_hypergeom_auc": round(hyper_auc, 6) if hyper_auc is not None else None,
+        "single_draw_ratio_auc": round(ratio_auc, 6) if ratio_auc is not None else None,
+        "pooled_delta_vs_hypergeom_pp": (
+            round((cond_auc - hyper_auc) * 100.0, 4) if cond_auc is not None and hyper_auc is not None else None
+        ),
+        "within_frame_games": len(game_model_aucs),
+        "within_frame_frames": within_frame_frames,
+        "within_frame_auc_model": round(float(np.mean(gm_arr)), 6) if len(gm_arr) else None,
+        "within_frame_auc_hypergeom": round(float(np.mean(gh_arr)), 6) if len(gh_arr) else None,
+        "within_frame_delta_pp": wf_ci["mean"],
+        "within_frame_delta_ci95_pp": wf_ci,
     }
 
 
@@ -593,7 +924,6 @@ def evaluate_historical_regressions(
                         "control_delta_p_pp": round(ctrl_dp, 4),
                         "score_delta_p_pp": round((p_s_own - p_s_opp) * 100.0, 4),
                         "positive_control_flip": bool(ctrl_dp > 0.0),
-                        "below_v2_bias": bool(p_base < 0.65),
                     }
                 if 167 in cap:
                     frame, desc = cap[167]
@@ -650,11 +980,11 @@ def evaluate_historical_regressions(
 def _make_falling_star_main_twins(
     frame: dict[str, np.ndarray],
     fs_slot: int,
-) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """构造主阶段防星落三联反事实帧：高威胁、零信念威胁（保留槽位）与零策略威胁（移除星落）"""
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """构造主阶段防星落四联反事实帧：高威胁、零信念威胁、去混杂零星落（同手牌同费用）与组合零威胁"""
     high = {k: v.copy() for k, v in frame.items()}
     zero_belief = {k: v.copy() for k, v in frame.items()}
-    zero_policy = {k: v.copy() for k, v in frame.items()}
+    zero_policy_combined = {k: v.copy() for k, v in frame.items()}
 
     opp_slot = OPP_BELIEF_SLOTS + fs_slot
     # 高威胁：对手 3 张星落均在未知池、手牌 >= 4、至少 4 枚就绪符文（含 2 枚 Fury 域）且当前费用可支付
@@ -678,13 +1008,19 @@ def _make_falling_star_main_twins(
     zero_belief["global_feat"][0, 98:124] = 0.0
     zero_belief["global_feat"][0, 130] = 0.0
 
-    # 零策略威胁（测 P(EndTurn 留 2 费)）：对手牌表无星落/已打光且空手空费
-    zero_policy["deck_tracker_mask"][0, opp_slot] = False
-    zero_policy["deck_tracker_card_id"][0, opp_slot] = 0
-    zero_policy["deck_tracker_feat"][0, opp_slot, :] = 0.0
-    zero_policy["global_feat"][0, 98:124] = 0.0
-    zero_policy["global_feat"][0, 130] = 0.0
-    return high, zero_belief, zero_policy
+    # 去混杂零星落（3B 主指标）：从 `high` 复制以严格锁死相同的对手手牌数与开放费用，仅移除星落槽位
+    zero_policy_deconfounded = {k: v.copy() for k, v in high.items()}
+    zero_policy_deconfounded["deck_tracker_mask"][0, opp_slot] = False
+    zero_policy_deconfounded["deck_tracker_card_id"][0, opp_slot] = 0
+    zero_policy_deconfounded["deck_tracker_feat"][0, opp_slot, :] = 0.0
+
+    # 组合零威胁（3B 辅助诊断）：同时移除星落并清空对手手牌与开放费用
+    zero_policy_combined["deck_tracker_mask"][0, opp_slot] = False
+    zero_policy_combined["deck_tracker_card_id"][0, opp_slot] = 0
+    zero_policy_combined["deck_tracker_feat"][0, opp_slot, :] = 0.0
+    zero_policy_combined["global_feat"][0, 98:124] = 0.0
+    zero_policy_combined["global_feat"][0, 130] = 0.0
+    return high, zero_belief, zero_policy_deconfounded, zero_policy_combined
 
 
 def _make_chain_zero_threat_twin(frame: dict[str, np.ndarray], fs_enc: int) -> dict[str, np.ndarray]:
@@ -721,6 +1057,42 @@ def _own_board_unit_handles(desc: dict[str, Any], actor: int) -> set[int]:
     return handles
 
 
+def _seat_dead_counts(desc: dict[str, Any], seat: int) -> dict[str, int]:
+    """统计指定席位弃牌堆与放逐区中各牌名的公开张数（用于区分击杀与回手保活）"""
+    counts: dict[str, int] = {}
+    for entry in desc.get("zones") or ():
+        if not isinstance(entry, dict) or entry.get("seat") != seat:
+            continue
+        for key in ("discard", "banish"):
+            for card in entry.get(key) or ():
+                if isinstance(card, dict) and card.get("card_id"):
+                    cid = str(card["card_id"])
+                    counts[cid] = counts.get(cid, 0) + 1
+    return counts
+
+
+def _pick_oracle_followup_action(
+    replay_pool: Any,
+    desc: dict[str, Any],
+    pub: dict[str, np.ndarray],
+    target_handles: set[int],
+) -> tuple[str, Any]:
+    """为 Oracle 合法可救上界选择模型无关的后续目标（优先指向受击单位或链上星落）"""
+    if int(pub["choice_schema_kind"][0]) == ChoiceSchemaKind.OPTION:
+        cands = desc.get("candidates") or ()
+        for cand in cands:
+            for field in ("subject", "target"):
+                obj = cand.get(field)
+                if isinstance(obj, dict) and "handle" in obj and int(obj["handle"]) in target_handles:
+                    return ("option", int(cand["idx"]))
+        for cand in cands:
+            for field in ("subject", "target"):
+                obj = cand.get(field)
+                if isinstance(obj, dict) and obj.get("card_id") == FALLING_STAR_CARD_ID:
+                    return ("option", int(cand["idx"]))
+    return replay_pool.select_tactical_actions(0.0, 0.0)[0]
+
+
 def _check_chain_survival(
     replay_pool: Any,
     match_setup: tuple[int, int, int, int, int],
@@ -728,9 +1100,9 @@ def _check_chain_survival(
     target_handles: set[int],
     chosen_action: tuple[str, Any],
     actor_seat: int,
-    svc: PublicInferenceService,
+    svc: PublicInferenceService | None,
 ) -> bool:
-    """在真实引擎中重放到链顶星落帧，执行指定响应并结算法术链以判定己方受击单位是否存活"""
+    """在真实引擎中重放到链顶星落帧，执行指定响应并结算法术链以判定己方受击单位是否存活（含回手保活）"""
     d0, d1, gseed, p0, p1 = match_setup
     replay_pool.reset_slots([(0, d0, d1, gseed, p0, p1)])
     for action in history_actions:
@@ -738,11 +1110,24 @@ def _check_chain_survival(
         if bool(out["done"][0]) or out["errors"][0] is not None:
             return False
 
+    init_desc = json.loads(replay_pool.describe_public_slot(0))
+    target_card_ids: dict[str, int] = {}
+    for card in init_desc.get("board") or ():
+        if (
+            isinstance(card, dict)
+            and "handle" in card
+            and int(card["handle"]) in target_handles
+            and card.get("card_id")
+        ):
+            cid = str(card["card_id"])
+            target_card_ids[cid] = target_card_ids.get(cid, 0) + 1
+    init_dead = _seat_dead_counts(init_desc, actor_seat)
+
     out = replay_pool.step([chosen_action])
     if out["errors"][0] is not None:
         return False
 
-    # 推进至当前法术链完全结算（最多 16 步）：选目标时由模型贪心处理，其余优先级窗口双方 Pass
+    # 推进至当前法术链完全结算（最多 16 步）：模型评估时用模型贪心选目标，Oracle 上界用模型无关启发式选目标
     for _ in range(16):
         if bool(out["done"][0]):
             break
@@ -755,9 +1140,12 @@ def _check_chain_survival(
         if int(pub["choice_schema_kind"][0]) == ChoiceSchemaKind.OPTION and pass_idxs:
             next_action: tuple[str, Any] = ("option", pass_idxs[0])
         elif int(pub["acting_seat"][0]) == actor_seat:
-            obs = PublicObsBatch.from_bridge_dict(pub, device=svc.device)
-            acts, _, _ = svc.select_batch_actions(obs, greedy=True, pool=replay_pool)
-            next_action = acts[0]
+            if svc is not None:
+                obs = PublicObsBatch.from_bridge_dict(pub, device=svc.device)
+                acts, _, _ = svc.select_batch_actions(obs, greedy=True, pool=replay_pool)
+                next_action = acts[0]
+            else:
+                next_action = _pick_oracle_followup_action(replay_pool, desc, pub, target_handles)
         else:
             next_action = replay_pool.select_tactical_actions(0.0, 0.0)[0]
         out = replay_pool.step([next_action])
@@ -765,10 +1153,17 @@ def _check_chain_survival(
             return False
 
     final_desc = json.loads(replay_pool.describe_public_slot(0))
-    alive_handles = _own_board_unit_handles(final_desc, actor_seat) | {
-        int(card["handle"]) for card in final_desc.get("hand", []) if isinstance(card, dict) and "handle" in card
-    }
-    return bool(target_handles & alive_handles)
+    alive_board = _own_board_unit_handles(final_desc, actor_seat)
+    if bool(target_handles & alive_board):
+        return True
+    if not target_card_ids:
+        return False
+    final_dead = _seat_dead_counts(final_desc, actor_seat)
+    # 若受击单位离场但未进入弃牌堆/放逐区（例如被 Gust 回手），同样判定为成功保活
+    for cid, expected in target_card_ids.items():
+        if final_dead.get(cid, 0) - init_dead.get(cid, 0) < expected:
+            return True
+    return False
 
 
 def evaluate_anti_falling_star_probe(
@@ -973,28 +1368,34 @@ def evaluate_anti_falling_star_probe(
                 resets.append((s, *setup))
             pool.reset_slots(resets)
 
-    # 评估 3A：Belief(星落) 高威胁 vs 零威胁，以及 3B：P(EndTurn 留 2 费) 高威胁 vs 零威胁
+    # 评估 3A：Belief(星落) 高威胁 vs 零威胁，以及 3B：P(EndTurn 留 2 费) 去混杂/组合对照
     belief_high_vals: list[float] = []
     belief_zero_vals: list[float] = []
     end_high_vals: list[float] = []
-    end_zero_vals: list[float] = []
+    end_deconf_zero_vals: list[float] = []
+    end_combined_zero_vals: list[float] = []
     for frame, fs_slot, end_idx in main_samples:
-        high_f, zero_bel_f, zero_pol_f = _make_falling_star_main_twins(frame, fs_slot)
+        high_f, zero_bel_f, zero_pol_deconf_f, zero_pol_comb_f = _make_falling_star_main_twins(frame, fs_slot)
         _, opt_h, bel_h = _infer_frame_outputs(net, high_f, device)
         _, _, bel_z = _infer_frame_outputs(net, zero_bel_f, device)
-        _, opt_z, _ = _infer_frame_outputs(net, zero_pol_f, device)
+        _, opt_zd, _ = _infer_frame_outputs(net, zero_pol_deconf_f, device)
+        _, opt_zc, _ = _infer_frame_outputs(net, zero_pol_comb_f, device)
         belief_high_vals.append(float(bel_h[0, fs_slot]))
         belief_zero_vals.append(float(bel_z[0, fs_slot]))
         end_high_vals.append(float(opt_h[0, end_idx]))
-        end_zero_vals.append(float(opt_z[0, end_idx]))
+        end_deconf_zero_vals.append(float(opt_zd[0, end_idx]))
+        end_combined_zero_vals.append(float(opt_zc[0, end_idx]))
 
-    # 评估 3C：链顶星落响应概率（高威胁 vs 零链反事实）+ 真实引擎保活率（模型贪心 vs 盲目 Pass）
+    # 评估 3C：链顶星落响应概率（高威胁 vs 零链反事实）+ 真实引擎保活率与 Oracle 合法可救上界
     svc = PublicInferenceService(net, device=device)
     react_high_vals: list[float] = []
     react_zero_vals: list[float] = []
     greedy_react_hits = 0
     survival_model_hits = 0
     survival_pass_hits = 0
+    oracle_savable_hits = 0
+    recoverable_frames = 0
+    recoverable_model_hits = 0
     for frame, react_idxs, pass_idx, setup, hist_acts, target_handles, actor_seat in chain_samples:
         zero_chain_f = _make_chain_zero_threat_twin(frame, fs_enc)
         _, opt_h, _ = _infer_frame_outputs(net, frame, device)
@@ -1010,44 +1411,75 @@ def evaluate_anti_falling_star_probe(
             replay_pool, setup, hist_acts, target_handles, ("option", top_idx), actor_seat, svc
         )
         survived_pass = _check_chain_survival(
-            replay_pool, setup, hist_acts, target_handles, ("option", pass_idx), actor_seat, svc
+            replay_pool, setup, hist_acts, target_handles, ("option", pass_idx), actor_seat, None
         )
+        oracle_savable = survived_pass or survived_model
+        if not oracle_savable:
+            for r_idx in react_idxs:
+                if _check_chain_survival(
+                    replay_pool, setup, hist_acts, target_handles, ("option", r_idx), actor_seat, None
+                ):
+                    oracle_savable = True
+                    break
         survival_model_hits += int(survived_model)
         survival_pass_hits += int(survived_pass)
+        oracle_savable_hits += int(oracle_savable)
+        if oracle_savable and not survived_pass:
+            recoverable_frames += 1
+            recoverable_model_hits += int(survived_model)
 
     n_main = len(main_samples)
     n_chain = len(chain_samples)
     bh_arr = np.asarray(belief_high_vals, dtype=np.float32)
     bz_arr = np.asarray(belief_zero_vals, dtype=np.float32)
     eh_arr = np.asarray(end_high_vals, dtype=np.float32)
-    ez_arr = np.asarray(end_zero_vals, dtype=np.float32)
+    ezd_arr = np.asarray(end_deconf_zero_vals, dtype=np.float32)
+    ezc_arr = np.asarray(end_combined_zero_vals, dtype=np.float32)
     rh_arr = np.asarray(react_high_vals, dtype=np.float32)
     rz_arr = np.asarray(react_zero_vals, dtype=np.float32)
+
+    bel_ci = paired_bootstrap_mean_diff_ci95(bh_arr, bz_arr, scale=100.0, seed=seed + 1)
+    end_deconf_ci = paired_bootstrap_mean_diff_ci95(eh_arr, ezd_arr, scale=100.0, seed=seed + 2)
+    end_comb_ci = paired_bootstrap_mean_diff_ci95(eh_arr, ezc_arr, scale=100.0, seed=seed + 3)
+    react_ci = paired_bootstrap_mean_diff_ci95(rh_arr, rz_arr, scale=100.0, seed=seed + 4)
 
     return {
         "belief_falling_star": {
             "frames": n_main,
             "mean_high_threat": round(float(np.mean(bh_arr)), 5) if n_main else None,
             "mean_zero_threat": round(float(np.mean(bz_arr)), 5) if n_main else None,
-            "delta_pp": round(float(np.mean(bh_arr - bz_arr) * 100.0), 4) if n_main else None,
+            "delta_pp": bel_ci["mean"],
+            "delta_ci95_pp": bel_ci,
             "pair_positive_rate": round(float(np.mean(bh_arr > bz_arr)), 4) if n_main else None,
         },
         "end_turn_hold_2_mana": {
             "frames": n_main,
             "mean_p_end_turn_high": round(float(np.mean(eh_arr)), 5) if n_main else None,
-            "mean_p_end_turn_zero": round(float(np.mean(ez_arr)), 5) if n_main else None,
-            "delta_p_end_turn_pp": round(float(np.mean(eh_arr - ez_arr) * 100.0), 4) if n_main else None,
-            "pair_higher_end_turn_rate": round(float(np.mean(eh_arr > ez_arr)), 4) if n_main else None,
+            "mean_p_end_turn_deconfounded_zero": round(float(np.mean(ezd_arr)), 5) if n_main else None,
+            "deconfounded_delta_p_end_turn_pp": end_deconf_ci["mean"],
+            "deconfounded_ci95_pp": end_deconf_ci,
+            "deconfounded_pair_higher_rate": round(float(np.mean(eh_arr > ezd_arr)), 4) if n_main else None,
+            "mean_p_end_turn_combined_zero": round(float(np.mean(ezc_arr)), 5) if n_main else None,
+            "combined_delta_p_end_turn_pp": end_comb_ci["mean"],
+            "combined_ci95_pp": end_comb_ci,
+            "combined_pair_higher_rate": round(float(np.mean(eh_arr > ezc_arr)), 4) if n_main else None,
         },
         "chain_top_falling_star_response": {
             "frames": n_chain,
             "mean_p_react_high": round(float(np.mean(rh_arr)), 5) if n_chain else None,
             "mean_p_react_zero": round(float(np.mean(rz_arr)), 5) if n_chain else None,
-            "delta_p_react_pp": round(float(np.mean(rh_arr - rz_arr) * 100.0), 4) if n_chain else None,
+            "delta_p_react_pp": react_ci["mean"],
+            "delta_p_react_ci95_pp": react_ci,
             "pair_higher_react_rate": round(float(np.mean(rh_arr > rz_arr)), 4) if n_chain else None,
             "greedy_react_rate_high": round(greedy_react_hits / max(n_chain, 1), 4) if n_chain else None,
             "survival_rate_model": round(survival_model_hits / max(n_chain, 1), 4) if n_chain else None,
             "survival_rate_pass": round(survival_pass_hits / max(n_chain, 1), 4) if n_chain else None,
+            "oracle_savable_frames": oracle_savable_hits,
+            "oracle_survival_rate": round(oracle_savable_hits / max(n_chain, 1), 4) if n_chain else None,
+            "recoverable_frames": recoverable_frames,
+            "recoverable_survival_model": (
+                round(recoverable_model_hits / recoverable_frames, 4) if recoverable_frames > 0 else None
+            ),
             "survival_gain_pp": (
                 round((survival_model_hits - survival_pass_hits) * 100.0 / n_chain, 2) if n_chain else None
             ),
@@ -1061,7 +1493,9 @@ def parse_args() -> argparse.Namespace:
     Returns:
         已完成基本校验的参数对象。
     """
-    parser = argparse.ArgumentParser(description="Gate 2 分层真实终局校准、历史病灶重放与防星落高阶博弈探针")
+    parser = argparse.ArgumentParser(
+        description="Gate 2 分层真实终局校准、整手超几何 Belief、历史病灶重放与防星落高阶博弈探针"
+    )
     parser.add_argument("--weights", type=Path, required=True, help="待测模型权重（.inference.safetensors 或 .pt）")
     parser.add_argument("--model-config", type=Path, default=AI_ROOT / "configs" / "model_v3_base.yaml")
     parser.add_argument("--out-json", type=Path, required=True, help="Gate 2 综合探针报告 JSON 输出路径")
@@ -1074,6 +1508,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cal-selfplay-games", type=int, default=60, help="留出整局校准：自博弈局数")
     parser.add_argument("--cal-tactical-games", type=int, default=60, help="留出整局校准：对新版 V3 教师局数")
     parser.add_argument("--cal-legacy-games", type=int, default=60, help="留出整局校准：对冻结旧版 V2 教师局数")
+    parser.add_argument("--belief-games", type=int, default=40, help="留出实局 Belief 整手超几何与帧内 AUC 评测局数")
     parser.add_argument("--num-envs", type=int, default=36, help="并发评测环境数")
     parser.add_argument("--fs-main-frames", type=int, default=24, help="防星落主阶段反事实成对采样帧数")
     parser.add_argument("--fs-chain-frames", type=int, default=16, help="链顶星落响应与保活验证目标帧数")
@@ -1084,7 +1519,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    """执行 Gate 2 全部三大诊断模块并落盘 JSON 报告"""
+    """执行 Gate 2 全部四大诊断模块并落盘 JSON 报告"""
     args = parse_args()
     device = resolve_device(args.device)
     meta_pool = bridge.RiftboundEnvPool(str(args.pack_path), str(args.decks_dir), 1, enable_privileged=False)
@@ -1115,6 +1550,16 @@ def main() -> None:
         num_envs=args.num_envs,
         seed=args.seed,
     )
+    belief_cal = evaluate_belief_calibration(
+        net,
+        args.pack_path,
+        args.decks_dir,
+        args.personas,
+        device,
+        num_games=args.belief_games,
+        num_envs=args.num_envs,
+        seed=args.seed + 40000,
+    )
     historical = evaluate_historical_regressions(
         net,
         args.pack_path,
@@ -1136,32 +1581,52 @@ def main() -> None:
     )
 
     ov_cal = calibration["overall"]
+    sp_cal = calibration["by_opponent"]["selfplay"]
     mp_cal = calibration["by_phase"]["match_point"]
+    late_cal = calibration["by_phase"]["late_t9_plus"]
     fs_bel = falling_star["belief_falling_star"]
     fs_end = falling_star["end_turn_hold_2_mana"]
     fs_ch = falling_star["chain_top_falling_star_response"]
+    wf_ci = belief_cal.get("within_frame_delta_ci95_pp") or {}
 
     checks = {
-        "overall_brier_le_0105": bool(ov_cal["brier"] is not None and ov_cal["brier"] <= 0.105),
+        "selfplay_brier_lt_v2_p0": bool(sp_cal["brier"] is not None and sp_cal["brier"] < 0.1505),
         "match_point_brier_le_0105": bool(mp_cal["brier"] is not None and mp_cal["brier"] <= 0.105),
-        "overall_v_sign_ge_084": bool(ov_cal["v_sign_acc"] is not None and ov_cal["v_sign_acc"] >= 0.84),
         "match_point_v_sign_ge_084": bool(mp_cal["v_sign_acc"] is not None and mp_cal["v_sign_acc"] >= 0.84),
+        "late_t9_plus_brier_le_0105": bool(late_cal["brier"] is not None and late_cal["brier"] <= 0.105),
+        "overall_brier_le_0105": bool(ov_cal["brier"] is not None and ov_cal["brier"] <= 0.105),
+        "overall_v_sign_ge_084": bool(ov_cal["v_sign_acc"] is not None and ov_cal["v_sign_acc"] >= 0.84),
+        "belief_within_frame_beats_hypergeom_ci95": bool(
+            wf_ci.get("ci95_low") is not None and float(wf_ci["ci95_low"]) > 0.0
+        ),
         "r1_g2_s156_recognizes_must_lose": bool(historical["r1_g2_s156"].get("recognizes_must_lose", False)),
         "r0_g3_s80_positive_control_flip": bool(historical["r0_g3_s80"].get("positive_control_flip", False)),
         "r0_g3_s167_avoids_fatal_retreat": bool(historical["r0_g3_s167"].get("avoids_fatal_retreat", False)),
         "r0_g3_s181_recognizes_loss": bool(historical["r0_g3_s181"].get("recognizes_loss", False)),
-        "fs_belief_high_gt_zero": bool(fs_bel["delta_pp"] is not None and fs_bel["delta_pp"] > 0.0),
-        "fs_end_turn_high_gt_zero": bool(
-            fs_end["delta_p_end_turn_pp"] is not None and fs_end["delta_p_end_turn_pp"] > 0.0
+        "fs_belief_ci95_gt_zero_and_ge_10pp": bool(
+            fs_bel["delta_pp"] is not None
+            and fs_bel["delta_pp"] >= 10.0
+            and fs_bel["delta_ci95_pp"]["ci95_low"] is not None
+            and fs_bel["delta_ci95_pp"]["ci95_low"] > 0.0
         ),
-        "fs_chain_react_high_gt_zero": bool(fs_ch["delta_p_react_pp"] is not None and fs_ch["delta_p_react_pp"] > 0.0),
-        "fs_chain_survival_ge_pass": bool(fs_ch["survival_gain_pp"] is not None and fs_ch["survival_gain_pp"] >= 0.0),
+        "fs_end_turn_deconfounded_ci95_gt_zero": bool(
+            fs_end["deconfounded_ci95_pp"]["ci95_low"] is not None and fs_end["deconfounded_ci95_pp"]["ci95_low"] > 0.0
+        ),
+        "fs_chain_react_ci95_gt_zero": bool(
+            fs_ch["delta_p_react_ci95_pp"]["ci95_low"] is not None and fs_ch["delta_p_react_ci95_pp"]["ci95_low"] > 0.0
+        ),
+        "fs_chain_recoverable_survival_ge_050": (
+            bool(fs_ch["recoverable_survival_model"] >= 0.50)
+            if fs_ch["recoverable_frames"] > 0 and fs_ch["recoverable_survival_model"] is not None
+            else None
+        ),
     }
 
     report = {
         "weights": str(args.weights),
         "model_config": cfg.name,
         "stratified_calibration": calibration,
+        "belief_calibration": belief_cal,
         "historical_regressions": historical,
         "anti_falling_star_probe": falling_star,
         "gate2_checks": checks,
@@ -1170,15 +1635,18 @@ def main() -> None:
 
     print(
         f"[Gate2 Probes] {args.weights.name} | "
-        f"Calib overall Brier={ov_cal['brier']} ECE={ov_cal['ece_10']} V_SIGN={ov_cal['v_sign_acc']} "
-        f"(mp Brier={mp_cal['brier']} V_SIGN={mp_cal['v_sign_acc']}) | "
+        f"Calib overall Brier={ov_cal['brier']} maxOppECE={calibration['per_opponent_max_ece_10']} "
+        f"(mp Brier={mp_cal['brier']} V_SIGN={mp_cal['v_sign_acc']} late Brier={late_cal['brier']}) | "
+        f"Belief wfAUC={belief_cal.get('within_frame_auc_model')}/"
+        f"{belief_cal.get('within_frame_auc_hypergeom')} (d={belief_cal.get('within_frame_delta_pp')}pp) | "
         f"G2_S156 p={historical['r1_g2_s156'].get('p_win')} | "
         f"G3 S80/S167/S181={historical['r0_g3_s80'].get('p_win')}/"
         f"{historical['r0_g3_s167'].get('top1_action_kind')}/"
         f"{historical['r0_g3_s181'].get('p_win')} | "
-        f"FS dBelief={fs_bel['delta_pp']}pp dEndTurn={fs_end['delta_p_end_turn_pp']}pp "
-        f"dChainReact={fs_ch['delta_p_react_pp']}pp "
-        f"Surv(model/pass)={fs_ch['survival_rate_model']}/{fs_ch['survival_rate_pass']}",
+        f"FS dBel={fs_bel['delta_pp']}pp dEndDeconf={fs_end['deconfounded_delta_p_end_turn_pp']}pp "
+        f"dReact={fs_ch['delta_p_react_pp']}pp "
+        f"Surv(m/p/o)={fs_ch['survival_rate_model']}/{fs_ch['survival_rate_pass']}/{fs_ch['oracle_survival_rate']} "
+        f"recov={fs_ch['recoverable_survival_model']}({fs_ch['recoverable_frames']})",
         flush=True,
     )
 

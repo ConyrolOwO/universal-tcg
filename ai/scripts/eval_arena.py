@@ -236,15 +236,21 @@ def main() -> None:
     deck_total = [0] * num_decks
     seat_wins = [0, 0]
     seat_total = [0, 0]
+    actual_first_wins = 0
+    actual_first_total = 0
+    actual_second_wins = 0
+    actual_second_total = 0
     model_wins = 0
     model_losses = 0
     draw_games = 0
     cap_games = 0
     error_games = 0
+    error_game_details: list[dict[str, Any]] = []
 
     t0 = time.perf_counter()
     cursor = 0
-    active_slots: dict[int, tuple[int, int, int]] = {}
+    # 槽位元数据：[deck_a, deck_b, seed, model_seat, model_is_actual_first]
+    active_slots: dict[int, list[Any]] = {}
 
     def spawn_batch(slot_ids: list[int]) -> None:
         nonlocal cursor
@@ -254,7 +260,7 @@ def main() -> None:
                 break
             da, db, seed, m_seat = queue[cursor]
             cursor += 1
-            active_slots[sid] = (da, db, m_seat)
+            active_slots[sid] = [da, db, seed, m_seat, None]
             updates.append((sid, da, db, seed, tactical_persona_idx, tactical_persona_idx))
         if updates:
             pool.reset_slots(updates)
@@ -336,8 +342,12 @@ def main() -> None:
         pub_raw = pool.observe_public()
         opening_mask = is_opening_mulligan_mask(pub_raw)
         acting_seat = pub_raw["acting_seat"]
-        own_slots = [sid for sid, (_, _, seat) in active_slots.items() if int(acting_seat[sid]) == seat]
-        opp_slots = [sid for sid, (_, _, seat) in active_slots.items() if int(acting_seat[sid]) != seat]
+        for sid, meta in active_slots.items():
+            if meta[4] is None:
+                actor_is_first = bool(float(pub_raw["global_feat"][sid, 3]) > 0.5)
+                meta[4] = actor_is_first if int(acting_seat[sid]) == int(meta[3]) else (not actor_is_first)
+        own_slots = [sid for sid, meta in active_slots.items() if int(acting_seat[sid]) == int(meta[3])]
+        opp_slots = [sid for sid, meta in active_slots.items() if int(acting_seat[sid]) != int(meta[3])]
         if search_enabled:
             acts_a = model_actions(
                 svc_a,
@@ -402,7 +412,7 @@ def main() -> None:
         for sid in list(active_slots.keys()):
             if not bool(done_arr[sid]):
                 continue
-            da, db, m_seat = active_slots.pop(sid)
+            da, db, g_seed, m_seat, m_is_first = active_slots.pop(sid)
             finished_sids.append(sid)
             m_deck = da if m_seat == 0 else db
 
@@ -415,14 +425,33 @@ def main() -> None:
             )
             if status is None or status == TerminalStatus.ENGINE_ERROR:
                 error_games += 1
+                error_game_details.append(
+                    {
+                        "deck0": deck_ids[da],
+                        "deck1": deck_ids[db],
+                        "seed": int(g_seed),
+                        "model_seat": int(m_seat),
+                        "model_is_first": m_is_first,
+                        "decisions": int(decisions_arr[sid]),
+                        "error": str(errors[sid]),
+                    }
+                )
                 continue
 
             seat_total[m_seat] += 1
             deck_total[m_deck] += 1
+            if m_is_first is True:
+                actual_first_total += 1
+            elif m_is_first is False:
+                actual_second_total += 1
             if status == TerminalStatus.DECISIVE and winner == m_seat:
                 model_wins += 1
                 seat_wins[m_seat] += 1
                 deck_wins[m_deck] += 1
+                if m_is_first is True:
+                    actual_first_wins += 1
+                elif m_is_first is False:
+                    actual_second_wins += 1
             elif status == TerminalStatus.DECISIVE:
                 model_losses += 1
             elif status == TerminalStatus.RULE_DRAW:
@@ -467,8 +496,13 @@ def main() -> None:
         "wilson_lb_95": round(wilson_lb, 4),
         "seat0_winrate": round(seat_wins[0] / max(seat_total[0], 1), 4),
         "seat1_winrate": round(seat_wins[1] / max(seat_total[1], 1), 4),
+        "actual_first_games": actual_first_total,
+        "actual_first_winrate": round(actual_first_wins / max(actual_first_total, 1), 4),
+        "actual_second_games": actual_second_total,
+        "actual_second_winrate": round(actual_second_wins / max(actual_second_total, 1), 4),
         "weak_deck_count": len(weak_decks),
         "weak_decks": weak_decks,
+        "error_game_details": error_game_details,
         "elapsed_seconds": round(elapsed, 2),
         "games_per_second": round(valid_games / max(elapsed, 1e-6), 2),
         "per_deck": per_deck,
@@ -491,7 +525,8 @@ def main() -> None:
         f"[Arena vs {args.opponent}] valid={valid_games}/{total_games} (err={error_games}) | "
         f"WR={100 * winrate:.1f}% ({model_wins}W-{model_losses}L-{draw_games}D-{cap_games}Cap) | "
         f"Wilson95_LB={100 * wilson_lb:.1f}% | Seat0={100 * report['seat0_winrate']:.1f}% "
-        f"Seat1={100 * report['seat1_winrate']:.1f}% | weak(<40%)={len(weak_decks)} | "
+        f"Seat1={100 * report['seat1_winrate']:.1f}% | First={100 * report['actual_first_winrate']:.1f}% "
+        f"Second={100 * report['actual_second_winrate']:.1f}% | weak(<40%)={len(weak_decks)} | "
         f"{report['games_per_second']:.2f} games/s ({elapsed:.2f}s)"
     )
     if search_enabled:
