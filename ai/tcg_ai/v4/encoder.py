@@ -1,0 +1,222 @@
+"""按长度分桶的图偏置 Transformer、跨页归属合并和公开价值读出。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+from tcg_ai.embeddings import CardFeatureTable
+from tcg_ai.v4.batch import TokenBatch, WorldBatch
+from tcg_ai.v4.config import V4ModelConfig
+from tcg_ai.v4.embeddings import TokenEncoder
+
+
+@dataclass(frozen=True)
+class EncodedWorld:
+    """与原始请求顺序一致的整帧公开上下文
+
+    Attributes:
+        h: 按帧内原始指针位置排列的 [B,N,D] 表征，每个节点恰好归属一页。
+        valid: [B,N] 有效节点掩码。
+        scope: [B,2] 观察席和请求号，仅用于验证指针。
+        v_pub_logit: [B] 公开胜率的二元对数几率。
+    """
+
+    h: Tensor
+    valid: Tensor
+    scope: Tensor
+    v_pub_logit: Tensor
+
+    @property
+    def value(self) -> Tensor:
+        """将当前行动席胜率映射到搜索用的 [-1,1] 价值"""
+        return 2.0 * self.v_pub_logit.float().sigmoid() - 1.0
+
+    def select(self, indices: Tensor) -> EncodedWorld:
+        """按帧号选取或重复上下文，保持请求作用域
+
+        Args:
+            indices: 与上下文同设备的一维整数索引。
+
+        Returns:
+            所选帧的表征、掩码、作用域与公开估值。
+        """
+        return EncodedWorld(*(x.index_select(0, indices) for x in (self.h, self.valid, self.scope, self.v_pub_logit)))
+
+
+def unpack_relations(bits: Tensor, dtype: torch.dtype = torch.float32) -> Tensor:
+    """在编码器入口一次性展开 16 位多热关系
+
+    Args:
+        bits: 密集关系矩阵或跨页稀疏边的位掩码。
+        dtype: 供各层 GEMM 复用的浮点精度。
+
+    Returns:
+        输入形状末尾追加 16 个通道的多热张量。
+    """
+    shifts = torch.arange(16, dtype=torch.int32, device=bits.device)
+    return ((bits.to(torch.int32).unsqueeze(-1) >> shifts) & 1).to(dtype)
+
+
+def _edge_indices(links: Tensor, n: int) -> Tensor:
+    frame, source, _, _, target = links.unbind(1)
+    return torch.cat(((frame * n + source) * n + target, (frame * n + target) * n + source))
+
+
+class _OrderedBias(nn.Module):
+    """正反向各自学习角色和局部序号的联合偏置。"""
+
+    def __init__(self, cfg: V4ModelConfig):
+        super().__init__()
+        self.limit = cfg.max_ord_bucket
+        self.role = nn.Embedding(256, 2 * cfg.nhead)
+        self.order = nn.Embedding(self.limit + 1, 2 * cfg.nhead)
+        self.overflow = nn.Linear(63, 2 * cfg.nhead, bias=False)
+        nn.init.normal_(self.role.weight, std=0.08)
+        nn.init.normal_(self.order.weight, std=0.12)
+
+    def forward(self, links: Tensor) -> Tensor:
+        # 超桶部分逐位编码正 i64 的全部有效位，避免截断、哈希碰撞和浮点转整误差。
+        ordinal = links[:, 3]
+        extra = (ordinal - self.limit).clamp_min(0).unsqueeze(1)
+        bits = (extra >> torch.arange(63, device=links.device)) & 1
+        role = self.role(links[:, 2])
+        order = self.order(ordinal.clamp_max(self.limit)) + self.overflow(bits.to(role.dtype))
+        forward, reverse = (role + order * (1 + role)).chunk(2, dim=-1)
+        return torch.cat((forward, reverse), dim=0)
+
+
+class _GraphLayer(nn.Module):
+    def __init__(self, cfg: V4ModelConfig):
+        super().__init__()
+        d = cfg.d_model
+        self.heads = cfg.nhead
+        self.norm = nn.RMSNorm(d, eps=1e-6)
+        self.qkv = nn.Linear(d, 3 * d, bias=False)
+        self.out = nn.Linear(d, d, bias=False)
+        self.rel_bias = nn.Linear(cfg.num_rel_bits, cfg.nhead, bias=False)
+        nn.init.zeros_(self.rel_bias.weight)
+        self.ordered = _OrderedBias(cfg)
+        self.ff_norm = nn.RMSNorm(d, eps=1e-6)
+        self.gate_up = nn.Linear(d, 2 * cfg.d_ff, bias=False)
+        self.down = nn.Linear(cfg.d_ff, d, bias=False)
+
+    def _bias(self, multi_hot: Tensor, links: Tensor, offsets: Tensor) -> Tensor:
+        bias = self.rel_bias(multi_hot)
+        if links.shape[0]:
+            # index_add 对重复端点累加，索引包含批次号，不同链的局部序号互不干扰。
+            values = self.ordered(links).to(bias.dtype)
+            bias = bias.reshape(-1, self.heads).index_add(0, offsets, values).view_as(bias)
+        return bias
+
+    def forward(self, x: Tensor, valid: Tensor, multi_hot: Tensor, links: Tensor, offsets: Tensor) -> Tensor:
+        b, n, d = x.shape
+        qkv = self.qkv(self.norm(x)).view(b, n, 3, self.heads, d // self.heads)
+        q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
+        mask = self._bias(multi_hot, links, offsets).permute(0, 3, 1, 2)
+        mask = mask.masked_fill(~valid[:, None, None, :], -torch.inf)
+        attn = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+        x = x + self.out(attn.transpose(1, 2).reshape(b, n, d))
+        gate, up = self.gate_up(self.ff_norm(x)).chunk(2, dim=-1)
+        return x + self.down(F.silu(gate) * up)
+
+    def cross_page(self, h: Tensor, edges: Tensor, links: Tensor) -> Tensor:
+        """仅为页内无法共现的端点补一次稀疏双节点注意力。"""
+        # 复用末层权重。不建立 N_full² 的注意力矩阵，每条边在自身和对端之间归一。
+        b, n, d = h.shape
+        frame, src, dst, bits = edges.unbind(1)
+        source, target = frame * n + src, frame * n + dst
+        flat = h.reshape(b * n, d)
+        pair = torch.stack((flat.index_select(0, source), flat.index_select(0, target)), dim=1)
+        qkv = self.qkv(self.norm(pair)).view(-1, 2, 3, self.heads, d // self.heads)
+        q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
+        keys = source * n + dst
+        sorted_keys, permutation = keys.sort()
+        offsets = permutation[torch.searchsorted(sorted_keys, _edge_indices(links, n))]
+        bias = self._bias(unpack_relations(bits, h.dtype), links, offsets)
+        mask = torch.stack((torch.zeros_like(bias), bias), dim=-1).unsqueeze(2)
+        mixed = F.scaled_dot_product_attention(q[:, :, :1], k, v, attn_mask=mask)
+        delta = self.out((mixed - v[:, :, :1]).reshape(-1, d)).to(h.dtype)
+        update = torch.zeros_like(flat).index_add(0, source, delta)
+        degree = h.new_zeros((b * n, 1)).index_add(0, source, h.new_ones((source.numel(), 1)))
+        return (flat + update / degree.clamp_min(1)).reshape_as(h)
+
+
+class PublicValueHead(nn.Module):
+    """在唯一归属节点上执行多头单查询池化，输出当前行动席的胜率 logit。"""
+
+    def __init__(self, cfg: V4ModelConfig):
+        super().__init__()
+        d = cfg.d_model
+        self.q_val = nn.Parameter(torch.randn(1, cfg.nhead, 1, d // cfg.nhead) * 0.1)
+        self.mlp = nn.Sequential(nn.Linear(4 * d, d // 4), nn.SiLU(), nn.Linear(d // 4, 1))
+
+    def forward(self, h: Tensor, valid: Tensor) -> Tensor:
+        """拼接三个固定头和整帧池化向量，保留回传至主干的梯度"""
+        b, n, d = h.shape
+        kv = h.view(b, n, self.q_val.size(1), -1).transpose(1, 2)
+        query = self.q_val.to(h.dtype).expand(b, -1, -1, -1)
+        pooled = F.scaled_dot_product_attention(query, kv, kv, attn_mask=valid[:, None, None, :])
+        features = torch.cat((h[:, :3].reshape(b, 3 * d), pooled.reshape(b, d)), dim=1)
+        return self.mlp(features).squeeze(-1).float()
+
+
+class V4Encoder(nn.Module):
+    """重编码器，按页分桶执行图注意力，再按单次请求的原始索引合并。"""
+
+    def __init__(self, config: V4ModelConfig, card_table: CardFeatureTable | Tensor):
+        super().__init__()
+        self.tokens = TokenEncoder(config, card_table)
+        self.layers = nn.ModuleList(_GraphLayer(config) for _ in range(config.encoder_layers))
+        self.norm = nn.RMSNorm(config.d_model, eps=1e-6)
+        self.value_head = PublicValueHead(config)
+        self._compiled_group = None
+
+    def enable_compile(self, mode: str = "default", *, backend: str = "inductor") -> None:
+        """编译桶内张量计算，保留原始权重键与共享投影
+
+        Args:
+            mode: torch.compile 的模式。
+            backend: 生产环境默认 Inductor，图捕获测试可使用 eager。
+        """
+        self._compiled_group = torch.compile(self._group, fullgraph=True, dynamic=True, mode=mode, backend=backend)
+
+    def _group(self, group: TokenBatch) -> Tensor:
+        x = self.tokens(group)
+        dtype = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
+        multi_hot = unpack_relations(group.relations, dtype)
+        offsets = _edge_indices(group.links, x.shape[1])
+        for layer in self.layers:
+            x = layer(x, group.valid, multi_hot, group.links, offsets)
+        return x
+
+    def forward(self, batch: WorldBatch) -> EncodedWorld:
+        """每个桶只编码一次，忽略复制的非归属节点和填充
+
+        Args:
+            batch: 由 adapt_batch 校验和分桶后的公开输入。
+
+        Returns:
+            原始帧顺序的整帧上下文，可直接用于一次跨页动作归一化。
+        """
+        if not batch.groups:
+            h = self.norm.weight.new_empty((0, 0, self.norm.weight.numel()))
+            return EncodedWorld(h, batch.valid, batch.scope, h.new_empty(0, dtype=torch.float32))
+        run = self._group if self._compiled_group is None else self._compiled_group
+        rows = []
+        positions = []
+        for group in batch.groups:
+            encoded = run(group)
+            local, original = group.owners.unbind(1)
+            rows.append(encoded.flatten(0, 1).index_select(0, local))
+            positions.append(original)
+        b, n = batch.valid.shape
+        flat = rows[0].new_zeros((b * n, rows[0].size(-1)))
+        h = flat.index_copy(0, torch.cat(positions), torch.cat(rows)).view(b, n, -1)
+        if batch.cross_relations.shape[0]:
+            h = self.layers[-1].cross_page(h, batch.cross_relations, batch.cross_links)
+        h = self.norm(h)
+        return EncodedWorld(h, batch.valid, batch.scope, self.value_head(h, batch.valid))
