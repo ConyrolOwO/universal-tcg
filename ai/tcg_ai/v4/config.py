@@ -19,6 +19,7 @@ class V4ModelConfig:
         decoder_layers: 解码器深度。
         use_thermometer: 是否为核心数值展开阶跃特征。
         use_film: 是否启用动态条件调制。
+        card_id_dropout: 训练期对可学习卡牌 ID 嵌入整卡置零的概率，用于保住未见新卡的卡文回退能力。
         soft_logit_cap: 两个动作头的软截断尺度。
         max_ord_bucket: 局部目标序号的最大查表桶，溢出另行编码。
         max_tokens: 常规页长上限。
@@ -37,6 +38,7 @@ class V4ModelConfig:
     decoder_layers: int = 2
     use_thermometer: bool = True
     use_film: bool = True
+    card_id_dropout: float = 0.1
     soft_logit_cap: float = 30.0
     max_ord_bucket: int = 32
     max_tokens: int = 256
@@ -52,6 +54,8 @@ class V4ModelConfig:
             raise ValueError("V4 模型各维度必须为正")
         if self.d_model % self.nhead or not isfinite(self.soft_logit_cap) or self.soft_logit_cap <= 0:
             raise ValueError("模型宽度必须整除头数，软截断尺度必须为有限正数")
+        if not isfinite(self.card_id_dropout) or not 0.0 <= self.card_id_dropout < 1.0:
+            raise ValueError("卡牌 ID 嵌入丢弃率必须位于 [0, 1)")
         if (self.num_verbs, self.num_integers, self.num_rel_bits, self.num_keywords, self.player_dialect_dim) != (
             32,
             16,

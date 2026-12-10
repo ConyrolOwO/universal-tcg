@@ -45,9 +45,9 @@ def _ordered(obs, *links):
 @pytest.mark.parametrize(
     ("preset", "dims", "estimate"),
     [
-        ("tiny", (4, 256, 8, 688), 5_500_000),
-        ("base", (8, 512, 8, 1376), 33_000_000),
-        ("large", (12, 768, 12, 2048), 105_000_000),
+        ("tiny", (4, 256, 8, 688), 6_100_000),
+        ("base", (8, 512, 8, 1376), 35_100_000),
+        ("large", (12, 768, 12, 2048), 107_000_000),
     ],
 )
 def test_tiers_forward_backward(preset, dims, estimate, packed_world):
@@ -75,10 +75,12 @@ def test_tiers_forward_backward(preset, dims, estimate, packed_world):
     for param in (
         model.encoder.layers[0].qkv.weight,
         model.encoder.tokens.card_projection.weight,
+        model.encoder.tokens.card_id_embedding.weight,
         model.decoder.action_query.weight,
         model.encoder.value_head.q_val,
     ):
         assert torch.isfinite(param.grad).all() and param.grad.abs().max() > 0
+    assert model.encoder.tokens.card_id_embedding.weight.grad[:2].count_nonzero() == 0
 
 
 def test_multi_hot_and_public_scoring_gradient(make_model, packed_world):

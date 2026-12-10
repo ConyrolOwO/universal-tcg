@@ -229,7 +229,8 @@ class V4Decoder(nn.Module):
             x, kv = layer(x, memory[i], key_mask, frames, None if past is None else past[i])
             cache.append(kv)
         z = self.norm(x)
-        q = self.action_query(z) * self.scale
+        # action_query 无偏置，先缩放输入等价于缩放输出，并规避 PyTorch 2.6 Inductor woq 匹配缺陷。
+        q = self.action_query(z * self.scale)
         verbs = F.linear(q, self.verb_embedding.weight)
         pointers = torch.bmm(q, _frame_rows(h, frames).transpose(1, 2))
         if alloc_ctx is None:

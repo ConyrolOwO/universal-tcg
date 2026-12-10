@@ -43,5 +43,9 @@ class V4Model(nn.Module):
             mode: torch.compile 的模式。
             backend: 生产默认 Inductor，Windows 上可用 eager 验证整图捕获。
         """
+        import torch._dynamo
+
+        # 同实例切换训/推模式与多桶长/路径长度时需要大于默认 8 的编译缓存槽位。
+        torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 32)
         self.encoder.enable_compile(mode, backend=backend)
         self.decoder.enable_compile(mode, backend=backend)

@@ -32,7 +32,11 @@ def test_contract_and_live_bridge(ext, pack_path, decks_dir):
     assert torch.equal(batch.valid.sum(1), batch.frames[:, 4])
     assert torch.equal(batch.scope, batch.frames[:, :2])
     assert sum(len(g.owners) for g in batch.groups) == int(batch.valid.sum())
-    table = load_aligned_card_features(pool.card_ids, fallback_emb_dim=1024)
+    struct = pool.card_struct_features()
+    legacy_pool = ext.RiftboundEnvPool(pack_path, decks_dir, 1)
+    assert struct.shape == (len(pool.card_ids) + 2, 64) and struct.dtype == np.float32
+    assert np.count_nonzero(struct) > 0 and np.array_equal(struct, legacy_pool.card_struct_features())
+    table = load_aligned_card_features(pool.card_ids, struct_features=struct, fallback_emb_dim=1024)
     enc = TokenEncoder(V4ModelConfig(), table)
     assert enc.card_projection.in_features == 1024 + table.struct_features.shape[1]
     assert not enc.card_table.requires_grad
@@ -195,3 +199,60 @@ def test_extreme_head_scalars_preserve_bf16_flags(packed_world):
     assert torch.isfinite(base).all()
     assert not torch.equal(base[0, 0], flipped_game[0, 0])
     assert not torch.equal(base[0, 1], flipped_player[0, 1])
+
+
+def test_entity_residual_full_width_and_card_id_embedding(packed_world):
+    """实体编码去除 d/4 窄口并保留残差旁路；可学习卡牌 ID 嵌入零初始化、屏蔽保留槽并区分近义卡"""
+    cfg = V4ModelConfig.base(card_id_dropout=0.5)
+    # 故意把卡表全部置为相同向量，验证仅凭可学习 ID 嵌入即可区分同卡文卡牌。
+    shared = torch.ones(18, 32)
+    enc = TokenEncoder(cfg, shared).eval()
+    assert enc.card_projection.out_features == cfg.d_model
+    assert enc.out.in_features == cfg.d_model
+    assert torch.count_nonzero(enc.card_id_embedding.weight) == 0
+
+    raw = packed_world()
+    raw["token_header"][5:9, 4] = [-1, 0, 1, -1]
+    raw["token_header"][8, 0] = 12
+    raw["history_event"] = np.array([[8, 1, -1, 1, 0, 1, 4, 0, -2, 0, 2, 3, 0, 0]], dtype=np.int64)
+    raw["entity_dyn"][6] = raw["entity_dyn"][7]
+    raw["token_header"][6, :4] = raw["token_header"][7, :4]
+    group = adapt_batch(raw).groups[0]
+    assert group.card_ids[0, 5:9].tolist() == [0, 2, 3, 1]
+
+    # 即使将融合分支输出权重置零，动态属性变化仍经由满宽残差旁路无损传递。
+    with torch.no_grad():
+        enc.out.weight.zero_()
+        enc.out.bias.zero_()
+        before = enc(group)
+        alt = {**raw, "entity_dyn": raw["entity_dyn"].copy()}
+        alt["entity_dyn"][6, 0] += 5
+        after = enc(adapt_batch(alt).groups[0])
+    assert not torch.allclose(before[0, 6], after[0, 6])
+
+    # 零初始化时两张同卡文不同 ID 的实体完全一致；注入 ID 嵌入后立刻区分，而 0/1 保留槽完全免疫。
+    torch.testing.assert_close(before[0, 6], before[0, 7], rtol=0, atol=0)
+    with torch.no_grad():
+        enc.card_id_embedding.weight[0].fill_(9.0)
+        enc.card_id_embedding.weight[1].fill_(-9.0)
+        enc.card_id_embedding.weight[2].fill_(0.5)
+        enc.card_id_embedding.weight[3].fill_(-0.5)
+        shifted = enc(group)
+    torch.testing.assert_close(shifted[0, 5], before[0, 5], rtol=0, atol=0)
+    torch.testing.assert_close(shifted[0, 8], before[0, 8], rtol=0, atol=0)
+    assert not torch.allclose(shifted[0, 6], shifted[0, 7])
+
+    # 反传时仅真实卡槽获得非零梯度，保留槽 0/1 梯度恒为零。
+    enc.zero_grad(set_to_none=True)
+    enc(group).sum().backward()
+    grad = enc.card_id_embedding.weight.grad
+    assert grad[:2].count_nonzero() == 0
+    assert grad[2].abs().max() > 0 and grad[3].abs().max() > 0
+
+    # eval 模式确定；train 模式开启整卡 ID dropout 后应随机回退至卡文分支。
+    eval_a, eval_b = enc.eval()(group), enc.eval()(group)
+    torch.testing.assert_close(eval_a, eval_b, rtol=0, atol=0)
+    enc.train()
+    torch.manual_seed(7)
+    draws = [enc(group)[0, 6].detach() for _ in range(12)]
+    assert any(not torch.allclose(draws[0], d) for d in draws[1:])

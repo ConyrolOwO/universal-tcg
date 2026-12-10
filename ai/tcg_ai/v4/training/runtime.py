@@ -77,7 +77,8 @@ def setup(args, *, privileged=False):
 def build_model(pool, args):
     """返回 Tiny 模型及与实际有序卡包和向量绑定的两项摘要"""
     ids = pool.card_ids
-    table = load_aligned_card_features(ids, args.embeddings, fallback_emb_dim=1024)
+    struct = pool.card_struct_features() if hasattr(pool, "card_struct_features") else None
+    table = load_aligned_card_features(ids, args.embeddings, struct_features=struct, fallback_emb_dim=1024)
     digest = table.embedding_sha256 or hashlib.sha256(table.frozen_embeddings.contiguous().numpy()).hexdigest()
     model = V4Model(V4ModelConfig.tiny(), table).to(args.device)
     return model, {"card_ids_sha256": compute_card_ids_sha256(ids), "embedding_sha256": digest}

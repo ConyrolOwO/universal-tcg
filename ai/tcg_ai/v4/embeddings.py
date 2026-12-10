@@ -36,6 +36,7 @@ class TokenEncoder(nn.Module):
         verb_embedding: 与轻量动作解码器共享的动词原型。
         bool_embeddings: 分别编码七个三态开关的独立嵌入。
         card_projection: 可训练的共享卡文输入投影。
+        card_id_embedding: 零初始化的可学习卡牌 ID 残差嵌入，保留槽 0/1 恒为零。
         film: 可选的动态调制投影。
     """
 
@@ -43,7 +44,7 @@ class TokenEncoder(nn.Module):
         super().__init__()
         self.config = config
         d = config.d_model
-        inner = max(32, d // 4)
+        inner = d
         self.no_table = card_table is None
         if isinstance(card_table, CardFeatureTable):
             raw = torch.cat((card_table.frozen_embeddings, card_table.struct_features), dim=1)
@@ -55,6 +56,8 @@ class TokenEncoder(nn.Module):
         frozen[:2].zero_()
         self.register_buffer("card_table", frozen, persistent=False)
         self.card_projection = nn.Linear(frozen.shape[1], inner, bias=False)
+        self.card_id_embedding = nn.Embedding(frozen.shape[0], inner)
+        nn.init.zeros_(self.card_id_embedding.weight)
         self.role = nn.Embedding(8, inner)
         self.static = nn.Sequential(nn.SiLU(), nn.Linear(inner, d, bias=False), _FeatureNorm(d, eps=1e-5))
         self.kind = nn.Embedding(14, d)
@@ -69,8 +72,11 @@ class TokenEncoder(nn.Module):
         if self.film is not None:
             nn.init.zeros_(self.film.weight)
             nn.init.zeros_(self.film.bias)
+        self.fuse_norm = nn.RMSNorm(d, eps=1e-5)
         self.gate = nn.Linear(d, 2 * inner)
         self.out = nn.Linear(inner, d)
+        nn.init.normal_(self.out.weight, std=0.02)
+        nn.init.zeros_(self.out.bias)
         self.game = _mlp(19, inner, d)
         self.player = _mlp(37, inner, d)
         self.history = _mlp(10, inner, d)
@@ -92,7 +98,19 @@ class TokenEncoder(nn.Module):
     def _cards(self, ids: Tensor) -> Tensor:
         if self.no_table:
             ids = torch.zeros_like(ids)
-        return self.card_projection(F.embedding(ids, self.card_table))
+        proj = self.card_projection(F.embedding(ids, self.card_table))
+        if self.no_table:
+            return proj
+        # 保留槽 0 (PAD) 与 1 (HIDDEN_BACK) 不查 ID 嵌入，避免牌背混入实体身份。
+        id_emb = self.card_id_embedding(ids) * (ids >= 2).unsqueeze(-1)
+        if self.training and self.config.card_id_dropout > 0.0:
+            keep = F.dropout(
+                torch.ones(ids.shape, device=ids.device, dtype=id_emb.dtype),
+                p=self.config.card_id_dropout,
+                training=True,
+            ).unsqueeze(-1)
+            id_emb = id_emb * keep
+        return proj + id_emb
 
     def project_cards(self, card_ids: Tensor) -> Tensor:
         """将含保留槽偏移的卡表下标投影到公共宽度
@@ -162,8 +180,9 @@ class TokenEncoder(nn.Module):
             stat_modulated = (1 + gamma) * stat + beta
         else:
             stat_modulated = stat
-        gate, value = self.gate(stat_modulated + dyn + keywords + context).chunk(2, dim=-1)
-        entity = self.out(F.silu(gate) * value)
+        fused = stat_modulated + dyn + keywords + context
+        gate, value = self.gate(self.fuse_norm(fused)).chunk(2, dim=-1)
+        entity = fused + self.out(F.silu(gate) * value)
 
         events = group.history
         draw = events[..., 1]

@@ -120,13 +120,14 @@ def test_v136_public_multi_root_wave_and_environment_step(ext, pack_path, decks_
 def test_v136_closed_protected_rescore_and_widening(ext, pack_path, decks_dir, make_model):
     """用根上完整枚举的原始联合概率独立校验闭表 Beam 并集和受保护动作补算"""
     pool = _pool(ext, pack_path, decks_dir, known=False, size=1)
-    # 固定网络初始化，使这个真实局面的首束选择 Play，合法 EndTurn 须单独补算。
-    model = make_model(len(pool.card_ids), seed=3).eval()
+    # 固定网络初始化，使这个真实局面的首束选择 Play（非 EndTurn），稳定触发受保护动作独立补算。
+    model = make_model(len(pool.card_ids), seed=4).eval()
     obs = pool.observe()
     paths, offsets, masks = enumerate_actions(pool, obs)
     world = model.encode(adapt_batch(obs, ext.FEAT4_COLUMNS))
-    scores = model.decoder.score_sequences(world, paths, offsets, masks).log_pi.tolist()
-    exhaustive = dict(zip(map(_key, _paths(paths)), scores, strict=True))
+    scores = model.decoder.score_sequences(world, paths, offsets, masks).log_pi
+    assert int(paths["symbols"][paths["offsets"][int(scores.argmax())], 1]) != 2
+    exhaustive = dict(zip(map(_key, _paths(paths)), scores.tolist(), strict=True))
 
     options = {"force_beam": True, "b0": 1, "b_max": 3, "alpha": 1.0, "sims_per_world": 3, "deadline_ms": 60000}
     search = ext.Feat4MctsBatchSearch(pool, [0], num_worlds=2, hypotheses=[[0]], options=options)

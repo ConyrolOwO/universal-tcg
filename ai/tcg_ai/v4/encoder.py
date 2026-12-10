@@ -108,7 +108,8 @@ class _GraphLayer(nn.Module):
 
     def _bias(self, multi_hot: Tensor, links: Tensor, offsets: Tensor) -> Tensor:
         bias = self.rel_bias(multi_hot)
-        if links.shape[0]:
+        # 显式 > 0 避免 PyTorch 2.6 Dynamo 对 SymInt 隐式 bool 求值而按边数静态特化重编译。
+        if links.shape[0] > 0:
             # index_add 对重复端点累加，索引包含批次号，不同链的局部序号互不干扰。
             values = self.ordered(links).to(bias.dtype)
             bias = bias.reshape(-1, self.heads).index_add(0, offsets, values).view_as(bias)
@@ -184,16 +185,54 @@ class V4Encoder(nn.Module):
             mode: torch.compile 的模式。
             backend: 生产环境默认 Inductor，图捕获测试可使用 eager。
         """
-        self._compiled_group = torch.compile(self._group, fullgraph=True, dynamic=True, mode=mode, backend=backend)
+        # 顶层扁平张量入图使 dynamic=True 覆盖变批 B 与动态有序边数，避免 dataclass 嵌套特化。
+        self._compiled_group = torch.compile(
+            self._group_tensors, fullgraph=True, dynamic=True, mode=mode, backend=backend
+        )
 
-    def _group(self, group: TokenBatch) -> Tensor:
+    def _group_tensors(
+        self,
+        valid: Tensor,
+        keys: Tensor,
+        owners: Tensor,
+        relations: Tensor,
+        links: Tensor,
+        game: Tensor,
+        players: Tensor,
+        header: Tensor,
+        entity: Tensor,
+        history: Tensor,
+        card_ids: Tensor,
+        keywords: Tensor,
+        summary: Tensor,
+    ) -> Tensor:
+        group = TokenBatch(
+            valid, keys, owners, relations, links, game, players, header, entity, history, card_ids, keywords, summary
+        )
         x = self.tokens(group)
         dtype = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
-        multi_hot = unpack_relations(group.relations, dtype)
-        offsets = _edge_indices(group.links, x.shape[1])
+        multi_hot = unpack_relations(relations, dtype)
+        offsets = _edge_indices(links, x.shape[1])
         for layer in self.layers:
-            x = layer(x, group.valid, multi_hot, group.links, offsets)
+            x = layer(x, valid, multi_hot, links, offsets)
         return x
+
+    def _group(self, group: TokenBatch) -> Tensor:
+        return self._group_tensors(
+            group.valid,
+            group.keys,
+            group.owners,
+            group.relations,
+            group.links,
+            group.game,
+            group.players,
+            group.header,
+            group.entity,
+            group.history,
+            group.card_ids,
+            group.keywords,
+            group.summary,
+        )
 
     def forward(self, batch: WorldBatch) -> EncodedWorld:
         """每个桶只编码一次，忽略复制的非归属节点和填充
@@ -207,11 +246,25 @@ class V4Encoder(nn.Module):
         if not batch.groups:
             h = self.norm.weight.new_empty((0, 0, self.norm.weight.numel()))
             return EncodedWorld(h, batch.valid, batch.scope, h.new_empty(0, dtype=torch.float32))
-        run = self._group if self._compiled_group is None else self._compiled_group
+        run = self._group_tensors if self._compiled_group is None else self._compiled_group
         rows = []
         positions = []
         for group in batch.groups:
-            encoded = run(group)
+            encoded = run(
+                group.valid,
+                group.keys,
+                group.owners,
+                group.relations,
+                group.links,
+                group.game,
+                group.players,
+                group.header,
+                group.entity,
+                group.history,
+                group.card_ids,
+                group.keywords,
+                group.summary,
+            )
             local, original = group.owners.unbind(1)
             rows.append(encoded.flatten(0, 1).index_select(0, local))
             positions.append(original)

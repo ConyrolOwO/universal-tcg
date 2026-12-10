@@ -1,7 +1,7 @@
 //! NumPy owns each Rust Vec after transfer. Frame rows carry exact lengths,
 //! offsets and the visibility policy; no card list is fetched by Python.
 use crate::{
-    common::schema::BridgeAction,
+    common::schema::{BridgeAction, CARD_STRUCT_DIM},
     riftbound::{
         feat4::{
             Symbol,
@@ -14,7 +14,7 @@ use crate::{
         pack::{NumericBuffer, PackedWorldBatch},
     },
 };
-use numpy::{PyArray1, PyArrayMethods};
+use numpy::{PyArray1, PyArray2, PyArrayMethods};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::{
     path::Path,
@@ -164,6 +164,15 @@ impl Feat4EnvPool {
     #[getter]
     fn card_ids(&self) -> PyResult<Vec<String>> {
         Ok(self.lock()?.core.pack.card_ids.clone())
+    }
+    /// Export the frozen 64-dim public card structural feature matrix [N_cards, 64]
+    /// aligned 1:1 with `card_ids`, removing any dependency on the feat3 bridge.
+    fn card_struct_features<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        let features = self.lock()?.core.pack.card_struct_features.clone();
+        let rows = features.len() / CARD_STRUCT_DIM;
+        PyArray1::from_vec(py, features)
+            .reshape([rows, CARD_STRUCT_DIM])
+            .map_err(invalid)
     }
     fn reset(&mut self, games: Vec<(usize, usize, u64)>) -> PyResult<()> {
         self.lock()?.core.reset(&games).map_err(invalid)

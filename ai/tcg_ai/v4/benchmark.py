@@ -45,7 +45,10 @@ def _capture(args):
     v3 = ext.RiftboundEnvPool(*params, expose_mulligan=True, fold_equivalent_runes=False, fold_forced_single=False)
     if len(v4.deck_ids) != 36 or v4.deck_ids != v3.deck_ids() or v4.card_ids != v3.card_ids():
         raise ValueError("expected the same 36 tournament decks and card vocabulary")
-    table = load_aligned_card_features(v4.card_ids, args.embeddings, struct_features=v3.card_struct_features())
+    struct = v4.card_struct_features()
+    if not np.array_equal(struct, v3.card_struct_features()):
+        raise ValueError("feat4 card_struct_features disagrees with feat3 bridge")
+    table = load_aligned_card_features(v4.card_ids, args.embeddings, struct_features=struct)
     draws = random.Random(args.seed)
     stream, games = [], []
     seen = 0
