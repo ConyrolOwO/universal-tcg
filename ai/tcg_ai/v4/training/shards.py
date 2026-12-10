@@ -1,0 +1,530 @@
+"""V4 feat4 整局分片存储、随机切片打包与非阻塞设备搬运工具。"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import torch
+
+from tcg_ai.v4.actions import ActionBatch
+from tcg_ai.v4.batch import FEAT4_ABI_VERSION, FEAT4_COLUMNS, TokenBatch, WorldBatch, adapt_batch
+from tcg_ai.v4.config import V4ModelConfig
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+FRAME_TABLES: tuple[str, ...] = ("ordered_targets", "opp_pool", "known_deck_positions", "revealed_faces")
+TOKEN_TABLES: tuple[str, ...] = (
+    "history_event",
+    "quotes",
+    "activation_quotes",
+    "cost_modifiers",
+    "already_selected_order",
+    "produced_energy",
+)
+SIDE_TABLES: tuple[str, ...] = (*FRAME_TABLES, *TOKEN_TABLES)
+
+_TABLE_DTYPES: dict[str, np.dtype] = {
+    "frames": np.dtype(np.uint64),
+    "global": np.dtype(np.int64),
+    "global_player": np.dtype(np.int64),
+    "token_header": np.dtype(np.int64),
+    "entity_dyn": np.dtype(np.int64),
+    "rel_bitmask_u16": np.dtype(np.uint16),
+    "pages": np.dtype(np.uint64),
+    "page_keys": np.dtype(np.uint64),
+    **{name: np.dtype(np.int64) for name in SIDE_TABLES},
+}
+
+
+@dataclass(frozen=True)
+class FrameRecord:
+    """单帧公开状态与完整教师规范路径，供采集期按局缓存并在终局回填胜负
+
+    Attributes:
+        frame: `[10]` 单帧元数据。
+        global_row: `[19]` 全局游戏头。
+        global_player: `[2, 33]` 双席玩家头。
+        token_header: `[L, 5]` 节点类型与定义。
+        entity_dyn: `[L, 40]` 节点动态属性。
+        rel_bitmask_u16: `[L*L]` 展平关系位图。
+        pages: `[P, 4]` 分页元数据（`frame` 归零，`key_start` 相对本帧归零）。
+        page_keys: `[PK, 4]` 分页归属键。
+        side_tables: 10 张稀疏侧表；其中 `FRAME_TABLES` 列 0 归零，`TOKEN_TABLES` 列 0 为帧内局部下标。
+        path_symbols: `[S, 4]` 规范完整动作路径（含 STOP）。
+        mask_symbols: `[M, 4]` 逐符号原生合法集合拼接。
+        mask_lengths: `[S]` 每个路径符号的合法候选数量。
+        actor: 本帧行动席（0 或 1）。
+        is_forced: 本帧是否只有唯一合法完整动作。
+        persona_id: 采集时该行动席使用的人格编号。
+    """
+
+    frame: np.ndarray
+    global_row: np.ndarray
+    global_player: np.ndarray
+    token_header: np.ndarray
+    entity_dyn: np.ndarray
+    rel_bitmask_u16: np.ndarray
+    pages: np.ndarray
+    page_keys: np.ndarray
+    side_tables: dict[str, np.ndarray]
+    path_symbols: np.ndarray
+    mask_symbols: np.ndarray
+    mask_lengths: np.ndarray
+    actor: int
+    is_forced: bool
+    persona_id: int
+
+
+def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]:
+    """将 `Feat4EnvPool.tactical_observe_and_decide` 批量结果拆成逐槽 `FrameRecord`
+
+    Args:
+        batch: Rust 单遍并行采集返回的字典。
+
+    Returns:
+        按 `slot_ids` 顺序排列的 `(slot_id, FrameRecord)` 列表。
+    """
+    obs = batch["observation"]
+    slot_ids = np.asarray(batch["slot_ids"], dtype=np.int64)
+    n_frames = len(slot_ids)
+    if n_frames == 0:
+        return []
+
+    frames = np.asarray(obs["frames"], dtype=np.uint64)
+    glob = np.asarray(obs["global"], dtype=np.int64)
+    players = np.asarray(obs["global_player"], dtype=np.int64).reshape(n_frames, 2, -1)
+    token_header = np.asarray(obs["token_header"], dtype=np.int64)
+    entity_dyn = np.asarray(obs["entity_dyn"], dtype=np.int64)
+    rel = np.asarray(obs["rel_bitmask_u16"], dtype=np.uint16)
+    pages = np.asarray(obs["pages"], dtype=np.uint64)
+    page_keys = np.asarray(obs["page_keys"], dtype=np.uint64)
+
+    path_syms = np.asarray(batch["paths"]["symbols"], dtype=np.uint64)
+    path_offs = np.asarray(batch["paths"]["offsets"], dtype=np.int64)
+    mask_syms = np.asarray(batch["masks"]["symbols"], dtype=np.uint64)
+    mask_offs = np.asarray(batch["masks"]["offsets"], dtype=np.int64)
+    is_forced = np.asarray(batch["is_forced"], dtype=np.bool_)
+    persona_ids = np.asarray(batch["persona_ids"], dtype=np.uint8)
+
+    # 一次性用 searchsorted 定位全部 10 张稀疏侧表在各帧中的区间，避免逐帧全表扫描。
+    token_ends = (frames[:, 3] + frames[:, 4]).astype(np.int64)
+    side_bounds: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for name in FRAME_TABLES:
+        arr = np.asarray(obs[name], dtype=np.int64)
+        col = arr[:, 0] if len(arr) else np.empty(0, dtype=np.int64)
+        starts = np.searchsorted(col, np.arange(n_frames, dtype=np.int64), side="left")
+        ends = np.searchsorted(col, np.arange(n_frames, dtype=np.int64), side="right")
+        side_bounds[name] = (starts, ends)
+    for name in TOKEN_TABLES:
+        arr = np.asarray(obs[name], dtype=np.int64)
+        col = arr[:, 0] if len(arr) else np.empty(0, dtype=np.int64)
+        starts = np.searchsorted(col, frames[:, 3].astype(np.int64), side="left")
+        ends = np.searchsorted(col, token_ends, side="left")
+        side_bounds[name] = (starts, ends)
+
+    records: list[tuple[int, FrameRecord]] = []
+    for i in range(n_frames):
+        f_row = frames[i].copy()
+        t_start = int(f_row[3])
+        t_len = int(f_row[4])
+        r_start = int(f_row[7])
+        p_start = int(f_row[8])
+        p_count = int(f_row[9])
+
+        p_slice = pages[p_start : p_start + p_count].copy()
+        if len(p_slice):
+            k_start = int(p_slice[0, 1])
+            k_end = int(p_slice[-1, 1] + p_slice[-1, 2])
+            p_slice[:, 0] = 0
+            p_slice[:, 1] -= k_start
+            pk_slice = page_keys[k_start:k_end].copy()
+        else:
+            pk_slice = np.empty((0, 4), dtype=np.uint64)
+
+        f_row[3] = 0
+        f_row[7] = 0
+        f_row[8] = 0
+
+        side: dict[str, np.ndarray] = {}
+        for name in FRAME_TABLES:
+            a, b = side_bounds[name]
+            sub = np.asarray(obs[name], dtype=np.int64)[a[i] : b[i]].copy()
+            if len(sub):
+                sub[:, 0] = 0
+            side[name] = sub
+        for name in TOKEN_TABLES:
+            a, b = side_bounds[name]
+            sub = np.asarray(obs[name], dtype=np.int64)[a[i] : b[i]].copy()
+            if len(sub):
+                sub[:, 0] -= t_start
+            side[name] = sub
+
+        s0, s1 = int(path_offs[i]), int(path_offs[i + 1])
+        m0, m1 = int(mask_offs[s0]), int(mask_offs[s1])
+        m_lens = np.diff(mask_offs[s0 : s1 + 1]).astype(np.uint64)
+
+        records.append(
+            (
+                int(slot_ids[i]),
+                FrameRecord(
+                    frame=f_row,
+                    global_row=glob[i].copy(),
+                    global_player=players[i].copy(),
+                    token_header=token_header[t_start : t_start + t_len].copy(),
+                    entity_dyn=entity_dyn[t_start : t_start + t_len].copy(),
+                    rel_bitmask_u16=rel[r_start : r_start + t_len * t_len].copy(),
+                    pages=p_slice,
+                    page_keys=pk_slice,
+                    side_tables=side,
+                    path_symbols=path_syms[s0:s1].copy(),
+                    mask_symbols=mask_syms[m0:m1].copy(),
+                    mask_lengths=m_lens,
+                    actor=int(f_row[0]),
+                    is_forced=bool(is_forced[i]),
+                    persona_id=int(persona_ids[i]),
+                ),
+            )
+        )
+    return records
+
+
+def _concat_rows(arrays: list[np.ndarray], cols: int, dtype: np.dtype) -> np.ndarray:
+    non_empty = [arr for arr in arrays if len(arr)]
+    if not non_empty:
+        return np.empty((0, cols), dtype=dtype)
+    return np.concatenate(non_empty, axis=0)
+
+
+def write_v4_shard(
+    path: str | Path,
+    records: Sequence[FrameRecord],
+    *,
+    outcomes: Sequence[float],
+    game_ids: Sequence[int],
+    pack_sha256: str,
+    card_ids_sha256: str,
+) -> Path:
+    """将整局样本压缩并原子写入单个 V4 `.npz` 分片
+
+    Args:
+        path: 目标 `.npz` 分片路径。
+        records: 若干已完赛对局的 `FrameRecord` 序列。
+        outcomes: 与 `records` 等长的行动席胜率标签（0.0 或 1.0）。
+        game_ids: 与 `records` 等长的全局唯一局号。
+        pack_sha256: 卡包文件 SHA-256。
+        card_ids_sha256: 有序卡牌标识 SHA-256。
+
+    Returns:
+        已落盘的最终分片路径。
+
+    Raises:
+        ValueError: 记录为空或标签长度不匹配。
+    """
+    n_frames = len(records)
+    if n_frames == 0 or len(outcomes) != n_frames or len(game_ids) != n_frames:
+        raise ValueError("shard requires non-empty aligned records, outcomes and game_ids")
+
+    frames = np.stack([r.frame for r in records], axis=0).astype(np.uint64, copy=True)
+    tok_lens = frames[:, 4].astype(np.uint64)
+    rel_lens = tok_lens * tok_lens
+    page_counts = frames[:, 9].astype(np.uint64)
+
+    tok_offs = np.zeros(n_frames + 1, dtype=np.uint64)
+    np.cumsum(tok_lens, out=tok_offs[1:])
+    rel_offs = np.zeros(n_frames + 1, dtype=np.uint64)
+    np.cumsum(rel_lens, out=rel_offs[1:])
+    page_offs = np.zeros(n_frames + 1, dtype=np.uint64)
+    np.cumsum(page_counts, out=page_offs[1:])
+
+    frames[:, 3] = tok_offs[:-1]
+    frames[:, 7] = rel_offs[:-1]
+    frames[:, 8] = page_offs[:-1]
+
+    pages = _concat_rows([r.pages for r in records], 4, np.dtype(np.uint64))
+    if len(pages):
+        pages[:, 0] = np.repeat(np.arange(n_frames, dtype=np.uint64), page_counts.astype(np.int64))
+        p_key_lens = pages[:, 2].astype(np.uint64)
+        pages[:, 1] = np.cumsum(p_key_lens) - p_key_lens
+    page_keys = _concat_rows([r.page_keys for r in records], 4, np.dtype(np.uint64))
+
+    payload: dict[str, Any] = {
+        "feat_abi_version": np.asarray(FEAT4_ABI_VERSION),
+        "pack_sha256": np.asarray(pack_sha256),
+        "card_ids_sha256": np.asarray(card_ids_sha256),
+        "frames": frames,
+        "global": np.stack([r.global_row for r in records], axis=0).astype(np.int64, copy=False),
+        "global_player": np.concatenate([r.global_player for r in records], axis=0).astype(np.int64, copy=False),
+        "token_header": _concat_rows([r.token_header for r in records], 5, np.dtype(np.int64)),
+        "entity_dyn": _concat_rows([r.entity_dyn for r in records], 40, np.dtype(np.int64)),
+        "rel_bitmask_u16": np.concatenate([r.rel_bitmask_u16 for r in records], axis=0).astype(np.uint16, copy=False),
+        "pages": pages,
+        "page_keys": page_keys,
+        "outcomes": np.asarray(outcomes, dtype=np.float32),
+        "actors": np.asarray([r.actor for r in records], dtype=np.uint8),
+        "game_ids": np.asarray(game_ids, dtype=np.uint64),
+        "is_forced": np.asarray([r.is_forced for r in records], dtype=np.bool_),
+        "persona_ids": np.asarray([r.persona_id for r in records], dtype=np.uint8),
+    }
+
+    for name in SIDE_TABLES:
+        cols = len(FEAT4_COLUMNS[name])
+        lens = np.asarray([len(r.side_tables[name]) for r in records], dtype=np.uint64)
+        offs = np.zeros(n_frames + 1, dtype=np.uint64)
+        np.cumsum(lens, out=offs[1:])
+        payload[name] = _concat_rows([r.side_tables[name] for r in records], cols, np.dtype(np.int64))
+        payload[f"{name}_offsets"] = offs
+
+    path_lens = np.asarray([len(r.path_symbols) for r in records], dtype=np.uint64)
+    path_offs = np.zeros(n_frames + 1, dtype=np.uint64)
+    np.cumsum(path_lens, out=path_offs[1:])
+    payload["path_symbols"] = _concat_rows([r.path_symbols for r in records], 4, np.dtype(np.uint64))
+    payload["path_offsets"] = path_offs
+
+    mask_lens = np.concatenate([r.mask_lengths for r in records], axis=0).astype(np.uint64, copy=False)
+    mask_offs = np.zeros(len(mask_lens) + 1, dtype=np.uint64)
+    np.cumsum(mask_lens, out=mask_offs[1:])
+    payload["mask_symbols"] = _concat_rows([r.mask_symbols for r in records], 4, np.dtype(np.uint64))
+    payload["mask_offsets"] = mask_offs
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=target.name, suffix=".tmp.npz", delete=False) as handle:
+        tmp = Path(handle.name)
+    try:
+        np.savez_compressed(tmp, **payload)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return target
+
+
+def load_v4_shard(
+    path: str | Path,
+    *,
+    pack_sha256: str | None = None,
+    card_ids_sha256: str | None = None,
+) -> dict[str, np.ndarray]:
+    """加载并校验单个 V4 分片到内存
+
+    Args:
+        path: 分片 `.npz` 路径。
+        pack_sha256: 若提供则校验卡包摘要。
+        card_ids_sha256: 若提供则校验卡牌顺序摘要。
+
+    Returns:
+        包含全部世界表、CSR 偏移、路径、掩码与标签的字典。
+
+    Raises:
+        ValueError: ABI、卡包摘要或卡牌顺序摘要不匹配。
+    """
+    with np.load(path, allow_pickle=False) as data:
+        abi = str(data["feat_abi_version"].item())
+        if abi != FEAT4_ABI_VERSION:
+            raise ValueError(f"shard {path} has ABI {abi!r}, expected {FEAT4_ABI_VERSION!r}")
+        if pack_sha256 is not None and str(data["pack_sha256"].item()) != pack_sha256:
+            raise ValueError(f"shard {path} pack_sha256 mismatch")
+        if card_ids_sha256 is not None and str(data["card_ids_sha256"].item()) != card_ids_sha256:
+            raise ValueError(f"shard {path} card_ids_sha256 mismatch")
+        return {
+            key: data[key] for key in data.files if key not in ("feat_abi_version", "pack_sha256", "card_ids_sha256")
+        }
+
+
+def _gather_csr(arr: np.ndarray, starts: np.ndarray, ends: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    lens = (ends - starts).astype(np.int64)
+    total = int(lens.sum())
+    if total == 0:
+        return np.empty((0, *arr.shape[1:]), dtype=arr.dtype), lens
+    parts = [arr[int(a) : int(b)] for a, b in zip(starts, ends, strict=True) if b > a]
+    return np.concatenate(parts, axis=0), lens
+
+
+def slice_v4_shard(
+    shard: dict[str, np.ndarray],
+    indices: Sequence[int] | np.ndarray,
+) -> tuple[dict[str, Any], dict[str, np.ndarray], np.ndarray, dict[str, np.ndarray], np.ndarray]:
+    """从内存分片中按任意帧下标集切出一个标准 `feat4` 批次与对应教师路径/掩码
+
+    Args:
+        shard: `load_v4_shard` 返回的字典。
+        indices: 非空帧下标序列（支持乱序与重复）。
+
+    Returns:
+        五元组 `(obs, sequences, sequence_offsets, masks, outcomes)`，可直接喂给 `adapt_batch` 与 `compute_v4_bc_loss`。
+
+    Raises:
+        ValueError: 下标为空。
+    """
+    idx = np.asarray(indices, dtype=np.int64)
+    n_frames = len(idx)
+    if n_frames == 0:
+        raise ValueError("indices must be non-empty")
+
+    src_frames = shard["frames"][idx]
+    tok_starts = src_frames[:, 3].astype(np.int64)
+    tok_lens = src_frames[:, 4].astype(np.int64)
+    rel_starts = src_frames[:, 7].astype(np.int64)
+    rel_lens = tok_lens * tok_lens
+    page_starts = src_frames[:, 8].astype(np.int64)
+    page_counts = src_frames[:, 9].astype(np.int64)
+
+    new_frames = src_frames.copy()
+    new_tok_starts = np.cumsum(tok_lens, dtype=np.uint64) - tok_lens.astype(np.uint64)
+    new_rel_starts = np.cumsum(rel_lens, dtype=np.uint64) - rel_lens.astype(np.uint64)
+    new_page_starts = np.cumsum(page_counts, dtype=np.uint64) - page_counts.astype(np.uint64)
+    new_frames[:, 3] = new_tok_starts
+    new_frames[:, 7] = new_rel_starts
+    new_frames[:, 8] = new_page_starts
+
+    token_header, _ = _gather_csr(shard["token_header"], tok_starts, tok_starts + tok_lens)
+    entity_dyn, _ = _gather_csr(shard["entity_dyn"], tok_starts, tok_starts + tok_lens)
+    rel_bits, _ = _gather_csr(shard["rel_bitmask_u16"], rel_starts, rel_starts + rel_lens)
+
+    src_pages = shard["pages"]
+    pages_arr, _ = _gather_csr(src_pages, page_starts, page_starts + page_counts)
+    pages_arr = pages_arr.copy()
+    if len(pages_arr):
+        pk_starts = pages_arr[:, 1].astype(np.int64)
+        pk_lens = pages_arr[:, 2].astype(np.int64)
+        page_keys, _ = _gather_csr(shard["page_keys"], pk_starts, pk_starts + pk_lens)
+        pages_arr[:, 0] = np.repeat(np.arange(n_frames, dtype=np.uint64), page_counts)
+        pages_arr[:, 1] = np.cumsum(pk_lens.astype(np.uint64)) - pk_lens.astype(np.uint64)
+    else:
+        page_keys = np.empty((0, 4), dtype=np.uint64)
+
+    players = shard["global_player"].reshape(-1, 2, shard["global_player"].shape[-1])[idx].reshape(2 * n_frames, -1)
+    buckets, counts = np.unique(new_frames[:, 6], return_counts=True)
+
+    obs: dict[str, Any] = {
+        "abi": FEAT4_ABI_VERSION,
+        "frames": new_frames,
+        "bucket_counts": np.column_stack((buckets, counts)).astype(np.uint64),
+        "global": shard["global"][idx],
+        "global_player": players,
+        "token_header": token_header,
+        "entity_dyn": entity_dyn,
+        "rel_bitmask_u16": rel_bits,
+        "pages": pages_arr,
+        "page_keys": page_keys,
+    }
+
+    for name in FRAME_TABLES:
+        offs = shard[f"{name}_offsets"]
+        arr, lens = _gather_csr(shard[name], offs[idx].astype(np.int64), offs[idx + 1].astype(np.int64))
+        arr = arr.copy()
+        if len(arr):
+            arr[:, 0] = np.repeat(np.arange(n_frames, dtype=np.int64), lens)
+        obs[name] = arr
+
+    for name in TOKEN_TABLES:
+        offs = shard[f"{name}_offsets"]
+        arr, lens = _gather_csr(shard[name], offs[idx].astype(np.int64), offs[idx + 1].astype(np.int64))
+        arr = arr.copy()
+        if len(arr):
+            arr[:, 0] += np.repeat(new_tok_starts.astype(np.int64), lens)
+        obs[name] = arr
+
+    p_offs = shard["path_offsets"]
+    p_starts = p_offs[idx].astype(np.int64)
+    p_ends = p_offs[idx + 1].astype(np.int64)
+    path_syms, path_lens = _gather_csr(shard["path_symbols"], p_starts, p_ends)
+    new_path_offs = np.zeros(n_frames + 1, dtype=np.uint64)
+    np.cumsum(path_lens.astype(np.uint64), out=new_path_offs[1:])
+    sequences = {"symbols": path_syms, "offsets": new_path_offs}
+
+    m_offs = shard["mask_offsets"]
+    m_sym_starts = m_offs[p_starts].astype(np.int64)
+    m_sym_ends = m_offs[p_ends].astype(np.int64)
+    mask_syms, _ = _gather_csr(shard["mask_symbols"], m_sym_starts, m_sym_ends)
+    mask_lens_parts = [np.diff(m_offs[int(a) : int(b) + 1]) for a, b in zip(p_starts, p_ends, strict=True)]
+    mask_lens = np.concatenate(mask_lens_parts, axis=0).astype(np.uint64)
+    new_mask_offs = np.zeros(len(mask_lens) + 1, dtype=np.uint64)
+    np.cumsum(mask_lens, out=new_mask_offs[1:])
+    masks = {"symbols": mask_syms, "offsets": new_mask_offs}
+
+    seq_offsets = np.arange(n_frames + 1, dtype=np.uint64)
+    outcomes = shard["outcomes"][idx].astype(np.float32, copy=False)
+    return obs, sequences, seq_offsets, masks, outcomes
+
+
+def pack_minibatch_cpu(
+    shard: dict[str, np.ndarray],
+    indices: Sequence[int] | np.ndarray,
+    config: V4ModelConfig,
+) -> tuple[WorldBatch, ActionBatch, torch.Tensor]:
+    """在后台线程或工作进程中完成 CPU 端切片、分桶与动作掩码打包
+
+    Args:
+        shard: 已加载到内存的 V4 分片字典。
+        indices: 目标批帧下标。
+        config: 模型分桶配置。
+
+    Returns:
+        CPU 上的 `(WorldBatch, ActionBatch, outcomes)`，可供主线程异步搬运至 GPU。
+    """
+    obs, sequences, seq_offsets, masks, outcomes = slice_v4_shard(shard, indices)
+    world = adapt_batch(obs, device="cpu", config=config)
+    actions = ActionBatch.pack(world, sequences, seq_offsets, masks)
+    return world, actions, torch.from_numpy(outcomes.copy())
+
+
+def _move_token_batch(group: TokenBatch, device: torch.device | str, *, non_blocking: bool) -> TokenBatch:
+    return TokenBatch(
+        valid=group.valid.to(device, non_blocking=non_blocking),
+        keys=group.keys.to(device, non_blocking=non_blocking),
+        owners=group.owners.to(device, non_blocking=non_blocking),
+        relations=group.relations.to(device, non_blocking=non_blocking),
+        links=group.links.to(device, non_blocking=non_blocking),
+        game=group.game.to(device, non_blocking=non_blocking),
+        players=group.players.to(device, non_blocking=non_blocking),
+        header=group.header.to(device, non_blocking=non_blocking),
+        entity=group.entity.to(device, non_blocking=non_blocking),
+        history=group.history.to(device, non_blocking=non_blocking),
+        card_ids=group.card_ids.to(device, non_blocking=non_blocking),
+        keywords=group.keywords.to(device, non_blocking=non_blocking),
+        summary=group.summary.to(device, non_blocking=non_blocking),
+    )
+
+
+def move_world_batch(batch: WorldBatch, device: torch.device | str, *, non_blocking: bool = True) -> WorldBatch:
+    """将 CPU 上预打包的 `WorldBatch` 异步搬运到目标计算设备
+
+    Args:
+        batch: CPU 端的 `WorldBatch`。
+        device: 目标设备。
+        non_blocking: 是否启用异步 H2D 拷贝。
+
+    Returns:
+        位于目标设备的 `WorldBatch`，保留 CPU 只读 `host_keys`。
+    """
+    return WorldBatch(
+        groups=tuple(_move_token_batch(g, device, non_blocking=non_blocking) for g in batch.groups),
+        valid=batch.valid.to(device, non_blocking=non_blocking),
+        scope=batch.scope.to(device, non_blocking=non_blocking),
+        links=batch.links.to(device, non_blocking=non_blocking),
+        cross_links=batch.cross_links.to(device, non_blocking=non_blocking),
+        cross_relations=batch.cross_relations.to(device, non_blocking=non_blocking),
+        frames=batch.frames.to(device, non_blocking=non_blocking),
+        bucket_counts=batch.bucket_counts.to(device, non_blocking=non_blocking),
+        opp_pool=batch.opp_pool.to(device, non_blocking=non_blocking),
+        known_deck_positions=batch.known_deck_positions.to(device, non_blocking=non_blocking),
+        revealed_faces=batch.revealed_faces.to(device, non_blocking=non_blocking),
+        host_keys=batch.host_keys,
+    )
+
+
+def move_action_batch(actions: ActionBatch, device: torch.device | str, *, non_blocking: bool = True) -> ActionBatch:
+    """将 CPU 上预打包的 `ActionBatch` 异步搬运到目标计算设备"""
+    return ActionBatch(
+        frames=actions.frames.to(device, non_blocking=non_blocking),
+        targets=actions.targets.to(device, non_blocking=non_blocking),
+        valid=actions.valid.to(device, non_blocking=non_blocking),
+        legal=actions.legal.to(device, non_blocking=non_blocking),
+        aligned=actions.aligned,
+    )

@@ -5,6 +5,7 @@ import json
 import math
 import os
 import tempfile
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from tcg_ai.contracts import CARD_ID_OFFSET, compute_card_ids_sha256
 from tcg_ai.v4.belief_net import BeliefNet
 from tcg_ai.v4.config import FEAT4_ABI_VERSION
 from tcg_ai.v4.model import V4Model
@@ -43,26 +45,43 @@ def _public(model: V4Model) -> dict[str, torch.Tensor]:
 
 
 def save_v4_inference_safetensors(
-    path: str | Path, model: V4Model, *, card_ids_sha256: str, embedding_sha256: str
+    path: str | Path,
+    model: V4Model,
+    *,
+    card_ids_sha256: str,
+    embedding_sha256: str,
+    card_ids: Sequence[str] | None = None,
 ) -> None:
-    """导出公开网络和可核验的 feat4 元数据
+    """以同目录原子替换方式导出公开网络和可核验的 feat4 元数据
 
     Args:
         path: 目标 safetensors 文件。
         model: 公开策略和价值网。
         card_ids_sha256: 有序卡牌标识摘要。
         embedding_sha256: 外置卡文文件摘要，零底座采用向量内容摘要。
+        card_ids: 可选的有序卡牌标识列表，写入后支持跨扩卡卡包的按名零样本加载。
 
     Raises:
-        ValueError: 模型、哈希或参数无效。
+        ValueError: 模型、哈希、卡牌清单或参数无效。
     """
     metadata = _metadata(model, card_ids_sha256, embedding_sha256)
+    if card_ids is not None:
+        ordered = [str(cid) for cid in card_ids]
+        if compute_card_ids_sha256(ordered) != card_ids_sha256:
+            raise ValueError("card_ids does not match card_ids_sha256")
+        metadata["card_ids_json"] = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
     tensors = {key: p.detach().cpu().contiguous() for key, p in _public(model).items()}
     if any(not torch.isfinite(x).all() for x in tensors.values()):
         raise ValueError("non-finite feat4 parameter")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_file(tensors, str(path), metadata=metadata)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, suffix=".tmp", delete=False) as handle:
+        tmp = Path(handle.name)
+    try:
+        save_file(tensors, str(tmp), metadata=metadata)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 @torch.no_grad()
@@ -101,6 +120,85 @@ def load_v4_inference_safetensors(
         for key, p in params.items():
             p.copy_(tensors[key])
     return model.eval()
+
+
+@torch.no_grad()
+def load_v4_inference_safetensors_compat(
+    path: str | Path,
+    model: V4Model,
+    *,
+    target_card_ids: Sequence[str],
+    source_card_ids: Sequence[str] | None = None,
+) -> tuple[V4Model, dict[str, int]]:
+    """按卡牌 ID 名称对齐加载公开权重，支持扩卡卡包上的零样本推理评估
+
+    未在旧权重中出现的新卡保持零初始化的 `card_id_embedding`，完全依赖冻结卡文向量与
+    64 维结构特征回退。若任意校验失败，保持目标模型参数不变。
+
+    Args:
+        path: 输入 safetensors 权重文件。
+        model: 已按目标卡包和目标卡文向量构造的公开模型。
+        target_card_ids: 目标环境的有序卡牌标识列表。
+        source_card_ids: 可选的源卡包有序标识；缺省时从权重元数据 `card_ids_json` 读取。
+
+    Returns:
+        二元组 `(model, stats)`，其中 `stats` 包含 `matched_cards`、`new_cards` 与 `dropped_cards`。
+
+    Raises:
+        ValueError: ABI、配置、源卡牌摘要、参数键、非卡表张量形状或参数有限性不匹配。
+    """
+    target_ids = [str(cid) for cid in target_card_ids]
+    card_emb_key = "encoder.tokens.card_id_embedding.weight"
+    with safe_open(str(path), framework="pt", device="cpu") as reader:
+        meta = reader.metadata() or {}
+        if meta.get("feat_abi_version") != FEAT4_ABI_VERSION:
+            raise ValueError("expected feat4 ABI")
+        expected_cfg = json.dumps(asdict(model.config), sort_keys=True, separators=(",", ":"))
+        if meta.get("model_config_json") != expected_cfg:
+            raise ValueError("feat4 metadata mismatch: model_config_json")
+        if source_card_ids is None:
+            raw_ids = meta.get("card_ids_json")
+            if raw_ids is None:
+                raise ValueError("checkpoint lacks card_ids_json metadata; pass source_card_ids explicitly")
+            src_ids = [str(cid) for cid in json.loads(raw_ids)]
+        else:
+            src_ids = [str(cid) for cid in source_card_ids]
+        if compute_card_ids_sha256(src_ids) != meta.get("card_ids_sha256"):
+            raise ValueError("source_card_ids does not match checkpoint card_ids_sha256")
+        params = _public(model)
+        if set(reader.keys()) != set(params):
+            raise ValueError("unexpected or missing feat4 parameter keys")
+        ready: dict[str, torch.Tensor] = {}
+        matched = 0
+        for key, param in params.items():
+            tensor = reader.get_tensor(key)
+            if tensor.dtype != param.dtype or not torch.isfinite(tensor).all():
+                raise ValueError(f"invalid feat4 parameter: {key}")
+            if key == card_emb_key:
+                if tensor.shape != (len(src_ids) + CARD_ID_OFFSET, param.shape[1]):
+                    raise ValueError(f"invalid source card_id_embedding shape: {tuple(tensor.shape)}")
+                if param.shape != (len(target_ids) + CARD_ID_OFFSET, tensor.shape[1]):
+                    raise ValueError(f"invalid target card_id_embedding shape: {tuple(param.shape)}")
+                remapped = torch.zeros_like(param, device="cpu")
+                src_index = {cid: idx + CARD_ID_OFFSET for idx, cid in enumerate(src_ids)}
+                for dst_idx, cid in enumerate(target_ids):
+                    src_row = src_index.get(cid)
+                    if src_row is not None:
+                        remapped[dst_idx + CARD_ID_OFFSET].copy_(tensor[src_row])
+                        matched += 1
+                ready[key] = remapped.to(param.device)
+            else:
+                if tensor.shape != param.shape:
+                    raise ValueError(f"invalid feat4 parameter: {key}")
+                ready[key] = tensor.to(param.device)
+        for key, param in params.items():
+            param.copy_(ready[key])
+    stats = {
+        "matched_cards": matched,
+        "new_cards": len(target_ids) - matched,
+        "dropped_cards": len(src_ids) - matched,
+    }
+    return model.eval(), stats
 
 
 def _belief_metadata(model, card_ids_sha256, embedding_sha256):
