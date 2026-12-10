@@ -1,0 +1,713 @@
+use super::world::Index;
+use crate::{
+    common::schema::BridgeAction,
+    v4::{
+        RequestEntityKey, UniversalWorldIr, Verb,
+        numbers::{Allocation, Domain},
+    },
+};
+use std::collections::{BTreeMap, BTreeSet};
+use tcg_core::{ZoneId, choice::ChoiceSchema, observation::CandidateAction, random::RngSource};
+use tcg_riftbound::{
+    duel::{PriorityPrompt as P, RiftboundSession, SessionPhase as Phase, SessionRequest},
+    spells::SpellModalStage,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Symbol {
+    Verb(Verb),
+    Pointer(RequestEntityKey),
+    Integer(u8),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CandidateClass {
+    Wait,
+    UnsupportedDeferred,
+    ActivationSlot(u16),
+    Executable(Verb),
+}
+fn mode(n: u16) -> Option<Verb> {
+    [Verb::Mode1, Verb::Mode2, Verb::Mode3, Verb::Mode4]
+        .get(usize::from(n))
+        .copied()
+}
+
+pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, String> {
+    use Phase::Priority as Q;
+    use Verb::*;
+    let verb = match (phase, c.kind) {
+        (Q(P::Wait(_)), _) => return Ok(CandidateClass::Wait),
+        (Q(P::Choice { .. }), 0x205) => return Ok(CandidateClass::UnsupportedDeferred),
+        (Q(P::Choice { .. }), 0x200 | 0x201) if c.flags & 2 != 0 => RevealOrFlip,
+        (Q(P::Choice { .. }), 0x206) if c.flags & 8 != 0 => RevealOrFlip,
+        (Q(P::Choice { .. }), 0x200) if c.flags & 1 != 0 => PlayAlt1,
+        (Q(P::Choice { .. }), 0x206) if c.flags & 4 != 0 => PlayAlt1,
+        (Q(P::Choice { .. }), 0x200 | 0x201 | 0x206) => Play,
+        (Q(P::Choice { .. }), 0x203) => EndTurn,
+        (Q(P::Choice { .. }), 0x204) => Pass,
+        (Q(P::Choice { .. }), 0x207) => HideOrSet,
+        (Q(P::Choice { .. }), 0x202) | (Phase::Move, 0x340) => Move,
+        (Q(P::Choice { .. }), 0x208) => return Ok(CandidateClass::ActivationSlot(c.aux)),
+        (
+            Q(
+                P::Choice { .. }
+                | P::DeploymentResources { .. }
+                | P::SpellResources { .. }
+                | P::TriggerFee { .. },
+            ),
+            0x100 | 0x260,
+        )
+        | (Q(P::CounterEnergy { .. }), 0x299)
+        | (Q(P::EquipmentCost { .. } | P::Weaponmaster { .. }), 0x28f | 0x2d0 | 0x2d1) => {
+            ResourceTap
+        }
+        (Q(P::Choice { .. } | P::DeploymentResources { .. } | P::SpellResources { .. }), 0x101)
+        | (Q(P::RuneRecycle { .. }), 0x27d)
+        | (Q(P::EquipmentCost { .. } | P::Weaponmaster { .. }), 0x28b)
+        | (Q(P::ShownPrediction { .. }), 0x28c)
+        | (Q(P::Predict { .. }), 0x241) => ResourceRecycle,
+        (
+            Q(P::SpellModal {
+                stage: SpellModalStage::Mode,
+                ..
+            }),
+            0x27c,
+        ) => mode(c.aux).unwrap_or(SelectTarget),
+        (
+            Q(P::SpellModal {
+                stage: SpellModalStage::Target,
+                ..
+            }),
+            0x27d,
+        ) => SelectTarget,
+        (
+            Q(P::SpellModal {
+                stage: SpellModalStage::Fees,
+                ..
+            }),
+            0x27b,
+        ) => AcceptOrPay,
+        (Q(P::LinkedReplay { .. }), 0x27d) => Play,
+        (Q(P::LinkedReplay { .. }), 0x27e) => DeclineOrSkip,
+        (Phase::TriggerOrder, 0x341) | (Q(P::ShownPrediction { .. }), 0x28d) => ChooseOrder,
+        (Phase::TriggerOptional, 0x342)
+        | (Q(P::TriggerTarget(_)), 0x270)
+        | (Q(P::TriggerZone(_)), 0x276 | 0x278)
+        | (Q(P::CounterEnergy { .. }), 0x297)
+        | (Q(P::ShowOff { .. }), 0x289)
+        | (Q(P::TriggerFee { .. }), 0x280)
+        | (Q(P::EquipmentDetach { .. }), 0x283)
+        | (Q(P::SpellRepeat { .. } | P::ChainSpell { .. }), 0x221)
+        | (Q(P::OptionalSpellCost { .. }), 0x288)
+        | (Q(P::DeploymentPayment { .. }), 0x349)
+        | (Q(P::OptionalZoneMove { .. }), 0x2c1)
+        | (Q(P::DeploymentResources { .. }), 0x261)
+        | (Q(P::SpellResources { .. } | P::TriggerFee { .. }), 0x223)
+        | (Q(P::BattlefieldExchangeElection { .. }), 0x22e)
+        | (Q(P::TokenProducer { .. }), 0x2a2) => AcceptOrPay,
+        (Phase::TriggerOptional, 0x343)
+        | (Q(P::TriggerTarget(_)), 0x271)
+        | (Q(P::TriggerZone(_)), 0x277 | 0x279)
+        | (Q(P::CounterEnergy { .. }), 0x298)
+        | (Q(P::ShowOff { .. }), 0x28a)
+        | (Q(P::TriggerFee { .. } | P::TriggerObjectFee { .. }), 0x281)
+        | (Q(P::EquipmentDetach { .. }), 0x282)
+        | (Q(P::SpellRepeat { .. } | P::ChainSpell { .. }), 0x222)
+        | (Q(P::OptionalSpellCost { .. }), 0x289)
+        | (Q(P::DeploymentPayment { .. }), 0x34a)
+        | (Q(P::OptionalZoneMove { .. }), 0x2c2)
+        | (Q(P::OrderedStrike { .. }), 0x2b0)
+        | (Q(P::InstructedUnit { .. }), 0x2b2)
+        | (Q(P::BattlefieldExchangeElection { .. }), 0x22f)
+        | (Q(P::TokenProducer { .. }), 0x2a3) => DeclineOrSkip,
+        (Q(P::DeploymentObject { .. }), 0x238)
+        | (Q(P::SpellObject { .. }), 0x228)
+        | (Q(P::TriggerObjectFee { .. } | P::TriggerFee { .. }), 0x2d2 | 0x2d3 | 0x2d6 | 0x2b3)
+        | (Q(P::EmpowerCost { .. }), 0x28a)
+        | (Q(P::SpellBuff { .. }), 0x2d4) => PaySacOrDiscard,
+        (Q(P::EquipmentHost { .. }), 0x287) | (Q(P::GrantedAttachment { .. }), 0x2c3 | 0x2c4) => {
+            EquipOrAttach
+        }
+        (Q(P::TokenProducer { .. }), 0x2a0) => Mode1,
+        (Q(P::TokenProducer { .. }), 0x2a1) => Mode2,
+        (Q(P::InstructedUnit { .. }), 0x291) if c.flags & 1 != 0 => PlayAlt1,
+        (Q(P::InstructedUnit { .. }), 0x291) | (Q(P::InstructedSpellPlay { .. }), 0x292) => Play,
+        (Q(P::SplitDamage { .. }), 0x285) | (Phase::Combat, 0x346 | 0x348) => ChooseAllocate,
+        (Phase::Effect, 0x344) if c.subject.is_none() => mode(c.aux).unwrap_or(SelectTarget),
+        (Phase::Effect, 0x344)
+        | (Phase::Combat, 0x345 | 0x347)
+        | (
+            Q(
+                P::SpellTarget { .. }
+                | P::SpellRepeatTarget { .. }
+                | P::SpellZoneFirst { .. }
+                | P::OrderedStrike { .. }
+                | P::ChainSpell { .. },
+            ),
+            0x220,
+        )
+        | (Q(P::SpellZoneFirst { .. }), 0x2c0)
+        | (Q(P::TriggerTarget(_)), 0x272)
+        | (Q(P::TriggerZone(_)), 0x274 | 0x275)
+        | (Q(P::TriggerOpponent { .. } | P::SpellOpponent { .. }), 0x273)
+        | (Q(P::RevealedHand { .. }), 0x22a)
+        | (Q(P::HandSelection { .. }), 0x286)
+        | (Q(P::SpellTargetRepair { .. }), 0x22d)
+        | (Q(P::ShowOff { .. }), 0x220 | 0x28b)
+        | (Q(P::DeckInspection { .. }), 0x224)
+        | (Q(P::Predict { .. }), 0x240)
+        | (Q(P::SplitDamage { .. }), 0x284)
+        | (Q(P::ControlledUnit { .. }), 0x27a)
+        | (Q(P::ReadyRunes { .. }), 0x295)
+        | (Q(P::ChainSpell { .. }), 0x296)
+        | (Q(P::InstructedUnit { .. }), 0x290)
+        | (Q(P::InstructedSpellTarget { .. }), 0x27b)
+        | (Q(P::TokenDestination { .. }), 261)
+        | (Q(P::DamagePrevention { .. }), 0x2d5)
+        | (Q(P::OrderedStrike { .. }), 0x2b1)
+        | (Q(P::LinkedReplay { .. }), 0x27c | 0x27f)
+        | (Q(P::EquipmentCost { .. } | P::EquipmentHost { .. }), 0x28e)
+        | (
+            Q(
+                P::DeathReplacement { .. }
+                | P::CombatDeathReplacement { .. }
+                | P::DeploymentCostReplacement { .. }
+                | P::SpellCostReplacement { .. }
+                | P::TriggerCostReplacement { .. },
+            ),
+            0x34b,
+        )
+        | (Q(P::BattlefieldExchangeRestore { .. }), 0x230) => SelectTarget,
+        _ => {
+            return Err(format!(
+                "unclassified {phase:?} kind={:#x} flags={} aux={}",
+                c.kind, c.flags, c.aux
+            ));
+        }
+    };
+    Ok(CandidateClass::Executable(verb))
+}
+fn abstract_mode(phase: Phase, c: &CandidateAction) -> bool {
+    matches!((phase,c.kind),(Phase::Effect,0x344) if c.subject.is_none())
+        || matches!(
+            (phase, c.kind),
+            (
+                Phase::Priority(P::SpellModal {
+                    stage: SpellModalStage::Mode,
+                    ..
+                }),
+                0x27c
+            )
+        )
+}
+pub(super) fn large_modal(phase: Phase, cs: &[CandidateAction]) -> bool {
+    cs.iter().filter(|c| abstract_mode(phase, c)).count() > 4
+        || cs.iter().any(|c| abstract_mode(phase, c) && c.aux >= 4)
+}
+pub(super) fn needs_option(phase: Phase, c: &CandidateAction, large: bool) -> bool {
+    (large && abstract_mode(phase, c))
+        || matches!((phase,c.kind),(Phase::Priority(P::DamagePrevention{..}),0x2d5) if c.subject.is_none())
+        || matches!(
+            (phase, c.kind),
+            (
+                Phase::Priority(
+                    P::DeathReplacement { .. }
+                        | P::CombatDeathReplacement { .. }
+                        | P::DeploymentCostReplacement { .. }
+                        | P::SpellCostReplacement { .. }
+                        | P::TriggerCostReplacement { .. }
+                ),
+                0x34b
+            )
+        )
+        || matches!(phase, Phase::TriggerOrder)
+        || matches!(
+            (phase, c.kind),
+            (
+                Phase::Priority(P::SpellModal {
+                    stage: SpellModalStage::Fees,
+                    ..
+                }),
+                0x27b
+            )
+        )
+}
+
+enum Grammar {
+    Options {
+        by_sequence: BTreeMap<Vec<Symbol>, u16>,
+        by_native: Vec<Option<Vec<Symbol>>>,
+        amounts: BTreeMap<u32, u16>,
+    },
+    Selection {
+        head: Vec<Symbol>,
+    },
+    Allocation(Allocation),
+}
+pub struct RequestCodec<'s, 'p, R: RngSource + Clone> {
+    session: &'s RiftboundSession<'p, R>,
+    pub request: SessionRequest,
+    pub world: UniversalWorldIr,
+    grammar: Grammar,
+    order: Vec<u16>,
+    pointers: Vec<Symbol>,
+    schema: ChoiceSchema,
+}
+impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
+    pub(super) fn new(
+        session: &'s RiftboundSession<'p, R>,
+        req: SessionRequest,
+        mut world: UniversalWorldIr,
+        index: Index,
+        schema: ChoiceSchema,
+        cs: &[CandidateAction],
+    ) -> Result<Self, String> {
+        let view = session.observe(req.actor).unwrap();
+
+        let ptr = |i| world.key(i).map(Symbol::Pointer).unwrap();
+        let mut activations = vec![];
+        let mut order = vec![];
+        let mut pointers = vec![];
+        let grammar = if schema == ChoiceSchema::Option {
+            let mut by_sequence = BTreeMap::new();
+            let mut by_native = vec![None; cs.len()];
+            let mut amounts = BTreeMap::new();
+            let large = large_modal(req.phase, cs);
+            let amount =
+                |c: &CandidateAction| u32::from(if c.kind == 0x299 { c.cost_ref } else { c.aux });
+            let group = |c: &CandidateAction| (c.kind, c.subject, c.target);
+            let mut values = BTreeMap::<_, BTreeSet<_>>::new();
+            for c in cs
+                .iter()
+                .filter(|c| matches!(c.kind, 0x285 | 0x346 | 0x348 | 0x299))
+            {
+                values.entry(group(c)).or_default().insert(amount(c));
+            }
+            let domains: BTreeMap<_, _> = values
+                .into_iter()
+                .filter(|((kind, _, _), v)| *kind != 0x299 || v.len() > 1)
+                .map(|(g, v)| (g, Domain::sparse(v)))
+                .collect();
+            for (n, c) in cs.iter().enumerate() {
+                let verb = match classify(req.phase, c)? {
+                    CandidateClass::Executable(_) if large && abstract_mode(req.phase, c) => {
+                        Verb::SelectTarget
+                    }
+                    CandidateClass::Executable(v) => v,
+                    CandidateClass::ActivationSlot(slot) => {
+                        let archive = session.duel().pack();
+                        let (def, card) = archive
+                            .cards
+                            .iter()
+                            .enumerate()
+                            .find(|(_, card)| {
+                                let start = card.slots.start.to_native();
+                                (start..start + card.slots.len.to_native())
+                                    .contains(&u32::from(slot))
+                            })
+                            .ok_or("unknown pack activation slot")?;
+                        let mut ordinal = 0;
+                        for k in card.slots.start.to_native()..u32::from(slot) {
+                            if matches!(
+                                archive.bytecode.slots[k as usize].kind,
+                                tcg_pack::ArchivedSlotKind::Effect
+                            ) && tcg_ir::activation_spec::read_activation_spec(
+                                archive,
+                                tcg_core::CardDefId(def as u32),
+                                k,
+                            )
+                            .map_err(|e| format!("{e:?}"))?
+                            .is_some()
+                            {
+                                ordinal += 1
+                            }
+                        }
+                        let verb = *[Verb::Activate1, Verb::Activate2, Verb::Activate3]
+                            .get(ordinal)
+                            .ok_or("fourth activated ability")?;
+                        if let Some(cost) = view.priority_cost(c.cost_ref) {
+                            let handle = c.subject.ok_or("missing activation source")?;
+                            activations.push((
+                                index.cards[&handle],
+                                verb,
+                                (cost.energy, cost.power),
+                            ));
+                        }
+                        verb
+                    }
+                    _ => continue,
+                };
+                let mut path = vec![Symbol::Verb(verb)];
+                if let Some(id) = view.candidate_chain_target(n) {
+                    path.push(ptr(index.chains[&id]))
+                } else if !matches!(c.kind, 0x285 | 0x348) {
+                    for h in [c.subject, c.target].into_iter().flatten() {
+                        path.push(ptr(index.cards[&h]));
+                    }
+                }
+                if let Some(&i) = index.options.get(&n) {
+                    path.push(ptr(i))
+                }
+                let dest = matches!(
+                    c.kind,
+                    0x200..=0x202 | 0x207 | 0x291 | 0x27f | 0x2b1 | 0x274 | 0x2c0 | 261
+                ) || (c.kind == 0x206 && c.flags & 8 != 0);
+                if dest {
+                    let z = ZoneId(c.aux.try_into().map_err(|_| "zone overflow")?);
+                    path.push(ptr(*index.zones.get(&z).ok_or_else(|| {
+                        format!("unmapped destination {z:?} kind {:x}", c.kind)
+                    })?));
+                }
+                if c.kind == 0x273 {
+                    path.push(ptr(if c.aux == u16::from(req.actor.index()) {
+                        1
+                    } else {
+                        2
+                    }))
+                }
+                if c.kind == 0x345 {
+                    let h = session
+                        .public_prompt_context(req.actor)
+                        .and_then(|p| p.already_selected_handles.first().copied())
+                        .ok_or("damage priority target is hidden")?;
+                    path.push(ptr(index.cards[&h]));
+                    path.push(Symbol::Verb(mode(c.aux).ok_or("unknown combat role")?));
+                }
+                if verb == Verb::PlayAlt1 && matches!(c.kind, 0x200 | 0x291) {
+                    path.push(Symbol::Verb(mode((c.flags >> 4) & 3).unwrap()))
+                }
+                if let Some(domain) = domains.get(&group(c)) {
+                    path.extend(
+                        domain
+                            .encode(amount(c))
+                            .unwrap()
+                            .into_iter()
+                            .map(Symbol::Integer),
+                    );
+                    if matches!(c.kind, 0x285 | 0x348) {
+                        amounts.insert(amount(c), n as u16);
+                    }
+                }
+                path.push(Symbol::Verb(Verb::Stop));
+                if let Some(prior) = by_sequence.insert(path.clone(), n as u16) {
+                    return Err(format!(
+                        "collision {:?} options {prior} and {n}, {:?} vs {c:?}",
+                        req.phase,
+                        cs[usize::from(prior)]
+                    ));
+                }
+                by_native[n] = Some(path);
+            }
+            Grammar::Options {
+                by_sequence,
+                by_native,
+                amounts,
+            }
+        } else {
+            for (i, c) in cs.iter().enumerate() {
+                classify(req.phase, c)?;
+                let slot = index
+                    .options
+                    .get(&i)
+                    .copied()
+                    .or_else(|| c.subject.and_then(|h| index.cards.get(&h).copied()))
+                    .ok_or("selection without visible pointer")?;
+                order.push((
+                    ptr(slot),
+                    u16::try_from(i).map_err(|_| "native index overflow")?,
+                ));
+            }
+            order.sort_unstable();
+            if order.windows(2).any(|p| p[0].0 == p[1].0) {
+                return Err(format!("aliased selection pointers {:?}", req.phase));
+            }
+            pointers.extend(order.iter().map(|x| x.0));
+            match schema {
+                ChoiceSchema::Allocate {
+                    budget,
+                    min_each,
+                    max_each,
+                    allow_unused,
+                } => {
+                    let domain = Domain::interval(
+                        min_each.try_into().map_err(|_| "negative min")?,
+                        max_each.try_into().map_err(|_| "negative max")?,
+                    );
+                    Grammar::Allocation(Allocation::new(
+                        vec![domain; cs.len()],
+                        budget.try_into().map_err(|_| "negative budget")?,
+                        allow_unused,
+                    ))
+                }
+                _ => {
+                    let mut head = vec![Symbol::Verb(if req.phase == Phase::Move {
+                        Verb::Move
+                    } else if matches!(schema, ChoiceSchema::Ordered { .. })
+                        || (matches!(req.phase, Phase::Priority(P::ShownPrediction { .. }))
+                            && cs.first().is_some_and(|c| c.kind == 0x28d))
+                    {
+                        Verb::ChooseOrder
+                    } else {
+                        Verb::ChooseSet
+                    })];
+                    if req.phase == Phase::Move {
+                        let z = session
+                            .public_prompt_context(req.actor)
+                            .and_then(|p| p.target_zone)
+                            .ok_or("missing move destination")?;
+                        head.push(ptr(index.zones[&z]))
+                    }
+                    Grammar::Selection { head }
+                }
+            }
+        };
+        for (i, verb, quote) in activations {
+            let quotes = &mut world.tokens[i].entity.activation_quotes;
+            quotes.push((verb, quote));
+            quotes.sort_unstable();
+            quotes.dedup();
+        }
+        for c in cs.iter().filter(|c| {
+            matches!(req.phase, Phase::Priority(P::CounterEnergy { .. })) && c.kind == 0x299
+        }) {
+            let i = index.cards[&c.subject.ok_or("missing energy source")?];
+            let amounts = &mut world.tokens[i].entity.produced_energy;
+            amounts.push(c.cost_ref);
+            amounts.sort_unstable();
+            amounts.dedup();
+        }
+        Ok(Self {
+            session,
+            request: req,
+            world,
+            grammar,
+            order: order.into_iter().map(|x| x.1).collect(),
+            pointers,
+            schema,
+        })
+    }
+    fn ranked(&self, path: &[Symbol]) -> Option<Vec<u16>> {
+        path.iter()
+            .map(|s| self.pointers.binary_search(s).ok().map(|i| i as u16))
+            .collect()
+    }
+    fn selection_legality(&self, ranks: &[u16]) -> (Vec<bool>, bool) {
+        if self.request.phase == Phase::Effect {
+            return tcg_riftbound::duel::vm_selection_prefix_legality(
+                self.schema,
+                &self.order,
+                ranks,
+            );
+        }
+        self.session
+            .ranked_prefix_legality(self.request, ranks, &self.order)
+    }
+    pub fn mask(&self, path: &[Symbol]) -> Vec<Symbol> {
+        match &self.grammar {
+            Grammar::Options { by_sequence, .. } => by_sequence
+                .keys()
+                .filter_map(|s| s.strip_prefix(path)?.first().copied())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            Grammar::Selection { head } => {
+                if head.starts_with(path) && path.len() < head.len() {
+                    let (mask, stop) = self.selection_legality(&[]);
+                    return if stop || mask.contains(&true) {
+                        vec![head[path.len()]]
+                    } else {
+                        vec![]
+                    };
+                }
+                let Some(ranks) = path
+                    .strip_prefix(head.as_slice())
+                    .and_then(|s| self.ranked(s))
+                else {
+                    return vec![];
+                };
+                let (mask, stop) = self.selection_legality(&ranks);
+                let mut next: Vec<_> = self
+                    .pointers
+                    .iter()
+                    .zip(mask)
+                    .filter_map(|(&p, ok)| ok.then_some(p))
+                    .collect();
+                if stop {
+                    next.push(Symbol::Verb(Verb::Stop))
+                }
+                next
+            }
+            Grammar::Allocation(plan) => self
+                .allocation_prefix(plan, path)
+                .map_or_else(Vec::new, |(_, mask)| mask),
+        }
+    }
+    fn allocation_prefix(
+        &self,
+        plan: &Allocation,
+        path: &[Symbol],
+    ) -> Option<(Vec<u32>, Vec<Symbol>)> {
+        let head = Symbol::Verb(Verb::ChooseAllocate);
+        if path.is_empty() {
+            return Some((
+                vec![],
+                if plan.accepts(&[]) || plan.next(&[]).is_some_and(|d| !d.mask(&[]).is_empty()) {
+                    vec![head]
+                } else {
+                    vec![]
+                },
+            ));
+        }
+        let mut rest = path.strip_prefix(&[head])?;
+        let mut values = vec![];
+        while let Some(domain) = plan.next(&values) {
+            let mut digits = vec![];
+            loop {
+                let Some((&next, tail)) = rest.split_first() else {
+                    return Some((
+                        values,
+                        domain
+                            .mask(&digits)
+                            .into_iter()
+                            .map(Symbol::Integer)
+                            .collect(),
+                    ));
+                };
+                let Symbol::Integer(d) = next else {
+                    return None;
+                };
+                digits.push(d);
+                rest = tail;
+                if let Some(v) = domain.decode(&digits) {
+                    values.push(v);
+                    break;
+                }
+                if domain.mask(&digits).is_empty() {
+                    return None;
+                }
+            }
+        }
+        (rest.is_empty() && plan.accepts(&values))
+            .then_some((values, vec![Symbol::Verb(Verb::Stop)]))
+    }
+    pub fn decode(&self, path: &[Symbol]) -> Option<BridgeAction> {
+        match &self.grammar {
+            Grammar::Options {
+                by_sequence,
+                amounts,
+                ..
+            } => {
+                let n = *by_sequence.get(path)?;
+                Some(
+                    amounts
+                        .iter()
+                        .find(|&(_, &i)| i == n)
+                        .map_or(BridgeAction::Option(n), |(&v, _)| BridgeAction::Amount(v)),
+                )
+            }
+            Grammar::Selection { head } => {
+                let pre = path
+                    .strip_suffix(&[Symbol::Verb(Verb::Stop)])?
+                    .strip_prefix(head.as_slice())?;
+                let ranks = self.ranked(pre)?;
+                let (_, stop) = self.selection_legality(&ranks);
+                let mut native: Vec<_> =
+                    ranks.iter().map(|&r| self.order[usize::from(r)]).collect();
+                if matches!(self.schema, ChoiceSchema::Set { .. }) {
+                    native.sort_unstable();
+                }
+                stop.then_some(if matches!(self.schema, ChoiceSchema::Ordered { .. }) {
+                    BridgeAction::Ordered(native)
+                } else {
+                    BridgeAction::Set(native)
+                })
+            }
+            Grammar::Allocation(plan) => {
+                let (v, _) =
+                    self.allocation_prefix(plan, path.strip_suffix(&[Symbol::Verb(Verb::Stop)])?)?;
+                plan.accepts(&v).then(|| {
+                    BridgeAction::Allocate(
+                        self.order
+                            .iter()
+                            .copied()
+                            .zip(v)
+                            .filter(|(_, v)| *v > 0)
+                            .map(|(i, v)| (i, v as i32))
+                            .collect(),
+                    )
+                })
+            }
+        }
+    }
+    pub fn encode(&self, action: &BridgeAction) -> Option<Vec<Symbol>> {
+        match (&self.grammar, action) {
+            (Grammar::Options { by_native, .. }, BridgeAction::Option(i)) => {
+                by_native.get(usize::from(*i))?.clone()
+            }
+            (
+                Grammar::Options {
+                    by_native, amounts, ..
+                },
+                BridgeAction::Amount(a),
+            ) => by_native[usize::from(*amounts.get(a)?)].clone(),
+            (
+                Grammar::Selection { head },
+                BridgeAction::Set(items) | BridgeAction::Ordered(items),
+            ) => {
+                if !matches!(
+                    (self.schema, action),
+                    (ChoiceSchema::Set { .. }, BridgeAction::Set(_))
+                        | (ChoiceSchema::Ordered { .. }, BridgeAction::Ordered(_))
+                ) {
+                    return None;
+                }
+                let mut ranks: Vec<_> = items
+                    .iter()
+                    .map(|i| self.order.iter().position(|x| x == i))
+                    .collect::<Option<_>>()?;
+                if matches!(self.schema, ChoiceSchema::Set { .. }) {
+                    ranks.sort_unstable()
+                }
+                let mut path = head.clone();
+                path.extend(ranks.iter().map(|&i| self.pointers[i]));
+                path.push(Symbol::Verb(Verb::Stop));
+                self.decode(&path).map(|_| path)
+            }
+            (Grammar::Allocation(plan), BridgeAction::Allocate(pairs)) => {
+                let mut v = vec![0u32; self.order.len()];
+                let mut seen = BTreeSet::new();
+                for &(i, a) in pairs {
+                    if !seen.insert(i) {
+                        return None;
+                    }
+                    v[self.order.iter().position(|&n| n == i)?] = a.try_into().ok()?
+                }
+                let mut path = vec![Symbol::Verb(Verb::ChooseAllocate)];
+                for i in 0..v.len() {
+                    path.extend(
+                        plan.next(&v[..i])?
+                            .encode(v[i])?
+                            .into_iter()
+                            .map(Symbol::Integer),
+                    )
+                }
+                if !plan.accepts(&v) {
+                    return None;
+                }
+                path.push(Symbol::Verb(Verb::Stop));
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+    /// Decode against this immutable snapshot, then apply to an independent replay fork of it.
+    pub fn replay(&self, path: &[Symbol]) -> Result<RiftboundSession<'p, R>, String> {
+        let action = self.decode(path).ok_or("invalid complete feat4 action")?;
+        let input =
+            crate::riftbound::adapter::to_session_input(self.session, self.request, &action);
+        let mut copy = self.session.clone();
+        copy.submit(self.request.actor, self.request.request, &input)
+            .map_err(|e| e.to_string())?;
+        Ok(copy)
+    }
+}

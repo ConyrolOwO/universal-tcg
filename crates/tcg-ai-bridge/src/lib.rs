@@ -5,6 +5,7 @@ pub mod common;
 pub mod mcts;
 pub mod riftbound;
 pub mod tactical_bot;
+pub mod v4;
 
 #[cfg(feature = "python")]
 mod py_bindings;

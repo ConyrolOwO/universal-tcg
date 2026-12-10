@@ -122,16 +122,16 @@ impl PublicBoard {
 
 #[derive(Default)]
 pub(in crate::riftbound) struct PublicResourceSummary {
-    pub(super) energy: u32,
-    pub(super) power: [u32; DOMAINS],
+    pub(in crate::riftbound) energy: u32,
+    pub(in crate::riftbound) power: [u32; DOMAINS],
     pub(super) wild_power: u32,
-    pub(super) rune_totals: [u32; DOMAINS],
+    pub(in crate::riftbound) rune_totals: [u32; DOMAINS],
     pub(super) ready_runes: [u32; DOMAINS],
-    pub(super) total_ready_runes: u32,
+    pub(in crate::riftbound) total_ready_runes: u32,
     pub(super) multi_domain_runes: u32,
-    pub(super) power_spell: u32,
-    pub(super) power_gear: u32,
-    pub(super) energy_showdown: u32,
+    pub(in crate::riftbound) power_spell: u32,
+    pub(in crate::riftbound) power_gear: u32,
+    pub(in crate::riftbound) energy_showdown: u32,
     rune_masks: Vec<u8>,
 }
 
@@ -262,7 +262,7 @@ pub(super) const fn phase_index(phase: TurnPhase) -> usize {
     }
 }
 
-fn window_index(window: Window) -> usize {
+pub(in crate::riftbound) fn window_index(window: Window) -> usize {
     match window {
         Window::Main(_) => 0,
         Window::ShowdownFocus(_) => 1,

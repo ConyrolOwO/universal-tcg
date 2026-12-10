@@ -962,7 +962,7 @@ fn reset_single_slot(
     }
 }
 
-fn capture_history_event<R: RngSource + Clone>(
+pub(super) fn capture_history_event<R: RngSource + Clone>(
     session: &RiftboundSession<'_, R>,
     actor: SeatId,
     action: &BridgeAction,
@@ -1078,7 +1078,7 @@ fn public_history_card<R: RngSource + Clone>(
         })
 }
 
-fn revise_history_event<R: RngSource + Clone>(
+pub(super) fn revise_history_event<R: RngSource + Clone>(
     session: &RiftboundSession<'_, R>,
     pack: &LoadedPack,
     event: &mut PublicHistoryEvent,
