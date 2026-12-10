@@ -5,7 +5,9 @@ use crate::{
     riftbound::{
         feat4::{
             Symbol,
-            env::{EnvPool, PackedPaths, SearchRoot, WirePath, from_wire, to_wire},
+            env::{
+                EnvPool, PackedPaths, ResilientStepOutput, SearchRoot, WirePath, from_wire, to_wire,
+            },
         },
         pack_store::LoadedDeck,
     },
@@ -165,6 +167,13 @@ impl Feat4EnvPool {
     fn card_ids(&self) -> PyResult<Vec<String>> {
         Ok(self.lock()?.core.pack.card_ids.clone())
     }
+    #[getter]
+    fn persona_names(&self) -> PyResult<Vec<String>> {
+        Ok(self.lock()?.core.persona_names())
+    }
+    fn load_personas(&self, yaml_text: &str) -> PyResult<()> {
+        self.lock()?.core.load_personas(yaml_text).map_err(invalid)
+    }
     /// Export the frozen 64-dim public card structural feature matrix [N_cards, 64]
     /// aligned 1:1 with `card_ids`, removing any dependency on the feat3 bridge.
     fn card_struct_features<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
@@ -176,33 +185,54 @@ impl Feat4EnvPool {
     }
     /// Replay a fixed starting seat without changing the default seeded opening.
     #[pyo3(signature=(games, *, first_seat=None))]
-    fn reset(&mut self, games: Vec<(usize, usize, u64)>, first_seat: Option<u8>) -> PyResult<()> {
-        let mut env = self.lock()?;
-        match first_seat {
-            None => env.core.reset(&games),
-            Some(_) => env.core.reset_with_first(&games, first_seat),
-        }
-        .map_err(invalid)
+    fn reset(
+        &mut self,
+        py: Python<'_>,
+        games: Vec<(usize, usize, u64)>,
+        first_seat: Option<u8>,
+    ) -> PyResult<()> {
+        py.allow_threads(|| {
+            let mut env = self.lock()?;
+            match first_seat {
+                None => env.core.reset(&games),
+                Some(_) => env.core.reset_with_first(&games, first_seat),
+            }
+            .map_err(invalid)
+        })
+    }
+    /// Reset a nonduplicated subset of slots in parallel, leaving all other slots untouched.
+    #[pyo3(signature=(games, *, first_seat=None, slot_personas=None))]
+    fn reset_slots(
+        &mut self,
+        py: Python<'_>,
+        games: Vec<(usize, usize, usize, u64)>,
+        first_seat: Option<u8>,
+        slot_personas: Option<Vec<(usize, usize)>>,
+    ) -> PyResult<()> {
+        py.allow_threads(|| {
+            let mut env = self.lock()?;
+            env.core
+                .reset_slots(&games, first_seat, slot_personas.as_deref())
+                .map_err(invalid)
+        })
+    }
+    /// Fast metadata-only scan of active slots and acting seats without encoding world graphs.
+    fn active_actors<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let info = py.allow_threads(|| self.lock()?.core.active_actors().map_err(invalid))?;
+        let out = PyDict::new(py);
+        out.set_item("slot_ids", PyArray1::from_vec(py, info.slot_ids))?;
+        out.set_item("actors", PyArray1::from_vec(py, info.actors))?;
+        out.set_item("winners", PyArray1::from_vec(py, info.winners))?;
+        Ok(out)
     }
     /// Return exact-length active frames in slot order, with slot_ids for scatter.
-    /// Winners is indexed by original slot and contains -1 while the game is live.
+    /// Winners is indexed by original slot (-1 live, 0/1 finished, -2 errored).
     fn observe<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let env = self.lock()?;
-        let mut worlds = vec![];
-        let mut ids = vec![];
-        let mut winners = vec![];
-        for slot in 0..env.core.num_envs() {
-            let winner = env.core.winner(slot).map_err(invalid)?;
-            winners.push(winner.map_or(-1, i16::from));
-            if winner.is_none() {
-                ids.push(slot as u64);
-                worlds.push(env.core.decision(slot).map_err(invalid)?.into_world());
-            }
-        }
-        drop(env);
-        let d = pack_worlds(py, &worlds.iter().collect::<Vec<_>>())?;
-        d.set_item("slot_ids", PyArray1::from_vec(py, ids))?;
-        d.set_item("winners", PyArray1::from_vec(py, winners))?;
+        let observed = py.allow_threads(|| self.lock()?.core.observe_active().map_err(invalid))?;
+        let refs: Vec<_> = observed.worlds.iter().collect();
+        let d = pack_worlds(py, &refs)?;
+        d.set_item("slot_ids", PyArray1::from_vec(py, observed.slot_ids))?;
+        d.set_item("winners", PyArray1::from_vec(py, observed.winners))?;
         Ok(d)
     }
     /// Training-only CSR in active slot order. cards rows contain
@@ -244,14 +274,99 @@ impl Feat4EnvPool {
     #[pyo3(signature=(temperature=0.6, epsilon=0.02, legacy=false))]
     fn tactical_actions(
         &self,
+        py: Python<'_>,
         temperature: f32,
         epsilon: f32,
         legacy: bool,
     ) -> PyResult<Vec<(usize, WirePath)>> {
-        self.lock()?
-            .core
-            .tactical_actions(temperature, epsilon, legacy)
-            .map_err(invalid)
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .tactical_actions(temperature, epsilon, legacy)
+                .map_err(invalid)
+        })
+    }
+    /// Parallel teacher replies for a selected subset of active slots.
+    #[pyo3(signature=(slots, temperature=0.6, epsilon=0.02, legacy=false, use_slot_personas=false))]
+    fn tactical_actions_for_slots(
+        &self,
+        py: Python<'_>,
+        slots: Vec<usize>,
+        temperature: f32,
+        epsilon: f32,
+        legacy: bool,
+        use_slot_personas: bool,
+    ) -> PyResult<Vec<(usize, WirePath)>> {
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .tactical_actions_for_slots(&slots, temperature, epsilon, legacy, use_slot_personas)
+                .map_err(invalid)
+        })
+    }
+    /// One-pass Rayon observation + persona teacher decision + exact path masks for Stage 1 collection.
+    #[pyo3(signature=(temperature=0.85, epsilon=0.10, legacy=false, use_slot_personas=true))]
+    fn tactical_observe_and_decide<'py>(
+        &self,
+        py: Python<'py>,
+        temperature: f32,
+        epsilon: f32,
+        legacy: bool,
+        use_slot_personas: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let batch = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .tactical_observe_and_decide(temperature, epsilon, legacy, use_slot_personas)
+                .map_err(invalid)
+        })?;
+        let refs: Vec<_> = batch.worlds.iter().collect();
+        let obs = pack_worlds(py, &refs)?;
+        obs.set_item("slot_ids", PyArray1::from_vec(py, batch.slot_ids.clone()))?;
+        obs.set_item("winners", PyArray1::from_vec(py, batch.winners.clone()))?;
+        let out = PyDict::new(py);
+        out.set_item("observation", obs)?;
+        out.set_item("slot_ids", PyArray1::from_vec(py, batch.slot_ids))?;
+        out.set_item("winners", PyArray1::from_vec(py, batch.winners))?;
+        out.set_item("paths", pack_paths(py, &batch.paths)?)?;
+        out.set_item("masks", pack_paths(py, &batch.masks)?)?;
+        out.set_item("is_forced", PyArray1::from_vec(py, batch.is_forced))?;
+        out.set_item("persona_ids", PyArray1::from_vec(py, batch.persona_ids))?;
+        out.set_item("errors", batch.errors)?;
+        Ok(out)
+    }
+    /// One-pass Rayon observation + legal action enumeration + deduplicated prefix masks for batched policy inference.
+    #[pyo3(signature=(slots, limit=4096))]
+    fn observe_and_legal_batch<'py>(
+        &self,
+        py: Python<'py>,
+        slots: Vec<usize>,
+        limit: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let batch = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .observe_and_legal_batch(&slots, limit)
+                .map_err(invalid)
+        })?;
+        let refs: Vec<_> = batch.worlds.iter().collect();
+        let obs = pack_worlds(py, &refs)?;
+        obs.set_item(
+            "slot_ids",
+            PyArray1::from_vec(py, batch.model_slots.clone()),
+        )?;
+        let forced_wire: Vec<WirePath> = batch.forced_paths.iter().map(|p| to_wire(p)).collect();
+        let out = PyDict::new(py);
+        out.set_item("forced_slots", PyArray1::from_vec(py, batch.forced_slots))?;
+        out.set_item("forced_paths", forced_wire)?;
+        out.set_item("model_slots", PyArray1::from_vec(py, batch.model_slots))?;
+        out.set_item("observation", obs)?;
+        out.set_item("exhaustive", PyArray1::from_vec(py, batch.exhaustive))?;
+        out.set_item("frame_offsets", PyArray1::from_vec(py, batch.frame_offsets))?;
+        out.set_item("sequences", pack_paths(py, &batch.paths)?)?;
+        out.set_item("masks", pack_paths(py, &batch.masks)?)?;
+        out.set_item("errors", batch.errors)?;
+        Ok(out)
     }
     /// Sparse complete action list, plus an exhaustive flag. A cap does not
     /// silently turn a partial list into the native legal action count.
@@ -343,6 +458,19 @@ impl Feat4EnvPool {
             .iter()
             .map(|(id, _)| env.core.winner(*id).map_err(invalid))
             .collect()
+    }
+    /// Parallel in-place step with per-slot fault isolation. Returns (winners, errors) in input order.
+    fn step_resilient(
+        &mut self,
+        py: Python<'_>,
+        actions: Vec<(usize, WirePath)>,
+    ) -> PyResult<ResilientStepOutput> {
+        let batch = actions
+            .into_iter()
+            .map(|(id, path)| Ok((id, from_wire(&path)?)))
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(invalid)?;
+        py.allow_threads(|| self.lock()?.core.step_resilient(&batch).map_err(invalid))
     }
 }
 

@@ -7,11 +7,16 @@ use crate::{
     common::schema::BridgeAction,
     riftbound::pack_store::{LoadedDeck, LoadedPack, load_pack_and_decks},
     tactical_bot::{
-        TacticalPersona, baseline, select_mulligan_handles, select_tactical_action_with_policy,
+        PersonaSuite, TacticalPersona, baseline, select_mulligan_handles,
+        select_tactical_action_with_policy,
     },
     v4::{OppDecklistVisibility, RequestEntityKey, UniversalWorldIr, Verb},
 };
-use std::{collections::BTreeSet, path::Path};
+use rayon::prelude::*;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use tcg_core::{SeatId, ZoneId, random::Xoshiro256PlusPlus};
 use tcg_riftbound::{
     duel::{Duel, RiftboundSession, SessionProgress, SessionRequest},
@@ -120,6 +125,7 @@ enum State {
     Mulligan(Box<Opening<Rng>>),
     Main(Box<Session>, SessionRequest),
     Finished(SeatId),
+    Errored(String),
 }
 #[derive(Clone)]
 struct Slot {
@@ -127,6 +133,53 @@ struct Slot {
     history: PublicHistory,
     first: SeatId,
     decks: [usize; 2],
+    seed: u64,
+    personas: [usize; 2],
+}
+
+pub type ResilientStepOutput = (Vec<Option<u8>>, Vec<Option<String>>);
+
+#[derive(Clone, Copy)]
+struct TacticalOpts {
+    temperature: f32,
+    epsilon: f32,
+    legacy: bool,
+    use_slot_personas: bool,
+}
+
+pub struct ObservedActive {
+    pub worlds: Vec<UniversalWorldIr>,
+    pub slot_ids: Vec<u64>,
+    pub winners: Vec<i16>,
+}
+
+pub struct ActiveActors {
+    pub slot_ids: Vec<u64>,
+    pub actors: Vec<u8>,
+    pub winners: Vec<i16>,
+}
+
+pub struct TacticalBatch {
+    pub slot_ids: Vec<u64>,
+    pub winners: Vec<i16>,
+    pub worlds: Vec<UniversalWorldIr>,
+    pub paths: Vec<Vec<Symbol>>,
+    pub masks: Vec<Vec<Symbol>>,
+    pub is_forced: Vec<bool>,
+    pub persona_ids: Vec<u8>,
+    pub errors: Vec<(usize, String)>,
+}
+
+pub struct ObserveLegalBatch {
+    pub forced_slots: Vec<u64>,
+    pub forced_paths: Vec<Vec<Symbol>>,
+    pub model_slots: Vec<u64>,
+    pub worlds: Vec<UniversalWorldIr>,
+    pub exhaustive: Vec<bool>,
+    pub frame_offsets: Vec<u64>,
+    pub paths: Vec<Vec<Symbol>>,
+    pub masks: Vec<Vec<Symbol>>,
+    pub errors: Vec<(usize, String)>,
 }
 
 pub enum Decision<'a> {
@@ -201,6 +254,7 @@ pub struct EnvPool {
     slots: Vec<Option<Slot>>,
     visibility: OppDecklistVisibility,
     enable_privileged: bool,
+    personas: PersonaSuite,
 }
 impl EnvPool {
     pub fn new(
@@ -219,12 +273,26 @@ impl EnvPool {
             slots: vec![None; size],
             visibility,
             enable_privileged: false,
+            personas: PersonaSuite::default_suite(),
         })
     }
     /// Opt in at construction time. The inference pool never caches hidden cards.
     pub fn with_privileged(mut self, enabled: bool) -> Self {
         self.enable_privileged = enabled;
         self
+    }
+
+    pub fn load_personas(&mut self, yaml_text: &str) -> Result<(), String> {
+        self.personas = PersonaSuite::from_yaml(yaml_text)?;
+        Ok(())
+    }
+
+    pub fn persona_names(&self) -> Vec<String> {
+        self.personas
+            .personas
+            .iter()
+            .map(|p| p.name.clone())
+            .collect()
     }
 
     /// Training only. Rows are raw definition, kind (hand, concealed, deck),
@@ -242,6 +310,9 @@ impl EnvPool {
             }
             State::Main(s, r) => (s.duel().world(), s.duel().zones(), r.actor, Some(s)),
             State::Finished(_) => return Err("finished slot has no privileged frame".into()),
+            State::Errored(msg) => {
+                return Err(format!("errored slot has no privileged frame: {msg}"));
+            }
         };
         let other = SeatId::new(1 - actor.index()).ok_or("invalid opponent")?;
         let mut rows = Vec::new();
@@ -297,6 +368,155 @@ impl EnvPool {
         Ok(rows)
     }
 
+    fn decision_for<'a>(
+        pack: &'static LoadedPack,
+        catalog: &'a [LoadedDeck],
+        visibility: OppDecklistVisibility,
+        slot: &'a Slot,
+    ) -> Result<Decision<'a>, String> {
+        match &slot.state {
+            State::Mulligan(o) => {
+                let OpeningProgress::Mulligan { actor, .. } = o.advance() else {
+                    return Err("stale opening".into());
+                };
+                Ok(Decision::Opening(encode_opening(
+                    o,
+                    pack,
+                    Self::opponent_for(catalog, visibility, &slot.decks, actor),
+                )?))
+            }
+            State::Main(s, r) => Ok(Decision::Main(encode_request(
+                s,
+                *r,
+                pack,
+                Some(slot.first),
+                Self::opponent_for(catalog, visibility, &slot.decks, r.actor),
+                slot.history.for_viewer(r.actor),
+            )?)),
+            State::Finished(_) => Err("finished slot has no ballot".into()),
+            State::Errored(msg) => Err(format!("errored slot has no ballot: {msg}")),
+        }
+    }
+
+    fn choose_tactical_for(
+        pack: &'static LoadedPack,
+        personas: &PersonaSuite,
+        id: usize,
+        slot: &Slot,
+        codec: &Decision<'_>,
+        opts: TacticalOpts,
+    ) -> Result<(Vec<Symbol>, u8), String> {
+        let actor = SeatId::new(codec.world().viewer).ok_or("invalid viewer")?;
+        let (persona_idx, default_persona);
+        let persona = if opts.use_slot_personas {
+            persona_idx = slot.personas[usize::from(actor.index())];
+            personas
+                .personas
+                .get(persona_idx)
+                .ok_or("persona index out of bounds")?
+        } else {
+            persona_idx = 0;
+            default_persona = TacticalPersona {
+                use_clone_lookahead: false,
+                lookahead_weight: 0.0,
+                ..Default::default()
+            };
+            &default_persona
+        };
+        let action = match &slot.state {
+            State::Mulligan(o) => {
+                let view = o.observe(actor).ok_or("missing opening projection")?;
+                let zone = o
+                    .zones()
+                    .owned(actor, SeatZone::Hand)
+                    .ok_or("missing hand")?;
+                let picks = select_mulligan_handles(&view, pack, zone, persona.mulligan_max_cost);
+                let indices = view
+                    .candidates()
+                    .ok_or("missing mulligan candidates")?
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.subject.is_some_and(|h| picks.contains(&h)))
+                    .map(|(i, _)| i as u16)
+                    .collect();
+                BridgeAction::Set(indices)
+            }
+            State::Main(session, request) => {
+                let view = session.observe(actor).ok_or("missing seat projection")?;
+                // Exclude Deferred options before epsilon sampling. Both
+                // teachers return a representative index for Option only.
+                let candidates = view.candidates().ok_or("missing candidates")?;
+                let native: Vec<_> = (0..candidates.len())
+                    .filter_map(|i| u16::try_from(i).ok())
+                    .filter(|&i| codec.encode(&BridgeAction::Option(i)).is_some())
+                    .collect();
+                let mut seed = codec.world().request ^ ((id as u64) << 32) ^ 0x5851_f42d_4c95_7f2d;
+                if opts.use_slot_personas {
+                    seed ^= slot.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                }
+                let mut rng = Rng::from_seed(seed);
+                let selected = if opts.legacy {
+                    baseline::select_tactical_action_public(
+                        session,
+                        pack,
+                        *request,
+                        persona,
+                        opts.temperature,
+                        opts.epsilon,
+                        &mut rng,
+                        &native,
+                    )
+                } else {
+                    select_tactical_action_with_policy(
+                        session,
+                        pack,
+                        *request,
+                        persona,
+                        opts.temperature,
+                        opts.epsilon,
+                        &mut rng,
+                        &native,
+                    )
+                    .action
+                };
+                match selected {
+                    BridgeAction::Option(i) => BridgeAction::Option(
+                        *native
+                            .get(usize::from(i))
+                            .ok_or("invalid tactical option")?,
+                    ),
+                    action => action,
+                }
+            }
+            State::Finished(_) | State::Errored(_) => {
+                return Err("inactive slot has no tactical action".into());
+            }
+        };
+        let path = codec
+            .encode(&action)
+            .ok_or_else(|| format!("invalid tactical action {action:?} at slot {id}"))?;
+        Ok((path, persona_idx as u8))
+    }
+
+    fn slot_winner_code(&self, id: usize) -> Result<i16, String> {
+        Ok(match self.slot(id)?.state {
+            State::Finished(s) => i16::from(s.index()),
+            State::Errored(_) => -2,
+            State::Mulligan(_) | State::Main(_, _) => -1,
+        })
+    }
+
+    fn slot_actor(&self, id: usize) -> Result<Option<u8>, String> {
+        match &self.slot(id)?.state {
+            State::Mulligan(o) => match o.advance() {
+                OpeningProgress::Mulligan { actor, .. } => Ok(Some(actor.index())),
+                _ => Err("stale opening".into()),
+            },
+            State::Main(_, r) => Ok(Some(r.actor.index())),
+            State::Finished(_) | State::Errored(_) => Ok(None),
+        }
+    }
+
     /// A repeatable read-only teacher. Only seat-visible candidates participate.
     /// No lookahead into cloned hidden states, no slot or gameplay RNG advances.
     pub fn tactical_actions(
@@ -308,89 +528,374 @@ impl EnvPool {
         if !temperature.is_finite() || temperature < 0.0 || !(0.0..=1.0).contains(&epsilon) {
             return Err("expected finite temperature >= 0 and epsilon in [0,1]".into());
         }
-        let persona = TacticalPersona {
-            use_clone_lookahead: false,
-            lookahead_weight: 0.0,
-            ..Default::default()
-        };
         let mut actions = Vec::with_capacity(self.num_envs());
         for id in 0..self.num_envs() {
-            if self.winner(id)?.is_some() {
+            if self.slot_winner_code(id)? != -1 {
                 continue;
             }
-            let codec = self.decision(id)?;
-            let actor = SeatId::new(codec.world().viewer).ok_or("invalid viewer")?;
-            let action = match &self.slot(id)?.state {
-                State::Mulligan(o) => {
-                    let view = o.observe(actor).ok_or("missing opening projection")?;
-                    let zone = o
-                        .zones()
-                        .owned(actor, SeatZone::Hand)
-                        .ok_or("missing hand")?;
-                    let picks =
-                        select_mulligan_handles(&view, self.pack, zone, persona.mulligan_max_cost);
-                    let indices = view
-                        .candidates()
-                        .ok_or("missing mulligan candidates")?
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| c.subject.is_some_and(|h| picks.contains(&h)))
-                        .map(|(i, _)| i as u16)
-                        .collect();
-                    BridgeAction::Set(indices)
-                }
-                State::Main(session, request) => {
-                    let view = session.observe(actor).ok_or("missing seat projection")?;
-                    // Exclude Deferred options before epsilon sampling. Both
-                    // teachers return a representative index for Option only.
-                    let candidates = view.candidates().ok_or("missing candidates")?;
-                    let native: Vec<_> = (0..candidates.len())
-                        .filter_map(|i| u16::try_from(i).ok())
-                        .filter(|&i| codec.encode(&BridgeAction::Option(i)).is_some())
-                        .collect();
-                    let seed = codec.world().request ^ ((id as u64) << 32) ^ 0x5851_f42d_4c95_7f2d;
-                    let mut rng = Rng::from_seed(seed);
-                    let selected = if legacy {
-                        baseline::select_tactical_action_public(
-                            session,
-                            self.pack,
-                            *request,
-                            &persona,
-                            temperature,
-                            epsilon,
-                            &mut rng,
-                            &native,
-                        )
-                    } else {
-                        select_tactical_action_with_policy(
-                            session,
-                            self.pack,
-                            *request,
-                            &persona,
-                            temperature,
-                            epsilon,
-                            &mut rng,
-                            &native,
-                        )
-                        .action
-                    };
-                    match selected {
-                        BridgeAction::Option(i) => BridgeAction::Option(
-                            *native
-                                .get(usize::from(i))
-                                .ok_or("invalid tactical option")?,
-                        ),
-                        action => action,
-                    }
-                }
-                State::Finished(_) => unreachable!(),
-            };
-            let path = codec
-                .encode(&action)
-                .ok_or_else(|| format!("invalid tactical action {action:?} at slot {id}"))?;
+            let slot = self.slot(id)?;
+            let codec = Self::decision_for(self.pack, &self.catalog, self.visibility, slot)?;
+            let (path, _) = Self::choose_tactical_for(
+                self.pack,
+                &self.personas,
+                id,
+                slot,
+                &codec,
+                TacticalOpts {
+                    temperature,
+                    epsilon,
+                    legacy,
+                    use_slot_personas: false,
+                },
+            )?;
             actions.push((id, to_wire(&path)));
         }
         Ok(actions)
+    }
+
+    /// Parallel teacher replies for a caller-selected subset of active slots.
+    pub fn tactical_actions_for_slots(
+        &mut self,
+        slots: &[usize],
+        temperature: f32,
+        epsilon: f32,
+        legacy: bool,
+        use_slot_personas: bool,
+    ) -> Result<Vec<(usize, WirePath)>, String> {
+        if !temperature.is_finite() || temperature < 0.0 || !(0.0..=1.0).contains(&epsilon) {
+            return Err("expected finite temperature >= 0 and epsilon in [0,1]".into());
+        }
+        let mut selected = BTreeSet::new();
+        for &id in slots {
+            if !selected.insert(id) {
+                return Err("duplicate slot in tactical_actions_for_slots".into());
+            }
+            if self.slot_winner_code(id)? != -1 {
+                return Err(format!("slot {id} is not active"));
+            }
+        }
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let visibility = self.visibility;
+        let personas = &self.personas;
+        let mut work: Vec<(usize, &mut Slot)> = self
+            .slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(id, opt)| {
+                selected
+                    .contains(&id)
+                    .then(|| (id, opt.as_mut().expect("validated slot")))
+            })
+            .collect();
+        let opts = TacticalOpts {
+            temperature,
+            epsilon,
+            legacy,
+            use_slot_personas,
+        };
+        let run = |&(id, ref slot): &(usize, &mut Slot)| -> Result<(usize, WirePath), String> {
+            let codec = Self::decision_for(pack, catalog, visibility, slot)?;
+            let (path, _) = Self::choose_tactical_for(pack, personas, id, slot, &codec, opts)?;
+            Ok((id, to_wire(&path)))
+        };
+        let mut by_slot: BTreeMap<usize, WirePath> = if work.len() >= 8 {
+            work.par_iter_mut()
+                .map(|item| run(item))
+                .collect::<Result<BTreeMap<_, _>, _>>()?
+        } else {
+            work.iter_mut()
+                .map(|item| run(item))
+                .collect::<Result<BTreeMap<_, _>, _>>()?
+        };
+        Ok(slots
+            .iter()
+            .map(|&id| (id, by_slot.remove(&id).expect("computed slot")))
+            .collect())
+    }
+
+    /// Fast metadata-only scan of active slots and their acting seats (no world encoding).
+    pub fn active_actors(&self) -> Result<ActiveActors, String> {
+        let mut slot_ids = Vec::with_capacity(self.num_envs());
+        let mut actors = Vec::with_capacity(self.num_envs());
+        let mut winners = Vec::with_capacity(self.num_envs());
+        for id in 0..self.num_envs() {
+            let code = self.slot_winner_code(id)?;
+            winners.push(code);
+            if code == -1 {
+                let actor = self.slot_actor(id)?.ok_or("missing active actor")?;
+                slot_ids.push(id as u64);
+                actors.push(actor);
+            }
+        }
+        Ok(ActiveActors {
+            slot_ids,
+            actors,
+            winners,
+        })
+    }
+
+    /// Parallel active-slot observation preserving strict ascending slot order.
+    pub fn observe_active(&mut self) -> Result<ObservedActive, String> {
+        let mut winners = Vec::with_capacity(self.num_envs());
+        for id in 0..self.num_envs() {
+            winners.push(self.slot_winner_code(id)?);
+        }
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let visibility = self.visibility;
+        let mut active: Vec<(usize, &mut Slot)> = self
+            .slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(id, opt)| {
+                (winners[id] == -1).then(|| (id, opt.as_mut().expect("validated slot")))
+            })
+            .collect();
+        let build = |item: &mut (usize, &mut Slot)| -> Result<(u64, UniversalWorldIr), String> {
+            let world = Self::decision_for(pack, catalog, visibility, item.1)?.into_world();
+            Ok((item.0 as u64, world))
+        };
+        let pairs: Vec<(u64, UniversalWorldIr)> = if active.len() >= 8 {
+            active
+                .par_iter_mut()
+                .map(build)
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            active
+                .iter_mut()
+                .map(build)
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let (slot_ids, worlds) = pairs.into_iter().unzip();
+        Ok(ObservedActive {
+            worlds,
+            slot_ids,
+            winners,
+        })
+    }
+
+    /// One-pass Rayon observation + persona teacher decision + exact path masks for Stage 1 collection.
+    pub fn tactical_observe_and_decide(
+        &mut self,
+        temperature: f32,
+        epsilon: f32,
+        legacy: bool,
+        use_slot_personas: bool,
+    ) -> Result<TacticalBatch, String> {
+        if !temperature.is_finite() || temperature < 0.0 || !(0.0..=1.0).contains(&epsilon) {
+            return Err("expected finite temperature >= 0 and epsilon in [0,1]".into());
+        }
+        let mut winners = Vec::with_capacity(self.num_envs());
+        for id in 0..self.num_envs() {
+            winners.push(self.slot_winner_code(id)?);
+        }
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let visibility = self.visibility;
+        let personas = &self.personas;
+        let mut active: Vec<(usize, &mut Slot)> = self
+            .slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(id, opt)| {
+                (winners[id] == -1).then(|| (id, opt.as_mut().expect("validated slot")))
+            })
+            .collect();
+        type Row = Result<
+            (
+                usize,
+                UniversalWorldIr,
+                Vec<Symbol>,
+                Vec<Vec<Symbol>>,
+                bool,
+                u8,
+            ),
+            (usize, String),
+        >;
+        let opts = TacticalOpts {
+            temperature,
+            epsilon,
+            legacy,
+            use_slot_personas,
+        };
+        let run = |item: &mut (usize, &mut Slot)| -> Row {
+            let (id, ref slot) = *item;
+            let codec = Self::decision_for(pack, catalog, visibility, slot).map_err(|e| (id, e))?;
+            let (path, persona_id) =
+                Self::choose_tactical_for(pack, personas, id, slot, &codec, opts)
+                    .map_err(|e| (id, e))?;
+            let step_masks = codec.path_masks(&path).map_err(|e| (id, e))?;
+            let forced = step_masks.iter().all(|m| m.len() == 1);
+            Ok((id, codec.into_world(), path, step_masks, forced, persona_id))
+        };
+        let rows: Vec<Row> = if active.len() >= 8 {
+            active.par_iter_mut().map(run).collect()
+        } else {
+            active.iter_mut().map(run).collect()
+        };
+        let mut slot_ids = Vec::with_capacity(rows.len());
+        let mut worlds = Vec::with_capacity(rows.len());
+        let mut paths = Vec::with_capacity(rows.len());
+        let mut masks = Vec::new();
+        let mut is_forced = Vec::with_capacity(rows.len());
+        let mut persona_ids = Vec::with_capacity(rows.len());
+        let mut errors = Vec::new();
+        for row in rows {
+            match row {
+                Ok((id, world, path, step_masks, forced, persona_id)) => {
+                    slot_ids.push(id as u64);
+                    worlds.push(world);
+                    paths.push(path);
+                    masks.extend(step_masks);
+                    is_forced.push(forced);
+                    persona_ids.push(persona_id);
+                }
+                Err((id, msg)) => errors.push((id, msg)),
+            }
+        }
+        Ok(TacticalBatch {
+            slot_ids,
+            winners,
+            worlds,
+            paths,
+            masks,
+            is_forced,
+            persona_ids,
+            errors,
+        })
+    }
+
+    /// One-pass Rayon observation + legal action enumeration + deduplicated prefix masks for batched policy inference.
+    pub fn observe_and_legal_batch(
+        &mut self,
+        slots: &[usize],
+        limit: usize,
+    ) -> Result<ObserveLegalBatch, String> {
+        let mut selected = BTreeSet::new();
+        for &id in slots {
+            if !selected.insert(id) {
+                return Err("duplicate slot in observe_and_legal_batch".into());
+            }
+            if self.slot_winner_code(id)? != -1 {
+                return Err(format!("slot {id} is not active"));
+            }
+        }
+        enum SlotOutcome {
+            Forced(usize, Vec<Symbol>),
+            Model {
+                id: usize,
+                world: Box<UniversalWorldIr>,
+                exhaustive: bool,
+                paths: Vec<Vec<Symbol>>,
+                masks: Vec<Vec<Symbol>>,
+            },
+            Err(usize, String),
+        }
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let visibility = self.visibility;
+        let mut work: Vec<(usize, &mut Slot)> = self
+            .slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(id, opt)| {
+                selected
+                    .contains(&id)
+                    .then(|| (id, opt.as_mut().expect("validated slot")))
+            })
+            .collect();
+        let run = |item: &mut (usize, &mut Slot)| -> SlotOutcome {
+            let (id, ref slot) = *item;
+            let codec = match Self::decision_for(pack, catalog, visibility, slot) {
+                Ok(c) => c,
+                Err(e) => return SlotOutcome::Err(id, e),
+            };
+            let (paths, exhaustive) = codec.legal_sequences(limit);
+            if exhaustive && paths.len() == 1 {
+                return SlotOutcome::Forced(id, paths.into_iter().next().unwrap());
+            }
+            if exhaustive && paths.is_empty() {
+                return SlotOutcome::Err(id, "no legal complete action".into());
+            }
+            if !exhaustive {
+                return SlotOutcome::Model {
+                    id,
+                    world: Box::new(codec.into_world()),
+                    exhaustive: false,
+                    paths: Vec::new(),
+                    masks: Vec::new(),
+                };
+            }
+            let mut cache: BTreeMap<&[Symbol], Vec<Symbol>> = BTreeMap::new();
+            let total_syms: usize = paths.iter().map(Vec::len).sum();
+            let mut slot_masks = Vec::with_capacity(total_syms);
+            for path in &paths {
+                for k in 0..path.len() {
+                    let prefix = &path[..k];
+                    let allowed = cache
+                        .entry(prefix)
+                        .or_insert_with(|| codec.mask(prefix))
+                        .clone();
+                    slot_masks.push(allowed);
+                }
+            }
+            SlotOutcome::Model {
+                id,
+                world: Box::new(codec.into_world()),
+                exhaustive: true,
+                paths,
+                masks: slot_masks,
+            }
+        };
+        let outcomes: Vec<SlotOutcome> = if work.len() >= 8 {
+            work.par_iter_mut().map(run).collect()
+        } else {
+            work.iter_mut().map(run).collect()
+        };
+        let mut forced_slots = Vec::new();
+        let mut forced_paths = Vec::new();
+        let mut model_slots = Vec::new();
+        let mut worlds = Vec::new();
+        let mut exhaustive = Vec::new();
+        let mut frame_offsets = vec![0u64];
+        let mut paths = Vec::new();
+        let mut masks = Vec::new();
+        let mut errors = Vec::new();
+        for outcome in outcomes {
+            match outcome {
+                SlotOutcome::Forced(id, path) => {
+                    forced_slots.push(id as u64);
+                    forced_paths.push(path);
+                }
+                SlotOutcome::Model {
+                    id,
+                    world,
+                    exhaustive: ex,
+                    paths: slot_paths,
+                    masks: slot_masks,
+                } => {
+                    model_slots.push(id as u64);
+                    worlds.push(*world);
+                    exhaustive.push(ex);
+                    paths.extend(slot_paths);
+                    frame_offsets.push(paths.len() as u64);
+                    masks.extend(slot_masks);
+                }
+                SlotOutcome::Err(id, msg) => errors.push((id, msg)),
+            }
+        }
+        Ok(ObserveLegalBatch {
+            forced_slots,
+            forced_paths,
+            model_slots,
+            worlds,
+            exhaustive,
+            frame_offsets,
+            paths,
+            masks,
+            errors,
+        })
     }
     pub fn privileged_enabled(&self) -> bool {
         self.enable_privileged
@@ -400,6 +905,35 @@ impl EnvPool {
     }
     pub fn reset(&mut self, games: &[(usize, usize, u64)]) -> Result<(), String> {
         self.reset_with_first(games, None)
+    }
+
+    fn build_slot(
+        pack: &'static LoadedPack,
+        catalog: &[LoadedDeck],
+        a: usize,
+        b: usize,
+        seed: u64,
+        first: Option<SeatId>,
+        personas: [usize; 2],
+    ) -> Result<Slot, String> {
+        let spec = |n| {
+            catalog
+                .get(n)
+                .map(|d: &LoadedDeck| &d.spec)
+                .ok_or("deck index out of bounds")
+        };
+        let opening = PreparedOpening::new(&pack.view, [spec(a)?, spec(b)?])
+            .map_err(|e| e.to_string())?
+            .start(first, Rng::from_seed(seed))
+            .map_err(|e| e.to_string())?;
+        Ok(Slot {
+            first: opening.first(),
+            decks: [a, b],
+            seed,
+            personas,
+            history: PublicHistory::from_opening(),
+            state: State::Mulligan(Box::new(opening)),
+        })
     }
 
     /// Replays may fix the starting seat instead of consuming a random draw.
@@ -416,28 +950,78 @@ impl EnvPool {
         if games.len() != self.slots.len() {
             return Err("expected one matchup per slot".into());
         }
-        let next = games
-            .iter()
-            .map(|&(a, b, seed)| {
-                let spec = |n| {
-                    self.catalog
-                        .get(n)
-                        .map(|d: &LoadedDeck| &d.spec)
-                        .ok_or("deck index out of bounds")
-                };
-                let opening = PreparedOpening::new(&self.pack.view, [spec(a)?, spec(b)?])
-                    .map_err(|e| e.to_string())?
-                    .start(first, Rng::from_seed(seed))
-                    .map_err(|e| e.to_string())?;
-                Ok(Some(Slot {
-                    first: opening.first(),
-                    decks: [a, b],
-                    history: PublicHistory::from_opening(),
-                    state: State::Mulligan(Box::new(opening)),
-                }))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let build = |&(a, b, seed): &(usize, usize, u64)| {
+            Self::build_slot(pack, catalog, a, b, seed, first, [0, 0]).map(Some)
+        };
+        let next = if games.len() >= 8 {
+            games.par_iter().map(build).collect::<Result<Vec<_>, _>>()?
+        } else {
+            games.iter().map(build).collect::<Result<Vec<_>, _>>()?
+        };
         self.slots = next;
+        Ok(())
+    }
+
+    /// Reset a nonduplicated subset of slots in parallel, leaving all other slots untouched.
+    pub fn reset_slots(
+        &mut self,
+        games: &[(usize, usize, usize, u64)],
+        first_seat: Option<u8>,
+        slot_personas: Option<&[(usize, usize)]>,
+    ) -> Result<(), String> {
+        let first = match first_seat {
+            Some(index @ 0..=1) => SeatId::new(index),
+            Some(_) => return Err("first_seat must be 0 or 1".into()),
+            None => None,
+        };
+        if let Some(ps) = slot_personas {
+            if ps.len() != games.len() {
+                return Err("slot_personas length must match games length".into());
+            }
+            let n_personas = self.personas.personas.len();
+            if ps
+                .iter()
+                .any(|&(p0, p1)| p0 >= n_personas || p1 >= n_personas)
+            {
+                return Err("persona index out of bounds".into());
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for &(slot_id, _, _, _) in games {
+            if slot_id >= self.slots.len() {
+                return Err("slot out of range".into());
+            }
+            if !seen.insert(slot_id) {
+                return Err("duplicate slot in reset_slots".into());
+            }
+        }
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let build = |(idx, &(slot_id, a, b, seed)): (usize, &(usize, usize, usize, u64))| {
+            let pair = slot_personas.map_or([0, 0], |ps| [ps[idx].0, ps[idx].1]);
+            Ok((
+                slot_id,
+                Self::build_slot(pack, catalog, a, b, seed, first, pair)?,
+            ))
+        };
+        let built: Vec<(usize, Slot)> = if games.len() >= 8 {
+            games
+                .par_iter()
+                .enumerate()
+                .map(build)
+                .collect::<Result<Vec<_>, String>>()?
+        } else {
+            games
+                .iter()
+                .enumerate()
+                .map(build)
+                .collect::<Result<Vec<_>, String>>()?
+        };
+        for (slot_id, slot) in built {
+            self.slots[slot_id] = Some(slot);
+        }
         Ok(())
     }
     fn slot(&self, id: usize) -> Result<&Slot, String> {
@@ -500,8 +1084,79 @@ impl EnvPool {
                 slot.history.for_viewer(r.actor),
             )?)),
             State::Finished(_) => Err("finished slot has no ballot".into()),
+            State::Errored(msg) => Err(format!("errored slot has no ballot: {msg}")),
         }
     }
+    fn opponent_for<'a>(
+        catalog: &'a [LoadedDeck],
+        visibility: OppDecklistVisibility,
+        decks: &[usize; 2],
+        actor: SeatId,
+    ) -> Decklist<'a> {
+        match visibility {
+            OppDecklistVisibility::UnknownToViewer => Decklist::UnknownToViewer,
+            OppDecklistVisibility::KnownToViewer => {
+                Decklist::KnownToViewer(&catalog[decks[1 - usize::from(actor.index())]])
+            }
+        }
+    }
+
+    fn advance_slot(
+        pack: &'static LoadedPack,
+        catalog: &[LoadedDeck],
+        visibility: OppDecklistVisibility,
+        slot: &mut Slot,
+        path: &[Symbol],
+    ) -> Result<(), String> {
+        let prev = std::mem::replace(&mut slot.state, State::Errored("in-flight".into()));
+        let next_state = match prev {
+            State::Mulligan(mut opening) => {
+                let OpeningProgress::Mulligan { actor, .. } = opening.advance() else {
+                    return Err("stale opening".into());
+                };
+                let c = encode_opening(
+                    &opening,
+                    pack,
+                    Self::opponent_for(catalog, visibility, &slot.decks, actor),
+                )?;
+                c.submit(&mut opening, path)?;
+                if matches!(opening.advance(), OpeningProgress::Mulligan { .. }) {
+                    State::Mulligan(opening)
+                } else {
+                    let entry = opening
+                        .into_beginning()
+                        .ok_or("opening did not enter beginning")?;
+                    let d = Duel::from_prepared(&pack.view, entry, pack.default_rules.clone())
+                        .map_err(|e| e.to_string())?;
+                    let mut s = Box::new(Session::new(d));
+                    let p = s.advance().map_err(|e| e.to_string())?;
+                    State::advance(s, p)
+                }
+            }
+            State::Main(mut s, r) => {
+                let p = slot.history.step(
+                    &mut s,
+                    r,
+                    pack,
+                    Some(slot.first),
+                    Self::opponent_for(catalog, visibility, &slot.decks, r.actor),
+                    path,
+                )?;
+                State::advance(s, p)
+            }
+            State::Finished(_) => {
+                slot.state = prev;
+                return Err("cannot advance finished slot".into());
+            }
+            State::Errored(msg) => {
+                slot.state = State::Errored(msg.clone());
+                return Err(format!("cannot advance errored slot: {msg}"));
+            }
+        };
+        slot.state = next_state;
+        Ok(())
+    }
+
     /// Stage all changes before committing, including public history and RNG.
     /// A malformed action in a later slot must not advance an earlier game.
     pub fn step(&mut self, actions: &[(usize, Vec<Symbol>)]) -> Result<(), String> {
@@ -512,48 +1167,70 @@ impl EnvPool {
                 return Err("duplicate slot in feat4 batch".into());
             }
             let mut next = self.slot(*id)?.clone();
-            next.state = match next.state {
-                State::Mulligan(mut opening) => {
-                    let Decision::Opening(c) = self.decision(*id)? else {
-                        unreachable!()
-                    };
-                    c.submit(&mut opening, path)?;
-                    if matches!(opening.advance(), OpeningProgress::Mulligan { .. }) {
-                        State::Mulligan(opening)
-                    } else {
-                        let entry = opening
-                            .into_beginning()
-                            .ok_or("opening did not enter beginning")?;
-                        let d = Duel::from_prepared(
-                            &self.pack.view,
-                            entry,
-                            self.pack.default_rules.clone(),
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let mut s = Box::new(Session::new(d));
-                        let p = s.advance().map_err(|e| e.to_string())?;
-                        State::advance(s, p)
-                    }
-                }
-                State::Main(mut s, r) => {
-                    let p = next.history.step(
-                        &mut s,
-                        r,
-                        self.pack,
-                        Some(next.first),
-                        self.opponent(&next.decks, r.actor),
-                        path,
-                    )?;
-                    State::advance(s, p)
-                }
-                State::Finished(_) => return Err("cannot advance finished slot".into()),
-            };
+            Self::advance_slot(self.pack, &self.catalog, self.visibility, &mut next, path)?;
             pending.push((*id, next));
         }
         for (id, slot) in pending {
             self.slots[id] = Some(slot)
         }
         Ok(())
+    }
+
+    /// Parallel in-place step with per-slot fault isolation. Runtime engine errors mark only the
+    /// offending slot as `State::Errored` instead of aborting the whole batch.
+    pub fn step_resilient(
+        &mut self,
+        actions: &[(usize, Vec<Symbol>)],
+    ) -> Result<ResilientStepOutput, String> {
+        let mut seen = BTreeSet::new();
+        for &(id, _) in actions {
+            if !seen.insert(id) {
+                return Err("duplicate slot in feat4 batch".into());
+            }
+            match &self.slot(id)?.state {
+                State::Finished(_) => return Err("cannot advance finished slot".into()),
+                State::Errored(msg) => return Err(format!("cannot advance errored slot: {msg}")),
+                State::Mulligan(_) | State::Main(_, _) => {}
+            }
+        }
+        let mut work: Vec<(usize, Slot, &[Symbol])> = actions
+            .iter()
+            .map(|(id, path)| (*id, self.slots[*id].take().unwrap(), path.as_slice()))
+            .collect();
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let visibility = self.visibility;
+        let step_one =
+            |(_, slot, path): &mut (usize, Slot, &[Symbol])| -> (Option<u8>, Option<String>) {
+                match Self::advance_slot(pack, catalog, visibility, slot, path) {
+                    Ok(()) => {
+                        let winner = match slot.state {
+                            State::Finished(s) => Some(s.index()),
+                            _ => None,
+                        };
+                        (winner, None)
+                    }
+                    Err(msg) => {
+                        slot.state = State::Errored(msg.clone());
+                        (None, Some(msg))
+                    }
+                }
+            };
+        let results: Vec<(Option<u8>, Option<String>)> = if work.len() >= 8 {
+            work.par_iter_mut().map(step_one).collect()
+        } else {
+            work.iter_mut().map(step_one).collect()
+        };
+        for (id, slot, _) in work {
+            self.slots[id] = Some(slot);
+        }
+        let mut winners = Vec::with_capacity(results.len());
+        let mut errors = Vec::with_capacity(results.len());
+        for (w, e) in results {
+            winners.push(w);
+            errors.push(e);
+        }
+        Ok((winners, errors))
     }
 }
 impl State {
