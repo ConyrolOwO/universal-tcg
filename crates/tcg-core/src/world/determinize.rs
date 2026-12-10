@@ -125,8 +125,49 @@ pub fn determinize<E>(
     actor: SeatId,
     card_definitions: u32,
     rng: &mut impl RngSource,
-    mut visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
     mut sample: impl FnMut(HiddenZone<'_>, &mut dyn RngSource) -> Result<Vec<HiddenCard>, E>,
+    validate: impl FnOnce(&WorldState) -> bool,
+) -> Result<WorldState, SamplingError<E>> {
+    fill_hidden(
+        world,
+        actor,
+        card_definitions,
+        Some(rng),
+        visibility,
+        |zone, rng| sample(zone, rng.expect("sampling path always supplies its RNG")),
+        validate,
+    )
+}
+
+/// Fill unknown positions in slot order, without any random draws or rearrangement
+/// of the supplied cards. Visible objects keep their identities and positions.
+pub fn assign_hidden<E>(
+    world: &WorldState,
+    actor: SeatId,
+    card_definitions: u32,
+    visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    mut assignment: impl FnMut(HiddenZone<'_>) -> Result<Vec<HiddenCard>, E>,
+    validate: impl FnOnce(&WorldState) -> bool,
+) -> Result<WorldState, SamplingError<E>> {
+    fill_hidden(
+        world,
+        actor,
+        card_definitions,
+        None,
+        visibility,
+        |zone, _| assignment(zone),
+        validate,
+    )
+}
+
+fn fill_hidden<E>(
+    world: &WorldState,
+    actor: SeatId,
+    card_definitions: u32,
+    mut rng: Option<&mut dyn RngSource>,
+    mut visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    mut sample: impl FnMut(HiddenZone<'_>, Option<&mut dyn RngSource>) -> Result<Vec<HiddenCard>, E>,
     validate: impl FnOnce(&WorldState) -> bool,
 ) -> Result<WorldState, SamplingError<E>> {
     if actor.index() >= world.seat_count() {
@@ -160,7 +201,11 @@ pub fn determinize<E>(
             known: &known,
             unknown_count: unknown.len() as u16,
         };
-        let mut cards = sample(frame, rng).map_err(SamplingError::Sampler)?;
+        let mut cards = match &mut rng {
+            Some(source) => sample(frame, Some(&mut **source)),
+            None => sample(frame, None),
+        }
+        .map_err(SamplingError::Sampler)?;
         if cards.len() != unknown.len() {
             return Err(SamplingError::WrongCount {
                 zone,
@@ -181,7 +226,9 @@ pub fn determinize<E>(
                 }
             }
         }
-        shuffle(&mut cards, rng).map_err(SamplingError::Random)?;
+        if let Some(source) = &mut rng {
+            shuffle(&mut cards, *source).map_err(SamplingError::Random)?;
+        }
         let storage = fork.storage_mut();
         // Do not carry the real ordering of unobserved entities into the fork.
         // A known position keeps its original reference and slot.

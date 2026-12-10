@@ -91,6 +91,23 @@ pub struct RiftboundSession<'p, R> {
 }
 
 impl<'p> RiftboundSession<'p, Xoshiro256PlusPlus> {
+    /// Retain a live request while applying the exact externally supplied world.
+    pub fn determinize_with_assignment(
+        &self,
+        request: SessionRequest,
+        decks: [DeterminizationDeck<'_>; 2],
+        assignment: &HiddenAssignment,
+        world_seed: u64,
+    ) -> std::result::Result<Self, SamplingError<DeterminizationError>> {
+        if self.request(request.actor) != Some(request) {
+            return Err(SamplingError::Sampler(DeterminizationError::InactiveSeat));
+        }
+        let duel =
+            self.duel
+                .determinize_with_assignment(request.actor, decks, assignment, world_seed)?;
+        Ok(self.with_duel(duel))
+    }
+
     /// Fork a sampled world from this seat's visible state while retaining its active request.
     pub fn determinize_for_seat(
         &self,
@@ -107,21 +124,26 @@ impl<'p> RiftboundSession<'p, Xoshiro256PlusPlus> {
         {
             return Err(SamplingError::Sampler(DeterminizationError::InactiveSeat));
         }
-        Ok(Self {
-            duel: self.duel.determinize_for_seat(
-                viewer,
-                decks,
-                belief_weights,
-                uniform_floor,
-                world_seed,
-            )?,
+        let duel = self.duel.determinize_for_seat(
+            viewer,
+            decks,
+            belief_weights,
+            uniform_floor,
+            world_seed,
+        )?;
+        Ok(self.with_duel(duel))
+    }
+
+    fn with_duel(&self, duel: Duel<'p, Xoshiro256PlusPlus>) -> Self {
+        Self {
+            duel,
             pending: self.pending.clone(),
             request_sequence: self.request_sequence,
             moving: self.moving.clone(),
             opening_trigger: self.opening_trigger,
             held: self.held,
             showdown: self.showdown.clone(),
-        })
+        }
     }
 }
 

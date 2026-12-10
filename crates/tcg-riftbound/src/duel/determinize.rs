@@ -104,8 +104,8 @@ impl Partition {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum HiddenPlacement {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HiddenPlacement {
     Deck,
     Hand,
     Concealed,
@@ -123,23 +123,41 @@ impl HiddenPlacement {
     }
 }
 
-struct OpenZone {
-    zone: ZoneId,
-    seat: SeatId,
-    placement: HiddenPlacement,
-    slots: usize,
+/// Ordered decks carry the viewer's already-known slots. Other zones report
+/// only unobserved copies, never positions of private hand cards.
+pub struct OpenZone {
+    pub zone: ZoneId,
+    pub seat: SeatId,
+    pub placement: HiddenPlacement,
+    pub slots: usize,
+    pub fixed: BTreeMap<usize, CardDefId>,
 }
 
+/// Public residual copies by owner and partition, without physical identifiers.
+pub struct AssignmentLayout {
+    pub zones: Vec<OpenZone>,
+    remaining: [[BTreeMap<CardDefId, u16>; 3]; 2],
+}
+
+impl AssignmentLayout {
+    pub fn inventory(
+        &self,
+        seat: SeatId,
+        placement: HiddenPlacement,
+    ) -> Option<&BTreeMap<CardDefId, u16>> {
+        Some(&self.remaining.get(usize::from(seat.index()))?[placement.partition() as usize])
+    }
+}
+
+pub type HiddenAssignment = BTreeMap<ZoneId, Vec<CardDefId>>;
+
 impl<'p> Duel<'p, Xoshiro256PlusPlus> {
-    /// Sample a new world using the same visibility policy as ordinary observations.
-    pub fn determinize_for_seat(
+    /// Derive all inventories from the supplied lists and visible objects only.
+    pub fn assignment_layout(
         &self,
         viewer: SeatId,
         decks: [DeterminizationDeck<'_>; 2],
-        belief_weights: &BTreeMap<CardDefId, f32>,
-        uniform_floor: f32,
-        world_seed: u64,
-    ) -> SampleResult<Self> {
+    ) -> SampleResult<AssignmentLayout> {
         let world = self.world();
         let viewer_index = usize::from(viewer.index());
         let Some(observer) = self.entry.observers.get(viewer_index) else {
@@ -155,13 +173,6 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
                 ObservationError::StaleCache,
             )));
         }
-        let observed = observer.observe_view();
-        let actions = ballot_actions(world, observer, observed)?;
-        let ballot = observed.choice_schema.map(|schema| ProjectionBallot {
-            active: viewer,
-            schema,
-            actions: &actions,
-        });
 
         let runes = pack_symbol(self.pack, "card_type", "rune");
         let battlefields = pack_symbol(self.pack, "card_type", "battlefield");
@@ -202,10 +213,16 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
         let visibility =
             |seat, object, location, zone| self.private_visibility(seat, object, location, zone);
         let mut open_zones = Vec::new();
-        let mut visible = Vec::new();
+
         for zone in (0..world.zone_count()).map(ZoneId) {
             let mut hidden = 0;
-            for &id in world.members(zone).into_iter().flatten() {
+            let ordered = [viewer, other.viewer].into_iter().any(|actor| {
+                [SeatZone::Deck, SeatZone::RuneDeck]
+                    .into_iter()
+                    .any(|role| self.zones().owned(actor, role) == Some(zone))
+            });
+            let mut fixed = BTreeMap::new();
+            for (slot, &id) in world.members(zone).into_iter().flatten().enumerate() {
                 let object = world
                     .bind_entity(id)
                     .ok_or(SamplingError::ViolatesKnownConstraints)?;
@@ -213,10 +230,13 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
                     hidden += 1;
                     continue;
                 }
-                visible.push(object);
+
                 let state = world
                     .resolve_entity(object)
                     .ok_or(SamplingError::ViolatesKnownConstraints)?;
+                if ordered {
+                    fixed.insert(slot, state.definition);
+                }
                 if self.facts.is_copied_token(object) {
                     continue;
                 }
@@ -233,7 +253,7 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
                     ))?;
                 }
             }
-            if hidden > 0 {
+            if hidden > 0 || !fixed.is_empty() {
                 let (seat, placement) =
                     hidden_placement(self.zones(), world, zone, viewer, other.viewer).ok_or(
                         SamplingError::Sampler(DeterminizationError::UnsupportedHiddenZone(zone)),
@@ -243,10 +263,147 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
                     seat,
                     placement,
                     slots: hidden,
+                    fixed,
                 });
             }
         }
 
+        for (i, partitions) in remaining.iter().enumerate() {
+            let seat = self.entry.observers[i].observe_view().viewer;
+            for (partition, counts) in Partition::ALL.into_iter().zip(partitions) {
+                let slots = open_zones
+                    .iter()
+                    .filter(|z| z.seat == seat && z.placement.partition() == partition)
+                    .map(|z| z.slots)
+                    .sum();
+                let available = counts.values().map(|&n| usize::from(n)).sum();
+                if slots != available {
+                    return Err(SamplingError::Sampler(
+                        DeterminizationError::PartitionSize {
+                            seat,
+                            partition: partition.name(),
+                            available,
+                            slots,
+                        },
+                    ));
+                }
+            }
+        }
+        Ok(AssignmentLayout {
+            zones: open_zones,
+            remaining,
+        })
+    }
+
+    /// Apply an exact seat-scoped assignment. The seed controls future gameplay
+    /// only. Every card in every unknown zone must be explicitly accounted for.
+    pub fn determinize_with_assignment(
+        &self,
+        viewer: SeatId,
+        decks: [DeterminizationDeck<'_>; 2],
+        assignment: &HiddenAssignment,
+        world_seed: u64,
+    ) -> SampleResult<Self> {
+        let AssignmentLayout {
+            zones,
+            mut remaining,
+        } = self.assignment_layout(viewer, decks)?;
+        if zones.len() != assignment.len() {
+            return Err(SamplingError::ViolatesKnownConstraints);
+        }
+        let hidden = pack_symbol(self.pack, "keyword", "Hidden").and_then(|k| u8::try_from(k).ok());
+        let mut cards = BTreeMap::new();
+        for zone in zones {
+            let supplied = assignment
+                .get(&zone.zone)
+                .ok_or(SamplingError::ViolatesKnownConstraints)?;
+            let expected = zone.slots + zone.fixed.len();
+            if supplied.len() != expected {
+                return Err(SamplingError::WrongCount {
+                    zone: zone.zone,
+                    expected,
+                    actual: supplied.len(),
+                });
+            }
+            let inventory =
+                &mut remaining[usize::from(zone.seat.index())][zone.placement.partition() as usize];
+            let mut values = Vec::with_capacity(zone.slots);
+            for (slot, &definition) in supplied.iter().enumerate() {
+                if let Some(&fixed) = zone.fixed.get(&slot) {
+                    if definition != fixed {
+                        return Err(SamplingError::ViolatesKnownConstraints);
+                    }
+                    continue;
+                }
+                let count = inventory
+                    .get_mut(&definition)
+                    .ok_or(SamplingError::ViolatesKnownConstraints)?;
+                *count = count
+                    .checked_sub(1)
+                    .ok_or(SamplingError::ViolatesKnownConstraints)?;
+                let mut card = self.hidden_card(zone.seat, definition);
+                if zone.placement == HiddenPlacement::Concealed {
+                    if !hidden.is_some_and(|k| card.keywords.contains(k)) {
+                        return Err(SamplingError::Sampler(
+                            DeterminizationError::NoLegalConcealedCard,
+                        ));
+                    }
+                    card.orientation = FACE_DOWN;
+                }
+                values.push(card);
+            }
+            if !values.is_empty() {
+                cards.insert(zone.zone, values);
+            }
+        }
+        if remaining
+            .iter()
+            .flatten()
+            .flat_map(|map| map.values())
+            .any(|&n| n != 0)
+        {
+            return Err(SamplingError::ViolatesKnownConstraints);
+        }
+        let world = tcg_core::assign_hidden(
+            self.world(),
+            viewer,
+            self.pack.cards.len() as u32,
+            |seat, obj, location, zone| self.private_visibility(seat, obj, location, zone),
+            |zone| Ok(cards.remove(&zone.zone).unwrap_or_default()),
+            |sample| self.visible_unchanged(viewer, sample),
+        )?;
+        self.finish_determinization(viewer, world, world_seed)
+    }
+
+    fn hidden_card(&self, seat: SeatId, definition: CardDefId) -> HiddenCard {
+        let card = &self.pack.cards[definition.0 as usize];
+        let keywords = KeywordBitset::from_words(std::array::from_fn(|index| {
+            card.keyword_mask
+                .get(index)
+                .map_or(0, |word| word.to_native())
+        }));
+        HiddenCard {
+            definition,
+            keywords,
+            owner: seat,
+            controller: seat,
+            orientation: READY,
+        }
+    }
+
+    /// Sample a new world using the same visibility policy as ordinary observations.
+    pub fn determinize_for_seat(
+        &self,
+        viewer: SeatId,
+        decks: [DeterminizationDeck<'_>; 2],
+        belief_weights: &BTreeMap<CardDefId, f32>,
+        uniform_floor: f32,
+        world_seed: u64,
+    ) -> SampleResult<Self> {
+        let AssignmentLayout {
+            zones: open_zones,
+            remaining,
+        } = self.assignment_layout(viewer, decks)?;
         // Sampling and game-play randomness are separately seeded, including after a retry.
         let mut rng = Xoshiro256PlusPlus::from_seed(world_seed ^ 0x9e37_79b9_7f4a_7c15);
         let mut assignments: BTreeMap<ZoneId, Vec<HiddenCard>> = BTreeMap::new();
@@ -257,20 +414,8 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
             for (partition, counts) in Partition::ALL.into_iter().zip(partitions) {
                 let mut pool = Vec::new();
                 for (definition, count) in counts {
-                    let card = &self.pack.cards[definition.0 as usize];
-                    let keywords = KeywordBitset::from_words(std::array::from_fn(|index| {
-                        card.keyword_mask
-                            .get(index)
-                            .map_or(0, |word| word.to_native())
-                    }));
                     pool.extend(std::iter::repeat_n(
-                        HiddenCard {
-                            definition,
-                            keywords,
-                            owner: seat,
-                            controller: seat,
-                            orientation: READY,
-                        },
+                        self.hidden_card(seat, definition),
                         usize::from(count),
                     ));
                 }
@@ -292,6 +437,9 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
             }
         }
 
+        let visibility =
+            |seat, object, location, zone| self.private_visibility(seat, object, location, zone);
+        let world = self.world();
         let sampled = determinize(
             world,
             viewer,
@@ -299,13 +447,44 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
             &mut rng,
             visibility,
             |zone, _| Ok(assignments.remove(&zone.zone).unwrap_or_default()),
-            |sample| {
-                visible.iter().all(|&object| {
-                    sample.resolve_entity(object) == world.resolve_entity(object)
-                        && sample.locate(object.entity) == world.locate(object.entity)
-                })
-            },
+            |sample| self.visible_unchanged(viewer, sample),
         )?;
+        self.finish_determinization(viewer, sampled, world_seed)
+    }
+
+    fn visible_unchanged(&self, viewer: SeatId, sample: &WorldState) -> bool {
+        let world = self.world();
+        self.entry.observers[usize::from(viewer.index())]
+            .observe_view()
+            .cards
+            .iter()
+            .all(|card| {
+                self.visible_choice_entity(viewer, card.handle)
+                    .is_some_and(|object| {
+                        sample.resolve_entity(object) == world.resolve_entity(object)
+                            && sample.locate(object.entity) == world.locate(object.entity)
+                    })
+            })
+    }
+
+    fn finish_determinization(
+        &self,
+        viewer: SeatId,
+        sampled: WorldState,
+        world_seed: u64,
+    ) -> SampleResult<Self> {
+        let world = self.world();
+        let viewer_index = usize::from(viewer.index());
+        let other_index = 1 - viewer_index;
+        let other = self.entry.observers[other_index].observe_view();
+        let observer = &self.entry.observers[viewer_index];
+        let observed = observer.observe_view();
+        let actions = ballot_actions(world, observer, observed)?;
+        let ballot = observed.choice_schema.map(|schema| ProjectionBallot {
+            active: viewer,
+            schema,
+            actions: &actions,
+        });
 
         let mut fork = self.clone();
         fork.entry.rng = Xoshiro256PlusPlus::from_seed(world_seed);
@@ -467,8 +646,8 @@ fn sample_one_uniform(
     if candidates.is_empty() {
         return Ok(None);
     }
-    let choice = uniform_below(rng, candidates.len() as u64).map_err(SamplingError::Random)?
-        as usize;
+    let choice =
+        uniform_below(rng, candidates.len() as u64).map_err(SamplingError::Random)? as usize;
     Ok(Some(candidates[choice]))
 }
 
@@ -647,18 +826,21 @@ mod tests {
         let deck_zone = ZoneId(12);
         let open_zones = [
             OpenZone {
+                fixed: BTreeMap::new(),
                 zone: concealed_zone,
                 seat,
                 placement: HiddenPlacement::Concealed,
                 slots: 1,
             },
             OpenZone {
+                fixed: BTreeMap::new(),
                 zone: hand_zone,
                 seat,
                 placement: HiddenPlacement::Hand,
                 slots: 1,
             },
             OpenZone {
+                fixed: BTreeMap::new(),
                 zone: deck_zone,
                 seat,
                 placement: HiddenPlacement::Deck,
@@ -700,7 +882,10 @@ mod tests {
         }
         assert!((f64::from(concealed_a) / f64::from(DRAWS) - 2.0 / 3.0).abs() < 0.015);
         assert!((f64::from(concealed_b) / f64::from(DRAWS) - 1.0 / 3.0).abs() < 0.015);
-        assert_eq!(hand_a, 0, "hand draw with floor=0 must still respect A=0.0 hand belief");
+        assert_eq!(
+            hand_a, 0,
+            "hand draw with floor=0 must still respect A=0.0 hand belief"
+        );
     }
 
     #[test]
@@ -785,7 +970,7 @@ mod tests {
         .unwrap();
 
         let viewer_deck = zones.owned(viewer, SeatZone::Deck).unwrap();
-        let fixed = [0, 2].map(|position| {
+        let fixed = [0, 2, duel.world().members(viewer_deck).unwrap().len() - 1].map(|position| {
             let id = duel.world().members(viewer_deck).unwrap()[position];
             let object = duel.world().bind_entity(id).unwrap();
             duel.predict
@@ -834,6 +1019,66 @@ mod tests {
             runes: &runes,
             battlefields: &battlefields,
         };
+        // Exercise direct submissions on this real Hide and known top/interior/bottom.
+        let layout = duel.assignment_layout(viewer, [spec; 2]).unwrap();
+        let faces = |world: &WorldState, z: ZoneId| {
+            world
+                .members(z)
+                .unwrap()
+                .iter()
+                .map(|&id| world.entity(id).unwrap().definition)
+                .collect::<Vec<_>>()
+        };
+        let original: HiddenAssignment = layout
+            .zones
+            .iter()
+            .map(|z| (z.zone, faces(duel.world(), z.zone)))
+            .collect();
+        let mut assignment = original.clone();
+        assignment.get_mut(&deck_zone).unwrap().reverse();
+        let submit =
+            |map: &HiddenAssignment| duel.determinize_with_assignment(viewer, [spec; 2], map, 803);
+        let direct = submit(&assignment).unwrap();
+        for (&zone, cards) in &assignment {
+            assert_eq!(faces(direct.world(), zone), *cards);
+        }
+        for (position, _, state) in fixed {
+            let mut invalid = assignment.clone();
+            let deck = invalid.get_mut(&viewer_deck).unwrap();
+            let unknown = deck
+                .iter()
+                .enumerate()
+                .position(|(i, &id)| {
+                    id != state.definition && !fixed.iter().any(|(j, _, _)| *j == i)
+                })
+                .unwrap();
+            deck.swap(position, unknown);
+            assert!(submit(&invalid).is_err());
+        }
+        let mut invalid = assignment.clone();
+        let normal = invalid[&deck_zone]
+            .iter()
+            .position(|d| !duel.hidden_card(other, *d).keywords.contains(hidden))
+            .unwrap();
+        let normal_card = invalid[&deck_zone][normal];
+        invalid.get_mut(&deck_zone).unwrap()[normal] = invalid[&concealed][0];
+        invalid.get_mut(&concealed).unwrap()[0] = normal_card;
+        assert_eq!(
+            submit(&invalid).err(),
+            Some(SamplingError::Sampler(
+                DeterminizationError::NoLegalConcealedCard
+            ))
+        );
+        let mut missing = assignment.clone();
+        missing.get_mut(&hand).unwrap().pop();
+        assert!(submit(&missing).is_err());
+        for (&zone, cards) in &original {
+            assert_eq!(faces(duel.world(), zone), *cards);
+        }
+        assert_eq!(
+            duel.observe(viewer).unwrap().known_deck_positions(),
+            positions
+        );
         let belief = BTreeMap::from([(fixed[0].2.definition, 1.0)]);
         for seed in 0..32 {
             let sampled = duel

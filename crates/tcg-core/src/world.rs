@@ -16,7 +16,7 @@ use std::{
 use crate::{CardDefId, EntityId, EntityRef, Incarnation, SeatId, SeatMask, ZoneId};
 
 pub use self::determinize::{
-    HiddenCard, HiddenZone, SamplingError, determinize, mix_belief_with_floor,
+    HiddenCard, HiddenZone, SamplingError, assign_hidden, determinize, mix_belief_with_floor,
 };
 pub use self::{
     snapshot::{SnapshotError, SnapshotIdentity},
