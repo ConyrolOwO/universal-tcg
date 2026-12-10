@@ -1,0 +1,291 @@
+//! NumPy owns each Rust Vec after transfer. Frame rows carry exact lengths,
+//! offsets and the visibility policy; no card list is fetched by Python.
+use crate::{
+    common::schema::BridgeAction,
+    riftbound::{
+        feat4::{
+            Symbol,
+            env::{EnvPool, PackedPaths, SearchRoot, WirePath, from_wire, to_wire},
+        },
+        pack_store::LoadedDeck,
+    },
+    v4::{
+        OppDecklistVisibility, UniversalWorldIr,
+        pack::{NumericBuffer, PackedWorldBatch},
+    },
+};
+use numpy::{PyArray1, PyArrayMethods};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use std::{
+    path::Path,
+    sync::{Mutex, MutexGuard},
+};
+
+fn invalid(msg: impl ToString) -> PyErr {
+    PyValueError::new_err(msg.to_string())
+}
+
+pub(super) fn pack_worlds<'py>(
+    py: Python<'py>,
+    worlds: &[&UniversalWorldIr],
+) -> PyResult<Bound<'py, PyDict>> {
+    let batch = PackedWorldBatch::pack(worlds).map_err(invalid)?;
+    let out = PyDict::new(py);
+    out.set_item("abi", batch.abi)?;
+    for (name, columns, values) in batch.into_buffers() {
+        let n = columns.len();
+        match values {
+            NumericBuffer::I64(v) => {
+                let rows = v.len() / n;
+                out.set_item(name, PyArray1::from_vec(py, v).reshape([rows, n])?)?;
+            }
+            NumericBuffer::U64(v) => {
+                let rows = v.len() / n;
+                out.set_item(name, PyArray1::from_vec(py, v).reshape([rows, n])?)?;
+            }
+            NumericBuffer::U16(v) => out.set_item(name, PyArray1::from_vec(py, v))?,
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn pack_paths<'py>(
+    py: Python<'py>,
+    paths: &[Vec<Symbol>],
+) -> PyResult<Bound<'py, PyDict>> {
+    let batch = PackedPaths::pack(paths);
+    let out = PyDict::new(py);
+    let n = batch.symbols.len();
+    out.set_item(
+        "symbols",
+        PyArray1::from_vec(py, batch.symbols.into_flattened()).reshape([n, 4])?,
+    )?;
+    out.set_item("offsets", PyArray1::from_vec(py, batch.offsets))?;
+    Ok(out)
+}
+
+fn native(kind: &str, values: &[u32]) -> PyResult<BridgeAction> {
+    let index = |n: u32| u16::try_from(n).map_err(invalid);
+    Ok(match (kind, values) {
+        ("option", [n]) => BridgeAction::Option(index(*n)?),
+        ("amount", [v]) => BridgeAction::Amount(*v),
+        ("set", v) => BridgeAction::Set(v.iter().copied().map(index).collect::<PyResult<_>>()?),
+        ("ordered", v) => {
+            BridgeAction::Ordered(v.iter().copied().map(index).collect::<PyResult<_>>()?)
+        }
+        ("allocate", v) if v.len().is_multiple_of(2) => BridgeAction::Allocate(
+            v.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| Ok((index(pair[0])?, i32::try_from(pair[1]).map_err(invalid)?)))
+                .collect::<PyResult<_>>()?,
+        ),
+        _ => {
+            return Err(invalid(
+                "expected option, amount, set, ordered, or flat allocate pairs",
+            ));
+        }
+    })
+}
+
+/// A seat-scoped pool. reset takes (deck_a, deck_b, seed) per slot.
+/// All paths use [tag, value, viewer, request] rows, with tags 0=verb, 1=pointer,
+/// 2=integer. Viewer and request are zero on non-pointer symbols.
+#[pyclass]
+pub(super) struct Feat4EnvPool {
+    core: Mutex<EnvPool>,
+}
+impl Feat4EnvPool {
+    pub(super) fn lock(&self) -> PyResult<LockedPool<'_>> {
+        let core = self
+            .core
+            .lock()
+            .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("feat4 pool mutex poisoned"))?;
+        Ok(LockedPool { core })
+    }
+}
+pub(super) struct LockedPool<'a> {
+    core: MutexGuard<'a, EnvPool>,
+}
+impl LockedPool<'_> {
+    pub(super) fn root(&self, slot: usize) -> PyResult<SearchRoot<'_>> {
+        self.core.root(slot).map_err(invalid)
+    }
+    pub(super) fn deck(&self, index: usize) -> PyResult<&LoadedDeck> {
+        self.core
+            .catalog
+            .get(index)
+            .ok_or_else(|| invalid("deck index out of bounds"))
+    }
+}
+#[pymethods]
+impl Feat4EnvPool {
+    #[new]
+    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false))]
+    fn new(
+        pack_path: &str,
+        decks_dir: &str,
+        num_envs: usize,
+        known_to_viewer: bool,
+    ) -> PyResult<Self> {
+        let visibility = if known_to_viewer {
+            OppDecklistVisibility::KnownToViewer
+        } else {
+            OppDecklistVisibility::UnknownToViewer
+        };
+        Ok(Self {
+            core: Mutex::new(
+                EnvPool::new(
+                    Path::new(pack_path),
+                    Path::new(decks_dir),
+                    num_envs,
+                    visibility,
+                )
+                .map_err(invalid)?,
+            ),
+        })
+    }
+    #[getter]
+    fn num_envs(&self) -> PyResult<usize> {
+        Ok(self.lock()?.core.num_envs())
+    }
+    #[getter]
+    fn deck_ids(&self) -> PyResult<Vec<String>> {
+        Ok(self
+            .lock()?
+            .core
+            .catalog
+            .iter()
+            .map(|d| d.deck_id.clone())
+            .collect())
+    }
+    #[getter]
+    fn card_ids(&self) -> PyResult<Vec<String>> {
+        Ok(self.lock()?.core.pack.card_ids.clone())
+    }
+    fn reset(&mut self, games: Vec<(usize, usize, u64)>) -> PyResult<()> {
+        self.lock()?.core.reset(&games).map_err(invalid)
+    }
+    /// Return exact-length active frames in slot order, with slot_ids for scatter.
+    /// Winners is indexed by original slot and contains -1 while the game is live.
+    fn observe<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let env = self.lock()?;
+        let mut worlds = vec![];
+        let mut ids = vec![];
+        let mut winners = vec![];
+        for slot in 0..env.core.num_envs() {
+            let winner = env.core.winner(slot).map_err(invalid)?;
+            winners.push(winner.map_or(-1, i16::from));
+            if winner.is_none() {
+                ids.push(slot as u64);
+                worlds.push(env.core.decision(slot).map_err(invalid)?.into_world());
+            }
+        }
+        drop(env);
+        let d = pack_worlds(py, &worlds.iter().collect::<Vec<_>>())?;
+        d.set_item("slot_ids", PyArray1::from_vec(py, ids))?;
+        d.set_item("winners", PyArray1::from_vec(py, winners))?;
+        Ok(d)
+    }
+    /// Sparse complete action list, plus an exhaustive flag. A cap does not
+    /// silently turn a partial list into the native legal action count.
+    #[pyo3(signature=(slot,limit=32))]
+    fn legal_sequences<'py>(
+        &self,
+        py: Python<'py>,
+        slot: usize,
+        limit: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let env = self.lock()?;
+        let (paths, all) = env
+            .core
+            .decision(slot)
+            .map_err(invalid)?
+            .legal_sequences(limit);
+        drop(env);
+        let result = pack_paths(py, &paths)?;
+        result.set_item("exhaustive", all)?;
+        Ok(result)
+    }
+    fn prefix_mask(&self, slot: usize, prefix: WirePath) -> PyResult<WirePath> {
+        let env = self.lock()?;
+        let c = env.core.decision(slot).map_err(invalid)?;
+        Ok(to_wire(&c.mask(&from_wire(&prefix).map_err(invalid)?)))
+    }
+    /// CSR of legal symbols for each supplied (slot, prefix) pair.
+    fn prefix_masks<'py>(
+        &self,
+        py: Python<'py>,
+        queries: Vec<(usize, WirePath)>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let env = self.lock()?;
+        let mut masks = Vec::with_capacity(queries.len());
+        let mut codecs = std::collections::BTreeMap::new();
+        for (slot, prefix) in queries {
+            let codec = match codecs.entry(slot) {
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    v.insert(env.core.decision(slot).map_err(invalid)?)
+                }
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            };
+            masks.push(codec.mask(&from_wire(&prefix).map_err(invalid)?));
+        }
+        drop(codecs);
+        drop(env);
+        pack_paths(py, &masks)
+    }
+    /// Encode option/amount with one value, set/ordered with candidate indices,
+    /// or allocate with alternating candidate indices and amounts.
+    fn encode(&self, slot: usize, kind: &str, values: Vec<u32>) -> PyResult<WirePath> {
+        let env = self.lock()?;
+        let codec = env.core.decision(slot).map_err(invalid)?;
+        let seq = codec
+            .encode(&native(kind, &values)?)
+            .ok_or_else(|| invalid("illegal native action"))?;
+        Ok(to_wire(&seq))
+    }
+    fn decode(&self, slot: usize, path: WirePath) -> PyResult<(&'static str, Vec<u32>)> {
+        let env = self.lock()?;
+        let codec = env.core.decision(slot).map_err(invalid)?;
+        let action = codec
+            .decode(&from_wire(&path).map_err(invalid)?)
+            .ok_or_else(|| invalid("illegal complete action"))?;
+        Ok(match action {
+            BridgeAction::Option(v) => ("option", vec![v.into()]),
+            BridgeAction::Amount(v) => ("amount", vec![v]),
+            BridgeAction::Set(v) => ("set", v.into_iter().map(u32::from).collect()),
+            BridgeAction::Ordered(v) => ("ordered", v.into_iter().map(u32::from).collect()),
+            BridgeAction::Allocate(v) => (
+                "allocate",
+                v.into_iter()
+                    .flat_map(|(i, a)| [u32::from(i), a as u32])
+                    .collect(),
+            ),
+        })
+    }
+    /// Atomically advance any nonduplicated subset. Returns winners in input
+    /// order (None for a still-live game).
+    fn step(&mut self, actions: Vec<(usize, WirePath)>) -> PyResult<Vec<Option<u8>>> {
+        let batch = actions
+            .into_iter()
+            .map(|(id, path)| Ok((id, from_wire(&path)?)))
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(invalid)?;
+        let mut env = self.lock()?;
+        env.core.step(&batch).map_err(invalid)?;
+        batch
+            .iter()
+            .map(|(id, _)| env.core.winner(*id).map_err(invalid))
+            .collect()
+    }
+}
+
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Feat4EnvPool>()?;
+    let schema = PyDict::new(m.py());
+    for &(name, cols) in PackedWorldBatch::COLUMNS {
+        schema.set_item(name, cols.to_vec())?;
+    }
+    schema.set_item("symbols", ["kind", "value", "viewer", "request"])?;
+    m.add("FEAT4_COLUMNS", schema)
+}

@@ -1518,3 +1518,38 @@ fn unordered_twins_sort_by_live_might_before_handle() {
             .unwrap()
     );
 }
+
+/// Real pending response chain. Only the casting seat has spare resources.
+pub(super) fn search_chain() -> (Session, &'static LoadedPack, SessionRequest) {
+    let mut setup = Setup::new();
+    let pack = setup.pack;
+    let unit = setup.owned("watchful-sentry", A, SeatZone::Base);
+    let spell = setup.owned("discipline", A, SeatZone::Hand);
+    setup.owned("discipline", A, SeatZone::Hand);
+    let mut duel = setup.duel();
+    fund(&mut duel, pack, spell, A, 8);
+    duel.cast(SpellChoice {
+        actor: A,
+        source: spell,
+        targets: &[vec![unit]],
+        chain_target: None,
+    })
+    .unwrap();
+    let mut s = Session::new(duel);
+    let r = next(&mut s);
+    (s, pack, r)
+}
+
+pub(super) fn forced_spell_target() -> (Session, &'static LoadedPack, SessionRequest) {
+    let mut setup = Setup::new();
+    let pack = setup.pack;
+    let source = setup.owned("falling-star", A, SeatZone::Hand);
+    setup.add("navori-scout", B, setup.entry.zones.fields[0]);
+    let mut d = setup.duel();
+    fund(&mut d, pack, source, A, 16);
+    let mut s = Session::new(d);
+    let r = next(&mut s);
+    choose(&mut s, r, pack, 0x206, Some(source));
+    let r = next(&mut s);
+    (s, pack, r)
+}

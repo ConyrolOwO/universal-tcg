@@ -1,0 +1,272 @@
+//! Riftbound implementation of the complete-world and search boundaries.
+//! Neither the engine nor the simulator sees the evaluator's marginal predictions.
+use super::{
+    Decklist, PublicHistory, RequestCodec, Symbol,
+    belief::{OpponentDeck, WorldAssignment, WorldPlan},
+    encode_request,
+    env::SearchRoot,
+};
+use crate::{
+    riftbound::pack_store::{LoadedDeck, LoadedPack},
+    v4::{
+        Verb,
+        mcts::{Position, Projection, Search, Successor, V4SearchBudget},
+    },
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tcg_core::{
+    SeatId,
+    random::{RngSource, Xoshiro256PlusPlus},
+};
+use tcg_riftbound::duel::{RiftboundSession, SessionProgress, SessionRequest};
+
+pub type Action = Vec<Symbol>;
+pub type RiftSearch = Search<RiftPosition>;
+type Session = RiftboundSession<'static, Xoshiro256PlusPlus>;
+
+pub struct RiftPosition {
+    session: Session,
+    request: SessionRequest,
+    history: PublicHistory,
+    first: Option<SeatId>,
+    pack: &'static LoadedPack,
+    /// Closed tournaments never retain a reference to either actual list.
+    decks: Option<Arc<[LoadedDeck; 2]>>,
+}
+
+impl RiftPosition {
+    fn deck(&self) -> Decklist<'_> {
+        match &self.decks {
+            Some(decks) => {
+                Decklist::KnownToViewer(&decks[1 - usize::from(self.request.actor.index())])
+            }
+            None => Decklist::UnknownToViewer,
+        }
+    }
+    pub fn codec(&self) -> Result<RequestCodec<'_, 'static, Xoshiro256PlusPlus>, String> {
+        encode_request(
+            &self.session,
+            self.request,
+            self.pack,
+            self.first,
+            self.deck(),
+            self.history.for_viewer(self.request.actor),
+        )
+    }
+}
+impl Position for RiftPosition {
+    type Action = Action;
+    fn actor(&self) -> u8 {
+        self.request.actor.index()
+    }
+    fn project(
+        &self,
+        limit: usize,
+        protect_responses: bool,
+        deadline: Instant,
+    ) -> Result<Projection<Action>, String> {
+        let codec = self.codec()?;
+        let mut protected = vec![];
+        let (actions, count, exact) = if let Some(paths) = codec.option_sequences() {
+            let mut first = Vec::new();
+            let mut n = 0;
+            for path in paths {
+                if n < limit {
+                    first.push(path.clone())
+                }
+                n += 1;
+                if matches!(path.first(), Some(Symbol::Verb(Verb::Pass | Verb::EndTurn)))
+                    || (protect_responses
+                        && codec.world.global.is_chain_window
+                        && matches!(
+                            path.first(),
+                            Some(Symbol::Verb(
+                                Verb::Play
+                                    | Verb::PlayAlt1
+                                    | Verb::PlayAlt2
+                                    | Verb::Activate1
+                                    | Verb::Activate2
+                                    | Verb::Activate3
+                                    | Verb::RevealOrFlip
+                            ))
+                        ))
+                {
+                    protected.push(path.clone());
+                }
+            }
+            (first, n, true)
+        } else {
+            let (paths, complete) = codec.legal_sequences_until(limit, Some(deadline));
+            let count = paths.len();
+            (paths, count, complete)
+        };
+        Ok(Projection {
+            world: codec.world,
+            actions,
+            protected,
+            count,
+            exact,
+        })
+    }
+    fn check_actions(&self, actions: &[(Action, f32)]) -> Result<(), String> {
+        let codec = self.codec()?;
+        for (seq, _) in actions {
+            let action = codec.decode(seq).ok_or("illegal Beam leaf")?;
+            if codec.encode(&action).as_ref() != Some(seq) {
+                return Err("noncanonical Beam sequence".into());
+            }
+        }
+        Ok(())
+    }
+    fn advance(&self, seq: &Action) -> Result<Successor<Self>, String> {
+        let mut session = self.session.clone();
+        let mut history = self.history.clone();
+        match history.step(
+            &mut session,
+            self.request,
+            self.pack,
+            self.first,
+            self.deck(),
+            seq,
+        )? {
+            SessionProgress::Finished { winner } => Ok(Successor::Winner(winner.index())),
+            SessionProgress::Choice(request) => Ok(Successor::Play(Self {
+                session,
+                request,
+                history,
+                first: self.first,
+                pack: self.pack,
+                decks: self.decks.clone(),
+            })),
+        }
+    }
+}
+
+pub enum Worlds<'a> {
+    Sampled(usize),
+    Explicit(&'a [WorldAssignment]),
+}
+/// Closed-list callers must supply one externally drawn, legal deck per world
+/// (or one fixed hypothesis). These hypotheses never enter the public IR.
+pub struct SearchInput<'a> {
+    pub worlds: Worlds<'a>,
+    pub weights: Option<&'a [f32]>,
+    pub hypotheses: Option<&'a [&'a LoadedDeck]>,
+    pub seed: u64,
+    pub budget: V4SearchBudget,
+    /// Time already spent on the current request, e.g. external Belief inference.
+    pub elapsed: Duration,
+}
+
+pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch, String> {
+    let begin = Instant::now();
+    let start = begin
+        .checked_sub(input.elapsed)
+        .ok_or("elapsed request time overflow")?;
+    input.budget.validate()?;
+    let m = match input.worlds {
+        Worlds::Sampled(m) => m,
+        Worlds::Explicit(worlds) => worlds.len(),
+    };
+    if m == 0 {
+        return Err("need at least one complete world".into());
+    }
+    if root.decks.is_some() && input.hypotheses.is_some() {
+        return Err("cannot override a public decklist".into());
+    }
+    if root.decks.is_none()
+        && !input
+            .hypotheses
+            .is_some_and(|d| d.len() == 1 || d.len() == m)
+    {
+        return Err(
+            "closed search requires an explicit legal deck hypothesis for each world".into(),
+        );
+    }
+    if let Some(weights) = input.weights
+        && (weights.len() != m
+            || !weights.iter().any(|&w| w > 0.)
+            || weights.iter().any(|w| !w.is_finite() || *w < 0.))
+    {
+        return Err("invalid world weights".into());
+    }
+    let decks = root.decks.map(|pair| Arc::new(pair.map(Clone::clone)));
+    let mut positions = Vec::new();
+    let mut rng = Xoshiro256PlusPlus::from_seed(input.seed);
+    let mut cached = None;
+    for i in 0..m {
+        // Never draw another sample after expiry. Explicit inputs are always
+        // validated in full, even when no simulation time remains. A partial
+        // batch can report a legal fallback only and cannot enter search.
+        if i > 0
+            && matches!(input.worlds, Worlds::Sampled(_))
+            && start.elapsed() >= Duration::from_millis(input.budget.deadline_ms)
+        {
+            break;
+        }
+        let different = input.hypotheses.is_some_and(|h| h.len() > 1);
+        if i == 0 || different {
+            let opponent = if let Some(pair) = root.decks {
+                OpponentDeck::KnownToViewer(pair[1 - usize::from(root.request.actor.index())])
+            } else {
+                OpponentDeck::UnknownToViewer(
+                    input.hypotheses.map(|h| h[if different { i } else { 0 }]),
+                )
+            };
+            cached = Some(WorldPlan::new(
+                root.session,
+                root.request,
+                root.pack,
+                root.first,
+                root.history.for_viewer(root.request.actor),
+                root.own,
+                opponent,
+            )?);
+        }
+        let plan = cached.as_ref().unwrap();
+        let sample_seed = rng.next_u64().map_err(|e| format!("{e:?}"))?;
+        let world_seed = rng.next_u64().map_err(|e| format!("{e:?}"))?;
+        let sampled;
+        let assignment = match input.worlds {
+            Worlds::Sampled(_) => {
+                sampled = plan.sample(sample_seed)?;
+                &sampled
+            }
+            Worlds::Explicit(worlds) => &worlds[i],
+        };
+        let session = plan
+            .submit(assignment, world_seed)
+            .map_err(|err| format!("world {i}: {err}"))?;
+        let history = root.history.for_search(&session, root.request.actor);
+        positions.push(RiftPosition {
+            session,
+            request: root.request,
+            history,
+            first: root.first,
+            pack: root.pack,
+            decks: decks.clone(),
+        });
+    }
+    let weights = if positions.len() == m {
+        input.weights
+    } else {
+        None
+    };
+    Search::from_validated(
+        positions,
+        weights,
+        input.budget,
+        input.seed,
+        start,
+        begin.elapsed(),
+    )
+}
+
+// These tests use real signed sessions. Model replies are exact distributions
+// over the native legal paths of a leaf, never substituted game transitions.
+#[cfg(test)]
+#[path = "mcts_tests.rs"]
+mod tests;

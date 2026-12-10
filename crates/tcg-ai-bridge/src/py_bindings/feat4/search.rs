@@ -1,0 +1,398 @@
+//! Public Python wire protocol. A row is identified by (slot, leaf_id).
+//! Only Beam results carry paths back. Teacher-forced rows reuse Rust's paths.
+use super::{
+    belief::PyBelief,
+    env::{Feat4EnvPool, LockedPool, pack_paths, pack_worlds},
+};
+use crate::{
+    riftbound::{
+        feat4::{
+            belief::{OpponentDeck, WorldAssignment, WorldPlan},
+            env::{WirePath, from_wire, to_wire},
+            mcts::{self, RiftSearch, SearchInput, Worlds},
+        },
+        pack_store::LoadedDeck,
+    },
+    v4::mcts::{Evaluation, EvaluationKind, V4SearchBudget},
+};
+use numpy::IntoPyArray;
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
+
+type Row = (usize, u64, f32, Vec<f32>, Vec<WirePath>);
+type Layout = std::collections::BTreeMap<u8, Vec<Option<u32>>>;
+
+fn bad(reason: impl ToString) -> PyErr {
+    PyValueError::new_err(reason.to_string())
+}
+fn budget(options: Option<&Bound<'_, PyDict>>) -> PyResult<V4SearchBudget> {
+    let mut b = V4SearchBudget::default();
+    if let Some(options) = options {
+        macro_rules! parse {
+            ($($field:ident),+) => {
+                for (key,v) in options.iter(){
+                    match key.extract::<String>()?.as_str(){
+                        $(stringify!($field)=>b.$field=v.extract()?,)+
+                        other=>return Err(bad(format!("unknown V4 budget parameter {other}"))),
+                    }
+                }
+            }
+        }
+        parse!(
+            sims_per_world,
+            max_depth,
+            quiescence_depth,
+            deadline_ms,
+            k_enum,
+            force_beam,
+            b0,
+            b_max,
+            c_pw,
+            alpha,
+            z_min,
+            protect_responses,
+            c_puct,
+            risk_lambda,
+            root_gumbel_scale
+        );
+    }
+    b.validate().map_err(bad)?;
+    Ok(b)
+}
+fn plan<'a>(
+    pool: &'a LockedPool<'_>,
+    slot: usize,
+    hypothesis: Option<usize>,
+) -> PyResult<WorldPlan<'a, 'static>> {
+    let r = pool.root(slot)?;
+    let opponent = match (r.decks, hypothesis) {
+        (Some(decks), None) => {
+            OpponentDeck::KnownToViewer(decks[1 - usize::from(r.request.actor.index())])
+        }
+        (None, Some(index)) => OpponentDeck::UnknownToViewer(Some(pool.deck(index)?)),
+        (Some(_), Some(_)) => return Err(bad("cannot replace a public decklist")),
+        _ => return Err(bad("closed-list belief requires a sampled legal deck")),
+    };
+    WorldPlan::new(
+        r.session,
+        r.request,
+        r.pack,
+        r.first,
+        r.history.for_viewer(r.request.actor),
+        r.own,
+        opponent,
+    )
+    .map_err(bad)
+}
+
+/// Batch one or more active post-mulligan requests. All nested input lists
+/// follow slots, then worlds. Assignments are zone -> full ordered definition IDs.
+#[pyclass(name = "Feat4MctsBatchSearch")]
+struct PySearch {
+    searches: std::sync::Mutex<Vec<(usize, RiftSearch)>>,
+}
+
+impl PySearch {
+    fn inner(&mut self) -> PyResult<&mut Vec<(usize, RiftSearch)>> {
+        self.searches
+            .get_mut()
+            .map_err(|_| bad("poisoned search state"))
+    }
+}
+#[pymethods]
+impl PySearch {
+    #[new]
+    #[pyo3(signature=(pool,slots,*,num_worlds=16,seed=0,options=None,assignments=None,weights=None,hypotheses=None,elapsed_us=0))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        pool: &Feat4EnvPool,
+        slots: Vec<usize>,
+        num_worlds: usize,
+        seed: u64,
+        options: Option<&Bound<'_, PyDict>>,
+        assignments: Option<Vec<Vec<WorldAssignment>>>,
+        weights: Option<Vec<Vec<f32>>>,
+        hypotheses: Option<Vec<Vec<usize>>>,
+        elapsed_us: u64,
+    ) -> PyResult<Self> {
+        let started = Instant::now();
+        let budget = budget(options)?;
+        if slots.is_empty()
+            || slots.iter().collect::<BTreeSet<_>>().len() != slots.len()
+            || [
+                assignments.as_ref().map(Vec::len),
+                weights.as_ref().map(Vec::len),
+                hypotheses.as_ref().map(Vec::len),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|n| n != slots.len())
+        {
+            return Err(bad("expected unique slots and one input group per slot"));
+        }
+        let pool = pool.lock()?;
+        let mut searches = Vec::new();
+        for (i, slot) in slots.into_iter().enumerate() {
+            let root = pool.root(slot)?;
+            let decks: Option<Vec<&LoadedDeck>> = hypotheses
+                .as_ref()
+                .map(|rows| {
+                    rows[i]
+                        .iter()
+                        .map(|&id| pool.deck(id))
+                        .collect::<PyResult<_>>()
+                })
+                .transpose()?;
+            let input = SearchInput {
+                worlds: assignments
+                    .as_ref()
+                    .map_or(Worlds::Sampled(num_worlds), |a| Worlds::Explicit(&a[i])),
+                budget: budget.clone(),
+                weights: weights.as_ref().map(|rows| rows[i].as_slice()),
+                seed: seed.wrapping_add(slot as u64),
+                hypotheses: decks.as_deref(),
+                elapsed: Duration::from_micros(elapsed_us).saturating_add(started.elapsed()),
+            };
+            searches.push((slot, mcts::start(root, input).map_err(bad)?));
+        }
+        Ok(Self {
+            searches: std::sync::Mutex::new(searches),
+        })
+    }
+
+    /// Returns the stepwise Belief and public slot layout. None denotes a free slot.
+    #[staticmethod]
+    #[pyo3(signature=(pool,slot,hypothesis=None))]
+    fn belief_plan(
+        pool: &Feat4EnvPool,
+        slot: usize,
+        hypothesis: Option<usize>,
+    ) -> PyResult<(PyBelief, Layout)> {
+        let pool = pool.lock()?;
+        let p = plan(&pool, slot, hypothesis)?;
+        Ok((PyBelief(p.spec()), p.layout()))
+    }
+    /// Bind explicit AR results in top-to-bottom order without resampling them.
+    #[staticmethod]
+    #[pyo3(signature=(pool,slot,concealed,hand,deck,*,seed=0,hypothesis=None))]
+    fn materialize(
+        pool: &Feat4EnvPool,
+        slot: usize,
+        concealed: Vec<u32>,
+        hand: Vec<u32>,
+        deck: Vec<u32>,
+        seed: u64,
+        hypothesis: Option<usize>,
+    ) -> PyResult<WorldAssignment> {
+        plan(&pool.lock()?, slot, hypothesis)?
+            .materialize(&concealed, &hand, &deck, seed)
+            .map_err(bad)
+    }
+    #[staticmethod]
+    #[pyo3(signature=(pool,slot,seed,hypothesis=None))]
+    fn sample_world(
+        pool: &Feat4EnvPool,
+        slot: usize,
+        seed: u64,
+        hypothesis: Option<usize>,
+    ) -> PyResult<WorldAssignment> {
+        plan(&pool.lock()?, slot, hypothesis)?
+            .sample(seed)
+            .map_err(bad)
+    }
+
+    /// Rows contain (slot, id, kind, width, depth, world index or None).
+    /// sequence_offsets index teacher-forcing paths. masks has one path per
+    /// symbol of the flattened teacher-forcing paths, including STOP.
+    fn observe_leaves<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let mut frames = Vec::new();
+        let mut times = Vec::new();
+        let mut meta = Vec::new();
+        let mut paths = vec![];
+        let mut protected = vec![];
+        let mut masks = vec![];
+        let mut offsets = vec![0u64];
+        let mut protected_offsets = vec![0u64];
+        for (slot, s) in self.inner()? {
+            if s.check_stop() {
+                continue;
+            }
+            let started = Instant::now();
+            for q in s.leaves() {
+                let kind = match q.kind {
+                    EvaluationKind::Enumerate => "enumerate",
+                    EvaluationKind::Beam => "beam",
+                    EvaluationKind::Protected => "protected",
+                };
+                let width = if q.kind == EvaluationKind::Protected {
+                    q.sequences.len()
+                } else {
+                    q.width
+                };
+                meta.push((*slot, q.id, kind, width, q.depth, q.world_index));
+                frames.push(q.world.as_ref());
+                if !q.sequences.is_empty() {
+                    let codec = s.position(q.id).map_err(bad)?.codec().map_err(bad)?;
+                    for path in &q.sequences {
+                        for k in 0..path.len() {
+                            masks.push(codec.mask(&path[..k]))
+                        }
+                    }
+                }
+                paths.extend_from_slice(&q.sequences);
+                offsets.push(paths.len() as u64);
+                protected.extend_from_slice(&q.protected);
+                protected_offsets.push(protected.len() as u64);
+            }
+            times.push((*slot, started.elapsed()));
+        }
+        let packing = Instant::now();
+        let out = PyDict::new(py);
+        out.set_item("rows", meta)?;
+        out.set_item("observation", pack_worlds(py, &frames)?)?;
+        out.set_item("sequences", pack_paths(py, &paths)?)?;
+        out.set_item("sequence_offsets", offsets.into_pyarray(py))?;
+        out.set_item("protected", pack_paths(py, &protected)?)?;
+        out.set_item("protected_offsets", protected_offsets.into_pyarray(py))?;
+        out.set_item("masks", pack_paths(py, &masks)?)?;
+        let packed = packing.elapsed();
+        for (slot, s) in self.inner()? {
+            if let Some((_, elapsed)) = times.iter().find(|(k, _)| *k == *slot) {
+                s.record_encoding(*elapsed + packed)
+            }
+        }
+        Ok(out)
+    }
+    /// One native continuation mask per Beam prefix on this row.
+    fn prefix_masks<'py>(
+        &mut self,
+        py: Python<'py>,
+        slot: usize,
+        id: u64,
+        prefixes: Vec<WirePath>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (_, s) = self
+            .inner()?
+            .iter_mut()
+            .find(|(k, _)| *k == slot)
+            .ok_or_else(|| bad("unknown search slot"))?;
+        if s.expired() {
+            return Err(bad("search deadline reached"));
+        }
+        let begin = Instant::now();
+        let codec = s.position(id).map_err(bad)?.codec().map_err(bad)?;
+        let masks = prefixes
+            .iter()
+            .map(|p| from_wire(p).map(|path| codec.mask(&path)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(bad)?;
+        let out = pack_paths(py, &masks)?;
+        s.record_encoding(begin.elapsed());
+        Ok(out)
+    }
+
+    /// (slot, id, acting-seat value, joint log probabilities, Beam paths).
+    /// Pass [] as the last field for enumerate and protected rows.
+    fn apply_leaf_evaluations(&mut self, py: Python<'_>, rows: Vec<Row>) -> PyResult<bool> {
+        let mut it = rows.into_iter();
+        let mut batches = Vec::new();
+        for (slot, s) in self.inner()? {
+            let mut evals = vec![];
+            for q in s.leaves() {
+                let (k, id, value, logp, paths) =
+                    it.next().ok_or_else(|| bad("incomplete wave"))?;
+                if *slot != k || id != q.id {
+                    return Err(bad("stale or reordered wave"));
+                }
+                let actions = if q.kind == EvaluationKind::Beam {
+                    paths
+                        .iter()
+                        .map(|p| from_wire(p))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(bad)?
+                } else if paths.is_empty() {
+                    q.sequences.clone()
+                } else {
+                    return Err(bad("unexpected teacher-forcing paths"));
+                };
+                if actions.len() != logp.len() {
+                    return Err(bad("one joint score per sequence required"));
+                }
+                evals.push(Evaluation {
+                    id,
+                    value,
+                    scores: actions.into_iter().zip(logp).collect(),
+                })
+            }
+            batches.push(evals);
+        }
+        if it.next().is_some() {
+            return Err(bad("extra wave rows"));
+        }
+        let searches = self.inner()?;
+        py.allow_threads(|| {
+            let mut prepared = Vec::new();
+            for ((_, s), evals) in searches.iter_mut().zip(batches) {
+                prepared.push(if evals.is_empty() {
+                    None
+                } else {
+                    Some(s.prepare(evals)?)
+                });
+            }
+            for ((_, s), updates) in searches.iter_mut().zip(prepared) {
+                if let Some(updates) = updates {
+                    s.commit(updates)?
+                }
+            }
+            Ok::<(), String>(())
+        })
+        .map_err(bad)?;
+        self.is_done()
+    }
+    fn is_done(&mut self) -> PyResult<bool> {
+        Ok(self.inner()?.iter_mut().all(|(_, s)| s.check_stop()))
+    }
+    fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        self.inner()?
+            .iter_mut()
+            .map(|(slot, s)| {
+                let result = s.finish().map_err(bad)?;
+                let d = PyDict::new(py);
+                d.set_item("slot", *slot)?;
+                d.set_item("best_action", result.best_action.map(|path| to_wire(&path)))?;
+                d.set_item("actions", pack_paths(py, &result.actions)?)?;
+                d.set_item("log_pi", result.log_pi.into_pyarray(py))?;
+                d.set_item("prior", result.prior.into_pyarray(py))?;
+                d.set_item("improved_policy", result.improved_policy.into_pyarray(py))?;
+                d.set_item("q_means", result.q_means.into_pyarray(py))?;
+                d.set_item("q_stds", result.q_stds.into_pyarray(py))?;
+                d.set_item("per_world_visits", result.per_world_visits)?;
+                d.set_item("per_world_q", result.per_world_q)?;
+                let t = result.telemetry;
+                d.set_item("native_legal_action_count", t.native_legal_action_count)?;
+                d.set_item("native_count_exact", t.native_count_exact)?;
+                d.set_item("is_forced_single_action", t.is_forced_single_action)?;
+                d.set_item("is_searchable_request", t.is_searchable_request)?;
+                d.set_item("reached_target_sims", t.reached_target_sims)?;
+                d.set_item("timed_out", t.timed_out)?;
+                d.set_item("z_union_mass", t.z_union_mass)?;
+                d.set_item("widening_count", t.widening_count)?;
+                d.set_item("protected_rescore_count", t.protected_rescore_count)?;
+                d.set_item("quiescence_steps", t.quiescence_steps)?;
+                d.set_item("completed_sims", t.completed_sims)?;
+                d.set_item("worlds_validated", t.worlds_validated)?;
+                d.set_item("world_validate_us", t.world_validate_us)?;
+                d.set_item("encode_us", t.encode_us)?;
+                d.set_item("tree_advance_us", t.tree_advance_us)?;
+                d.set_item("total_us", t.total_us)?;
+                Ok(d)
+            })
+            .collect()
+    }
+}
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PySearch>()
+}

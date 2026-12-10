@@ -1,6 +1,9 @@
 //! Riftbound projection and request-local action grammar.
+pub mod belief;
 mod codec;
+pub mod env;
 mod history;
+pub mod mcts;
 pub use history::{HistoryView, PublicHistory};
 mod world;
 pub use codec::{CandidateClass, RequestCodec, Symbol, classify};

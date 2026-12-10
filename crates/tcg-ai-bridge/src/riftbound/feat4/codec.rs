@@ -502,6 +502,56 @@ impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
         self.session
             .ranked_prefix_legality(self.request, ranks, &self.order)
     }
+    /// Bounded traversal of the native completion trie. An extra leaf distinguishes
+    /// a truncated lower bound from a complete list even at exactly the limit.
+    pub fn legal_sequences(&self, limit: usize) -> (Vec<Vec<Symbol>>, bool) {
+        self.legal_sequences_until(limit, None)
+    }
+    pub(super) fn legal_sequences_until(
+        &self,
+        limit: usize,
+        deadline: Option<std::time::Instant>,
+    ) -> (Vec<Vec<Symbol>>, bool) {
+        if let Grammar::Options { by_sequence, .. } = &self.grammar {
+            return (
+                by_sequence.keys().take(limit).cloned().collect(),
+                by_sequence.len() <= limit,
+            );
+        }
+        let mut leaves = Vec::new();
+        let mut path = Vec::new();
+        let mut stack = vec![self.mask(&path).into_iter()];
+        while let Some(frame) = stack.last_mut() {
+            // Certify forced vs searchable even when the request arrived late.
+            if leaves.len() >= 2 && deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return (leaves, false);
+            }
+            let Some(s) = frame.next() else {
+                stack.pop();
+                path.pop();
+                continue;
+            };
+            path.push(s);
+            if s == Symbol::Verb(Verb::Stop) {
+                if leaves.len() == limit {
+                    return (leaves, false);
+                }
+                leaves.push(path.clone());
+                path.pop();
+            } else {
+                stack.push(self.mask(&path).into_iter());
+            }
+        }
+        (leaves, true)
+    }
+
+    pub(super) fn option_sequences(&self) -> Option<impl Iterator<Item = &Vec<Symbol>>> {
+        match &self.grammar {
+            Grammar::Options { by_sequence, .. } => Some(by_sequence.keys()),
+            _ => None,
+        }
+    }
+
     pub fn mask(&self, path: &[Symbol]) -> Vec<Symbol> {
         match &self.grammar {
             Grammar::Options { by_sequence, .. } => by_sequence

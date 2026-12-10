@@ -967,7 +967,10 @@ fn mcts_mix_belief(belief_probs: Vec<f32>, uniform_floor: f32) -> Vec<f32> {
     mix_belief_with_floor(&belief_probs, uniform_floor)
 }
 
+mod feat4;
+
 pub fn register_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    feat4::register(m)?;
     m.add("FEAT_ABI_VERSION", FEAT_ABI_VERSION)?;
     m.add("NUM_REL_EDGE_TYPES", NUM_REL_EDGE_TYPES)?;
     for (name, value) in [

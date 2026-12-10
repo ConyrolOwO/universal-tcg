@@ -1,5 +1,8 @@
 //! Seat-local world and decoder ABI. Token indices are local to a single frame.
+pub mod belief;
+pub mod mcts;
 pub mod numbers;
+pub mod pack;
 
 use serde::Serialize;
 use std::collections::BTreeMap;

@@ -82,6 +82,52 @@ impl PublicHistory {
             journal: Some(&self.by_seat[usize::from(viewer.index())]),
         }
     }
+    /// Determinization replaces the opposite observation cache. Rebuild its
+    /// journal from the root seat's public transcript only. In particular,
+    /// never inherit pass omissions that depended on the real hidden hand.
+    pub(super) fn for_search<R: RngSource + Clone>(
+        &self,
+        fork: &RiftboundSession<'_, R>,
+        actor: SeatId,
+    ) -> Self {
+        let other = SeatId::new(1 - actor.index()).unwrap();
+        let root = &self.by_seat[usize::from(actor.index())];
+        let duel = fork.duel();
+        let view = fork.observe(other).expect("supported seat");
+        let remap = |handle| {
+            let obj = duel.visible_choice_entity(actor, handle)?;
+            let zone = duel.world().locate(obj.entity)?.zone;
+            view.cards_in(zone)?.iter().find_map(|c| {
+                (duel.visible_choice_entity(other, c.handle) == Some(obj)).then_some(c.handle)
+            })
+        };
+        let mut journal = root.clone();
+        for e in &mut journal.events {
+            e.viewer = other;
+            if matches!(e.verb, None | Some(Verb::HideOrSet)) {
+                e.public_face = None;
+                e.source = None;
+                e.target = None;
+            } else {
+                e.source = e.source.and_then(remap);
+                e.target = e.target.and_then(remap);
+            }
+        }
+        journal.on_board = journal
+            .on_board
+            .into_iter()
+            .filter_map(|(handle, age)| Some((remap(handle)?, age)))
+            .collect();
+        let mut by_seat = [root.clone(), journal];
+        if actor.index() != 0 {
+            by_seat.swap(0, 1);
+        }
+        Self {
+            by_seat,
+            public_step: self.public_step,
+            from_opening: self.from_opening,
+        }
+    }
     fn push(&mut self, mut e: PublicEvent) {
         e.step = self.public_step;
         let events = &mut self.by_seat[usize::from(e.viewer.index())].events;
@@ -359,5 +405,64 @@ impl PublicHistory {
         }
         *session = next;
         Ok(progress)
+    }
+}
+
+#[test]
+#[ignore = "requires signed V136 data"]
+fn search_rebuilds_the_other_journal_from_visible_objects() {
+    use super::{
+        belief::{OpponentDeck, WorldPlan},
+        env::EnvPool,
+    };
+    use crate::{common::schema::BridgeAction, v4::OppDecklistVisibility};
+    let (pack, decks) = crate::tests::real_pack_and_decks().unwrap();
+    let mut pool = EnvPool::new(&pack, &decks, 1, OppDecklistVisibility::KnownToViewer).unwrap();
+    pool.reset(&[(0, 1, 3000)]).unwrap();
+    for _ in 0..2 {
+        let path = pool
+            .decision(0)
+            .unwrap()
+            .encode(&BridgeAction::Set(vec![]))
+            .unwrap();
+        pool.step(&[(0, path)]).unwrap();
+    }
+    for seed in 1..=2 {
+        pool.step(&[(
+            0,
+            vec![Symbol::Verb(Verb::EndTurn), Symbol::Verb(Verb::Stop)],
+        )])
+        .unwrap();
+        let r = pool.root(0).unwrap();
+        let actor = r.request.actor;
+        let other = SeatId::new(1 - actor.index()).unwrap();
+        let mut source = r.history.clone();
+        source.by_seat[usize::from(other.index())] = Journal::default();
+        let plan = WorldPlan::new(
+            r.session,
+            r.request,
+            r.pack,
+            r.first,
+            source.for_viewer(actor),
+            r.own,
+            OpponentDeck::KnownToViewer(r.decks.unwrap()[usize::from(other.index())]),
+        )
+        .unwrap();
+        let fork = plan.submit(&plan.sample(seed).unwrap(), seed).unwrap();
+        let rebuilt = source.for_search(&fork, actor);
+        let root = &source.by_seat[usize::from(actor.index())];
+        let peer = &rebuilt.by_seat[usize::from(other.index())];
+        assert!(!root.events.is_empty() && !root.on_board.is_empty());
+        assert_eq!(peer.events.len(), root.events.len());
+        assert!(peer.events.iter().all(|e| e.viewer == other));
+        assert_eq!(peer.on_board.len(), root.on_board.len());
+        for h in root.on_board.keys() {
+            let obj = fork.duel().visible_choice_entity(actor, *h).unwrap();
+            assert!(
+                peer.on_board
+                    .keys()
+                    .any(|k| fork.duel().visible_choice_entity(other, *k) == Some(obj))
+            );
+        }
     }
 }
