@@ -34,7 +34,13 @@ from tcg_ai.v4 import V4Model, V4ModelConfig
 from tcg_ai.v4.checkpoint import save_v4_inference_safetensors
 from tcg_ai.v4.training import compute_v4_bc_loss_from_actions
 from tcg_ai.v4.training.runtime import ROOT, bridge
-from tcg_ai.v4.training.shards import load_v4_shard, move_action_batch, move_world_batch, pack_minibatch_cpu
+from tcg_ai.v4.training.shards import (
+    load_v4_shard,
+    merge_v4_shards,
+    move_action_batch,
+    move_world_batch,
+    pack_minibatch_cpu,
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -146,6 +152,24 @@ def _make_lr(step: int, total_steps: int, base_lr: float, warmup_frac: float, mi
     return base_lr * (min_lr_ratio + (1.0 - min_lr_ratio) * cosine)
 
 
+def _load_and_merge_group(
+    shard_paths: list[Path],
+    group_indices: list[int],
+    *,
+    pack_sha256: str,
+    card_ids_sha256: str,
+) -> dict[str, np.ndarray]:
+    if len(group_indices) == 1:
+        return load_v4_shard(shard_paths[group_indices[0]], pack_sha256=pack_sha256, card_ids_sha256=card_ids_sha256)
+    with ThreadPoolExecutor(max_workers=min(6, len(group_indices))) as pool:
+        futs = [
+            pool.submit(load_v4_shard, shard_paths[idx], pack_sha256=pack_sha256, card_ids_sha256=card_ids_sha256)
+            for idx in group_indices
+        ]
+        loaded = [fut.result() for fut in futs]
+    return merge_v4_shards(loaded)
+
+
 def _iter_shard_batches(
     shard: dict[str, np.ndarray],
     *,
@@ -158,9 +182,13 @@ def _iter_shard_batches(
     pack_workers: int,
     prefetch: int,
     drop_last: bool,
+    skip_random_explore: bool = False,
 ):
-    n_total = len(shard["outcomes"])
-    order = np.arange(n_total, dtype=np.int64)
+    if skip_random_explore and "is_random_explore" in shard:
+        order = np.flatnonzero(~shard["is_random_explore"]).astype(np.int64)
+    else:
+        order = np.arange(len(shard["outcomes"]), dtype=np.int64)
+    n_total = len(order)
     if shuffle:
         np.random.default_rng(seed).shuffle(order)
     usable = (n_total // (batch_size * world_size)) * (batch_size * world_size) if drop_last else n_total
@@ -224,6 +252,7 @@ def _evaluate(
     device: torch.device,
     use_bf16: bool,
     pack_workers: int,
+    skip_random_explore: bool = False,
 ) -> dict[str, float]:
     model.eval()
     sums = torch.zeros(7, dtype=torch.float64, device=device)
@@ -232,7 +261,7 @@ def _evaluate(
         if max_val_samples > 0 and seen >= max_val_samples:
             break
         shard = load_v4_shard(shard_path, pack_sha256=pack_sha256, card_ids_sha256=card_ids_sha256)
-        for world_cpu, actions_cpu, outcomes_cpu in _iter_shard_batches(
+        for world_cpu, actions_cpu, outcomes_cpu, probs_cpu in _iter_shard_batches(
             shard,
             batch_size=batch_size,
             rank=rank,
@@ -243,10 +272,12 @@ def _evaluate(
             pack_workers=pack_workers,
             prefetch=4,
             drop_last=False,
+            skip_random_explore=skip_random_explore,
         ):
             world = move_world_batch(world_cpu, device, non_blocking=device.type == "cuda")
             actions = move_action_batch(actions_cpu, device, non_blocking=device.type == "cuda")
             outcomes = outcomes_cpu.to(device, non_blocking=device.type == "cuda")
+            teacher_probs = probs_cpu.to(device, non_blocking=device.type == "cuda")
             n = len(outcomes)
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                 res = compute_v4_bc_loss_from_actions(
@@ -254,6 +285,7 @@ def _evaluate(
                     world,
                     actions,
                     outcomes=outcomes,
+                    teacher_probs=teacher_probs,
                     label_smoothing=0.0,
                     entropy_coef=0.0,
                     value_weight=1.0,
@@ -302,15 +334,23 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--max-shards", type=int, help="限制使用的最大分片数（如 108 做 Gate 1 快速对照）")
     cli.add_argument("--val-ratio", type=float, default=0.05, help="按分片留出的验证集比例")
     cli.add_argument("--max-val-samples", type=int, default=65536, help="每次验证最多评估的全局样本数")
-    cli.add_argument("--epochs", type=int, default=1, help="训练轮数（默认 1 轮防过拟合）")
+    cli.add_argument("--epochs", type=int, default=2, help="训练轮数（软目标推荐 2-3 轮）")
+    cli.add_argument("--shuffle-shards", type=int, default=6, help="每组联合混洗的分片数（打破单分片相关）")
+    cli.add_argument("--skip-random-explore", action="store_true", help="是否跳过 ε 随机探索帧")
     cli.add_argument("--batch-size", type=int, default=128, help="每卡单步批大小")
     cli.add_argument("--lr", type=float, default=3e-4, help="峰值学习率")
     cli.add_argument("--weight-decay", type=float, default=1e-4, help="AdamW 权重衰减")
     cli.add_argument("--warmup-frac", type=float, default=0.05, help="线性预热步数比例")
     cli.add_argument("--min-lr-ratio", type=float, default=0.1, help="Cosine 退火最低学习率比例")
-    cli.add_argument("--label-smoothing", type=float, default=0.05, help="多候选步均匀平滑系数")
-    cli.add_argument("--entropy-coef", type=float, default=0.02, help="策略熵正则系数")
-    cli.add_argument("--value-weight", type=float, default=1.0, help="公开胜率 BCE 权重")
+    cli.add_argument("--label-smoothing", type=float, default=0.0, help="多候选步均匀平滑系数（软教师默认 0.0）")
+    cli.add_argument("--entropy-coef", type=float, default=0.0, help="策略熵正则系数（软教师默认 0.0）")
+    cli.add_argument("--value-weight", type=float, default=0.25, help="公开胜率 BCE 权重（抑制单组价值背题）")
+    cli.add_argument("--value-smoothing", type=float, default=0.04, help="训练期公开胜率目标轻度平滑系数")
+    cli.add_argument(
+        "--value-subsample", type=float, default=0.125, help="每步参与公开价值反传的帧采样比例（稀释单局 200 帧重复）"
+    )
+    cli.add_argument("--value-lr-scale", type=float, default=0.25, help="公开价值头相对主干的独立学习率缩放系数")
+    cli.add_argument("--value-weight-decay", type=float, default=1e-2, help="公开价值头独立权重衰减")
     cli.add_argument("--z-weight", type=float, default=1e-4, help="配分函数平方正则权重")
     cli.add_argument("--grad-clip", type=float, default=1.0, help="梯度裁剪范数上限")
     cli.add_argument("--pack-workers", type=int, default=4, help="CPU 后台分桶打包线程数")
@@ -322,10 +362,24 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     cli.add_argument("--seed", type=int, default=20261210)
     args = cli.parse_args()
-    if min(args.epochs, args.batch_size, args.checkpoint_every_steps, args.log_interval, args.pack_workers) < 1:
-        cli.error("epochs, batch-size, checkpoint-every-steps, log-interval and pack-workers must be positive")
+    if (
+        min(
+            args.epochs,
+            args.shuffle_shards,
+            args.batch_size,
+            args.checkpoint_every_steps,
+            args.log_interval,
+            args.pack_workers,
+        )
+        < 1
+    ):
+        cli.error(
+            "epochs, shuffle-shards, batch-size, checkpoint-every-steps, log-interval and pack-workers must be positive"
+        )
     if not 0.0 <= args.val_ratio < 0.5:
         cli.error("val-ratio must be in [0, 0.5)")
+    if not 0.0 < args.value_subsample <= 1.0 or not 0.0 <= args.value_smoothing < 0.5 or args.value_lr_scale <= 0.0:
+        cli.error("invalid value-subsample, value-smoothing or value-lr-scale")
     return args
 
 
@@ -351,6 +405,7 @@ def _save_full_checkpoint(
             **metadata,
             "epoch": epoch,
             "shard_cursor": shard_cursor,
+            "group_cursor": shard_cursor,
             "global_step": global_step,
             "total_samples": total_samples,
             "model": model.state_dict(),
@@ -395,10 +450,22 @@ def main() -> None:
             card_id_dropout=args.card_id_dropout,
         )
         model = V4Model(cfg, table).to(device)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+        value_params = [p for name, p in model.named_parameters() if name.startswith("encoder.value_head.")]
+        base_params = [p for name, p in model.named_parameters() if not name.startswith("encoder.value_head.")]
+        optimizer = torch.optim.AdamW(
+            [
+                {"params": base_params, "lr": args.lr, "weight_decay": args.weight_decay, "lr_scale": 1.0},
+                {
+                    "params": value_params,
+                    "lr": args.lr * args.value_lr_scale,
+                    "weight_decay": args.value_weight_decay,
+                    "lr_scale": args.value_lr_scale,
+                },
+            ]
+        )
 
         start_epoch = 0
-        start_shard_cursor = 0
+        start_group_cursor = 0
         global_step = 0
         total_samples = 0
         if args.resume is not None:
@@ -408,7 +475,7 @@ def main() -> None:
             model.load_state_dict(ckpt["model"])
             optimizer.load_state_dict(ckpt["optimizer"])
             start_epoch = int(ckpt.get("epoch", 0))
-            start_shard_cursor = int(ckpt.get("shard_cursor", 0))
+            start_group_cursor = int(ckpt.get("group_cursor", ckpt.get("shard_cursor", 0)))
             global_step = int(ckpt.get("global_step", 0))
             total_samples = int(ckpt.get("total_samples", 0))
 
@@ -425,8 +492,13 @@ def main() -> None:
 
         # 用首个训练分片快速估算总更新步数，构造平滑 Warmup + Cosine 学习率曲线。
         probe = load_v4_shard(train_shards[0], pack_sha256=pack_sha256, card_ids_sha256=card_ids_sha256)
-        est_steps_per_shard = max(1, len(probe["outcomes"]) // (args.batch_size * world_size))
-        est_total_steps = max(1, est_steps_per_shard * len(train_shards) * args.epochs)
+        probe_n = (
+            int((~probe["is_random_explore"]).sum())
+            if args.skip_random_explore and "is_random_explore" in probe
+            else len(probe["outcomes"])
+        )
+        est_steps_per_shard = max(1e-6, probe_n / (args.batch_size * world_size))
+        est_total_steps = max(1, int(round(est_steps_per_shard * len(train_shards) * args.epochs)))
         del probe
 
         num_params = sum(p.numel() for p in model.parameters())
@@ -434,13 +506,17 @@ def main() -> None:
             print(
                 f"[V4-BC] tier={args.tier} params={num_params:,} world_size={world_size} "
                 f"bf16={use_bf16} compile={args.compile} train_shards={len(train_shards)} "
-                f"val_shards={len(val_shards)} est_steps={est_total_steps}",
+                f"val_shards={len(val_shards)} shuffle_shards={args.shuffle_shards} "
+                f"epochs={args.epochs} est_steps={est_total_steps}",
                 flush=True,
             )
 
         metrics_path = args.out_dir / "metrics.jsonl"
         ckpt_path = args.out_dir / "stage1_bc.pt"
         inf_path = args.out_dir / "stage1_bc.inference.safetensors"
+        best_inf_path = args.out_dir / "stage1_bc_best.inference.safetensors"
+        best_val_nll = float("inf")
+        best_epoch = 0
         t_start = time.perf_counter()
         window_t = t_start
         window_samples = 0
@@ -449,29 +525,36 @@ def main() -> None:
         for epoch in range(start_epoch, args.epochs):
             epoch_order = list(range(len(train_shards)))
             random.Random(args.seed + epoch * 9973).shuffle(epoch_order)
-            cursor_start = start_shard_cursor if epoch == start_epoch else 0
+            groups = [epoch_order[i : i + args.shuffle_shards] for i in range(0, len(epoch_order), args.shuffle_shards)]
+            cursor_start = start_group_cursor if epoch == start_epoch else 0
             model.train()
 
             with ThreadPoolExecutor(max_workers=1) as shard_loader:
                 next_fut: Future | None = None
-                if cursor_start < len(epoch_order):
-                    first_path = train_shards[epoch_order[cursor_start]]
+                if cursor_start < len(groups):
                     next_fut = shard_loader.submit(
-                        load_v4_shard, first_path, pack_sha256=pack_sha256, card_ids_sha256=card_ids_sha256
+                        _load_and_merge_group,
+                        train_shards,
+                        groups[cursor_start],
+                        pack_sha256=pack_sha256,
+                        card_ids_sha256=card_ids_sha256,
                     )
 
-                for cursor in range(cursor_start, len(epoch_order)):
+                for cursor in range(cursor_start, len(groups)):
                     assert next_fut is not None
                     shard = next_fut.result()
-                    if cursor + 1 < len(epoch_order):
-                        nxt_path = train_shards[epoch_order[cursor + 1]]
+                    if cursor + 1 < len(groups):
                         next_fut = shard_loader.submit(
-                            load_v4_shard, nxt_path, pack_sha256=pack_sha256, card_ids_sha256=card_ids_sha256
+                            _load_and_merge_group,
+                            train_shards,
+                            groups[cursor + 1],
+                            pack_sha256=pack_sha256,
+                            card_ids_sha256=card_ids_sha256,
                         )
                     else:
                         next_fut = None
 
-                    for world_cpu, actions_cpu, outcomes_cpu in _iter_shard_batches(
+                    for world_cpu, actions_cpu, outcomes_cpu, probs_cpu in _iter_shard_batches(
                         shard,
                         batch_size=args.batch_size,
                         rank=rank,
@@ -482,14 +565,23 @@ def main() -> None:
                         pack_workers=args.pack_workers,
                         prefetch=max(4, args.pack_workers * 2),
                         drop_last=world_size > 1,
+                        skip_random_explore=args.skip_random_explore,
                     ):
                         lr = _make_lr(global_step, est_total_steps, args.lr, args.warmup_frac, args.min_lr_ratio)
                         for group in optimizer.param_groups:
-                            group["lr"] = lr
+                            group["lr"] = lr * float(group.get("lr_scale", 1.0))
 
                         world = move_world_batch(world_cpu, device, non_blocking=device.type == "cuda")
                         actions = move_action_batch(actions_cpu, device, non_blocking=device.type == "cuda")
                         outcomes = outcomes_cpu.to(device, non_blocking=device.type == "cuda")
+                        teacher_probs = probs_cpu.to(device, non_blocking=device.type == "cuda")
+                        if args.value_subsample < 1.0:
+                            n_batch = len(outcomes)
+                            n_keep = max(1, int(round(n_batch * args.value_subsample)))
+                            value_mask = torch.zeros(n_batch, dtype=torch.bool, device=device)
+                            value_mask[torch.randperm(n_batch, device=device)[:n_keep]] = True
+                        else:
+                            value_mask = None
 
                         optimizer.zero_grad(set_to_none=True)
                         with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
@@ -498,9 +590,12 @@ def main() -> None:
                                 world,
                                 actions,
                                 outcomes=outcomes,
+                                teacher_probs=teacher_probs,
                                 label_smoothing=args.label_smoothing,
                                 entropy_coef=args.entropy_coef,
                                 value_weight=args.value_weight,
+                                value_smoothing=args.value_smoothing,
+                                value_mask=value_mask,
                                 z_weight=args.z_weight,
                             )
                         loss_out.loss.backward()
@@ -528,8 +623,8 @@ def main() -> None:
                                 )
                                 row = {
                                     "epoch": epoch + 1,
-                                    "shard": cursor + 1,
-                                    "shards_total": len(epoch_order),
+                                    "group": cursor + 1,
+                                    "groups_total": len(groups),
                                     "step": global_step,
                                     "total_samples": total_samples,
                                     "lr": lr,
@@ -541,7 +636,7 @@ def main() -> None:
                                 with metrics_path.open("a", encoding="utf-8") as mf:
                                     mf.write(json.dumps(row, ensure_ascii=False) + "\n")
                                 print(
-                                    f"[V4-BC e{epoch + 1} sh{cursor + 1}/{len(epoch_order)} step={global_step}] "
+                                    f"[V4-BC e{epoch + 1} grp{cursor + 1}/{len(groups)} step={global_step}] "
                                     f"loss={row['loss']:.4f} nll={row['nll']:.4f} "
                                     f"top1_nf={row['top1_non_forced_acc']:.3f} "
                                     f"brier={row['v_pub_brier']:.4f} ent={row['mean_step_entropy']:.3f} "
@@ -581,6 +676,7 @@ def main() -> None:
                     device=device,
                     use_bf16=use_bf16,
                     pack_workers=args.pack_workers,
+                    skip_random_explore=args.skip_random_explore,
                 )
                 if val_shards
                 else {}
@@ -597,11 +693,19 @@ def main() -> None:
                     metadata=metadata,
                     tier=args.tier,
                 )
+                ep_inf_path = args.out_dir / f"stage1_bc_e{epoch + 1}.inference.safetensors"
+                save_v4_inference_safetensors(ep_inf_path, model, card_ids=card_ids, **metadata)
                 save_v4_inference_safetensors(inf_path, model, card_ids=card_ids, **metadata)
+                cur_nll = float(val_metrics.get("val_nll", float("inf")))
+                if not val_metrics or cur_nll < best_val_nll:
+                    best_val_nll = cur_nll
+                    best_epoch = epoch + 1
+                    save_v4_inference_safetensors(best_inf_path, model, card_ids=card_ids, **metadata)
                 ep_summary = {
                     "epoch": epoch + 1,
                     "step": global_step,
                     "total_samples": total_samples,
+                    "inference_weights": str(ep_inf_path),
                     **val_metrics,
                 }
                 epoch_summaries.append(ep_summary)
@@ -620,13 +724,16 @@ def main() -> None:
                 "compile": args.compile,
                 "train_shards": len(train_shards),
                 "val_shards": len(val_shards),
+                "shuffle_shards": args.shuffle_shards,
                 "epochs": args.epochs,
+                "best_epoch": best_epoch,
                 "global_step": global_step,
                 "total_samples": total_samples,
                 "elapsed_seconds": round(elapsed, 2),
                 "avg_samples_per_sec": round(total_samples / max(elapsed, 1e-6), 1),
                 "checkpoint": str(ckpt_path),
                 "inference_weights": str(inf_path),
+                "best_inference_weights": str(best_inf_path),
                 "pack_sha256": pack_sha256,
                 **metadata,
                 "epoch_summaries": epoch_summaries,

@@ -41,6 +41,7 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--num-envs", type=int, default=72, help="并发环境槽位数")
     cli.add_argument("--temperature", type=float, default=0.85, help="Softmax 采样温度")
     cli.add_argument("--epsilon", type=float, default=0.10, help="均匀探索比例")
+    cli.add_argument("--max-teacher-paths", type=int, default=8, help="每帧导出的无噪声软教师路径上限")
     cli.add_argument("--legacy", action="store_true", help="是否改用旧版 legacy_tactical 教师")
     cli.add_argument("--shard-size", type=int, default=8192, help="每个 .npz 分片的目标帧数")
     cli.add_argument("--max-steps", type=int, default=2048, help="单局最大决策步数上限")
@@ -51,8 +52,8 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--worker-id", type=int, default=0, help="多进程采集时的 worker 编号，用于隔离局号和种子")
     cli.add_argument("--log-interval", type=float, default=10.0, help="日志打印时间间隔（秒）")
     args = cli.parse_args()
-    if min(args.num_games, args.num_envs, args.shard_size, args.max_steps) < 1:
-        cli.error("num-games, num-envs, shard-size and max-steps must be positive")
+    if min(args.num_games, args.num_envs, args.shard_size, args.max_steps, args.max_teacher_paths) < 1:
+        cli.error("num-games, num-envs, shard-size, max-steps and max-teacher-paths must be positive")
     if args.temperature < 0 or not 0.0 <= args.epsilon <= 1.0:
         cli.error("invalid temperature or epsilon")
     return args
@@ -109,6 +110,8 @@ def main() -> None:
     cap_games = 0
     total_decisions = 0
     kept_frames = 0
+    total_soft_paths = 0
+    explore_frames = 0
     forced_skipped = 0
     persona_counts: Counter[int] = Counter()
     start_time = time.perf_counter()
@@ -146,6 +149,7 @@ def main() -> None:
             epsilon=args.epsilon,
             legacy=args.legacy,
             use_slot_personas=True,
+            max_teacher_paths=args.max_teacher_paths,
         )
         reset_list: list[int] = []
 
@@ -165,7 +169,8 @@ def main() -> None:
                 persona_counts[rec.persona_id] += 1
             else:
                 forced_skipped += 1
-            actions.append((slot, rec.path_symbols.tolist()))
+            step_path = rec.step_path if rec.step_path is not None else rec.path_symbols
+            actions.append((slot, step_path.tolist()))
 
         if actions:
             winners, step_errors = pool.step_resilient(actions)
@@ -184,6 +189,10 @@ def main() -> None:
                             shard_outcomes.extend(1.0 if r.actor == winner else 0.0 for r in ep)
                             shard_game_ids.extend([gid] * len(ep))
                             kept_frames += len(ep)
+                            total_soft_paths += sum(
+                                len(r.path_lengths) if r.path_lengths is not None else 1 for r in ep
+                            )
+                            explore_frames += sum(1 for r in ep if r.is_random_explore)
                         completed_games += 1
                         if len(shard_records) >= args.shard_size:
                             flush_shard()
@@ -232,6 +241,7 @@ def main() -> None:
         "num_envs": args.num_envs,
         "temperature": args.temperature,
         "epsilon": args.epsilon,
+        "max_teacher_paths": args.max_teacher_paths,
         "legacy": args.legacy,
         "keep_forced": args.keep_forced,
         "personas": persona_names,
@@ -241,6 +251,8 @@ def main() -> None:
         "cap_games": cap_games,
         "total_decisions": total_decisions,
         "kept_frames": kept_frames,
+        "avg_soft_paths_per_frame": round(total_soft_paths / max(kept_frames, 1), 3),
+        "explore_frame_ratio": round(explore_frames / max(kept_frames, 1), 4),
         "forced_skipped": forced_skipped,
         "num_shards": len(written_shards),
         "elapsed_seconds": round(elapsed, 2),

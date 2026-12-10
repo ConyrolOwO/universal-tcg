@@ -64,6 +64,52 @@ def _make_schedule(num_decks: int, num_pairs: int, seed: int) -> list[tuple[int,
     return games
 
 
+def _pick_step_greedy(
+    path_syms: np.ndarray,
+    path_offs: np.ndarray,
+    log_p_t: np.ndarray,
+    start: int,
+    end: int,
+) -> int:
+    """沿决策树逐符号贪心选取条件概率最高分支，消除多步动作在叶子概率上的长度分流偏置"""
+    alive = list(range(start, end))
+    step = 0
+    while len(alive) > 1:
+        best_score = -float("inf")
+        best_sym: tuple[int, int, int, int] | None = None
+        for p_idx in alive:
+            s0 = int(path_offs[p_idx])
+            s1 = int(path_offs[p_idx + 1])
+            if s0 + step >= s1:
+                continue
+            score = float(log_p_t[p_idx, step])
+            sym = (
+                int(path_syms[s0 + step, 0]),
+                int(path_syms[s0 + step, 1]),
+                int(path_syms[s0 + step, 2]),
+                int(path_syms[s0 + step, 3]),
+            )
+            if score > best_score:
+                best_score = score
+                best_sym = sym
+        if best_sym is None:
+            break
+        alive = [
+            p_idx
+            for p_idx in alive
+            if int(path_offs[p_idx]) + step < int(path_offs[p_idx + 1])
+            and (
+                int(path_syms[int(path_offs[p_idx]) + step, 0]),
+                int(path_syms[int(path_offs[p_idx]) + step, 1]),
+                int(path_syms[int(path_offs[p_idx]) + step, 2]),
+                int(path_syms[int(path_offs[p_idx]) + step, 3]),
+            )
+            == best_sym
+        ]
+        step += 1
+    return alive[0] - start
+
+
 @torch.inference_mode()
 def run_arena(
     pool,
@@ -73,6 +119,7 @@ def run_arena(
     num_pairs: int,
     num_envs: int,
     greedy: bool,
+    decode_mode: str = "step_greedy",
     temperature: float,
     limit: int,
     beam_width: int,
@@ -124,7 +171,18 @@ def run_arena(
         errored_slots: set[int] = set()
 
         if opp_slots:
-            step_actions.extend(pool.tactical_actions_for_slots(opp_slots, temperature=0.0, epsilon=0.0, legacy=legacy))
+            try:
+                step_actions.extend(
+                    pool.tactical_actions_for_slots(opp_slots, temperature=0.0, epsilon=0.0, legacy=legacy)
+                )
+            except ValueError:
+                for slot in opp_slots:
+                    try:
+                        step_actions.extend(
+                            pool.tactical_actions_for_slots([slot], temperature=0.0, epsilon=0.0, legacy=legacy)
+                        )
+                    except ValueError:
+                        errored_slots.add(int(slot))
 
         if model_slots:
             batch = pool.observe_and_legal_batch(model_slots, limit=limit)
@@ -145,20 +203,25 @@ def run_arena(
                 seqs = batch["sequences"]
                 masks = batch["masks"]
                 log_pi_all: np.ndarray | None = None
+                log_p_t_all: np.ndarray | None = None
                 if int(frame_offs[-1]) > 0:
                     with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                         scores = model.decoder.score_sequences(encoded, seqs, frame_offs, masks)
                     log_pi_all = scores.log_pi.float().cpu().numpy()
+                    log_p_t_all = scores.log_p_t.float().cpu().numpy()
 
                 path_offs = seqs["offsets"]
                 path_syms = seqs["symbols"]
                 for i, slot in enumerate(m_slots):
                     if exhaustive[i]:
-                        assert log_pi_all is not None
+                        assert log_pi_all is not None and log_p_t_all is not None
                         a, b = int(frame_offs[i]), int(frame_offs[i + 1])
                         lp = log_pi_all[a:b]
                         if greedy or temperature <= 0.0:
-                            pick = int(np.argmax(lp))
+                            if decode_mode == "step_greedy":
+                                pick = _pick_step_greedy(path_syms, path_offs, log_p_t_all, a, b)
+                            else:
+                                pick = int(np.argmax(lp))
                         else:
                             scaled = (lp - lp.max()) / temperature
                             probs = np.exp(scaled)
@@ -171,7 +234,8 @@ def run_arena(
                         beam_fallbacks += 1
                         single = encoded.select(torch.tensor([i], device=device))
                         mask_fn = partial(pool.prefix_mask, int(slot))
-                        candidates = beam_search(model.decoder, single, mask_fn, beam_width)
+                        width = 1 if ((greedy or temperature <= 0.0) and decode_mode == "step_greedy") else beam_width
+                        candidates = beam_search(model.decoder, single, mask_fn, width)
                         best_path = max(candidates, key=lambda item: item[1])[0]
                         step_actions.append((int(slot), best_path))
 
@@ -234,6 +298,7 @@ def run_arena(
     return {
         "feat_abi_version": "feat4",
         "opponent": opponent,
+        "decode_mode": decode_mode if (greedy or temperature <= 0.0) else f"sample_t{temperature}",
         "scheduled_games": total_games,
         "valid_games": valid_games,
         "error_games": error_games,
@@ -268,7 +333,13 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--opponent", choices=("tactical", "legacy_tactical", "both"), default="tactical")
     cli.add_argument("--num-pairs", type=int, default=200, help="镜像对数（200 对 = 400 局）")
     cli.add_argument("--num-envs", type=int, default=72, help="并发环境槽位数")
-    cli.add_argument("--greedy", action="store_true", help="贪心选取联合概率最高动作")
+    cli.add_argument("--greedy", action="store_true", help="贪心解码选取动作")
+    cli.add_argument(
+        "--decode-mode",
+        choices=("step_greedy", "leaf_greedy"),
+        default="step_greedy",
+        help="贪心解码模式：step_greedy 逐符号条件贪心（推荐），leaf_greedy 叶子联合概率贪心",
+    )
     cli.add_argument("--temperature", type=float, default=1.0, help="非贪心采样温度")
     cli.add_argument("--limit", type=int, default=4096, help="每帧穷举叶数上限，超出回退 Beam")
     cli.add_argument("--beam-width", type=int, default=32, help="超宽动作回退 Beam 宽度")
@@ -324,6 +395,7 @@ def main() -> None:
             num_pairs=args.num_pairs,
             num_envs=args.num_envs,
             greedy=args.greedy,
+            decode_mode=args.decode_mode,
             temperature=args.temperature,
             limit=args.limit,
             beam_width=args.beam_width,

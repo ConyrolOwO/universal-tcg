@@ -121,47 +121,64 @@ def compute_v4_bc_loss_from_actions(
     actions: ActionBatch,
     *,
     outcomes: Tensor,
-    label_smoothing: float = 0.05,
-    entropy_coef: float = 0.02,
+    teacher_probs: Tensor | None = None,
+    label_smoothing: float = 0.0,
+    entropy_coef: float = 0.0,
     value_weight: float = 1.0,
+    value_smoothing: float = 0.0,
+    value_mask: Tensor | None = None,
     z_weight: float = 1e-4,
 ) -> TrainingLoss:
-    """用预打包 `ActionBatch` 执行高熵防坍缩 Stage 1 行为克隆与公开胜率监督
+    """用预打包 `ActionBatch` 执行软/硬分布 Stage 1 行为克隆与公开胜率监督
 
     Args:
         model: 公开策略价值网络。
         batch: 位于目标设备的公开帧批次。
-        actions: 与 `batch` 一一对齐的预打包单标签完整路径 `ActionBatch`。
+        actions: 预打包完整规范路径 `ActionBatch`（支持每帧单路径或每帧多路径软分布）。
         outcomes: 各帧当前行动席终局胜率标签（0 或 1）。
-        label_smoothing: 在多候选前缀步上施加的均匀平滑系数（单候选强制步不平滑）。
-        entropy_coef: 策略熵正则系数，抑制 Stage 1 过早坍缩。
+        teacher_probs: 每条路径对应的无噪声教师概率（每帧归一至 1）；单路径对齐批次可缺省。
+        label_smoothing: 在多候选前缀步上施加的均匀平滑系数（软教师默认 0.0）。
+        entropy_coef: 策略熵正则系数（软教师默认 0.0）。
         value_weight: 公开胜率 BCE 损失权重。
+        value_smoothing: 仅作用于训练期 BCE 目标的温和标签平滑（如 0.04），抑制单分片组价值背题。
+        value_mask: 可选布尔掩码 `[B]`，仅对选中子集帧反传公开价值损失以稀释单局 200 帧重复标签。
         z_weight: 配分函数平方惩罚系数。
 
     Returns:
-        含策略、公开价值、精准路径/非强制 Top-1 与 Brier 指标的 `TrainingLoss`。
+        含策略、公开价值、教师最大概率路径的精确 Top-1 与原始无平滑 Brier 指标的 `TrainingLoss`。
 
     Raises:
-        ValueError: `actions` 未与帧一一对齐，或超参越界。
+        ValueError: 多路径缺少归一 `teacher_probs`、分布未归一或超参越界。
     """
-    if not actions.aligned:
-        raise ValueError("Stage 1 BC expects exactly one target sequence aligned with each frame")
-    if not 0.0 <= label_smoothing < 1.0 or entropy_coef < 0.0 or value_weight < 0.0 or z_weight < 0.0:
+    if teacher_probs is None and not actions.aligned:
+        raise ValueError("multi-path ActionBatch requires normalized teacher_probs")
+    if (
+        not 0.0 <= label_smoothing < 1.0
+        or entropy_coef < 0.0
+        or value_weight < 0.0
+        or not 0.0 <= value_smoothing < 0.5
+        or z_weight < 0.0
+    ):
         raise ValueError("invalid Stage 1 BC regularization hyperparameters")
 
     world = model.encode(batch)
-    logits = model.decoder(world.h, world.valid, None, actions.targets)
+    frame_index = None if actions.aligned else actions.frames
+    logits = model.decoder(world.h, world.valid, frame_index, actions.targets)
     scores = model.decoder._scores(logits, actions, len(world.h))
+
+    probs = torch.ones_like(scores.log_pi) if teacher_probs is None else _vector(teacher_probs, scores.log_pi)
+    mass = torch.zeros_like(world.v_pub_logit).index_add(0, scores.frames, probs)
+    if (probs < 0).any() or not torch.allclose(mass, torch.ones_like(mass), rtol=0, atol=1e-4):
+        raise ValueError("expected one normalized teacher distribution per frame")
 
     valid = actions.valid
     legal = actions.legal
     logits_f = logits.float()
     masked = logits_f.masked_fill(~legal, -torch.inf)
-    logp_all = F.log_softmax(masked, dim=-1)
-    nll_path = -scores.log_pi
-    nll_mean = nll_path.mean()
+    nll_mean = -(probs * scores.log_pi).sum() / scores.num_frames
 
     if label_smoothing > 0.0:
+        logp_all = F.log_softmax(masked, dim=-1)
         legal_count = legal.sum(dim=-1).clamp_min(1)
         smooth_mask = valid & (legal_count > 1)
         uniform_nll = -logp_all.masked_fill(~legal, 0.0).sum(dim=-1) / legal_count.float()
@@ -171,30 +188,66 @@ def compute_v4_bc_loss_from_actions(
             (1.0 - label_smoothing) * step_nll + label_smoothing * uniform_nll,
             step_nll,
         )
-        policy_ce = step_loss.masked_fill(~valid, 0.0).sum(dim=-1).mean()
+        path_ce = step_loss.masked_fill(~valid, 0.0).sum(dim=-1)
+        policy_ce = (probs * path_ce).sum() / scores.num_frames
     else:
         policy_ce = nll_mean
 
-    mean_step_entropy = scores.entropy[valid].mean()
+    mean_step_entropy = (scores.entropy.sum(dim=-1) * probs).sum() / (
+        scores.valid.float().sum(dim=-1) * probs
+    ).sum().clamp_min(1.0)
     policy = policy_ce - entropy_coef * mean_step_entropy
-    public = value_weight * _public_loss(world.v_pub_logit, outcomes, None)
+
+    raw_targets = _vector(outcomes, world.v_pub_logit)
+    train_targets = (
+        raw_targets * (1.0 - value_smoothing) + 0.5 * value_smoothing if value_smoothing > 0.0 else raw_targets
+    )
+    if value_mask is None:
+        public_bce = _public_loss(world.v_pub_logit, train_targets, None)
+    else:
+        vmask = _vector(value_mask, world.v_pub_logit, dtype=torch.bool)
+        if vmask.any():
+            terms = F.binary_cross_entropy_with_logits(world.v_pub_logit.float(), train_targets, reduction="none")
+            public_bce = (terms * vmask.float()).sum() / vmask.float().sum()
+        else:
+            public_bce = world.v_pub_logit.float().sum() * 0.0
+    public = value_weight * public_bce
 
     with torch.no_grad():
-        pred = masked.argmax(dim=-1)
-        step_hit = (pred == actions.targets) & valid
-        step_acc = step_hit.float().sum() / valid.float().sum().clamp_min(1.0)
-        path_hit = ((pred == actions.targets) | ~valid).all(dim=-1)
+        if actions.aligned:
+            top_idx = torch.arange(scores.num_frames, device=logits.device)
+        else:
+            max_p = torch.full((scores.num_frames,), -1.0, device=logits.device, dtype=probs.dtype)
+            max_p.scatter_reduce_(0, scores.frames, probs, reduce="amax", include_self=True)
+            is_max = probs >= (max_p[scores.frames] - 1e-7)
+            path_ids = torch.arange(len(probs), device=logits.device)
+            sentinel = len(probs)
+            top_idx = torch.full((scores.num_frames,), sentinel, device=logits.device, dtype=torch.long)
+            top_idx.scatter_reduce_(
+                0,
+                scores.frames,
+                torch.where(is_max, path_ids, sentinel),
+                reduce="amin",
+                include_self=True,
+            )
+
+        pred = masked[top_idx].argmax(dim=-1)
+        tgt_top = actions.targets[top_idx]
+        val_top = valid[top_idx]
+        leg_top = legal[top_idx]
+        step_hit = (pred == tgt_top) & val_top
+        step_acc = step_hit.float().sum() / val_top.float().sum().clamp_min(1.0)
+        path_hit = ((pred == tgt_top) | ~val_top).all(dim=-1)
         path_acc = path_hit.float().mean()
-        non_forced = ((legal.sum(dim=-1) > 1) & valid).any(dim=-1)
+        non_forced = ((leg_top.sum(dim=-1) > 1) & val_top).any(dim=-1)
         nf_count = non_forced.float().sum()
         nf_acc = torch.where(
             nf_count > 0,
             (path_hit & non_forced).float().sum() / nf_count.clamp_min(1.0),
             path_acc,
         )
-        probs = world.v_pub_logit.float().sigmoid()
-        target_vec = _vector(outcomes, world.v_pub_logit)
-        brier = (probs - target_vec).square().mean()
+        v_probs = world.v_pub_logit.float().sigmoid()
+        brier = (v_probs - raw_targets).square().mean()
 
     return _result(
         policy,

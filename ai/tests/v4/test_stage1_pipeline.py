@@ -21,6 +21,7 @@ from tcg_ai.v4.checkpoint import (
 from tcg_ai.v4.training import compute_v4_bc_loss, compute_v4_bc_loss_from_actions
 from tcg_ai.v4.training.shards import (
     load_v4_shard,
+    merge_v4_shards,
     move_action_batch,
     move_world_batch,
     pack_minibatch_cpu,
@@ -52,7 +53,15 @@ def test_feat4_pool_parallel_resilient_and_batch_primitives(ext, pack_path, deck
     assert len(recs) == 10
 
     # 故意给 slot 3 塞一条非法动作，其余 9 槽给合法教师动作，验证 step_resilient 只隔离 slot 3。
-    bad_actions = [(slot, [[0, 31, 0, 0]] if slot == 3 else rec.path_symbols.tolist()) for slot, rec in recs]
+    bad_actions = [
+        (
+            slot,
+            [[0, 31, 0, 0]]
+            if slot == 3
+            else (rec.step_path if rec.step_path is not None else rec.path_symbols).tolist(),
+        )
+        for slot, rec in recs
+    ]
     winners, errors = pool.step_resilient(bad_actions)
     assert errors[3] is not None and winners[3] is None
     assert all(errors[i] is None for i in range(10) if i != 3)
@@ -76,16 +85,19 @@ def test_feat4_pool_parallel_resilient_and_batch_primitives(ext, pack_path, deck
 
 
 def test_v4_shard_roundtrip_exact_and_loss_parity(ext, pack_path, decks_dir, tmp_path):
-    """验证多槽拆帧 → 分片落盘 → 乱序重复切片与逐帧 merge_observations 严格等价"""
+    """验证多槽拆帧 → 软分布分片落盘 → 多分片合并与乱序重复切片严格等价于参考实现"""
     pool = ext.Feat4EnvPool(pack_path, decks_dir, 4, known_to_viewer=True)
     pool.reset_slots([(i, i, (i + 2) % len(pool.deck_ids), 8100 + i) for i in range(4)])
 
     collected = []
     single_obs = []
     single_paths = []
+    single_probs = []
     single_masks = []
-    for _ in range(3):
-        tac = pool.tactical_observe_and_decide(temperature=0.6, epsilon=0.05, legacy=False, use_slot_personas=True)
+    for _ in range(4):
+        tac = pool.tactical_observe_and_decide(
+            temperature=0.85, epsilon=0.10, legacy=False, use_slot_personas=True, max_teacher_paths=8
+        )
         recs = split_tactical_batch(tac)
         for _slot, rec in recs:
             collected.append(rec)
@@ -104,28 +116,56 @@ def test_v4_shard_roundtrip_exact_and_loss_parity(ext, pack_path, decks_dir, tmp
                 **{k: v.copy() for k, v in rec.side_tables.items()},
             }
             single_obs.append(obs1)
-            single_paths.append(rec.path_symbols.tolist())
+            assert rec.path_lengths is not None and rec.teacher_probs is not None
+            frame_paths = []
+            cursor = 0
+            for plen in rec.path_lengths.tolist():
+                frame_paths.append(rec.path_symbols[cursor : cursor + int(plen)].tolist())
+                cursor += int(plen)
+            single_paths.append(frame_paths)
+            single_probs.append(rec.teacher_probs.copy())
             m_offs = np.zeros(len(rec.mask_lengths) + 1, dtype=np.uint64)
             np.cumsum(rec.mask_lengths, out=m_offs[1:])
             single_masks.append({"symbols": rec.mask_symbols.copy(), "offsets": m_offs})
-        pool.step_resilient([(slot, rec.path_symbols.tolist()) for slot, rec in recs])
+        pool.step_resilient(
+            [(slot, (rec.step_path if rec.step_path is not None else rec.path_symbols).tolist()) for slot, rec in recs]
+        )
 
+    assert any(len(p) > 1 for p in single_paths), "expected multi-path soft teacher frames"
     outcomes = [float(i % 2) for i in range(len(collected))]
     game_ids = [100 + i // 4 for i in range(len(collected))]
-    shard_path = write_v4_shard(
+    mid = len(collected) // 2
+    p0 = write_v4_shard(
         tmp_path / "shard_0000.npz",
-        collected,
-        outcomes=outcomes,
-        game_ids=game_ids,
+        collected[:mid],
+        outcomes=outcomes[:mid],
+        game_ids=game_ids[:mid],
         pack_sha256="1" * 64,
         card_ids_sha256="2" * 64,
     )
-    shard = load_v4_shard(shard_path, pack_sha256="1" * 64, card_ids_sha256="2" * 64)
+    p1 = write_v4_shard(
+        tmp_path / "shard_0001.npz",
+        collected[mid:],
+        outcomes=outcomes[mid:],
+        game_ids=game_ids[mid:],
+        pack_sha256="1" * 64,
+        card_ids_sha256="2" * 64,
+    )
+    shard = merge_v4_shards(
+        [
+            load_v4_shard(p0, pack_sha256="1" * 64, card_ids_sha256="2" * 64),
+            load_v4_shard(p1, pack_sha256="1" * 64, card_ids_sha256="2" * 64),
+        ]
+    )
 
-    order = [7, 2, 11, 0, 2, 5]
-    obs_s, seq_s, seq_offs_s, mask_s, out_s = slice_v4_shard(shard, order)
+    order = [13, 2, 11, 0, 2, 9, 5]
+    obs_s, seq_s, seq_offs_s, mask_s, out_s, probs_s = slice_v4_shard(shard, order)
     obs_ref = merge_observations([single_obs[i] for i in order])
-    seq_ref = pack_paths([single_paths[i] for i in order])
+    flat_paths = [path for i in order for path in single_paths[i]]
+    seq_ref = pack_paths(flat_paths)
+    seq_offs_ref = np.zeros(len(order) + 1, dtype=np.uint64)
+    np.cumsum([len(single_paths[i]) for i in order], out=seq_offs_ref[1:])
+    probs_ref = np.concatenate([single_probs[i] for i in order], axis=0)
     mask_ref = merge_paths([single_masks[i] for i in order])
 
     for col in FEAT4_COLUMNS:
@@ -134,23 +174,26 @@ def test_v4_shard_roundtrip_exact_and_loss_parity(ext, pack_path, decks_dir, tmp
         np.testing.assert_array_equal(obs_s[col], obs_ref[col], err_msg=f"mismatch in {col}")
     np.testing.assert_array_equal(seq_s["symbols"], seq_ref["symbols"])
     np.testing.assert_array_equal(seq_s["offsets"], seq_ref["offsets"])
+    np.testing.assert_array_equal(seq_offs_s, seq_offs_ref)
+    np.testing.assert_allclose(probs_s, probs_ref, rtol=1e-6, atol=1e-6)
     np.testing.assert_array_equal(mask_s["symbols"], mask_ref["symbols"])
     np.testing.assert_array_equal(mask_s["offsets"], mask_ref["offsets"])
     np.testing.assert_allclose(out_s, [outcomes[i] for i in order])
 
-    # 校验 pre-packed Stage 1 BC 损失在零平滑、零熵正则时与 compute_v4_bc_loss 数值一致。
+    # 校验 pre-packed 多路径软标签 Stage 1 BC 损失与 compute_v4_bc_loss 数值严格一致。
     torch.manual_seed(42)
     cfg = V4ModelConfig.tiny(card_id_dropout=0.0)
     card_table = torch.zeros(len(pool.card_ids) + CARD_ID_OFFSET, 1088)
     model = V4Model(cfg, card_table).eval()
-    world_cpu, actions_cpu, outcomes_cpu = pack_minibatch_cpu(shard, order, cfg)
+    world_cpu, actions_cpu, outcomes_cpu, probs_cpu = pack_minibatch_cpu(shard, order, cfg)
     ref = compute_v4_bc_loss(
         model,
         adapt_batch(obs_ref, device="cpu", config=cfg),
         seq_ref,
-        seq_offs_s,
+        seq_offs_ref,
         mask_ref,
         outcomes=outcomes_cpu,
+        teacher_probs=probs_cpu,
         z_weight=1e-4,
     )
     got = compute_v4_bc_loss_from_actions(
@@ -158,6 +201,7 @@ def test_v4_shard_roundtrip_exact_and_loss_parity(ext, pack_path, decks_dir, tmp
         move_world_batch(world_cpu, "cpu", non_blocking=False),
         move_action_batch(actions_cpu, "cpu", non_blocking=False),
         outcomes=outcomes_cpu,
+        teacher_probs=probs_cpu,
         label_smoothing=0.0,
         entropy_coef=0.0,
         value_weight=1.0,
@@ -166,6 +210,23 @@ def test_v4_shard_roundtrip_exact_and_loss_parity(ext, pack_path, decks_dir, tmp
     torch.testing.assert_close(got.loss, ref.loss, rtol=1e-6, atol=1e-6)
     torch.testing.assert_close(got.loss_policy, ref.loss_policy, rtol=1e-6, atol=1e-6)
     torch.testing.assert_close(got.loss_v_pub, ref.loss_v_pub, rtol=1e-6, atol=1e-6)
+    assert got.metrics["mean_step_entropy"] == pytest.approx(ref.metrics["mean_step_entropy"], abs=1e-5)
+
+    # 校验防背题价值平滑与子采样掩码可正常前向且 Brier 始终按原始未平滑标签统计。
+    vmask = torch.tensor([True, False, True, False, True, False, True])
+    reg = compute_v4_bc_loss_from_actions(
+        model,
+        move_world_batch(world_cpu, "cpu", non_blocking=False),
+        move_action_batch(actions_cpu, "cpu", non_blocking=False),
+        outcomes=outcomes_cpu,
+        teacher_probs=probs_cpu,
+        value_weight=0.25,
+        value_smoothing=0.04,
+        value_mask=vmask,
+        z_weight=1e-4,
+    )
+    assert reg.metrics["v_pub_brier"] == pytest.approx(got.metrics["v_pub_brier"], abs=1e-6)
+    assert torch.isfinite(reg.loss_v_pub) and float(reg.loss_v_pub.detach()) > 0.0
 
 
 def test_compat_checkpoint_cross_pack_card_expansion(tmp_path):
@@ -260,7 +321,9 @@ def test_stage1_three_production_clis_e2e(tmp_path, pack_path, decks_dir):
             "--tier",
             "tiny",
             "--epochs",
-            "1",
+            "2",
+            "--shuffle-shards",
+            "2",
             "--batch-size",
             "8",
             "--val-ratio",
@@ -277,9 +340,12 @@ def test_stage1_three_production_clis_e2e(tmp_path, pack_path, decks_dir):
     )
     summary = json.loads((bc_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["feat_abi_version"] == "feat4" and summary["global_step"] >= 1
+    assert summary["epochs"] == 2 and len(summary["epoch_summaries"]) == 2
     assert summary["val_samples"] > 0 and 0.0 <= summary["val_v_pub_brier"] <= 1.0
     inf_path = Path(summary["inference_weights"])
     assert inf_path.is_file()
+    assert (bc_dir / "stage1_bc_e1.inference.safetensors").is_file()
+    assert (bc_dir / "stage1_bc_best.inference.safetensors").is_file()
 
     run(
         [
@@ -299,6 +365,8 @@ def test_stage1_three_production_clis_e2e(tmp_path, pack_path, decks_dir):
             "--num-envs",
             "4",
             "--greedy",
+            "--decode-mode",
+            "step_greedy",
             "--compat-load",
             "--device",
             "cpu",
@@ -308,4 +376,5 @@ def test_stage1_three_production_clis_e2e(tmp_path, pack_path, decks_dir):
     )
     arena = json.loads(arena_json.read_text(encoding="utf-8"))
     assert arena["valid_games"] == 4 and arena["error_games"] == 0
+    assert arena["decode_mode"] == "step_greedy"
     assert arena["compat_load"]["new_cards"] == 0

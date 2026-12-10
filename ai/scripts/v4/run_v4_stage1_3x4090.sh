@@ -10,15 +10,18 @@ DECKS="$REPO/decks/reference/tournament"
 PERSONAS="$REPO/ai/configs/stage1_personas.yaml"
 
 RUN_ROOT="$REPO/runs/v4_base_feat4_3x4090"
-DATA_DIR="$RUN_ROOT/stage1_data_30k"
-GATE1_OUT="$RUN_ROOT/gate1_bc_108s"
-BC_OUT="$RUN_ROOT/stage1_bc_30k"
+DATA_DIR="$RUN_ROOT/stage1_data_30k_soft"
+GATE1_OUT="$RUN_ROOT/gate1_bc_108s_soft"
+BC_OUT="$RUN_ROOT/stage1_bc_30k_soft"
 
 POOL_GPUS="${V4_GPUS:-1,2,3}"
 NUM_WORKERS="${V4_COLLECT_WORKERS:-6}"
 GAMES_PER_WORKER="${V4_GAMES_PER_WORKER:-5000}"
 GLOBAL_BATCH="${V4_BC_GLOBAL_BATCH:-384}"
 MIN_FREE_MIB="${V4_MIN_FREE_MIB:-6500}"
+SHUFFLE_SHARDS="${V4_SHUFFLE_SHARDS:-6}"
+GATE1_EPOCHS="${V4_GATE1_EPOCHS:-3}"
+FULL_EPOCHS="${V4_FULL_EPOCHS:-1}"
 
 export PATH="$VENV/bin:$PATH"
 export PYTHONPATH="$REPO/ai"
@@ -70,8 +73,9 @@ run_bc_stage() {
   local label="$1"
   local out_dir="$2"
   local max_shards="$3"
-  local max_val="$4"
-  local ckpt_every="$5"
+  local epochs="$4"
+  local max_val="$5"
+  local ckpt_every="$6"
   local attempts=0
   while [ ! -f "$out_dir/summary.json" ]; do
     attempts=$((attempts + 1))
@@ -91,7 +95,7 @@ run_bc_stage() {
     if [ "$max_shards" -gt 0 ]; then
       shard_flag="--max-shards $max_shards"
     fi
-    echo "[${label}] Launching on CUDA_VISIBLE_DEVICES=${gpus} (nproc=${nproc}, batch_size=${bs}/GPU, attempt=${attempts})"
+    echo "[${label}] Launching on CUDA_VISIBLE_DEVICES=${gpus} (nproc=${nproc}, batch_size=${bs}/GPU, epochs=${epochs}, shuffle_shards=${SHUFFLE_SHARDS}, attempt=${attempts})"
     set +e
     CUDA_VISIBLE_DEVICES="$gpus" OMP_NUM_THREADS=4 \
       torchrun --standalone --nproc_per_node="$nproc" \
@@ -103,10 +107,13 @@ run_bc_stage() {
       --embeddings "$EMB" \
       --tier base \
       $shard_flag \
-      --epochs 1 \
+      --epochs "$epochs" \
+      --shuffle-shards "$SHUFFLE_SHARDS" \
       --batch-size "$bs" \
       --lr 3e-4 --warmup-frac 0.05 --min-lr-ratio 0.1 \
-      --label-smoothing 0.05 --entropy-coef 0.02 \
+      --label-smoothing 0.0 --entropy-coef 0.0 \
+      --value-weight 0.25 --value-smoothing 0.04 --value-subsample 0.125 \
+      --value-lr-scale 0.25 --value-weight-decay 1e-2 \
       --val-ratio 0.05 --max-val-samples "$max_val" \
       --pack-workers 4 --checkpoint-every-steps "$ckpt_every" --log-interval 20 \
       --bf16 --compile $resume_flag
@@ -141,6 +148,7 @@ run_arena_stage() {
       --num-pairs 200 \
       --num-envs 72 \
       --greedy \
+      --decode-mode step_greedy \
       --bf16 \
       --out-json "$out_dir/arena_400_both.json"
   fi
@@ -167,6 +175,7 @@ if [ ! -f "$DATA_DIR/.done" ]; then
       --num-envs 48 \
       --temperature 0.85 \
       --epsilon 0.10 \
+      --max-teacher-paths 8 \
       --shard-size 8192 \
       --seed 20261210 \
       --worker-id "$w" \
@@ -186,15 +195,15 @@ if [ ! -f "$DATA_DIR/.done" ]; then
 fi
 
 echo "========================================================"
-echo "[V4.4 Stage 1.2] Gate 1 Quick Control (108 Shards · V4-Base · Pool {${POOL_GPUS}})"
+echo "[V4.4 Stage 1.2] Gate 1 Soft-Target Control (108 Shards · ${GATE1_EPOCHS} Epochs · V4-Base · Pool {${POOL_GPUS}})"
 echo "========================================================"
-run_bc_stage "Gate 1 (108s)" "$GATE1_OUT" 108 65536 500
+run_bc_stage "Gate 1 (108s)" "$GATE1_OUT" 108 "$GATE1_EPOCHS" 65536 500
 run_arena_stage "Gate 1 (108s)" "$GATE1_OUT"
 
 echo "========================================================"
-echo "[V4.4 Stage 1.3] Full 30,000-Game 1-Epoch V4-Base BC (Pool {${POOL_GPUS}})"
+echo "[V4.4 Stage 1.3] Full 30,000-Game ${FULL_EPOCHS}-Epoch Soft-Target V4-Base BC (Pool {${POOL_GPUS}})"
 echo "========================================================"
-run_bc_stage "Full 30k BC" "$BC_OUT" 0 131072 1000
+run_bc_stage "Full 30k BC" "$BC_OUT" 0 "$FULL_EPOCHS" 131072 1000
 run_arena_stage "Full 30k BC" "$BC_OUT"
 
 echo "========================================================"

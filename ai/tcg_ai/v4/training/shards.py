@@ -44,7 +44,7 @@ _TABLE_DTYPES: dict[str, np.dtype] = {
 
 @dataclass(frozen=True)
 class FrameRecord:
-    """单帧公开状态与完整教师规范路径，供采集期按局缓存并在终局回填胜负
+    """单帧公开状态与完整教师规范路径（支持单路径与无噪声多路径软分布），供采集期按局缓存并在终局回填胜负
 
     Attributes:
         frame: `[10]` 单帧元数据。
@@ -56,12 +56,16 @@ class FrameRecord:
         pages: `[P, 4]` 分页元数据（`frame` 归零，`key_start` 相对本帧归零）。
         page_keys: `[PK, 4]` 分页归属键。
         side_tables: 10 张稀疏侧表；其中 `FRAME_TABLES` 列 0 归零，`TOKEN_TABLES` 列 0 为帧内局部下标。
-        path_symbols: `[S, 4]` 规范完整动作路径（含 STOP）。
-        mask_symbols: `[M, 4]` 逐符号原生合法集合拼接。
-        mask_lengths: `[S]` 每个路径符号的合法候选数量。
+        path_symbols: `[S_total, 4]` 本帧全部规范完整动作路径拼接（每条含 STOP）。
+        mask_symbols: `[M_total, 4]` 逐符号原生合法集合拼接。
+        mask_lengths: `[S_total]` 每个路径符号的合法候选数量。
         actor: 本帧行动席（0 或 1）。
         is_forced: 本帧是否只有唯一合法完整动作。
         persona_id: 采集时该行动席使用的人格编号。
+        path_lengths: `[K]` 本帧每条路径的符号长度；缺省 `None` 表示仅含单条完整路径。
+        teacher_probs: `[K]` 本帧每条路径的无噪声教师概率（归一至 1）；缺省 `None` 表示单路径 `[1.0]`。
+        is_random_explore: 采集时环境执行步是否触发了 ε 随机探索。
+        step_path: `[S_step, 4]` 实际用于推进环境的单条执行路径（仅运行期使用，不落盘）。
     """
 
     frame: np.ndarray
@@ -79,6 +83,10 @@ class FrameRecord:
     actor: int
     is_forced: bool
     persona_id: int
+    path_lengths: np.ndarray | None = None
+    teacher_probs: np.ndarray | None = None
+    is_random_explore: bool = False
+    step_path: np.ndarray | None = None
 
 
 def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]:
@@ -107,10 +115,26 @@ def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]
 
     path_syms = np.asarray(batch["paths"]["symbols"], dtype=np.uint64)
     path_offs = np.asarray(batch["paths"]["offsets"], dtype=np.int64)
+    frame_path_offs = (
+        np.asarray(batch["frame_path_offsets"], dtype=np.int64)
+        if "frame_path_offsets" in batch
+        else np.arange(n_frames + 1, dtype=np.int64)
+    )
+    teacher_probs = (
+        np.asarray(batch["teacher_probs"], dtype=np.float32)
+        if "teacher_probs" in batch
+        else np.ones(len(path_offs) - 1, dtype=np.float32)
+    )
     mask_syms = np.asarray(batch["masks"]["symbols"], dtype=np.uint64)
     mask_offs = np.asarray(batch["masks"]["offsets"], dtype=np.int64)
     is_forced = np.asarray(batch["is_forced"], dtype=np.bool_)
+    is_random_explore = (
+        np.asarray(batch["is_random_explore"], dtype=np.bool_)
+        if "is_random_explore" in batch
+        else np.zeros(n_frames, dtype=np.bool_)
+    )
     persona_ids = np.asarray(batch["persona_ids"], dtype=np.uint8)
+    step_paths = batch.get("step_paths")
 
     # 一次性用 searchsorted 定位全部 10 张稀疏侧表在各帧中的区间，避免逐帧全表扫描。
     token_ends = (frames[:, 3] + frames[:, 4]).astype(np.int64)
@@ -165,9 +189,16 @@ def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]
                 sub[:, 0] -= t_start
             side[name] = sub
 
-        s0, s1 = int(path_offs[i]), int(path_offs[i + 1])
+        k0, k1 = int(frame_path_offs[i]), int(frame_path_offs[i + 1])
+        s0, s1 = int(path_offs[k0]), int(path_offs[k1])
+        p_lens = np.diff(path_offs[k0 : k1 + 1]).astype(np.uint64)
         m0, m1 = int(mask_offs[s0]), int(mask_offs[s1])
         m_lens = np.diff(mask_offs[s0 : s1 + 1]).astype(np.uint64)
+        step_arr = (
+            np.asarray(step_paths[i], dtype=np.uint64).reshape(-1, 4)
+            if step_paths is not None
+            else path_syms[s0 : int(path_offs[k0 + 1])].copy()
+        )
 
         records.append(
             (
@@ -188,6 +219,10 @@ def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]
                     actor=int(f_row[0]),
                     is_forced=bool(is_forced[i]),
                     persona_id=int(persona_ids[i]),
+                    path_lengths=p_lens,
+                    teacher_probs=teacher_probs[k0:k1].copy(),
+                    is_random_explore=bool(is_random_explore[i]),
+                    step_path=step_arr,
                 ),
             )
         )
@@ -269,6 +304,7 @@ def write_v4_shard(
         "actors": np.asarray([r.actor for r in records], dtype=np.uint8),
         "game_ids": np.asarray(game_ids, dtype=np.uint64),
         "is_forced": np.asarray([r.is_forced for r in records], dtype=np.bool_),
+        "is_random_explore": np.asarray([r.is_random_explore for r in records], dtype=np.bool_),
         "persona_ids": np.asarray([r.persona_id for r in records], dtype=np.uint8),
     }
 
@@ -280,11 +316,28 @@ def write_v4_shard(
         payload[name] = _concat_rows([r.side_tables[name] for r in records], cols, np.dtype(np.int64))
         payload[f"{name}_offsets"] = offs
 
-    path_lens = np.asarray([len(r.path_symbols) for r in records], dtype=np.uint64)
-    path_offs = np.zeros(n_frames + 1, dtype=np.uint64)
-    np.cumsum(path_lens, out=path_offs[1:])
+    per_rec_plens = [
+        np.asarray(r.path_lengths, dtype=np.uint64)
+        if r.path_lengths is not None
+        else np.array([len(r.path_symbols)], dtype=np.uint64)
+        for r in records
+    ]
+    per_rec_probs = [
+        np.asarray(r.teacher_probs, dtype=np.float32)
+        if r.teacher_probs is not None
+        else np.ones(len(pl), dtype=np.float32)
+        for r, pl in zip(records, per_rec_plens, strict=True)
+    ]
+    frame_path_counts = np.asarray([len(pl) for pl in per_rec_plens], dtype=np.uint64)
+    frame_path_offs = np.zeros(n_frames + 1, dtype=np.uint64)
+    np.cumsum(frame_path_counts, out=frame_path_offs[1:])
+    all_path_lens = np.concatenate(per_rec_plens, axis=0).astype(np.uint64, copy=False)
+    path_offs = np.zeros(len(all_path_lens) + 1, dtype=np.uint64)
+    np.cumsum(all_path_lens, out=path_offs[1:])
+    payload["frame_path_offsets"] = frame_path_offs
     payload["path_symbols"] = _concat_rows([r.path_symbols for r in records], 4, np.dtype(np.uint64))
     payload["path_offsets"] = path_offs
+    payload["teacher_probs"] = np.concatenate(per_rec_probs, axis=0).astype(np.float32, copy=False)
 
     mask_lens = np.concatenate([r.mask_lengths for r in records], axis=0).astype(np.uint64, copy=False)
     mask_offs = np.zeros(len(mask_lens) + 1, dtype=np.uint64)
@@ -345,18 +398,119 @@ def _gather_csr(arr: np.ndarray, starts: np.ndarray, ends: np.ndarray) -> tuple[
     return np.concatenate(parts, axis=0), lens
 
 
+def merge_v4_shards(shards: Sequence[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """将多个内存 V4 分片合并为一个连续分片字典，用于跨分片随机混洗缓冲
+
+    Args:
+        shards: 非空 `load_v4_shard` 字典序列。
+
+    Returns:
+        与单个 `load_v4_shard` 结构严格一致、可直接喂给 `slice_v4_shard` 的合并字典。
+
+    Raises:
+        ValueError: 分片列表为空。
+    """
+    if not shards:
+        raise ValueError("shards must be non-empty")
+    if len(shards) == 1:
+        return shards[0]
+
+    frames = np.concatenate([s["frames"] for s in shards], axis=0).astype(np.uint64, copy=True)
+    n_total = len(frames)
+    tok_lens = frames[:, 4].astype(np.uint64)
+    rel_lens = tok_lens * tok_lens
+    page_counts = frames[:, 9].astype(np.uint64)
+    frames[:, 3] = np.cumsum(tok_lens) - tok_lens
+    frames[:, 7] = np.cumsum(rel_lens) - rel_lens
+    frames[:, 8] = np.cumsum(page_counts) - page_counts
+
+    pages = _concat_rows([s["pages"] for s in shards], 4, np.dtype(np.uint64)).copy()
+    if len(pages):
+        pages[:, 0] = np.repeat(np.arange(n_total, dtype=np.uint64), page_counts.astype(np.int64))
+        p_key_lens = pages[:, 2].astype(np.uint64)
+        pages[:, 1] = np.cumsum(p_key_lens) - p_key_lens
+    page_keys = _concat_rows([s["page_keys"] for s in shards], 4, np.dtype(np.uint64))
+
+    merged: dict[str, np.ndarray] = {
+        "frames": frames,
+        "global": np.concatenate([s["global"] for s in shards], axis=0),
+        "global_player": np.concatenate([s["global_player"] for s in shards], axis=0),
+        "token_header": _concat_rows([s["token_header"] for s in shards], 5, np.dtype(np.int64)),
+        "entity_dyn": _concat_rows([s["entity_dyn"] for s in shards], 40, np.dtype(np.int64)),
+        "rel_bitmask_u16": np.concatenate([s["rel_bitmask_u16"] for s in shards], axis=0),
+        "pages": pages,
+        "page_keys": page_keys,
+        "outcomes": np.concatenate([s["outcomes"] for s in shards], axis=0),
+        "actors": np.concatenate([s["actors"] for s in shards], axis=0),
+        "game_ids": np.concatenate([s["game_ids"] for s in shards], axis=0),
+        "is_forced": np.concatenate([s["is_forced"] for s in shards], axis=0),
+        "is_random_explore": np.concatenate(
+            [
+                s["is_random_explore"] if "is_random_explore" in s else np.zeros(len(s["outcomes"]), dtype=np.bool_)
+                for s in shards
+            ],
+            axis=0,
+        ),
+        "persona_ids": np.concatenate([s["persona_ids"] for s in shards], axis=0),
+    }
+
+    for name in SIDE_TABLES:
+        cols = len(FEAT4_COLUMNS[name])
+        merged[name] = _concat_rows([s[name] for s in shards], cols, np.dtype(np.int64))
+        lens = np.concatenate([np.diff(s[f"{name}_offsets"].astype(np.uint64)) for s in shards], axis=0)
+        offs = np.zeros(len(lens) + 1, dtype=np.uint64)
+        np.cumsum(lens, out=offs[1:])
+        merged[f"{name}_offsets"] = offs
+
+    fp_lens = np.concatenate(
+        [
+            np.diff(s["frame_path_offsets"].astype(np.uint64))
+            if "frame_path_offsets" in s
+            else np.ones(len(s["outcomes"]), dtype=np.uint64)
+            for s in shards
+        ],
+        axis=0,
+    )
+    fp_offs = np.zeros(len(fp_lens) + 1, dtype=np.uint64)
+    np.cumsum(fp_lens, out=fp_offs[1:])
+    merged["frame_path_offsets"] = fp_offs
+
+    p_lens = np.concatenate([np.diff(s["path_offsets"].astype(np.uint64)) for s in shards], axis=0)
+    p_offs = np.zeros(len(p_lens) + 1, dtype=np.uint64)
+    np.cumsum(p_lens, out=p_offs[1:])
+    merged["path_symbols"] = _concat_rows([s["path_symbols"] for s in shards], 4, np.dtype(np.uint64))
+    merged["path_offsets"] = p_offs
+    merged["teacher_probs"] = np.concatenate(
+        [
+            s["teacher_probs"].astype(np.float32, copy=False)
+            if "teacher_probs" in s
+            else np.ones(len(s["path_offsets"]) - 1, dtype=np.float32)
+            for s in shards
+        ],
+        axis=0,
+    )
+
+    m_lens = np.concatenate([np.diff(s["mask_offsets"].astype(np.uint64)) for s in shards], axis=0)
+    m_offs = np.zeros(len(m_lens) + 1, dtype=np.uint64)
+    np.cumsum(m_lens, out=m_offs[1:])
+    merged["mask_symbols"] = _concat_rows([s["mask_symbols"] for s in shards], 4, np.dtype(np.uint64))
+    merged["mask_offsets"] = m_offs
+    return merged
+
+
 def slice_v4_shard(
     shard: dict[str, np.ndarray],
     indices: Sequence[int] | np.ndarray,
-) -> tuple[dict[str, Any], dict[str, np.ndarray], np.ndarray, dict[str, np.ndarray], np.ndarray]:
-    """从内存分片中按任意帧下标集切出一个标准 `feat4` 批次与对应教师路径/掩码
+) -> tuple[dict[str, Any], dict[str, np.ndarray], np.ndarray, dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """从内存分片中按任意帧下标集切出一个标准 `feat4` 批次与对应软教师路径、概率和掩码
 
     Args:
-        shard: `load_v4_shard` 返回的字典。
+        shard: `load_v4_shard` 或 `merge_v4_shards` 返回的字典。
         indices: 非空帧下标序列（支持乱序与重复）。
 
     Returns:
-        五元组 `(obs, sequences, sequence_offsets, masks, outcomes)`，可直接喂给 `adapt_batch` 与 `compute_v4_bc_loss`。
+        六元组 `(obs, sequences, sequence_offsets, masks, outcomes, teacher_probs)`，
+        可直接喂给 `adapt_batch`、`ActionBatch.pack` 与 `compute_v4_bc_loss`。
 
     Raises:
         ValueError: 下标为空。
@@ -430,48 +584,65 @@ def slice_v4_shard(
             arr[:, 0] += np.repeat(new_tok_starts.astype(np.int64), lens)
         obs[name] = arr
 
+    if "frame_path_offsets" in shard:
+        fp_offs = shard["frame_path_offsets"]
+        fp_starts = fp_offs[idx].astype(np.int64)
+        fp_ends = fp_offs[idx + 1].astype(np.int64)
+    else:
+        fp_starts = idx
+        fp_ends = idx + 1
+    src_probs = (
+        shard["teacher_probs"].astype(np.float32, copy=False)
+        if "teacher_probs" in shard
+        else np.ones(len(shard["path_offsets"]) - 1, dtype=np.float32)
+    )
+    teacher_probs, frame_path_counts = _gather_csr(src_probs, fp_starts, fp_ends)
+    seq_offsets = np.zeros(n_frames + 1, dtype=np.uint64)
+    np.cumsum(frame_path_counts.astype(np.uint64), out=seq_offsets[1:])
+
     p_offs = shard["path_offsets"]
-    p_starts = p_offs[idx].astype(np.int64)
-    p_ends = p_offs[idx + 1].astype(np.int64)
-    path_syms, path_lens = _gather_csr(shard["path_symbols"], p_starts, p_ends)
-    new_path_offs = np.zeros(n_frames + 1, dtype=np.uint64)
-    np.cumsum(path_lens.astype(np.uint64), out=new_path_offs[1:])
+    sym_starts = p_offs[fp_starts].astype(np.int64)
+    sym_ends = p_offs[fp_ends].astype(np.int64)
+    path_syms, _ = _gather_csr(shard["path_symbols"], sym_starts, sym_ends)
+    path_lens_parts = [np.diff(p_offs[int(a) : int(b) + 1]) for a, b in zip(fp_starts, fp_ends, strict=True)]
+    path_lens = np.concatenate(path_lens_parts, axis=0).astype(np.uint64)
+    new_path_offs = np.zeros(len(path_lens) + 1, dtype=np.uint64)
+    np.cumsum(path_lens, out=new_path_offs[1:])
     sequences = {"symbols": path_syms, "offsets": new_path_offs}
 
     m_offs = shard["mask_offsets"]
-    m_sym_starts = m_offs[p_starts].astype(np.int64)
-    m_sym_ends = m_offs[p_ends].astype(np.int64)
+    m_sym_starts = m_offs[sym_starts].astype(np.int64)
+    m_sym_ends = m_offs[sym_ends].astype(np.int64)
     mask_syms, _ = _gather_csr(shard["mask_symbols"], m_sym_starts, m_sym_ends)
-    mask_lens_parts = [np.diff(m_offs[int(a) : int(b) + 1]) for a, b in zip(p_starts, p_ends, strict=True)]
+    mask_lens_parts = [np.diff(m_offs[int(a) : int(b) + 1]) for a, b in zip(sym_starts, sym_ends, strict=True)]
     mask_lens = np.concatenate(mask_lens_parts, axis=0).astype(np.uint64)
     new_mask_offs = np.zeros(len(mask_lens) + 1, dtype=np.uint64)
     np.cumsum(mask_lens, out=new_mask_offs[1:])
     masks = {"symbols": mask_syms, "offsets": new_mask_offs}
 
-    seq_offsets = np.arange(n_frames + 1, dtype=np.uint64)
     outcomes = shard["outcomes"][idx].astype(np.float32, copy=False)
-    return obs, sequences, seq_offsets, masks, outcomes
+    return obs, sequences, seq_offsets, masks, outcomes, teacher_probs.astype(np.float32, copy=False)
 
 
 def pack_minibatch_cpu(
     shard: dict[str, np.ndarray],
     indices: Sequence[int] | np.ndarray,
     config: V4ModelConfig,
-) -> tuple[WorldBatch, ActionBatch, torch.Tensor]:
+) -> tuple[WorldBatch, ActionBatch, torch.Tensor, torch.Tensor]:
     """在后台线程或工作进程中完成 CPU 端切片、分桶与动作掩码打包
 
     Args:
-        shard: 已加载到内存的 V4 分片字典。
+        shard: 已加载到内存的 V4 分片（或合并分片组）字典。
         indices: 目标批帧下标。
         config: 模型分桶配置。
 
     Returns:
-        CPU 上的 `(WorldBatch, ActionBatch, outcomes)`，可供主线程异步搬运至 GPU。
+        CPU 上的 `(WorldBatch, ActionBatch, outcomes, teacher_probs)`，可供主线程异步搬运至 GPU。
     """
-    obs, sequences, seq_offsets, masks, outcomes = slice_v4_shard(shard, indices)
+    obs, sequences, seq_offsets, masks, outcomes, teacher_probs = slice_v4_shard(shard, indices)
     world = adapt_batch(obs, device="cpu", config=config)
     actions = ActionBatch.pack(world, sequences, seq_offsets, masks)
-    return world, actions, torch.from_numpy(outcomes.copy())
+    return world, actions, torch.from_numpy(outcomes.copy()), torch.from_numpy(teacher_probs.copy())
 
 
 def _move_token_batch(group: TokenBatch, device: torch.device | str, *, non_blocking: bool) -> TokenBatch:
