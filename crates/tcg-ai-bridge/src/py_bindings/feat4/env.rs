@@ -121,12 +121,13 @@ impl LockedPool<'_> {
 #[pymethods]
 impl Feat4EnvPool {
     #[new]
-    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false))]
+    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false))]
     fn new(
         pack_path: &str,
         decks_dir: &str,
         num_envs: usize,
         known_to_viewer: bool,
+        enable_privileged: bool,
     ) -> PyResult<Self> {
         let visibility = if known_to_viewer {
             OppDecklistVisibility::KnownToViewer
@@ -141,7 +142,8 @@ impl Feat4EnvPool {
                     num_envs,
                     visibility,
                 )
-                .map_err(invalid)?,
+                .map_err(invalid)?
+                .with_privileged(enable_privileged),
             ),
         })
     }
@@ -186,6 +188,54 @@ impl Feat4EnvPool {
         d.set_item("slot_ids", PyArray1::from_vec(py, ids))?;
         d.set_item("winners", PyArray1::from_vec(py, winners))?;
         Ok(d)
+    }
+    /// Training-only CSR in active slot order. cards rows contain
+    /// [raw definition, kind (0 hidden hand, 1 concealed, 2 deck), is_own, ordinal].
+    #[pyo3(signature=(top_k=3))]
+    fn observe_privileged<'py>(
+        &self,
+        py: Python<'py>,
+        top_k: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let env = self.lock()?;
+        if !env.core.privileged_enabled() {
+            return Err(invalid(
+                "privileged observation is disabled on this feat4 pool",
+            ));
+        }
+        let mut slots = vec![];
+        let mut offsets = vec![0u64];
+        let mut cards = vec![];
+        for id in 0..env.core.num_envs() {
+            if env.core.winner(id).map_err(invalid)?.is_none() {
+                slots.push(id as u64);
+                cards.extend(env.core.privileged_cards(id, top_k).map_err(invalid)?);
+                offsets.push(cards.len() as u64);
+            }
+        }
+        drop(env);
+        let rows = cards.len();
+        let out = PyDict::new(py);
+        out.set_item("slot_ids", PyArray1::from_vec(py, slots))?;
+        out.set_item("offsets", PyArray1::from_vec(py, offsets))?;
+        out.set_item(
+            "cards",
+            PyArray1::from_vec(py, cards.into_flattened()).reshape([rows, 4])?,
+        )?;
+        Ok(out)
+    }
+    /// Read-only teacher replies in slot order, directly accepted by step().
+    #[pyo3(signature=(temperature=0.6, epsilon=0.02, legacy=false))]
+    fn tactical_actions(
+        &self,
+        temperature: f32,
+        epsilon: f32,
+        legacy: bool,
+    ) -> PyResult<Vec<(usize, WirePath)>> {
+        self.lock()?
+            .core
+            .tactical_actions(temperature, epsilon, legacy)
+            .map_err(invalid)
     }
     /// Sparse complete action list, plus an exhaustive flag. A cap does not
     /// silently turn a partial list into the native legal action count.

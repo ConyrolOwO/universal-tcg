@@ -11,6 +11,7 @@ use tcg_core::{ZoneId, choice::ChoiceSchema, observation::CandidateAction, rando
 use tcg_riftbound::{
     duel::{PriorityPrompt as P, RiftboundSession, SessionPhase as Phase, SessionRequest},
     spells::SpellModalStage,
+    triggers::target_ballot::TriggerTargetStage,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -90,6 +91,9 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
         (Q(P::LinkedReplay { .. }), 0x27d) => Play,
         (Q(P::LinkedReplay { .. }), 0x27e) => DeclineOrSkip,
         (Phase::TriggerOrder, 0x341) | (Q(P::ShownPrediction { .. }), 0x28d) => ChooseOrder,
+        // The single-target Deflect ballot reuses the zone ballot's payment codes.
+        (Q(P::TriggerTarget(t)), 0x278) if t.stage == TriggerTargetStage::Deflect => AcceptOrPay,
+        (Q(P::TriggerTarget(t)), 0x279) if t.stage == TriggerTargetStage::Deflect => DeclineOrSkip,
         (Phase::TriggerOptional, 0x342)
         | (Q(P::TriggerTarget(_)), 0x270)
         | (Q(P::TriggerZone(_)), 0x276 | 0x278)

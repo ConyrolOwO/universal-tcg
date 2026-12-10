@@ -6,13 +6,17 @@ use super::{
 use crate::{
     common::schema::BridgeAction,
     riftbound::pack_store::{LoadedDeck, LoadedPack, load_pack_and_decks},
+    tactical_bot::{
+        TacticalPersona, baseline, select_mulligan_handles, select_tactical_action_with_policy,
+    },
     v4::{OppDecklistVisibility, RequestEntityKey, UniversalWorldIr, Verb},
 };
 use std::{collections::BTreeSet, path::Path};
-use tcg_core::{SeatId, random::Xoshiro256PlusPlus};
+use tcg_core::{SeatId, ZoneId, random::Xoshiro256PlusPlus};
 use tcg_riftbound::{
     duel::{Duel, RiftboundSession, SessionProgress, SessionRequest},
-    setup::{Opening, OpeningProgress, PreparedOpening},
+    hidden::FACE_DOWN,
+    setup::{Opening, OpeningProgress, PreparedOpening, SeatZone},
 };
 
 type Rng = Xoshiro256PlusPlus;
@@ -196,6 +200,7 @@ pub struct EnvPool {
     pub catalog: Vec<LoadedDeck>,
     slots: Vec<Option<Slot>>,
     visibility: OppDecklistVisibility,
+    enable_privileged: bool,
 }
 impl EnvPool {
     pub fn new(
@@ -213,7 +218,182 @@ impl EnvPool {
             catalog,
             slots: vec![None; size],
             visibility,
+            enable_privileged: false,
         })
+    }
+    /// Opt in at construction time. The inference pool never caches hidden cards.
+    pub fn with_privileged(mut self, enabled: bool) -> Self {
+        self.enable_privileged = enabled;
+        self
+    }
+
+    /// Training only. Rows are raw definition, kind (hand, concealed, deck),
+    /// viewer ownership, and zero-based position in the corresponding stream.
+    pub fn privileged_cards(&self, id: usize, top_k: usize) -> Result<Vec<[u64; 4]>, String> {
+        if !self.enable_privileged {
+            return Err("privileged observation is disabled on this feat4 pool".into());
+        }
+        let (world, zones, actor, session) = match &self.slot(id)?.state {
+            State::Mulligan(o) => {
+                let OpeningProgress::Mulligan { actor, .. } = o.advance() else {
+                    return Err("stale opening".into());
+                };
+                (o.world(), o.zones(), actor, None)
+            }
+            State::Main(s, r) => (s.duel().world(), s.duel().zones(), r.actor, Some(s)),
+            State::Finished(_) => return Err("finished slot has no privileged frame".into()),
+        };
+        let other = SeatId::new(1 - actor.index()).ok_or("invalid opponent")?;
+        let mut rows = Vec::new();
+        let hand = zones.owned(other, SeatZone::Hand).ok_or("missing hand")?;
+        // Seen hand faces and revealed backs are fixed in the public belief
+        // layout. Keep only the unknown slots, in physical zone order.
+        let view = session.and_then(|s| s.observe(actor));
+        let concealed = zones.concealed.into_iter().chain(
+            zones
+                .additional_battlefield(world)
+                .map(|site| ZoneId(site.0 + 1)),
+        );
+        let mut next = [0, 0];
+        for zone in std::iter::once(hand).chain(concealed) {
+            let kind = usize::from(zone != hand);
+            let visible = view
+                .as_ref()
+                .and_then(|v| v.cards_in(zone))
+                .unwrap_or_default();
+            for &entity in world.members(zone).ok_or("missing hidden zone")? {
+                if session.is_some_and(|s| {
+                    visible.iter().any(|card| {
+                        s.duel()
+                            .visible_choice_entity(actor, card.handle)
+                            .is_some_and(|e| e.entity == entity)
+                    })
+                }) {
+                    continue;
+                }
+                let card = world.entity(entity).ok_or("missing hidden card")?;
+                if kind == 1 && (card.controller != other || card.orientation != FACE_DOWN) {
+                    continue;
+                }
+                rows.push([u64::from(card.definition.0), kind as u64, 0, next[kind]]);
+                next[kind] += 1;
+            }
+        }
+        for seat in [actor, other] {
+            let deck = zones
+                .owned(seat, SeatZone::Deck)
+                .and_then(|z| world.members(z))
+                .ok_or("missing main deck")?;
+            for (i, &entity) in deck.iter().take(top_k).enumerate() {
+                let card = world.entity(entity).ok_or("missing deck card")?;
+                rows.push([
+                    u64::from(card.definition.0),
+                    2,
+                    u64::from(seat == actor),
+                    i as u64,
+                ]);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// A repeatable read-only teacher. Only seat-visible candidates participate.
+    /// No lookahead into cloned hidden states, no slot or gameplay RNG advances.
+    pub fn tactical_actions(
+        &self,
+        temperature: f32,
+        epsilon: f32,
+        legacy: bool,
+    ) -> Result<Vec<(usize, WirePath)>, String> {
+        if !temperature.is_finite() || temperature < 0.0 || !(0.0..=1.0).contains(&epsilon) {
+            return Err("expected finite temperature >= 0 and epsilon in [0,1]".into());
+        }
+        let persona = TacticalPersona {
+            use_clone_lookahead: false,
+            lookahead_weight: 0.0,
+            ..Default::default()
+        };
+        let mut actions = Vec::with_capacity(self.num_envs());
+        for id in 0..self.num_envs() {
+            if self.winner(id)?.is_some() {
+                continue;
+            }
+            let codec = self.decision(id)?;
+            let actor = SeatId::new(codec.world().viewer).ok_or("invalid viewer")?;
+            let action = match &self.slot(id)?.state {
+                State::Mulligan(o) => {
+                    let view = o.observe(actor).ok_or("missing opening projection")?;
+                    let zone = o
+                        .zones()
+                        .owned(actor, SeatZone::Hand)
+                        .ok_or("missing hand")?;
+                    let picks =
+                        select_mulligan_handles(&view, self.pack, zone, persona.mulligan_max_cost);
+                    let indices = view
+                        .candidates()
+                        .ok_or("missing mulligan candidates")?
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| c.subject.is_some_and(|h| picks.contains(&h)))
+                        .map(|(i, _)| i as u16)
+                        .collect();
+                    BridgeAction::Set(indices)
+                }
+                State::Main(session, request) => {
+                    let view = session.observe(actor).ok_or("missing seat projection")?;
+                    // Exclude Deferred options before epsilon sampling. Both
+                    // teachers return a representative index for Option only.
+                    let candidates = view.candidates().ok_or("missing candidates")?;
+                    let native: Vec<_> = (0..candidates.len())
+                        .filter_map(|i| u16::try_from(i).ok())
+                        .filter(|&i| codec.encode(&BridgeAction::Option(i)).is_some())
+                        .collect();
+                    let seed = codec.world().request ^ ((id as u64) << 32) ^ 0x5851_f42d_4c95_7f2d;
+                    let mut rng = Rng::from_seed(seed);
+                    let selected = if legacy {
+                        baseline::select_tactical_action_public(
+                            session,
+                            self.pack,
+                            *request,
+                            &persona,
+                            temperature,
+                            epsilon,
+                            &mut rng,
+                            &native,
+                        )
+                    } else {
+                        select_tactical_action_with_policy(
+                            session,
+                            self.pack,
+                            *request,
+                            &persona,
+                            temperature,
+                            epsilon,
+                            &mut rng,
+                            &native,
+                        )
+                        .action
+                    };
+                    match selected {
+                        BridgeAction::Option(i) => BridgeAction::Option(
+                            *native
+                                .get(usize::from(i))
+                                .ok_or("invalid tactical option")?,
+                        ),
+                        action => action,
+                    }
+                }
+                State::Finished(_) => unreachable!(),
+            };
+            let path = codec
+                .encode(&action)
+                .ok_or_else(|| format!("invalid tactical action {action:?} at slot {id}"))?;
+            actions.push((id, to_wire(&path)));
+        }
+        Ok(actions)
+    }
+    pub fn privileged_enabled(&self) -> bool {
+        self.enable_privileged
     }
     pub fn num_envs(&self) -> usize {
         self.slots.len()
@@ -378,6 +558,123 @@ mod tests {
         common::folding::FoldingConfig, riftbound::adapter::RiftboundEnvPoolCore,
         v4::pack::PackedWorldBatch,
     };
+
+    #[test]
+    #[ignore = "requires signed V136 card data"]
+    fn feat4_training_views_are_opt_in_and_teachers_cannot_read_other_hands() {
+        let (pack, decks) = crate::tests::real_pack_and_decks().expect("V136 required");
+        let mut pool =
+            EnvPool::new(&pack, &decks, 1, OppDecklistVisibility::UnknownToViewer).unwrap();
+        pool.reset(&[(0, 1, 3000)]).unwrap();
+        assert!(
+            pool.privileged_cards(0, 3)
+                .unwrap_err()
+                .contains("disabled")
+        );
+        let public = pool.decision(0).unwrap().into_world();
+        let teachers = |p: &EnvPool| {
+            [false, true].map(|legacy| p.tactical_actions(0.6, 0.02, legacy).unwrap())
+        };
+        let before = teachers(&pool);
+        let mut pool = pool.with_privileged(true);
+        let truth = pool.privileged_cards(0, 3).unwrap();
+        assert_eq!(truth.iter().filter(|c| c[1] == 0).count(), 4);
+        assert_eq!(truth.iter().filter(|c| c[1] == 2).count(), 6);
+        assert_eq!(pool.privileged_cards(0, 0).unwrap(), truth[..4]);
+        assert_eq!(teachers(&pool), before);
+        assert_eq!(pool.decision(0).unwrap().into_world(), public);
+        let State::Mulligan(o) = &pool.slot(0).unwrap().state else {
+            unreachable!()
+        };
+        let other = SeatId::new(1 - public.viewer).unwrap();
+        let hand = o.zones().owned(other, SeatZone::Hand).unwrap();
+        let entity = o.world().members(hand).unwrap()[0];
+        let replacement = truth.iter().find(|c| c[0] != truth[0][0]).unwrap()[0];
+        let fork = o
+            .privacy_test_fork_with_definitions(&[(
+                entity,
+                tcg_core::CardDefId(replacement as u32),
+            )])
+            .unwrap();
+        pool.slots[0].as_mut().unwrap().state = State::Mulligan(Box::new(fork));
+        assert_ne!(pool.privileged_cards(0, 3).unwrap(), truth);
+        assert_eq!(pool.decision(0).unwrap().into_world(), public);
+        assert_eq!(teachers(&pool), before);
+        assert!(pool.tactical_actions(f32::NAN, 0.0, false).is_err());
+        assert!(pool.tactical_actions(0.0, 1.1, false).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires signed V136 Deflect replays"]
+    fn feat4_trigger_target_deflect_replays_both_tournament_matches() {
+        use tcg_riftbound::{
+            duel::{PriorityPrompt, SessionPhase},
+            triggers::target_ballot::TriggerTargetStage,
+        };
+        let (pack, decks) = crate::tests::real_pack_and_decks().expect("V136 required");
+        let mut pool = EnvPool::new(&pack, &decks, 1, OppDecklistVisibility::UnknownToViewer)
+            .unwrap()
+            .with_privileged(true);
+        let mut oracle = RiftboundEnvPoolCore::new(
+            &pack,
+            &decks,
+            1,
+            false,
+            FoldingConfig {
+                fold_forced_single: false,
+                fold_equivalent_runes: false,
+                expose_mulligan: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (game, expected) in [((9, 27, 4011), 219), ((13, 31, 4015), 128)] {
+            pool.reset(&[game]).unwrap();
+            oracle.reset_all(&[game]).unwrap();
+            let mut reached = false;
+            for step in 0..1024 {
+                let actions = oracle.select_tactical_actions(0.6, 0.02);
+                let decision = pool.decision(0).unwrap();
+                let private = pool.privileged_cards(0, 3).unwrap();
+                assert_eq!(
+                    private.iter().filter(|c| c[1] == 0).count(),
+                    usize::from(decision.world().players[1].hidden_hand_count)
+                );
+                for legacy in [false, true] {
+                    let reply = pool.tactical_actions(0.6, 0.02, legacy).unwrap();
+                    assert_eq!(reply.len(), 1);
+                    assert!(decision.decode(&from_wire(&reply[0].1).unwrap()).is_some());
+                }
+                if step == expected {
+                    let root = pool.root(0).unwrap();
+                    assert!(matches!(root.request.phase,
+                        SessionPhase::Priority(PriorityPrompt::TriggerTarget(t)) if t.stage == TriggerTargetStage::Deflect));
+                    let Decision::Main(c) = &decision else {
+                        unreachable!()
+                    };
+                    for (index, verb) in [(0, Verb::AcceptOrPay), (1, Verb::DeclineOrSkip)] {
+                        let action = BridgeAction::Option(index);
+                        let path = decision.encode(&action).unwrap();
+                        assert_eq!(path, [Symbol::Verb(verb), Symbol::Verb(Verb::Stop)]);
+                        assert_eq!(decision.decode(&path), Some(action));
+                        assert!(decision.mask(&[]).contains(&path[0]));
+                        c.replay(&path).unwrap();
+                    }
+                    reached = true;
+                }
+                let path = decision.encode(&actions[0]).unwrap();
+                pool.step(&[(0, path)]).unwrap();
+                let result = oracle.step_all(&actions).unwrap().remove(0);
+                assert!(result.error.is_none());
+                assert_eq!(pool.winner(0).unwrap(), result.winner_seat);
+                if result.done {
+                    break;
+                }
+            }
+            assert!(reached && pool.winner(0).unwrap().is_some());
+            assert!(pool.tactical_actions(0.0, 0.0, false).unwrap().is_empty());
+        }
+    }
 
     #[test]
     fn wire_scopes_and_mask_rows_are_lossless() {
