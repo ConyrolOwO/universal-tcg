@@ -52,10 +52,11 @@ pub struct PrintedStatBounds {
 }
 
 impl PrintedCardFilter {
-    /// Match immutable card definitions. Numeric values that are absent or
-    /// lack an integer representation use the bound's declared fallback.
+    /// Match immutable card definitions inclusively when at least one printed
+    /// type is accepted (including dual-type cards per §133.3). Numeric values
+    /// that are absent or lack an integer representation use the bound's fallback.
     pub fn matches(&self, pack: &ArchivedGamePack, definition: CardDefId) -> Result<bool, VmError> {
-        self.matches_printed_types(pack, definition, true)
+        self.matches_printed_types(pack, definition)
     }
 
     /// Match when at least one printed type is accepted, including on a dual-type card.
@@ -64,14 +65,13 @@ impl PrintedCardFilter {
         pack: &ArchivedGamePack,
         definition: CardDefId,
     ) -> Result<bool, VmError> {
-        self.matches_printed_types(pack, definition, false)
+        self.matches_printed_types(pack, definition)
     }
 
     fn matches_printed_types(
         &self,
         pack: &ArchivedGamePack,
         definition: CardDefId,
-        require_single_type: bool,
     ) -> Result<bool, VmError> {
         let card = pack
             .cards
@@ -79,21 +79,13 @@ impl PrintedCardFilter {
             .ok_or(VmError::Malformed(
                 "inspection definition is outside the archived card table",
             ))?;
-        if (require_single_type
-            && card
-                .card_type_mask
-                .iter()
-                .map(|word| word.to_native().count_ones())
-                .sum::<u32>()
-                != 1)
-            || !self.card_types.iter().any(|&kind| {
-                card.card_type_mask
-                    .get(kind as usize / 64)
-                    .is_some_and(|word| word.to_native() & (1 << (kind % 64)) != 0)
-            })
-            || (self.exclude_tokens
-                && printed_list_contains(pack, card, "super_types", None, "token")
-                    .map_err(VmError::Malformed)?)
+        if !self.card_types.iter().any(|&kind| {
+            card.card_type_mask
+                .get(kind as usize / 64)
+                .is_some_and(|word| word.to_native() & (1 << (kind % 64)) != 0)
+        }) || (self.exclude_tokens
+            && printed_list_contains(pack, card, "super_types", None, "token")
+                .map_err(VmError::Malformed)?)
         {
             return Ok(false);
         }
@@ -180,13 +172,7 @@ impl PrefixInspection {
             let state = world.entity(entity).ok_or_else(|| {
                 VmError::HostFailure("ordered inspection object is unavailable".into())
             })?;
-            if selection.mandatory_private_pick()
-                || filter.matches_printed_types(
-                    pack,
-                    state.definition,
-                    selection != PrefixSelection::LookThenOptionalDrawOne,
-                )?
-            {
+            if selection.mandatory_private_pick() || filter.matches(pack, state.definition)? {
                 eligible |= 1 << index;
             }
             cards.push(EntityRef {
@@ -620,7 +606,7 @@ mod tests {
             exclude_tokens: false,
             stat_bounds: Vec::new(),
         };
-        assert!(!filter.matches(pack, CardDefId(0)).unwrap());
+        assert!(filter.matches(pack, CardDefId(0)).unwrap());
         assert!(
             filter
                 .matches_including_multiple_types(pack, CardDefId(0))
@@ -709,7 +695,7 @@ mod tests {
             (0..6)
                 .map(|id| filter.matches(pack, CardDefId(id)).unwrap())
                 .collect::<Vec<_>>(),
-            [false, true, false, true, false, false],
+            [false, true, false, true, true, false],
         );
         let player = SeatId::default();
         let mut world = WorldState::new(2).unwrap();
@@ -744,6 +730,37 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(inspection.cards(), &cards[..4]);
+        // Also verify a dual-type card (CardDefId 4, mask 0b11) in the inspected prefix is eligible under LookThenOptionalRevealOne.
+        world
+            .move_entity(
+                cards[4].entity,
+                Location { zone, slot: 0 },
+                IncarnationChange::Preserve,
+            )
+            .unwrap();
+        let dual_inspection =
+            PrefixInspection::capture(&world, pack, player, zone, 4, policy, &filter)
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            dual_inspection.request(),
+            Some(ChoiceRequest {
+                player,
+                kind: ChoiceKind::Entities {
+                    candidates: vec![cards[4], cards[1]],
+                    min: 0,
+                    max: 1,
+                    visibility: SelectionVisibility::PrivateSearch,
+                },
+            })
+        );
+        world
+            .move_entity(
+                cards[4].entity,
+                Location { zone, slot: 4 },
+                IncarnationChange::Preserve,
+            )
+            .unwrap();
         assert_eq!(
             inspection.request(),
             Some(ChoiceRequest {
