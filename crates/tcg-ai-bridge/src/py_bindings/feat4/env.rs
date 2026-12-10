@@ -6,7 +6,8 @@ use crate::{
         feat4::{
             Symbol,
             env::{
-                EnvPool, PackedPaths, ResilientStepOutput, SearchRoot, WirePath, from_wire, to_wire,
+                EnvPool, FoldedStepOutput, PackedPaths, ResilientStepOutput, SearchRoot, WirePath,
+                from_wire, to_wire,
             },
         },
         pack_store::LoadedDeck,
@@ -270,6 +271,30 @@ impl Feat4EnvPool {
         )?;
         Ok(out)
     }
+    /// Parallel training-only privileged CSR for a selected subset of active slots.
+    #[pyo3(signature=(slots, top_k=3))]
+    fn observe_privileged_for_slots<'py>(
+        &self,
+        py: Python<'py>,
+        slots: Vec<usize>,
+        top_k: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let batch = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .observe_privileged_for_slots(&slots, top_k)
+                .map_err(invalid)
+        })?;
+        let rows = batch.cards.len();
+        let out = PyDict::new(py);
+        out.set_item("slot_ids", PyArray1::from_vec(py, batch.slot_ids))?;
+        out.set_item("offsets", PyArray1::from_vec(py, batch.offsets))?;
+        out.set_item(
+            "cards",
+            PyArray1::from_vec(py, batch.cards.into_flattened()).reshape([rows, 4])?,
+        )?;
+        Ok(out)
+    }
     /// Read-only teacher replies in slot order, directly accepted by step().
     #[pyo3(signature=(temperature=0.6, epsilon=0.02, legacy=false))]
     fn tactical_actions(
@@ -304,8 +329,8 @@ impl Feat4EnvPool {
                 .map_err(invalid)
         })
     }
-    /// One-pass Rayon observation + persona teacher decision + exact path masks for Stage 1 collection.
-    #[pyo3(signature=(temperature=0.85, epsilon=0.10, legacy=false, use_slot_personas=true))]
+    /// One-pass Rayon observation + persona teacher decision + noiseless soft teacher paths & masks.
+    #[pyo3(signature=(temperature=0.85, epsilon=0.10, legacy=false, use_slot_personas=true, max_teacher_paths=8))]
     fn tactical_observe_and_decide<'py>(
         &self,
         py: Python<'py>,
@@ -313,24 +338,45 @@ impl Feat4EnvPool {
         epsilon: f32,
         legacy: bool,
         use_slot_personas: bool,
+        max_teacher_paths: usize,
     ) -> PyResult<Bound<'py, PyDict>> {
         let batch = py.allow_threads(|| {
             self.lock()?
                 .core
-                .tactical_observe_and_decide(temperature, epsilon, legacy, use_slot_personas)
+                .tactical_observe_and_decide(
+                    temperature,
+                    epsilon,
+                    legacy,
+                    use_slot_personas,
+                    max_teacher_paths,
+                )
                 .map_err(invalid)
         })?;
         let refs: Vec<_> = batch.worlds.iter().collect();
         let obs = pack_worlds(py, &refs)?;
         obs.set_item("slot_ids", PyArray1::from_vec(py, batch.slot_ids.clone()))?;
         obs.set_item("winners", PyArray1::from_vec(py, batch.winners.clone()))?;
+        let step_wire: Vec<WirePath> = batch.step_paths.iter().map(|p| to_wire(p)).collect();
         let out = PyDict::new(py);
         out.set_item("observation", obs)?;
         out.set_item("slot_ids", PyArray1::from_vec(py, batch.slot_ids))?;
         out.set_item("winners", PyArray1::from_vec(py, batch.winners))?;
+        out.set_item("step_paths", step_wire)?;
+        out.set_item(
+            "frame_path_offsets",
+            PyArray1::from_vec(py, batch.frame_path_offsets),
+        )?;
         out.set_item("paths", pack_paths(py, &batch.paths)?)?;
+        out.set_item(
+            "teacher_probs",
+            PyArray1::from_vec(py, batch.teacher_probs),
+        )?;
         out.set_item("masks", pack_paths(py, &batch.masks)?)?;
         out.set_item("is_forced", PyArray1::from_vec(py, batch.is_forced))?;
+        out.set_item(
+            "is_random_explore",
+            PyArray1::from_vec(py, batch.is_random_explore),
+        )?;
         out.set_item("persona_ids", PyArray1::from_vec(py, batch.persona_ids))?;
         out.set_item("errors", batch.errors)?;
         Ok(out)
@@ -471,6 +517,41 @@ impl Feat4EnvPool {
             .collect::<Result<Vec<_>, String>>()
             .map_err(invalid)?;
         py.allow_threads(|| self.lock()?.core.step_resilient(&batch).map_err(invalid))
+    }
+    /// Parallel resilient step that auto-folds strictly single-choice forced follow-up steps.
+    #[pyo3(signature=(actions, max_forced=64))]
+    fn step_resilient_and_fold_forced(
+        &mut self,
+        py: Python<'_>,
+        actions: Vec<(usize, WirePath)>,
+        max_forced: usize,
+    ) -> PyResult<FoldedStepOutput> {
+        let batch = actions
+            .into_iter()
+            .map(|(id, path)| Ok((id, from_wire(&path)?)))
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(invalid)?;
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .step_resilient_and_fold_forced(&batch, max_forced)
+                .map_err(invalid)
+        })
+    }
+    /// Auto-fold strictly single-choice forced steps on freshly reset slots.
+    #[pyo3(signature=(slots, max_forced=64))]
+    fn fold_forced_slots(
+        &mut self,
+        py: Python<'_>,
+        slots: Vec<usize>,
+        max_forced: usize,
+    ) -> PyResult<FoldedStepOutput> {
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .fold_forced_slots(&slots, max_forced)
+                .map_err(invalid)
+        })
     }
 }
 

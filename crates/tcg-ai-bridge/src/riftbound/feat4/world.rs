@@ -722,6 +722,7 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
         (
             c.kind,
             c.aux,
+            c.cost_ref,
             c.flags,
             c.subject.and_then(|h| g.index.cards.get(&h)),
             c.target.and_then(|h| g.index.cards.get(&h)),
@@ -729,7 +730,14 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
     });
     for (p, (n, c)) in options.into_iter().enumerate() {
         let i = g.push(TokenKind::ChoiceOption, None, ZoneTopology::Ordered1D, p);
-        g.tokens[i].entity.option_parameters = Some([c.kind, c.aux, c.flags]);
+        let third = if c.kind == 0x288 { c.cost_ref } else { c.flags };
+        g.tokens[i].entity.option_parameters = Some([c.kind, c.aux, third]);
+        if c.kind == 0x288 {
+            g.tokens[i]
+                .entity
+                .quotes
+                .push((u32::from(c.aux), u32::from(c.cost_ref)));
+        }
         g.index.options.insert(n, i);
         g.edges.push((i, temp, Relation::InZone));
     }

@@ -233,7 +233,7 @@ pub(super) fn needs_option(phase: Phase, c: &CandidateAction, large: bool) -> bo
                     ..
                 }),
                 0x27b
-            )
+            ) | (Phase::Priority(P::OptionalSpellCost { .. }), 0x288)
         )
 }
 
@@ -763,5 +763,59 @@ impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
         copy.submit(self.request.actor, self.request.request, &input)
             .map_err(|e| e.to_string())?;
         Ok(copy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU32;
+    use tcg_core::SeatId;
+
+    #[test]
+    fn optional_spell_cost_fees_allocate_distinct_choice_options() {
+        let phase = Phase::Priority(P::OptionalSpellCost {
+            request: NonZeroU32::new(1).unwrap(),
+            actor: SeatId::new(0).unwrap(),
+        });
+        let pay_zero = CandidateAction {
+            kind: 0x288,
+            aux: 2,
+            cost_ref: 0,
+            flags: 0,
+            subject: None,
+            target: None,
+        };
+        let pay_power = CandidateAction {
+            kind: 0x288,
+            aux: 1,
+            cost_ref: 1,
+            flags: 0,
+            subject: None,
+            target: None,
+        };
+        let skip = CandidateAction {
+            kind: 0x289,
+            aux: 0,
+            cost_ref: 0,
+            flags: 0,
+            subject: None,
+            target: None,
+        };
+        assert_eq!(
+            classify(phase, &pay_zero).unwrap(),
+            CandidateClass::Executable(Verb::AcceptOrPay)
+        );
+        assert_eq!(
+            classify(phase, &pay_power).unwrap(),
+            CandidateClass::Executable(Verb::AcceptOrPay)
+        );
+        assert_eq!(
+            classify(phase, &skip).unwrap(),
+            CandidateClass::Executable(Verb::DeclineOrSkip)
+        );
+        assert!(needs_option(phase, &pay_zero, false));
+        assert!(needs_option(phase, &pay_power, false));
+        assert!(!needs_option(phase, &skip, false));
     }
 }
