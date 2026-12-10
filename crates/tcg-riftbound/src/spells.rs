@@ -339,6 +339,35 @@ pub struct SpellTargetBallot {
     actions: Vec<ActionSpec>,
 }
 
+// Both prefix search and final binding must use the same key space.
+fn payable_pair_allowed(
+    schema: ChoiceSchema,
+    pairs: Option<&[[u16; 2]]>,
+    [a, b]: [u16; 2],
+) -> bool {
+    let key = match schema {
+        ChoiceSchema::Set { .. } => [a.min(b), a.max(b)],
+        _ => [a, b],
+    };
+    pairs.is_none_or(|pairs| pairs.binary_search(&key).is_ok())
+}
+
+#[cfg(test)]
+mod pair_key_tests {
+    use super::*;
+    #[test]
+    fn ordered_payments_preserve_direction() {
+        let pairs = Some([[0, 1]].as_slice());
+        for (schema, reversed) in [
+            (ChoiceSchema::Set { min: 2, max: 2 }, true),
+            (ChoiceSchema::Ordered { min: 2, max: 2 }, false),
+        ] {
+            assert!(payable_pair_allowed(schema, pairs, [0, 1]));
+            assert_eq!(payable_pair_allowed(schema, pairs, [1, 0]), reversed);
+        }
+    }
+}
+
 impl SpellTargetBallot {
     fn new(
         request: NonZeroU32,
@@ -385,6 +414,10 @@ impl SpellTargetBallot {
     }
 
     /// Exact jointly payable pairs in projected candidate order, when available.
+    pub(crate) fn accepts_payable_pair(&self, [a, b]: [u16; 2]) -> bool {
+        payable_pair_allowed(self.schema, self.payable_pairs(), [a, b])
+    }
+
     pub fn payable_pairs(&self) -> Option<&[[u16; 2]]> {
         self.payable_pairs.as_deref()
     }
@@ -428,11 +461,8 @@ impl SpellTargetBallot {
         if !self.schema.accepts_selection(&indices, response.options) {
             return Err(SpellError::WrongTargetShape);
         }
-        if let Some(pairs) = self.payable_pairs()
-            && let [first, second] = response.options
-            && pairs
-                .binary_search(&[(*first).min(*second), (*first).max(*second)])
-                .is_err()
+        if let [first, second] = response.options
+            && !self.accepts_payable_pair([*first, *second])
         {
             return Err(SpellError::WrongTargetShape);
         }

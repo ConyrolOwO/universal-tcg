@@ -53,7 +53,23 @@ impl<'p> CombatLayers<'p> {
     }
 }
 
-impl BoardView<'_, '_> {
+impl<'p> BoardView<'_, 'p> {
+    /// Only public, live units at the currently contested site can supply
+    /// combat cost modifiers. Reuse the same archived rules as the price path.
+    pub(crate) fn combat_cost_rules(&self, source: EntityRef) -> &[StaticSpecRef<'p>] {
+        if !self
+            .services
+            .facts
+            .combat_site
+            .is_some_and(|(site, _)| self.entity_zone(source) == Some(site))
+        {
+            return &[];
+        }
+        self.card_definition(source)
+            .and_then(|card| self.model.catalog.combat_spell_cost_rules.get(&card))
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub(super) fn apply_combat_spell_cost(
         &self,
         actor: SeatId,

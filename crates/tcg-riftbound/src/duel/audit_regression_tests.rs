@@ -332,6 +332,22 @@ fn switcheroo_publishes_only_jointly_payable_pairs() {
         session.set_prefix_legality(choice, &[3, 4], 5),
         (vec![false; 5], true)
     );
+    let order = [4, 3, 2, 1, 0];
+    assert_eq!(
+        session.ranked_prefix_legality(choice, &[], &order),
+        (vec![true, false, true, false, false], false)
+    );
+    assert_eq!(
+        session.ranked_prefix_legality(choice, &[0], &order),
+        (vec![false, true, false, false, false], false)
+    );
+    assert_eq!(
+        session.ranked_prefix_legality(choice, &[0, 1], &order),
+        (vec![false; 5], true)
+    );
+    session
+        .submit(choice.actor, choice.request, &SessionInput::Set(vec![4, 3]))
+        .unwrap();
     assert!(
         duel.submit_spell_target(
             A,

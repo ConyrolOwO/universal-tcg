@@ -36,6 +36,7 @@ mod linked_banish;
 mod mighty;
 mod move_receipts;
 mod next_card_discount;
+pub use next_card_discount::{PublicCostModifier, PublicCostRoute, PublicPlayDiscounts};
 mod optional_move;
 mod optional_spell_cost;
 mod ordered_spells;
@@ -151,7 +152,7 @@ pub use reflexive_play::INSTRUCTED_SPELL_TARGET;
 use reflexive_play::ReflexivePlay;
 pub use session::{
     PublicPromptContext, RiftboundSession, SessionInput, SessionPhase, SessionProgress,
-    SessionRequest, checkpoint,
+    SessionRequest, checkpoint, vm_selection_prefix_legality,
 };
 pub use show_off::{
     CHOOSE_SHOW_OFF, CHOOSE_SHOW_OFF_SECONDARY, ORDER_SHOWN_DECK_CARD, RECYCLE_SHOWN_DECK_CARD,

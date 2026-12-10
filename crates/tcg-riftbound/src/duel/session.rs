@@ -138,6 +138,58 @@ pub(super) fn score_policy<R: RngSource + Clone>(duel: &Duel<'_, R>) -> ScorePol
     }
 }
 
+// Budget checks and accepts must see exactly the slice used for submission.
+fn native_selection(schema: ChoiceSchema, order: &[u16], ranks: &[u16]) -> Vec<u16> {
+    let mut indices: Vec<_> = ranks.iter().map(|&rank| order[usize::from(rank)]).collect();
+    if matches!(schema, ChoiceSchema::Set { .. }) {
+        indices.sort_unstable();
+    }
+    indices
+}
+
+#[test]
+fn ranked_precheck_preserves_order_only_for_ordered() {
+    let order = [4, 3, 2, 1, 0];
+    let ranks = [0, 1];
+    assert_eq!(
+        native_selection(ChoiceSchema::Set { min: 2, max: 2 }, &order, &ranks),
+        [3, 4]
+    );
+    assert_eq!(
+        native_selection(ChoiceSchema::Ordered { min: 2, max: 2 }, &order, &ranks),
+        [4, 3]
+    );
+}
+
+fn is_rank_permutation(order: &[u16]) -> bool {
+    let mut seen = vec![false; order.len()];
+    order.iter().all(|&index| {
+        seen.get_mut(usize::from(index))
+            .is_some_and(|flag| !std::mem::replace(flag, true))
+    })
+}
+
+/// VM entity lists have only cardinality and uniqueness constraints. Run the
+/// same native completion search and map back to submission order for accepts.
+pub fn vm_selection_prefix_legality(
+    schema: ChoiceSchema,
+    order: &[u16],
+    prefix: &[u16],
+) -> (Vec<bool>, bool) {
+    if !is_rank_permutation(order) {
+        return (vec![false; order.len()], false);
+    }
+    let candidates: Vec<_> = (0..order.len()).map(|i| i as u16).collect();
+    choices::selection_prefix_legality(
+        schema,
+        &candidates,
+        prefix,
+        order.len(),
+        |_| true,
+        |items| schema.accepts_selection(&candidates, &native_selection(schema, order, items)),
+    )
+}
+
 impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
     pub fn new(duel: Duel<'p, R>) -> Self {
         Self {
@@ -174,6 +226,27 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
         prefix: &[u16],
         max_candidates: usize,
     ) -> (Vec<bool>, bool) {
+        self.selection_legality(request, prefix, max_candidates, None)
+    }
+
+    /// Prefix and mask are in canonical rank space. rank_to_native must be a
+    /// permutation of the entire seat-local ballot, including for Ordered.
+    pub fn ranked_prefix_legality(
+        &self,
+        request: SessionRequest,
+        prefix: &[u16],
+        rank_to_native: &[u16],
+    ) -> (Vec<bool>, bool) {
+        self.selection_legality(request, prefix, rank_to_native.len(), Some(rank_to_native))
+    }
+
+    fn selection_legality(
+        &self,
+        request: SessionRequest,
+        prefix: &[u16],
+        max_candidates: usize,
+        rank_to_native: Option<&[u16]>,
+    ) -> (Vec<bool>, bool) {
         let empty = || (vec![false; max_candidates], false);
         let Some((active, decision)) = &self.pending else {
             return empty();
@@ -191,6 +264,11 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
         let count = observed.len().min(max_candidates);
         let candidates: Vec<_> = (0..count).filter_map(|i| u16::try_from(i).ok()).collect();
 
+        if let Some(order) = rank_to_native
+            && (order.len() != observed.len() || !is_rank_permutation(order))
+        {
+            return empty();
+        }
         let within_budget = |selected: &[u16]| {
             if !matches!(
                 decision,
@@ -257,9 +335,9 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             if matches!(prompt, PriorityPrompt::SpellTarget { .. })
                 && let Some(ballot) = self.duel.spell_target()
             {
-                if let Some(pairs) = ballot.payable_pairs() {
+                if ballot.payable_pairs().is_some() {
                     return <[u16; 2]>::try_from(selected)
-                        .is_ok_and(|pair| pairs.binary_search(&pair).is_ok());
+                        .is_ok_and(|pair| ballot.accepts_payable_pair(pair));
                 }
                 return self
                     .duel
@@ -315,6 +393,17 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                 _ => false,
             }
         };
+        if let Some(order) = rank_to_native {
+            let native = |ranks: &[u16]| native_selection(schema, order, ranks);
+            return choices::selection_prefix_legality(
+                schema,
+                &candidates,
+                prefix,
+                max_candidates,
+                |ranks| within_budget(&native(ranks)),
+                |ranks| accepts(&native(ranks)),
+            );
+        }
         choices::selection_prefix_legality(
             schema,
             &candidates,

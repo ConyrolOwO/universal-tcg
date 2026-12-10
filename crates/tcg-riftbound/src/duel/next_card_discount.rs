@@ -42,3 +42,145 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.facts.consume_next_card_discount(actor);
     }
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[repr(u8)]
+pub enum PublicCostRoute {
+    Unit = 0,
+    Gear = 1,
+    TargetedSpell = 2,
+    CombatSpell = 3,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PublicCostModifier {
+    pub source: tcg_core::observation::OpaqueHandle,
+    pub destination: ZoneId,
+    pub route: PublicCostRoute,
+    pub resource: u32,
+    pub amount: u32,
+    pub floor: u32,
+    pub once_per_turn: bool,
+    pub consumed: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PublicPlayDiscounts {
+    pub next_energy: u32,
+    pub next_power: u32,
+    pub modifiers: Vec<PublicCostModifier>,
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    /// Seat-visible reductions before applying the remaining price and floors.
+    /// The V136 predicates for these layers depend on route, public sources,
+    /// actor, site and turn history. Bind the route to the player's public legend
+    /// so hidden cards and their existence never participate in this query.
+    pub fn public_play_discounts(
+        &self,
+        viewer: SeatId,
+        actor: SeatId,
+    ) -> Result<PublicPlayDiscounts> {
+        let view = self.observe(viewer).ok_or(BallotError::WrongSeat)?;
+        let legend = self
+            .zones()
+            .owned(actor, SeatZone::Legend)
+            .ok_or(BallotError::WrongSeat)?;
+        let (next_energy, next_power) = self.facts.next_card_discount(actor);
+        let mut out = PublicPlayDiscounts {
+            next_energy,
+            next_power,
+            modifiers: Vec::new(),
+        };
+        let Some(probe) = view
+            .cards_in(legend)
+            .and_then(|cards| cards.first())
+            .and_then(|c| self.visible_choice_entity(viewer, c.handle))
+        else {
+            return Ok(out);
+        };
+        let spell_type = crate::pack_symbol(self.pack, "card_type", "spell")
+            .ok_or(MatchError::MissingSymbol("spell"))?;
+        let active = self.turn.active();
+        let base = self
+            .zones()
+            .owned(actor, SeatZone::Base)
+            .ok_or(BallotError::WrongSeat)?;
+        let deployments = &self.rules.deployment;
+        for (route, kind) in [
+            (
+                PublicCostRoute::Unit,
+                deployments.play_card_type(DeploymentKind::Unit),
+            ),
+            (
+                PublicCostRoute::Gear,
+                deployments.play_card_type(DeploymentKind::Gear),
+            ),
+            (PublicCostRoute::TargetedSpell, spell_type),
+        ] {
+            let board = self.view().with_play_card_type(probe, kind);
+            for destination in self
+                .battlefield_control()
+                .iter()
+                .map(|f| f.site)
+                .chain([base])
+            {
+                if destination == base && route == PublicCostRoute::TargetedSpell {
+                    continue;
+                }
+                deployments.local_play_costs().visit(
+                    &board,
+                    PlayCostDestination {
+                        actor,
+                        active,
+                        object: probe,
+                        destination,
+                    },
+                    |source, resource, discount, once_per_turn| {
+                        if let Some(handle) = view.public_handle(source) {
+                            out.modifiers.push(PublicCostModifier {
+                                source: handle,
+                                destination,
+                                route,
+                                resource,
+                                amount: discount.amount,
+                                floor: discount.floor,
+                                once_per_turn,
+                                consumed: once_per_turn
+                                    && self.turn.history().has_played_permanent_at(actor, source),
+                            });
+                        }
+                    },
+                )?;
+            }
+        }
+        if let Some(contest) = self.turn.priority().showdown() {
+            let board = self.view().with_play_card_type(probe, spell_type);
+            for card in view.cards_in(contest.battlefield).into_iter().flatten() {
+                let Some(source) = self.visible_choice_entity(viewer, card.handle) else {
+                    continue;
+                };
+                for spec in board.combat_cost_rules(source) {
+                    for modifier in spec.modifiers_for_actor(&board, source, probe, actor)? {
+                        if let tcg_ir::vm::VmModifier::PlayCostDiscount {
+                            resource, discount, ..
+                        } = modifier
+                        {
+                            out.modifiers.push(PublicCostModifier {
+                                source: card.handle,
+                                destination: contest.battlefield,
+                                route: PublicCostRoute::CombatSpell,
+                                resource,
+                                amount: discount.amount,
+                                floor: discount.floor,
+                                once_per_turn: false,
+                                consumed: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}

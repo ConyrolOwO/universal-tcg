@@ -161,7 +161,7 @@ impl<'p> LocalPlayCosts<'p> {
         Ok(discounts)
     }
 
-    fn visit(
+    pub(crate) fn visit(
         &self,
         board: &impl ExprHost,
         request: PlayCostDestination,

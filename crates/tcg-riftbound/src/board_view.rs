@@ -150,6 +150,10 @@ impl BoardFacts {
             .map(|(&(entity, counter), &amount)| (entity, counter, amount))
     }
 
+    pub(crate) fn next_card_discount(&self, seat: SeatId) -> (u32, u32) {
+        self.next_card_discounts[usize::from(seat.index())]
+    }
+
     pub(crate) fn grant_next_card_discount(&mut self, seat: SeatId, energy: u32, power: u32) {
         let price = &mut self.next_card_discounts[usize::from(seat.index())];
         price.0 = price.0.saturating_add(energy);
