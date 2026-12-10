@@ -111,7 +111,9 @@ def allocation_context(target: Tensor, remaining: Tensor, remaining_valid: Tenso
     return torch.cat((target, features.to(target), summary), -1)
 
 
-def _frame_rows(x: Tensor, frames: Tensor) -> Tensor:
+def _frame_rows(x: Tensor, frames: Tensor | None) -> Tensor:
+    if frames is None:
+        return x
     # 单帧宽束和 K-option 可直接使用零步长视图，避免每条路径复制整张图。
     if x.shape[0] == 1:
         return x.expand(frames.shape[0], *x.shape[1:])
@@ -141,7 +143,9 @@ class _DecoderLayer(nn.Module):
         k, v = self.memory_kv(h).chunk(2, -1)
         return self.split_heads(k), self.split_heads(v)
 
-    def forward(self, x: Tensor, memory: _KV, key_mask: Tensor, frames: Tensor, past: _KV | None) -> tuple[Tensor, _KV]:
+    def forward(
+        self, x: Tensor, memory: _KV, key_mask: Tensor, frames: Tensor | None, past: _KV | None
+    ) -> tuple[Tensor, _KV]:
         q, k, v = (self.split_heads(z) for z in self.qkv(self.self_norm(x)).chunk(3, -1))
         if past is not None:
             k = torch.cat((past[0], k), dim=2)
@@ -194,10 +198,11 @@ class V4Decoder(nn.Module):
         """
         self.compile(fullgraph=True, dynamic=True, mode=mode, backend=backend)
 
-    def _embed(self, h: Tensor, frames: Tensor, previous: Tensor, offset: int) -> Tensor:
+    def _embed(self, h: Tensor, frames: Tensor | None, previous: Tensor, offset: int) -> Tensor:
         n = h.shape[1]
         verb = self.verb_embedding(previous.clamp(0, VERBS - 1))
-        pointer = h[frames[:, None], (previous - VERBS).clamp(0, n - 1)] + self.pointer_role
+        rows = torch.arange(h.shape[0], device=h.device) if frames is None else frames
+        pointer = h[rows[:, None], (previous - VERBS).clamp(0, n - 1)] + self.pointer_role
         number = self.integer_embedding((previous - VERBS - n).clamp_min(0))
         x = torch.where((previous < VERBS).unsqueeze(-1), verb, pointer)
         x = torch.where((previous >= VERBS + n).unsqueeze(-1), number, x)
@@ -210,7 +215,7 @@ class V4Decoder(nn.Module):
         self,
         h: Tensor,
         valid: Tensor,
-        frames: Tensor,
+        frames: Tensor | None,
         previous: Tensor,
         memory: list[_KV],
         alloc_ctx: Tensor | None,
@@ -234,14 +239,14 @@ class V4Decoder(nn.Module):
         return self.cap * torch.tanh(logits / self.cap), cache
 
     def forward(
-        self, h: Tensor, valid: Tensor, frames: Tensor, targets: Tensor, alloc_ctx: Tensor | None = None
+        self, h: Tensor, valid: Tensor, frames: Tensor | None, targets: Tensor, alloc_ctx: Tensor | None = None
     ) -> Tensor:
         """右移标签，用一次因果前向输出所有步骤的双头 logits。
 
         Args:
             h: 编码器公开上下文 [B,N,D]。
             valid: 有效节点掩码 [B,N]。
-            frames: 每条路径对应的帧号 [K]。
+            frames: 每条路径对应的帧号 [K]，每帧恰好一条且同序时可传 None。
             targets: 每条路径的统一轴标签 [K,T]。
             alloc_ctx: 可选对齐至金额头的上下文 [K,T,2D+6]。
 
@@ -286,7 +291,7 @@ class V4Decoder(nn.Module):
             ValueError: CSR 损坏、指针作用域失效或标签不合法。
         """
         batch = ActionBatch.pack(encoded, sequences, sequence_offsets, masks)
-        logits = self(encoded.h, encoded.valid, batch.frames, batch.targets, alloc_ctx)
+        logits = self(encoded.h, encoded.valid, None if batch.aligned else batch.frames, batch.targets, alloc_ctx)
         return self._scores(logits, batch, encoded.h.shape[0])
 
     def score_serial(

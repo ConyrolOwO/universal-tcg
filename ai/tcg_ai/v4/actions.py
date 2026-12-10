@@ -11,6 +11,7 @@ import torch
 from torch import Tensor
 
 if TYPE_CHECKING:
+    from .batch import WorldBatch
     from .encoder import EncodedWorld
 
 PackedPaths = Mapping[str, np.ndarray]
@@ -42,8 +43,12 @@ class WireLayout:
     scope: np.ndarray
 
     @classmethod
-    def from_world(cls, world: EncodedWorld) -> WireLayout:
+    def from_world(cls, world: EncodedWorld | WorldBatch) -> WireLayout:
         """每批次仅取一次有效位置与席位作用域。"""
+        if world.host_keys is not None:
+            # 编码器尚在执行时即可校验 CPU 原生掩码，无需同步回读 GPU。
+            keys = world.host_keys.numpy()
+            return cls(np.arange(world.valid.shape[1]) < keys[:, 2:3], keys[:, :2])
         return cls(world.valid.cpu().numpy(), world.scope.cpu().numpy())
 
     @property
@@ -94,21 +99,23 @@ class ActionBatch:
         targets: 统一候选轴上的标签。
         valid: 每条路径的有效步骤。
         legal: 每步精确的合法符号掩码。
+        aligned: 每帧恰有一条路径时，解码器可直接复用完整 KV。
     """
 
     frames: Tensor
     targets: Tensor
     valid: Tensor
     legal: Tensor
+    aligned: bool = False
 
     @classmethod
     def pack(
-        cls, world: EncodedWorld, sequences: PackedPaths, sequence_offsets: np.ndarray, masks: PackedPaths
+        cls, world: EncodedWorld | WorldBatch, sequences: PackedPaths, sequence_offsets: np.ndarray, masks: PackedPaths
     ) -> ActionBatch:
         """将路径及逐符号掩码的两级 CSR 转为右侧补齐的批次。
 
         Args:
-            world: 按原帧次序聚合的公开表征。
+            world: 按原帧次序聚合的公开输入或表征。
             sequences: 全批次规范路径，包含每条路径最后的 STOP。
             sequence_offsets: 帧到路径的偏移，可包含没有教师强制路径的 Beam 行。
             masks: 每个标签位置的原生合法集合，依次包含所有 STOP 步。
@@ -143,4 +150,7 @@ class ActionBatch:
         # 补齐位置只开放 STOP，确保无全 -inf 的 softmax 行，且各损失严格为零。
         legal[..., 0] = ~valid
         legal[path, step] = flat
-        return cls(*(torch.as_tensor(x, device=world.h.device) for x in (frames, targets, valid, legal)))
+        tensors = (
+            torch.from_numpy(x).to(world.valid.device, non_blocking=True) for x in (frames, targets, valid, legal)
+        )
+        return cls(*tensors, aligned=bool(np.all(counts == 1)))

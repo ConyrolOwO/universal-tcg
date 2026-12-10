@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import partial
 from itertools import pairwise
+from time import perf_counter_ns
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -65,6 +66,7 @@ def evaluate_mcts_wave(
     *,
     columns: Mapping[str, Sequence[str]] | None = None,
     paged: bool = True,
+    timings: dict[str, int] | None = None,
 ) -> list[_Reply]:
     """用同一次公开编码评估多根、多世界的一波叶子
 
@@ -74,6 +76,7 @@ def evaluate_mcts_wave(
         wave: 可选的 observe_leaves() 原始结果，省略时自行读取一次。
         columns: 真实扩展的 FEAT4_COLUMNS 列契约。
         paged: 溢出帧是否按归属页编码。
+        timings: 可选的分项微秒累计表，仅在要求计时时同步 CUDA。
 
     Returns:
         按原有行序交给 search.apply_leaf_evaluations 的回复列表。
@@ -88,21 +91,37 @@ def evaluate_mcts_wave(
     if not rows:
         return []
     device = next(model.parameters()).device
+
+    def mark(name):
+        nonlocal started
+        if timings is not None:
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            now = perf_counter_ns()
+            timings[name] = timings.get(name, 0) + (now - started) // 1000
+            started = now
+
+    started = perf_counter_ns() if timings is not None else 0
     batch = adapt_batch(wave["observation"], columns=columns, device=device, paged=paged, config=model.config)
+    mark("pack_h2d_us")
     encoded = model.encode(batch)
+    mark("encoder_us")
     offsets = wave["sequence_offsets"]
     # Beam 行的序列区间为空，其他行（包括单独补算的受保护动作）共享一次并行前向。
     teacher = []
     if offsets[-1]:
         scores = model.decoder.score_sequences(encoded, wave["sequences"], offsets, wave["masks"])
         teacher = scores.log_pi.tolist()
+        mark("teacher_forcing_us")
     replies = []
     values = encoded.value.tolist()
     for i, (slot, leaf_id, kind, width, _, _) in enumerate(rows):
         if kind == "beam":
+            started = perf_counter_ns() if timings is not None else 0
             single = encoded.select(torch.tensor([i], device=device))
             mask_fn = partial(search.prefix_masks, slot, leaf_id)
             candidates = beam_search(model.decoder, single, mask_fn, width)
+            mark("beam_us")
             paths = [path for path, _ in candidates]
             log_pi = [score for _, score in candidates]
         elif kind in ("enumerate", "protected"):

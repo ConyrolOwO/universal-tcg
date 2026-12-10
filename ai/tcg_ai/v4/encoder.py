@@ -23,12 +23,14 @@ class EncodedWorld:
         valid: [B,N] 有效节点掩码。
         scope: [B,2] 观察席和请求号，仅用于验证指针。
         v_pub_logit: [B] 公开胜率的二元对数几率。
+        host_keys: 原始批次的只读 CPU 作用域与长度。重排后丢弃，直接校验所选行。
     """
 
     h: Tensor
     valid: Tensor
     scope: Tensor
     v_pub_logit: Tensor
+    host_keys: Tensor | None = None
 
     @property
     def value(self) -> Tensor:
@@ -219,4 +221,4 @@ class V4Encoder(nn.Module):
         if batch.cross_relations.shape[0]:
             h = self.layers[-1].cross_page(h, batch.cross_relations, batch.cross_links)
         h = self.norm(h)
-        return EncodedWorld(h, batch.valid, batch.scope, self.value_head(h, batch.valid))
+        return EncodedWorld(h, batch.valid, batch.scope, self.value_head(h, batch.valid), batch.host_keys)

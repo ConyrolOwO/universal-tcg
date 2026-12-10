@@ -115,6 +115,7 @@ class WorldBatch:
         opp_pool: 仅公开构筑可用的候选库存。
         known_deck_positions: 公开已知的牌库位置。
         revealed_faces: 已揭示牌面。
+        host_keys: 加速器批次保留的只读 CPU 席位、请求号和有效长度，用于原生 CSR 校验。
     """
 
     groups: tuple[TokenBatch, ...]
@@ -128,6 +129,7 @@ class WorldBatch:
     opp_pool: Tensor
     known_deck_positions: Tensor
     revealed_faces: Tensor
+    host_keys: Tensor | None = None
 
 
 def _tables(obs, columns):
@@ -389,4 +391,5 @@ def adapt_batch(
         tensor(tables["opp_pool"]),
         tensor(tables["known_deck_positions"]),
         tensor(tables["revealed_faces"]),
+        torch.from_numpy(frames[:, [0, 1, 4]]) if torch.device(device).type != "cpu" else None,
     )
