@@ -10,7 +10,7 @@ use tcg_core::random::Xoshiro256PlusPlus;
 /// Two-stage reference model for a candidate deck. Inventory excludes public
 /// positions. Slots and card_ids set the row and column order for residuals.
 #[pyclass(name = "Feat4Belief", frozen)]
-pub(super) struct PyBelief(pub(super) BeliefSpec);
+pub(super) struct PyBelief(pub(super) BeliefSpec, pub(super) Option<Vec<u16>>);
 
 fn pack_sample(py: Python<'_>, sample: BeliefSample) -> PyResult<Bound<'_, PyDict>> {
     let result = PyDict::new(py);
@@ -26,12 +26,13 @@ fn pack_sample(py: Python<'_>, sample: BeliefSample) -> PyResult<Bound<'_, PyDic
 #[pymethods]
 impl PyBelief {
     #[new]
-    #[pyo3(signature=(inventory, eligible, hand_size, *, known_to_viewer=true))]
+    #[pyo3(signature=(inventory, eligible, hand_size, *, known_to_viewer=true, public_totals=None))]
     fn new(
         inventory: Vec<(u32, u16)>,
         eligible: Vec<Vec<u32>>,
         hand_size: usize,
         known_to_viewer: bool,
+        public_totals: Option<Vec<u16>>,
     ) -> PyResult<Self> {
         let visibility = if known_to_viewer {
             OppDecklistVisibility::KnownToViewer
@@ -40,7 +41,24 @@ impl PyBelief {
         };
         let spec =
             BeliefSpec::new(inventory, eligible, hand_size).map_err(PyValueError::new_err)?;
-        Ok(Self(spec.with_visibility(visibility)))
+        if let Some(totals) = &public_totals
+            && (!known_to_viewer
+                || totals.len() != spec.card_ids().len()
+                || spec
+                    .inventory()
+                    .iter()
+                    .zip(totals)
+                    .any(|((_, rem), total)| rem > total))
+        {
+            return Err(PyValueError::new_err("invalid public deck multiplicities"));
+        }
+        Ok(Self(spec.with_visibility(visibility), public_totals))
+    }
+
+    /// Original main-deck counts aligned to card_ids. Never exported for a closed list.
+    #[getter]
+    fn public_totals(&self) -> Option<Vec<u16>> {
+        self.1.clone()
     }
 
     #[getter]

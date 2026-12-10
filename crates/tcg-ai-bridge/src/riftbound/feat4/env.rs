@@ -399,6 +399,20 @@ impl EnvPool {
         self.slots.len()
     }
     pub fn reset(&mut self, games: &[(usize, usize, u64)]) -> Result<(), String> {
+        self.reset_with_first(games, None)
+    }
+
+    /// Replays may fix the starting seat instead of consuming a random draw.
+    pub fn reset_with_first(
+        &mut self,
+        games: &[(usize, usize, u64)],
+        first_seat: Option<u8>,
+    ) -> Result<(), String> {
+        let first = match first_seat {
+            Some(index @ 0..=1) => SeatId::new(index),
+            Some(_) => return Err("first_seat must be 0 or 1".into()),
+            None => None,
+        };
         if games.len() != self.slots.len() {
             return Err("expected one matchup per slot".into());
         }
@@ -413,7 +427,7 @@ impl EnvPool {
                 };
                 let opening = PreparedOpening::new(&self.pack.view, [spec(a)?, spec(b)?])
                     .map_err(|e| e.to_string())?
-                    .start(None, Rng::from_seed(seed))
+                    .start(first, Rng::from_seed(seed))
                     .map_err(|e| e.to_string())?;
                 Ok(Some(Slot {
                     first: opening.first(),

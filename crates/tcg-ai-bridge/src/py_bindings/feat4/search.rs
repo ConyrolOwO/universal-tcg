@@ -173,7 +173,26 @@ impl PySearch {
     ) -> PyResult<(PyBelief, Layout)> {
         let pool = pool.lock()?;
         let p = plan(&pool, slot, hypothesis)?;
-        Ok((PyBelief(p.spec()), p.layout()))
+        let spec = p.spec();
+        // A copied token can look identical to a physical card in the frozen graph.
+        // Use only the viewer-authorized deck, never the hidden list or a hypothesis.
+        let root = pool.root(slot)?;
+        let totals = root
+            .decks
+            .map(|decks| {
+                let deck = decks[1 - usize::from(root.request.actor.index())];
+                spec.card_ids()
+                    .iter()
+                    .map(|&id| {
+                        deck.main_counts
+                            .get(&tcg_core::CardDefId(id))
+                            .copied()
+                            .ok_or_else(|| bad("public belief card missing from deck"))
+                    })
+                    .collect::<PyResult<Vec<_>>>()
+            })
+            .transpose()?;
+        Ok((PyBelief(spec, totals), p.layout()))
     }
     /// Bind explicit AR results in top-to-bottom order without resampling them.
     #[staticmethod]

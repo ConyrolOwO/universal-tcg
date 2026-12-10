@@ -174,8 +174,15 @@ impl Feat4EnvPool {
             .reshape([rows, CARD_STRUCT_DIM])
             .map_err(invalid)
     }
-    fn reset(&mut self, games: Vec<(usize, usize, u64)>) -> PyResult<()> {
-        self.lock()?.core.reset(&games).map_err(invalid)
+    /// Replay a fixed starting seat without changing the default seeded opening.
+    #[pyo3(signature=(games, *, first_seat=None))]
+    fn reset(&mut self, games: Vec<(usize, usize, u64)>, first_seat: Option<u8>) -> PyResult<()> {
+        let mut env = self.lock()?;
+        match first_seat {
+            None => env.core.reset(&games),
+            Some(_) => env.core.reset_with_first(&games, first_seat),
+        }
+        .map_err(invalid)
     }
     /// Return exact-length active frames in slot order, with slot_ids for scatter.
     /// Winners is indexed by original slot and contains -1 while the game is live.
