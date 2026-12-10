@@ -17,6 +17,7 @@ import torch
 from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.v4 import FEAT4_COLUMNS, V4Model, V4ModelConfig
+from tcg_ai.v4.belief_net import BeliefNet
 
 ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_OUT = ROOT / "target/feat423-review"
@@ -34,6 +35,7 @@ def bridge(*, training: bool = True):
         spec = importlib.util.spec_from_loader(name, loader)
         ext = importlib.util.module_from_spec(spec)
         loader.exec_module(ext)
+        sys.modules[name] = ext
     else:
         ext = importlib.import_module(name)
     if (
@@ -74,14 +76,32 @@ def setup(args, *, privileged=False):
     return ext, pool
 
 
-def build_model(pool, args):
-    """返回 Tiny 模型及与实际有序卡包和向量绑定的两项摘要"""
+def _aligned_table(pool, args):
     ids = pool.card_ids
     struct = pool.card_struct_features() if hasattr(pool, "card_struct_features") else None
     table = load_aligned_card_features(ids, args.embeddings, struct_features=struct, fallback_emb_dim=1024)
     digest = table.embedding_sha256 or hashlib.sha256(table.frozen_embeddings.contiguous().numpy()).hexdigest()
-    model = V4Model(V4ModelConfig.tiny(), table).to(args.device)
-    return model, {"card_ids_sha256": compute_card_ids_sha256(ids), "embedding_sha256": digest}
+    return table, {"card_ids_sha256": compute_card_ids_sha256(ids), "embedding_sha256": digest}
+
+
+def build_model(pool, args):
+    """返回 Tiny 模型及与实际有序卡包和向量绑定的两项摘要"""
+    table, metadata = _aligned_table(pool, args)
+    return V4Model(V4ModelConfig.tiny(), table).to(args.device), metadata
+
+
+def build_belief_model(pool, args):
+    """从公开卡表构造独立信念网络
+
+    Args:
+        pool: 只需公开卡牌目录及静态结构视图的环境。
+        args: 含外置卡文路径和设备的命令行参数。
+
+    Returns:
+        独立信念模型与严格加载权重所需的两个摘要。
+    """
+    table, metadata = _aligned_table(pool, args)
+    return BeliefNet(table).to(args.device), metadata
 
 
 def report(path: Path, **metrics):

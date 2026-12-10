@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
+import random
+import sys
 from functools import partial
 from itertools import pairwise
 from time import perf_counter_ns
@@ -16,6 +19,7 @@ from .decoder import beam_search
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from .belief_net import BeliefNet
     from .model import V4Model
 
 _Packed = dict[str, np.ndarray]
@@ -133,3 +137,126 @@ def evaluate_mcts_wave(
             raise ValueError(f"slot {slot}, leaf {leaf_id}: expected {width} actions, received {len(log_pi)}")
         replies.append((slot, leaf_id, values[i], log_pi, paths))
     return replies
+
+
+def _root_observation(obs, slot):
+    # 先按活动槽映射定位，再从同一快照分离当前帧。其他槽的世界长度与牌池均不得影响前向。
+    rows = np.flatnonzero(obs["slot_ids"] == slot)
+    if len(rows) != 1:
+        raise ValueError(f"slot {slot} is not active")
+    if len(obs["slot_ids"]) == 1:
+        return obs
+    i = int(rows[0])
+    frame = obs["frames"][i : i + 1].copy()
+    start, n, _, bucket, relation, page, count = map(int, frame[0, 3:])
+    frame[0, [3, 7, 8]] = 0
+    pages = obs["pages"][page : page + count].copy()
+    first = int(pages[0, 1])
+    pages[:, 0] = 0
+    pages[:, 1] -= first
+    root = {
+        "abi": obs["abi"],
+        "frames": frame,
+        "bucket_counts": np.array([[bucket, 1]], dtype=np.uint64),
+        "global": obs["global"][i : i + 1],
+        "global_player": obs["global_player"][2 * i : 2 * i + 2],
+        "token_header": obs["token_header"][start : start + n],
+        "entity_dyn": obs["entity_dyn"][start : start + n],
+        "rel_bitmask_u16": obs["rel_bitmask_u16"][relation : relation + n * n],
+        "pages": pages,
+        "page_keys": obs["page_keys"][first : first + int(pages[:, 2].sum())],
+    }
+    for name in ("opp_pool", "known_deck_positions", "revealed_faces", "ordered_targets"):
+        table = obs[name]
+        root[name] = table[table[:, 0] == i]
+        root[name][:, 0] = 0
+    for name in (
+        "history_event",
+        "quotes",
+        "activation_quotes",
+        "cost_modifiers",
+        "already_selected_order",
+        "produced_energy",
+    ):
+        table = obs[name]
+        root[name] = table[(table[:, 0] >= start) & (table[:, 0] < start + n)]
+        root[name][:, 0] -= start
+    return root
+
+
+@torch.inference_mode()
+def sample_belief_worlds(
+    belief_net: BeliefNet,
+    pool: Any,
+    slot: int,
+    num_worlds: int,
+    seed: int,
+    *,
+    hypothesis: int | None = None,
+    timings: dict[str, int] | None = None,
+) -> list[dict[int, list[int]]]:
+    """仅编码一次公开根观察，批量生成可直接提交给 Rust 的完整世界
+
+    Args:
+        belief_net: 已加载温度的独立评估网络。
+        pool: 保持在根请求上的 Feat4EnvPool，无需开启特权观察。
+        slot: 原始环境槽号，允许前面的槽已结束。
+        num_worlds: 同时生成的世界数。
+        seed: 用于联合生成、物理手牌洗牌与其他分区的随机种子。
+        hypothesis: 闭表时由外部独立选取的合法构筑索引，搜索端须传同一假设。
+        timings: 可选的微秒累计表，分报公开计划与打包、网络和物理绑定。
+
+    Returns:
+        每项为完整的区域到有序卡牌定义号的映射，可使用 assignments=[worlds] 提交。
+
+    Raises:
+        ValueError: 训练模式、世界数或种子无效、槽不活动、闭表缺少合法假设或物理绑定失败。
+        RuntimeError: 生成结果数量或手牌规范序不符合约定。
+    """
+    # 优先复用 pool 所属的扩展模块，避免多副本加载或旧版安装串读。
+    module = sys.modules.get(type(pool).__module__)
+    search = getattr(module, "Feat4MctsBatchSearch", None)
+    if search is None:
+        search = importlib.import_module("_tcg_ai_bridge").Feat4MctsBatchSearch
+
+    if belief_net.training:
+        raise ValueError("belief inference requires eval mode")
+    if num_worlds < 1 or not 0 <= seed < 2**64:
+        raise ValueError("expected positive world count and uint64 seed")
+    device = next(belief_net.parameters()).device
+
+    def mark(key):
+        nonlocal started
+        if timings is not None:
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            now = perf_counter_ns()
+            timings[key] = timings.get(key, 0) + (now - started) // 1000
+            started = now
+
+    started = perf_counter_ns() if timings is not None else 0
+    obs = _root_observation(pool.observe(), slot)
+    spec, _ = search.belief_plan(pool, slot, hypothesis=hypothesis)
+    batch = adapt_batch(obs, device=device)
+    mark("belief_plan_us")
+    memory = belief_net.encode(batch, [spec])
+    (draws,) = belief_net.sample(memory, [spec], draws=num_worlds, seed=seed)
+    mark("belief_net_us")
+    if len(draws) != num_worlds:
+        raise RuntimeError("belief returned the wrong number of worlds")
+
+    # 手牌是规范排列的多重集。只洗牌映射到物理槽，不改动受限槽顺序或已生成的牌库。
+    rng = random.Random(seed ^ 0xD1B54A32D192ED03)
+    worlds = []
+    for draw in draws:
+        hand = draw["hand"].tolist()
+        if hand != sorted(hand):
+            raise RuntimeError("belief hand is not in canonical order")
+        rng.shuffle(hand)
+        worlds.append(
+            search.materialize(
+                pool, slot, draw["concealed"], hand, draw["deck"], seed=rng.getrandbits(64), hypothesis=hypothesis
+            )
+        )
+    mark("belief_materialize_us")
+    return worlds

@@ -11,8 +11,9 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tcg_ai.v4 import adapt_batch, enumerate_actions, evaluate_mcts_wave
-from tcg_ai.v4.checkpoint import load_v4_inference_safetensors
-from tcg_ai.v4.training.runtime import build_model, parser, report, setup
+from tcg_ai.v4.checkpoint import load_v4_belief_safetensors, load_v4_inference_safetensors
+from tcg_ai.v4.inference import sample_belief_worlds
+from tcg_ai.v4.training.runtime import DEFAULT_OUT, ROOT, build_belief_model, build_model, parser, report, setup
 
 
 @torch.inference_mode()
@@ -26,9 +27,21 @@ def _policy(pool, obs, model, device):
     return paths["symbols"][start:end].tolist(), len(logp)
 
 
-def _search(ext, pool, model, options, worlds, seed, timings, elapsed_us):
+def _search(ext, pool, model, options, worlds, seed, timings, elapsed_us, belief_net):
     started = perf_counter_ns()
-    search = ext.Feat4MctsBatchSearch(pool, [0], num_worlds=worlds, seed=seed, options=options, elapsed_us=elapsed_us)
+    assignments = None
+    if belief_net is not None:
+        assignments = [sample_belief_worlds(belief_net, pool, 0, worlds, seed, timings=timings)]
+    # 显式确定化消耗同一个请求时钟。Rust 也会在超时后完成全部显式世界的校验。
+    search = ext.Feat4MctsBatchSearch(
+        pool,
+        [0],
+        num_worlds=worlds,
+        assignments=assignments,
+        seed=seed,
+        options=options,
+        elapsed_us=elapsed_us + (perf_counter_ns() - started) // 1000,
+    )
     timings["belief_and_root_init_us"] += (perf_counter_ns() - started) // 1000
     while not search.is_done():
         wave = search.observe_leaves()
@@ -37,6 +50,10 @@ def _search(ext, pool, model, options, worlds, seed, timings, elapsed_us):
         timings["network_us"] += (perf_counter_ns() - start) // 1000
         search.apply_leaf_evaluations(replies)
     (row,) = search.finish()
+    timings["worlds_requested"] += worlds
+    timings["worlds_validated"] += row["worlds_validated"]
+    if assignments is not None and row["worlds_validated"] != worlds:
+        raise RuntimeError("incomplete validation of explicit belief worlds")
     for key in ("world_validate_us", "encode_us", "tree_advance_us", "total_us", "quiescence_steps", "completed_sims"):
         timings[key] += row[key]
     if row["best_action"] is None:
@@ -44,10 +61,21 @@ def _search(ext, pool, model, options, worlds, seed, timings, elapsed_us):
     return row
 
 
-def _series(ext, pool, model, args, mode, teacher, games, worlds, options):
+def _series(ext, pool, model, args, mode, teacher, games, worlds, options, belief_net):
     counts, timings = Counter(), Counter()
-    winners, latencies = [], []
-    for key in ("pack_h2d_us", "encoder_us", "beam_us", "teacher_forcing_us", "forced_us"):
+    winners, latencies, belief_latencies = [], [], []
+    for key in (
+        "pack_h2d_us",
+        "encoder_us",
+        "beam_us",
+        "teacher_forcing_us",
+        "forced_us",
+        "belief_plan_us",
+        "belief_net_us",
+        "belief_materialize_us",
+        "worlds_validated",
+        "worlds_requested",
+    ):
         timings[key] = 0
     for game in range(games):
         deck = game % len(pool.deck_ids)
@@ -63,7 +91,20 @@ def _series(ext, pool, model, args, mode, teacher, games, worlds, options):
                 timings["public_observe_us"] += elapsed_us
                 use_search = mode == "mcts" and ply >= 2
                 if use_search:
-                    row = _search(ext, pool, model, options, worlds, args.seed + game * 4096 + ply, timings, elapsed_us)
+                    before = timings["belief_net_us"]
+                    row = _search(
+                        ext,
+                        pool,
+                        model,
+                        options,
+                        worlds,
+                        args.seed + game * 4096 + ply,
+                        timings,
+                        elapsed_us,
+                        belief_net,
+                    )
+                    if belief_net is not None:
+                        belief_latencies.append(timings["belief_net_us"] - before)
                     path = row["best_action"]
                     forced = row["is_forced_single_action"]
                     counts["searchable"] += int(row["is_searchable_request"])
@@ -114,6 +155,9 @@ def _series(ext, pool, model, args, mode, teacher, games, worlds, options):
         "opening_multi_without_search": counts["opening_multi"],
         "p95_us": float(np.percentile(latencies, 95)),
         "p99_us": float(np.percentile(latencies, 99)),
+        "belief_net_mean_us": float(np.mean(belief_latencies)) if belief_latencies else None,
+        "belief_net_p50_us": float(np.median(belief_latencies)) if belief_latencies else None,
+        "belief_net_p95_us": float(np.percentile(belief_latencies, 95)) if belief_latencies else None,
         "timing_totals": dict(timings),
     }
 
@@ -122,19 +166,29 @@ def main():
     """按相同对局种子比较纯网与含静态延伸的搜索，对每种教师分别统计"""
     cli = parser(__doc__)
     cli.add_argument("--checkpoint", type=Path)
+    cli.add_argument("--belief-checkpoint", type=Path, help="独立校准 Belief 权重，启用显式多世界搜索")
     cli.add_argument("--games", type=int)
     cli.add_argument("--teacher", choices=("both", "tactical", "legacy_tactical"), default="both")
     cli.add_argument("--worlds", type=int)
     cli.add_argument("--sims", type=int)
     cli.add_argument("--quiescence-depth", type=int, default=2)
     cli.add_argument("--deadline-ms", type=int, default=2000)
+    cli.set_defaults(out_dir=None)
     args = cli.parse_args()
+    if args.out_dir is None:
+        args.out_dir = ROOT / "target/feat43-review/arena" if args.belief_checkpoint else DEFAULT_OUT
     ext, pool = setup(args)
     model, metadata = build_model(pool, args)
     checkpoint = args.checkpoint or args.out_dir / "bc.safetensors"
     load_v4_inference_safetensors(checkpoint, model, **metadata)
+    belief_net = None
+    if args.belief_checkpoint is not None:
+        # 实例化独立网络不改变纯网与换牌基准的随机序列。
+        with torch.random.fork_rng(devices=[]):
+            belief_net, hashes = build_belief_model(pool, args)
+            load_v4_belief_safetensors(args.belief_checkpoint, belief_net, **hashes)
     games = args.games if args.games is not None else (1 if args.smoke else 8)
-    worlds = args.worlds if args.worlds is not None else (1 if args.smoke else 16)
+    worlds = args.worlds if args.worlds is not None else (1 if args.smoke and belief_net is None else 16)
     sims = args.sims if args.sims is not None else (1 if args.smoke else 64)
     if min(games, worlds, sims, args.deadline_ms) < 1:
         cli.error("games, worlds, sims and deadline must be positive")
@@ -146,11 +200,18 @@ def main():
     )
     teachers = ["tactical", "legacy_tactical"] if args.teacher == "both" else [args.teacher]
     results = [
-        _series(ext, pool, model, args, mode, teacher, games, worlds, options)
+        _series(ext, pool, model, args, mode, teacher, games, worlds, options, belief_net)
         for teacher in teachers
         for mode in ("policy", "mcts")
     ]
-    report(args.out_dir / "arena.json", results=results, options=options, worlds=worlds, checkpoint=str(checkpoint))
+    report(
+        args.out_dir / "arena.json",
+        results=results,
+        options=options,
+        worlds=worlds,
+        checkpoint=str(checkpoint),
+        belief_checkpoint=str(args.belief_checkpoint) if args.belief_checkpoint is not None else None,
+    )
 
 
 if __name__ == "__main__":

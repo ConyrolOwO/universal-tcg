@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import math
+import os
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -9,6 +12,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from tcg_ai.v4.belief_net import BeliefNet
 from tcg_ai.v4.config import FEAT4_ABI_VERSION
 from tcg_ai.v4.model import V4Model
 
@@ -96,4 +100,99 @@ def load_v4_inference_safetensors(
                 raise ValueError(f"invalid feat4 parameter: {key}")
         for key, p in params.items():
             p.copy_(tensors[key])
+    return model.eval()
+
+
+def _belief_metadata(model, card_ids_sha256, embedding_sha256):
+    if not isinstance(model, BeliefNet) or model.feat_abi_version != FEAT4_ABI_VERSION:
+        raise ValueError("expected independent feat4 belief")
+    for digest in (card_ids_sha256, embedding_sha256):
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("expected lowercase SHA-256 digest")
+    table = model.tokens.card_table.detach().cpu().contiguous().view(torch.uint8).numpy()
+    return {
+        "feat_abi_version": FEAT4_ABI_VERSION,
+        "belief_config_json": json.dumps(asdict(model.config), sort_keys=True, separators=(",", ":")),
+        "card_ids_sha256": card_ids_sha256,
+        "embedding_sha256": embedding_sha256,
+        "card_table_sha256": hashlib.sha256(table).hexdigest(),
+    }
+
+
+def _belief_parameters(model):
+    fields = {"tokens", "pool_projection", "layers", "norm", "stage", "start", "decoder", "out_norm", "query"}
+    return {name: p for name, p in model.named_parameters() if name.partition(".")[0] in fields}
+
+
+def save_v4_belief_safetensors(
+    path: str | Path, model: BeliefNet, *, card_ids_sha256: str, embedding_sha256: str
+) -> None:
+    """以同目录原子替换方式保存独立信念推理权重与校准温度
+
+    Args:
+        path: 目标 safetensors 文件。
+        model: 独立信念网络，冻结卡表与训练标签不入文件。
+        card_ids_sha256: 有序牌号摘要。
+        embedding_sha256: 外置卡文摘要。
+
+    Raises:
+        ValueError: 模型、摘要、温度或参数无效。
+    """
+    metadata = _belief_metadata(model, card_ids_sha256, embedding_sha256)
+    if not math.isfinite(model.temperature) or model.temperature <= 0:
+        raise ValueError("invalid belief temperature")
+    metadata["temperature"] = repr(float(model.temperature))
+    params = {k: p.detach().cpu().contiguous() for k, p in _belief_parameters(model).items()}
+    if not all(torch.isfinite(p).all() for p in params.values()):
+        raise ValueError("non-finite belief parameter")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, suffix=".tmp", delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        save_file(params, str(tmp), metadata=metadata)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@torch.no_grad()
+def load_v4_belief_safetensors(
+    path: str | Path, model: BeliefNet, *, card_ids_sha256: str, embedding_sha256: str
+) -> BeliefNet:
+    """完整预检文件并备齐目标设备张量后，原位恢复信念模型
+
+    Args:
+        path: 待加载的独立信念权重。
+        model: 用相同配置和外部卡表构造的目标网络。
+        card_ids_sha256: 当前有序牌号摘要。
+        embedding_sha256: 当前外置卡文摘要。
+
+    Returns:
+        带已校准温度、处于推理模式的信念网络。
+
+    Raises:
+        ValueError: ABI、配置、摘要、温度、键、形状、精度或有限性校验失败。
+    """
+    with safe_open(str(path), framework="pt", device="cpu") as reader:
+        meta = reader.metadata() or {}
+        expected = _belief_metadata(model, card_ids_sha256, embedding_sha256)
+        for key, value in expected.items():
+            if meta.get(key) != value:
+                raise ValueError(f"belief metadata mismatch: {key}")
+        temperature = float(meta.get("temperature", "nan"))
+        if not math.isfinite(temperature) or temperature <= 0:
+            raise ValueError("invalid belief temperature")
+        params = _belief_parameters(model)
+        if set(reader.keys()) != set(params):
+            raise ValueError("unexpected or missing belief parameter keys")
+        ready = {}
+        for key, p in params.items():
+            t = reader.get_tensor(key)
+            if t.shape != p.shape or t.dtype != p.dtype or not torch.isfinite(t).all():
+                raise ValueError(f"invalid belief parameter: {key}")
+            ready[key] = t.to(p.device)
+        for key, p in params.items():
+            p.copy_(ready[key])
+        model.temperature = temperature
     return model.eval()
