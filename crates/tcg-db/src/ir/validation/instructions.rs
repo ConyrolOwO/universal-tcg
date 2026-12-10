@@ -388,6 +388,15 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_filter(ctx, scope, attachment_filter)?;
             check_filter(ctx, scope, host_filter)
         }
+        Intent::Detach {
+            relation,
+            attachment,
+            host,
+        } => {
+            ctx.require("relation", relation)?;
+            check_entity(ctx, scope, attachment)?;
+            check_entity(ctx, scope, host)
+        }
         Intent::Destroy { cards } => check_set(ctx, scope, cards),
         Intent::RegisterTurnReplacement { rule_ref, subject } => {
             if scope.replacement || !ctx.registered_replacements.contains(rule_ref.as_str()) {

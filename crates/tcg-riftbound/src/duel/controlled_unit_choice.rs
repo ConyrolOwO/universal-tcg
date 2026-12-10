@@ -197,13 +197,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Window::Resolving(item) = self.turn.priority().window() else {
             return Ok(());
         };
-        if self
-            .turn
-            .priority()
-            .chain()
-            .last()
-            .is_none_or(|entry| !matches!(entry.payload, Item::Spell(_) | Item::Trigger { .. }))
-        {
+        if self.turn.priority().chain().last().is_none_or(|entry| {
+            !matches!(entry.payload, Item::Spell(_) | Item::Trigger { .. })
+                && (!matches!(entry.payload, Item::Activation(_))
+                    || !self.equipment_copies.waiting())
+        }) {
             return Ok(());
         }
         let actor = vm.request.player;

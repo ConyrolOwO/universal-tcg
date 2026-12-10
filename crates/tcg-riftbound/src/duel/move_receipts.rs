@@ -54,6 +54,9 @@ impl VmHost for ImmediateAwards {
 
 impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn capture_move_receipt(&mut self, event: Event<Committed<'_>>) -> Result<()> {
+        if let Some(subject) = event.payload.subject {
+            self.turn.history_mut().record_unit_move(subject.object);
+        }
         self.apply_move_adds(&event)?;
         self.capture_event(&event, |_, _| 0)?;
         Ok(())

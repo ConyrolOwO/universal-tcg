@@ -21,6 +21,7 @@ mod deployment_cost;
 mod determinize;
 pub(crate) mod dynamic_battlefield;
 mod equipment;
+mod equipment_copy;
 mod equipment_followups;
 mod gear_activations;
 mod granted_equipment;
@@ -1134,6 +1135,7 @@ pub struct Duel<'p, R> {
     predict: Predict,
     prediction_request: Option<prediction::PredictionRequest>,
     equipment_detach: Option<action_observers::EquipmentDetach>,
+    equipment_copies: equipment_copy::EquipmentCopies,
     equipment_followups: equipment_followups::EquipmentFollowups,
     split_damage: split_damage::SplitDamage,
     counter_energy: Option<counter_energy::CounterEnergy>,
@@ -1263,6 +1265,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             predict: Predict::new(zones),
             prediction_request: None,
             equipment_detach: None,
+            equipment_copies: equipment_copy::EquipmentCopies::default(),
             equipment_followups: equipment_followups::EquipmentFollowups::default(),
             split_damage: split_damage::SplitDamage::default(),
             counter_energy: None,
@@ -1400,7 +1403,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.release_borrowed_gear(before.lki.entity)?;
         let mut captures = self.rules.triggers.capture_death(
             &self.entry.world,
-            &self.view(),
+            self,
             event,
             before,
             self.turn.active(),
@@ -2555,6 +2558,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn begin_ending(&mut self, actor: SeatId) -> Result<()> {
         self.require_no_pending_triggers()?;
         self.turn.begin_ending(actor)?;
+        self.capture_attached_ending(actor)?;
         self.recall_borrowed_units()?;
         self.invalidate_priority_ballot();
         for field in self.fields.into_iter().take(self.field_count()) {
@@ -2573,6 +2577,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let next = self.turn.finish_ending(&mut self.resources)?;
         self.facts.spell_locks = [false; 2];
         self.facts.attached_this_turn.clear();
+        self.facts.unit_scoring_this_turn.clear();
         self.show_off.begin_turn();
         self.turn_effects.movement_locks.clear();
         self.turn_effects.death_watchers.clear();
@@ -2739,6 +2744,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 if self.controller(object) == Some(score.actor)
                     && self.has_card_type(object, unit) == Some(true)
                 {
+                    self.facts
+                        .unit_scoring_this_turn
+                        .insert((object, u32::from(kind.0)));
                     let event = board_event(kind, score.actor, Some(object));
                     self.capture_event(&event, |_, _| 0)?;
                     self.capture_hunt(kind, score, object)?;
@@ -3902,6 +3910,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         } else {
             ObservationCache::rebuild_all_default(&mut self.entry.observers, world, ballot)?;
         }
+        self.project_attachment_faces();
         Ok(())
     }
 
@@ -4087,6 +4096,15 @@ impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
         Some(self.turn.active())
     }
 
+    fn counter_at_snapshot(&self, snapshot: &LkiSnapshot, counter: u32) -> Option<i32> {
+        if pack_symbol(self.pack, "counter", "in_combat") == Some(counter) {
+            return Some(i32::from(self.showdown_ledger.as_ref().is_some_and(
+                |ledger| ledger.has_designation_at(snapshot.entity, snapshot.location.zone),
+            )));
+        }
+        self.view().counter(snapshot.entity, counter)
+    }
+
     delegate_view! {
         fn entities() -> Vec<EntityRef>;
         fn is_live(entity: EntityRef) -> bool;
@@ -4107,7 +4125,9 @@ impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
         fn counter(entity: EntityRef, counter: u32) -> Option<i32>;
         fn resource_amount(player: SeatId, resource: u32) -> Option<u32>;
         fn player_metric(player: SeatId, metric: u32) -> Option<i32>;
+        fn entity_event_this_turn(entity: EntityRef, event: u32) -> Option<bool>;
         fn has_player_history(player: SeatId, history: u32, excluding: EntityRef) -> Option<bool>;
+        fn moved_this_turn(entity: EntityRef) -> Option<bool>;
         fn has_card_type(entity: EntityRef, kind: u32) -> Option<bool>;
         fn has_trait(entity: EntityRef, kind: u32) -> Option<bool>;
         fn has_keyword(entity: EntityRef, kind: u32) -> Option<bool>;
@@ -4431,6 +4451,11 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         payload: ResumePayload,
         answer: &ChoiceAnswer,
     ) -> std::result::Result<HostStep<()>, VmError> {
+        if self.equipment_copies.waiting_for(payload) {
+            return self
+                .resume_attachment_copy(origin, answer)
+                .map(equipment_copy::discard_outcome);
+        }
         if self.rules.weaponmaster_op == Some(op) {
             return self.resume_weaponmaster(origin, payload, answer);
         }
@@ -4503,6 +4528,17 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         origin: Origin,
         intent: VmIntent,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        if let VmIntent::Attach {
+            relation,
+            attachment,
+            host,
+            eligibility,
+        } = intent
+        {
+            return self
+                .attach_with_followup(origin, relation, attachment, host, eligibility)
+                .map_err(equipment_copy::vm_failure);
+        }
         if let VmIntent::InspectTop { player, zone } = intent {
             return self
                 .predict
@@ -4582,12 +4618,11 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             VmIntent::MoveToOwner { cards, zone_kind } => {
                 self.return_to_owners(origin.actor, &cards, zone_kind)
             }
-            VmIntent::Attach {
+            VmIntent::Detach {
                 relation,
                 attachment,
                 host,
-                eligibility,
-            } => self.apply_attachment(origin.actor, relation, attachment, host, eligibility),
+            } => self.detach_equipment(origin.actor, relation, attachment, host),
             VmIntent::Move {
                 cards,
                 to,
@@ -4665,7 +4700,7 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 counter,
                 amount,
             } => self.set_board_counter(origin.actor, target, counter, amount),
-            intent @ VmIntent::GrantKeywords { .. } => self.grant_board_keywords(&intent),
+            intent @ VmIntent::GrantKeywords { .. } => self.grant_board_keywords(origin, &intent),
             VmIntent::ChangeKeyword {
                 target,
                 keyword,
@@ -4721,6 +4756,9 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
         if self.damage_effects.pending.is_some() {
             return self.resume_damage_prevention(origin, payload, answer);
+        }
+        if self.equipment_copies.waiting_for(payload) {
+            return self.resume_attachment_copy(origin, answer);
         }
         if TopInspection::from_payload(payload).is_some() {
             return self

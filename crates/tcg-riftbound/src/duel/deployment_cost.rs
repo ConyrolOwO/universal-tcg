@@ -2,7 +2,10 @@
 
 use crate::{
     battlefield_effects::DeathReceipt,
-    deployment::{DeploymentObjectBallot, DeploymentObjectResponse, PendingDeploymentDestroy},
+    deployment::{
+        DeploymentObjectBallot, DeploymentObjectResponse, PendingDeploymentDestroy,
+        PreparedDeploymentObject,
+    },
 };
 
 use super::{board_resolution::PaidCardDestroy, *};
@@ -100,12 +103,89 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.invalidate_priority_ballot();
             return Ok(PrioritySubmission::Deployment(id));
         };
+        if let Some(destination) = prepared.return_destination() {
+            let mut next = self.clone();
+            let id = next.pay_deployment_return(prepared, destination, ordinal)?;
+            *self = next;
+            return Ok(PrioritySubmission::Deployment(id));
+        }
         let pools_before = context.pools.clone();
         let paid =
             self.rules
                 .deployment
                 .commit_deployment_object(&mut context, priority, prepared)?;
         self.begin_card_cost_death(PaidCardDestroy::Deployment(paid), pools_before)
+    }
+
+    fn pay_deployment_return(
+        &mut self,
+        prepared: PreparedDeploymentObject,
+        destination: ZoneId,
+        ordinal: NonZeroU16,
+    ) -> Result<ChainId> {
+        let choice = prepared.choice();
+        let target = prepared.target();
+        let zone_kind = u32::from(
+            self.world()
+                .zone(destination)
+                .ok_or(WorldError::NoZone(destination))?
+                .kind,
+        );
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let paid = self.rules.deployment.commit_deployment_object(
+            &mut DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.rules.runes,
+                board: &board,
+            },
+            self.turn.priority(),
+            prepared,
+        )?;
+        let returned = self.apply_board_intent(
+            Origin {
+                source: choice.source,
+                actor: choice.actor,
+                chain_item: None,
+            },
+            &VmIntent::ReturnToOwner {
+                cards: vec![target],
+                zone_kind,
+            },
+        )?;
+        let (history, priority) = self.turn.history_and_priority();
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+            services: BoardServices {
+                history,
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let id = self.rules.deployment.complete_deployment_return(
+            &mut DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.rules.runes,
+                board: &board,
+            },
+            priority,
+            &paid,
+            returned,
+        )?;
+        self.record_announced(choice.actor, id, ordinal)?;
+        self.invalidate_priority_ballot();
+        self.rebuild_observers(None)?;
+        Ok(id)
     }
 
     pub(super) fn announce_paid_deployment_destroy(

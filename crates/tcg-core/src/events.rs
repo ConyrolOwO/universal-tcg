@@ -8,8 +8,8 @@ use std::{
 };
 
 use crate::{
-    EntityId, EntityRef, EntityState, IncarnationChange, KeywordBitset, Location, Savepoint,
-    SeatId, SeatMask, WorldError, WorldState, ZoneId, ZoneSpec, derived::DerivedEntity,
+    CardDefId, EntityId, EntityRef, EntityState, IncarnationChange, KeywordBitset, Location,
+    Savepoint, SeatId, SeatMask, WorldError, WorldState, ZoneId, ZoneSpec, derived::DerivedEntity,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -373,6 +373,14 @@ pub struct LkiSnapshot {
     pub state: EntityState,
     pub location: Location,
     pub derived: Option<DerivedEntity>,
+}
+
+impl LkiSnapshot {
+    /// Return the observed definition just before this object left the zone.
+    pub fn card_definition(&self) -> CardDefId {
+        self.derived
+            .map_or(self.state.definition, |entry| entry.definition)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

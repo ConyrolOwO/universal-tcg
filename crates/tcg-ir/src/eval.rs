@@ -95,6 +95,16 @@ pub trait ExprHost {
         None
     }
 
+    /// Read a counter evaluated against an object's pre-event location.
+    /// Hosts can recover position-derived counters even after the object leaves play.
+    fn counter_at_snapshot(
+        &self,
+        snapshot: &tcg_core::events::LkiSnapshot,
+        counter: u32,
+    ) -> Option<i32> {
+        self.counter(snapshot.entity, counter)
+    }
+
     /// Read the current amount in a player's resource pool. A known empty pool returns zero.
     fn resource_amount(&self, _player: SeatId, _resource: u32) -> Option<u32> {
         None
@@ -111,6 +121,14 @@ pub trait ExprHost {
         _history: u32,
         _excluding: EntityRef,
     ) -> Option<bool> {
+        None
+    }
+
+    fn entity_event_this_turn(&self, _entity: EntityRef, _event: u32) -> Option<bool> {
+        None
+    }
+
+    fn moved_this_turn(&self, _entity: EntityRef) -> Option<bool> {
         None
     }
 
@@ -159,6 +177,13 @@ impl<H: ExprHost + ?Sized> EvalContext<'_, '_, H> {
 
     pub fn zone(&self, node: u32) -> Result<ZoneId> {
         Evaluator::new(self).zone(node)
+    }
+
+    /// Evaluate a destination relative to the object that would pay a cost.
+    pub fn zone_for_candidate(&self, node: u32, candidate: EntityRef) -> Result<ZoneId> {
+        Evaluator::new(self)
+            .with_candidate(Some(candidate))
+            .zone(node)
     }
 
     pub fn int(&self, node: u32) -> Result<i32> {
@@ -670,6 +695,14 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 let entity = this.entity(node.child("entity")?)?;
                 this.filter_for(node.child("filter")?, entity)
             }
+            tag::ENTITY_EVENT_THIS_TURN => {
+                let entity = this.entity(node.child("entity")?)?;
+                let event = this.symbol(node, "event", "event")?;
+                this.context
+                    .host
+                    .entity_event_this_turn(entity, event)
+                    .ok_or(EvalError::Unavailable("entity event history"))
+            }
             tag::HAS_PLAYER_HISTORY => {
                 let history = this.symbol(node, "history", "history")?;
                 let player = this.player(node.child("player")?)?;
@@ -785,6 +818,9 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                         .ok_or(EvalError::Unavailable("zone kind"))?;
                     Ok(actual == expected)
                 }
+                tag::MOVED_THIS_TURN => host
+                    .moved_this_turn(entity)
+                    .ok_or(EvalError::Unavailable("current-turn movement history")),
                 tag::CARD_TYPE => host
                     .has_card_type(entity, this.symbol(node, "card_type", "card_type")?)
                     .ok_or(EvalError::Unavailable("card type membership")),
@@ -1136,13 +1172,13 @@ mod tag {
         PLAYER_RESOURCE = "player_resource", PLAYER_METRIC = "player_metric", ADD = "add",
         SUBTRACT = "subtract", MULTIPLY = "multiply", DIVIDE = "divide", REMAINDER = "remainder",
         MIN = "min", MAX = "max", NEGATE = "negate", NOT = "not", ALL = "all", ANY = "any",
-        COMPARE = "compare", ZONE_EQUALS = "zone_equals", ZONE_HAS_KIND = "zone_has_kind", MATCHES = "matches",
+        COMPARE = "compare", ZONE_EQUALS = "zone_equals", ZONE_HAS_KIND = "zone_has_kind", MATCHES = "matches", ENTITY_EVENT_THIS_TURN = "entity_event_this_turn",
         HAS_PLAYER_HISTORY = "has_player_history", IS_ACTIVE_PLAYER = "is_active_player",
         OUTCOME_STATUS = "outcome_status", APPLIED = "applied", REPLACED = "replaced",
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",
         SAME_DEFINITION = "same_definition", SAME_PRINTED_NAME = "same_printed_name", PRINTED_LIST_CONTAINS = "printed_list_contains",
-        IN_SET = "in_set", IN_ZONE = "in_zone",
+        IN_SET = "in_set", IN_ZONE = "in_zone", MOVED_THIS_TURN = "moved_this_turn",
         CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
         CONTROLLED_BY = "controlled_by",
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",

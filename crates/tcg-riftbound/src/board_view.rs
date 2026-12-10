@@ -125,6 +125,7 @@ pub struct BoardFacts {
     attacking_excess: u32,
     pub(crate) beginning_player: Option<SeatId>,
     pub(crate) attached_this_turn: BTreeSet<EntityRef>,
+    pub(crate) unit_scoring_this_turn: BTreeSet<(EntityRef, u32)>,
     pub(crate) buff_layers: BTreeMap<EntityRef, u64>,
     pub(crate) buff_election: Option<crate::spells::buff_payment::BuffElection>,
     next_card_discounts: [(u32, u32); 2],
@@ -559,6 +560,10 @@ impl<'p> BoardModel<'p> {
         }
     }
 
+    pub(crate) fn base_properties(&self, card: CardDefId) -> Option<BaseProperties> {
+        self.card(card).map(|entry| entry.base)
+    }
+
     fn card(&self, card: CardDefId) -> Option<&Printed<'p>> {
         self.catalog.printed.get(card.0 as usize)
     }
@@ -860,7 +865,7 @@ impl<'p> BoardView<'_, 'p> {
     }
 
     pub(crate) fn printed_stat(&self, entity: EntityRef, stat: u32) -> Option<i32> {
-        let definition = self.world.resolve_entity(entity)?.definition;
+        let definition = self.card_definition(entity)?;
         let card = self.model.card(definition)?;
         if card.stats & (1_u16.checked_shl(stat)?) == 0 {
             return None;
@@ -1239,6 +1244,16 @@ impl ExprHost for BoardView<'_, '_> {
             .amount(player, ResourceId(u8::try_from(resource).ok()?))
     }
 
+    fn entity_event_this_turn(&self, entity: EntityRef, event: u32) -> Option<bool> {
+        self.world.resolve_entity(entity)?;
+        Some(
+            self.services
+                .facts
+                .unit_scoring_this_turn
+                .contains(&(entity, event)),
+        )
+    }
+
     fn player_metric(&self, player: SeatId, metric: u32) -> Option<i32> {
         if Some(metric) == self.model.catalog.own_beginning {
             return (player.index() < self.world.seat_count())
@@ -1256,6 +1271,12 @@ impl ExprHost for BoardView<'_, '_> {
         self.services
             .history
             .has_player_history(self.world, player, history, excluding)
+    }
+
+    fn moved_this_turn(&self, entity: EntityRef) -> Option<bool> {
+        self.world
+            .resolve_entity(entity)
+            .map(|_| self.services.history.has_moved_unit(entity))
     }
 
     fn has_card_type(&self, entity: EntityRef, card_type: u32) -> Option<bool> {

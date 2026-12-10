@@ -34,6 +34,7 @@ pub struct TurnHistory {
     scores: Option<ScoreTrack>,
     physical_plays: [PhysicalPlays; SeatId::MAX_SEATS as usize],
     permanent_sites: Vec<(SeatId, EntityRef)>,
+    moved_units: Vec<EntityRef>,
     physical_play_symbols: Option<PhysicalPlaySymbols>,
     seat_count: u8,
     base: u32,
@@ -145,6 +146,7 @@ impl TurnHistory {
             scores: None,
             physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
             permanent_sites: Vec::new(),
+            moved_units: Vec::new(),
             physical_play_symbols,
             seat_count,
             base: symbol("zone", "base")?,
@@ -183,6 +185,17 @@ impl TurnHistory {
         self.counts.fill([0; 7]);
         self.physical_plays.fill(PhysicalPlays::None);
         self.permanent_sites.clear();
+        self.moved_units.clear();
+    }
+
+    pub(crate) fn has_moved_unit(&self, unit: EntityRef) -> bool {
+        self.moved_units.contains(&unit)
+    }
+
+    pub(crate) fn record_unit_move(&mut self, unit: EntityRef) {
+        if !self.has_moved_unit(unit) {
+            self.moved_units.push(unit);
+        }
     }
 
     pub fn has_played_permanent_at(&self, actor: SeatId, source: EntityRef) -> bool {

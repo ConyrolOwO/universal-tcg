@@ -873,6 +873,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 replaced.destination,
                 replaced.arrived,
             )?;
+            if replaced.exhausted
+                && replaced.choice.kind
+                    == crate::battlefield_effects::ReplacementKind::RegisteredRecall
+            {
+                self.capture_orientation_change(
+                    replaced.choice.replacement_controller(),
+                    replaced.choice.target,
+                )?;
+            }
             if let Some(gear) = replaced.gear_death {
                 self.capture_board_exit(
                     gear.draft.actor,

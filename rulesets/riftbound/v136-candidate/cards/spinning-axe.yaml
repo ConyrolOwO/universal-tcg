@@ -1,0 +1,100 @@
+card: riftbound:spinning-axe
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-might
+    active_zones: &board_zones [base, battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: related_from, relation: attached, entity: {kind: self}}
+        - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    layer: add_might
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount: {kind: constant, value: 3}
+effects:
+  - kind: activated
+    id: rules-equip
+    active_zones: *board_zones
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    targets: &host_target
+      - bind: host
+        count: [1, 1]
+        item_filter: &friendly_unit
+          kind: all
+          filters:
+            - &on_board
+              kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+    condition: &unattached
+      kind: compare
+      comparison: {kind: equal}
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter: {kind: related_from, relation: attached, entity: {kind: self}}
+      right: {kind: constant, value: 0}
+    body: &attach
+      - op: emit_intent
+        intent:
+          kind: attach
+          relation: attached
+          attachment: {kind: self}
+          host: {kind: target, bind: host}
+          attachment_filter:
+            kind: all
+            filters:
+              - *on_board
+              - {kind: card_type, card_type: gear}
+              - {kind: not, filter: {kind: card_type, card_type: unit}}
+          host_filter: *friendly_unit
+  - kind: triggered
+    id: rules-quick-draw
+    active_zones: [base]
+    event:
+      event: completed_play
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: gear, card_only: true}
+    targets: *host_target
+    body: *attach
+  - kind: triggered
+    id: rules-expire
+    active_zones: *board_zones
+    event:
+      event: beginning_phase_start
+      player: {kind: actor}
+      condition:
+        kind: all
+        conditions:
+          - *unattached
+          - kind: matches
+            entity: {kind: self}
+            filter: {kind: keyword, keyword: Temporary}
+    keyword: Temporary
+    body:
+      - op: emit_intent
+        intent:
+          kind: destroy
+          cards:
+            kind: filtered
+            entities: {kind: entities, entities: [{kind: self}]}
+            filter: *on_board

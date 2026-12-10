@@ -13,17 +13,18 @@ use tcg_ir::{
 };
 
 use super::*;
-use crate::battlefield_effects::{DeathReceipt, DepartureKind};
+use crate::battlefield_effects::{BoardEffectReceipt, DeathReceipt, DepartureKind};
 
 pub const DEPLOYMENT_OBJECT_COST_ACTION: u16 = 0x238;
 const DESTROY_COST: u16 = 0x22a;
 const SKIP_DESTROY_COST: u16 = 0x22b;
+const RETURN_COST: u16 = 0x22c;
 
 #[derive(Clone, Copy)]
 pub(super) enum ObjectElection {
     Discover,
     Skip,
-    Destroy(EntityRef),
+    Pay(EntityRef),
 }
 
 impl ObjectElection {
@@ -31,18 +32,33 @@ impl ObjectElection {
         match self {
             Self::Discover => true,
             Self::Skip => target.is_none(),
-            Self::Destroy(entity) => target == Some(entity),
+            Self::Pay(entity) => target == Some(entity),
         }
     }
 }
 
-pub(super) struct DestroyCost<'a> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoardObjectAction {
+    Destroy,
+    ReturnToHand(ZoneId),
+}
+
+impl BoardObjectAction {
+    const fn code(self) -> u16 {
+        match self {
+            Self::Destroy => DESTROY_COST,
+            Self::ReturnToHand(_) => RETURN_COST,
+        }
+    }
+}
+
+pub(super) struct ObjectCost<'a> {
     bind: Option<TextRef<'a>>,
-    targets: Vec<EntityRef>,
+    targets: Vec<(EntityRef, BoardObjectAction)>,
     election: ObjectElection,
 }
 
-impl DestroyCost<'_> {
+impl ObjectCost<'_> {
     pub(super) const fn is_optional(&self) -> bool {
         self.bind.is_some()
     }
@@ -50,7 +66,7 @@ impl DestroyCost<'_> {
 
 #[derive(Clone, Copy)]
 pub(super) struct ObjectOption {
-    pub(super) target: Option<EntityRef>,
+    target: Option<(EntityRef, BoardObjectAction)>,
     energy: u32,
     power: u32,
     show_price: bool,
@@ -144,6 +160,7 @@ pub struct PreparedDeploymentObject {
     window: Window,
     definition: CardDefId,
     target: EntityRef,
+    action: BoardObjectAction,
 }
 
 impl PreparedDeploymentObject {
@@ -154,10 +171,17 @@ impl PreparedDeploymentObject {
     pub const fn target(&self) -> EntityRef {
         self.target
     }
+
+    pub(crate) const fn return_destination(&self) -> Option<ZoneId> {
+        match self.action {
+            BoardObjectAction::Destroy => None,
+            BoardObjectAction::ReturnToHand(destination) => Some(destination),
+        }
+    }
 }
 
-/// The printed cost has been paid. The destination remains the one verified
-/// before the selected object entered the death reducer.
+/// The resource price has been paid. The deployment destination remains the
+/// one verified before the selected object is used to pay the additional cost.
 #[derive(Clone)]
 pub struct PendingDeploymentDestroy {
     prepared: PreparedDeploymentObject,
@@ -172,6 +196,23 @@ impl PendingDeploymentDestroy {
 
     pub const fn target(&self) -> EntityRef {
         self.prepared.target
+    }
+}
+
+pub(super) struct PaidObject {
+    target: EntityRef,
+    action: BoardObjectAction,
+    receipt: PaymentReceipt,
+}
+
+impl PaidObject {
+    pub(super) fn into_receipt(self) -> (EntityRef, PaymentReceipt) {
+        let mut receipt = self.receipt;
+        receipt.stages.push(vec![PaymentFact::Objects {
+            action: self.action.code(),
+            selected: vec![self.target],
+        }]);
+        (self.target, receipt)
     }
 }
 
@@ -191,12 +232,10 @@ impl Deployments<'_> {
         for option in candidates {
             let mut action = ActionSpec {
                 kind: DEPLOYMENT_OBJECT_COST_ACTION,
-                subject: option.target,
-                aux: if option.target.is_some() {
-                    DESTROY_COST
-                } else {
-                    SKIP_DESTROY_COST
-                },
+                subject: option.target.map(|(target, _)| target),
+                aux: option
+                    .target
+                    .map_or(SKIP_DESTROY_COST, |(_, action)| action.code()),
                 ..ActionSpec::default()
             };
             if option.show_price {
@@ -248,14 +287,15 @@ impl Deployments<'_> {
             ballot.choice,
             false,
             ScopedQuote::Preview,
-            ObjectElection::Destroy(target),
+            ObjectElection::Pay(target),
         )?;
-        require_object(&plan, ballot.definition, target)?;
+        let action = require_object(&plan, ballot.definition, target)?;
         Ok(Some(PreparedDeploymentObject {
             choice: ballot.choice,
             window: ballot.window,
             definition: ballot.definition,
             target,
+            action,
         }))
     }
 
@@ -276,8 +316,7 @@ impl Deployments<'_> {
         self.commit(context, priority, choice, plan, None)
     }
 
-    /// Spend the ordinary price once, then allow the authoritative death
-    /// reducer to resolve the one chosen Destroy or its replacement.
+    /// Spend the resource price once before applying the selected object payment.
     pub fn commit_deployment_object<T>(
         &self,
         context: &mut DeploymentContext<'_, impl DeploymentState>,
@@ -293,9 +332,11 @@ impl Deployments<'_> {
             prepared.choice,
             false,
             ScopedQuote::Held,
-            ObjectElection::Destroy(prepared.target),
+            ObjectElection::Pay(prepared.target),
         )?;
-        require_object(&plan, prepared.definition, prepared.target)?;
+        if require_object(&plan, prepared.definition, prepared.target)? != prepared.action {
+            return Err(DeploymentError::InvalidObjectPayment);
+        }
         let payment = DeploymentPayment {
             runes: context.runes,
             timing: plan.request.grant.timing,
@@ -330,19 +371,7 @@ impl Deployments<'_> {
         let prepared = &pending.prepared;
         let choice = prepared.choice;
         let target = prepared.target;
-        let source = context
-            .world
-            .resolve_entity(choice.source)
-            .ok_or(DeploymentError::InvalidSource)?;
-        if priority.window() != prepared.window
-            || source.definition != prepared.definition
-            || source.owner != choice.actor
-            || source.controller != choice.actor
-            || context
-                .world
-                .locate(choice.source.entity)
-                .is_none_or(|place| place.zone != pending.plan.origin)
-        {
+        if prepared.action != BoardObjectAction::Destroy {
             return Err(DeploymentError::InvalidObjectPayment);
         }
         let completed = match (&deaths.original.departures[..], &deaths.replacements[..]) {
@@ -360,23 +389,77 @@ impl Deployments<'_> {
         if !completed {
             return Err(DeploymentError::InvalidObjectPayment);
         }
+        self.complete_deployment_object(context, priority, pending)
+    }
+
+    pub(crate) fn complete_deployment_return<T: From<AnnouncedDeployment>>(
+        &self,
+        context: &mut DeploymentContext<'_, impl DeploymentState>,
+        priority: &mut Priority<T>,
+        pending: &PendingDeploymentDestroy,
+        returned: BoardEffectReceipt,
+    ) -> Result<ChainId, DeploymentError> {
+        let prepared = &pending.prepared;
+        let BoardObjectAction::ReturnToHand(destination) = prepared.action else {
+            return Err(DeploymentError::InvalidObjectPayment);
+        };
+        let [exit] = &returned.departures[..] else {
+            return Err(DeploymentError::InvalidObjectPayment);
+        };
+        if exit.draft.cause != DepartureKind::Return
+            || exit.draft.actor != prepared.choice.actor
+            || exit.draft.before.lki.entity != prepared.target
+            || exit.draft.destination != destination
+        {
+            return Err(DeploymentError::InvalidObjectPayment);
+        }
+        self.complete_deployment_object(context, priority, pending)
+    }
+
+    fn complete_deployment_object<T: From<AnnouncedDeployment>>(
+        &self,
+        context: &mut DeploymentContext<'_, impl DeploymentState>,
+        priority: &mut Priority<T>,
+        pending: &PendingDeploymentDestroy,
+    ) -> Result<ChainId, DeploymentError> {
+        let prepared = &pending.prepared;
+        let choice = prepared.choice;
+        let source = context
+            .world
+            .resolve_entity(choice.source)
+            .ok_or(DeploymentError::InvalidSource)?;
+        if priority.window() != prepared.window
+            || source.definition != prepared.definition
+            || source.owner != choice.actor
+            || source.controller != choice.actor
+            || context
+                .world
+                .locate(choice.source.entity)
+                .is_none_or(|place| place.zone != pending.plan.origin)
+        {
+            return Err(DeploymentError::InvalidObjectPayment);
+        }
         priority.check_announcement(choice.actor, pending.plan.timing)?;
         self.commit(
             context,
             priority,
             choice,
             pending.plan.clone(),
-            Some((target, pending.receipt.clone())),
+            Some(PaidObject {
+                target: prepared.target,
+                action: prepared.action,
+                receipt: pending.receipt.clone(),
+            }),
         )
     }
 
-    pub(super) fn destroy_cost_options<'a>(
+    pub(super) fn object_cost_options<'a>(
         &self,
         world: &WorldState,
         spec: &PlaySpecRef<'a>,
         eval: &EvalContext<'_, '_, impl ExprHost>,
         election: ObjectElection,
-    ) -> Result<DestroyCost<'a>, DeploymentError> {
+    ) -> Result<ObjectCost<'a>, DeploymentError> {
         let unsupported = || DeploymentError::Unsupported(spec.card);
         let cost = spec.additional_cost.as_ref().ok_or_else(unsupported)?;
         let [stage] = &cost.stages[..] else {
@@ -384,7 +467,7 @@ impl Deployments<'_> {
         };
         let [
             PaymentRef::Object {
-                action: ObjectCostActionRef::Destroy,
+                action,
                 candidates,
                 count,
                 bind,
@@ -394,6 +477,12 @@ impl Deployments<'_> {
             return Err(unsupported());
         };
         if !matches!((count, bind), ([1, 1], None) | ([0, 1], Some(_))) {
+            return Err(unsupported());
+        }
+        if !matches!(
+            action,
+            ObjectCostActionRef::Destroy | ObjectCostActionRef::Move { .. }
+        ) {
             return Err(unsupported());
         }
         let board = (0..world.seat_count())
@@ -410,14 +499,31 @@ impl Deployments<'_> {
                         .filter(candidates.index, target)
                         .map_err(VmError::from)?
                 {
-                    result.push(target);
+                    let action = match action {
+                        ObjectCostActionRef::Destroy => BoardObjectAction::Destroy,
+                        ObjectCostActionRef::Move { destination } => {
+                            let owner = world
+                                .resolve_entity(target)
+                                .ok_or(WorldError::NoEntity(id))?
+                                .owner;
+                            let to = eval
+                                .zone_for_candidate(destination.index, target)
+                                .map_err(VmError::from)?;
+                            if self.zones.owned(owner, SeatZone::Hand) != Some(to) {
+                                return Err(unsupported());
+                            }
+                            BoardObjectAction::ReturnToHand(to)
+                        }
+                        _ => unreachable!("validated board object payment"),
+                    };
+                    result.push((target, action));
                 }
             }
         }
         if (result.is_empty() && bind.is_none()) || result.len() >= usize::from(u16::MAX) {
             return Err(DeploymentError::InvalidObjectPayment);
         }
-        Ok(DestroyCost {
+        Ok(ObjectCost {
             bind: *bind,
             targets: result,
             election,
@@ -429,7 +535,7 @@ impl Deployments<'_> {
         context: &DeploymentContext<'_, impl DeploymentState>,
         spec: &PlaySpecRef<'_>,
         choice: DeploymentChoice,
-        objects: DestroyCost<'_>,
+        objects: ObjectCost<'_>,
         printed: BoxCost,
         quote: impl Fn(BoxCost) -> Result<Option<QuotedPrice>, DeploymentError>,
     ) -> Result<ObjectPrice, DeploymentError> {
@@ -437,7 +543,7 @@ impl Deployments<'_> {
         let Some(bind) = objects.bind else {
             let (cost, costs, scoped) = quote(printed)?.ok_or(DeploymentError::Unaffordable)?;
             let options: Vec<_> = targets
-                .filter(|&target| objects.election.accepts(target))
+                .filter(|&target| objects.election.accepts(target.map(|(entity, _)| entity)))
                 .map(|target| ObjectOption {
                     target,
                     energy: 0,
@@ -456,10 +562,10 @@ impl Deployments<'_> {
         let grant = spec.default.as_ref().expect("validated default route");
         let offered = std::iter::once(None)
             .chain(targets)
-            .filter(|&target| objects.election.accepts(target));
+            .filter(|&target| objects.election.accepts(target.map(|(entity, _)| entity)));
         for target in offered {
-            let bindings =
-                Bindings::from([(bind.index, VmValue::EntitySet(target.into_iter().collect()))]);
+            let selected = target.map(|(entity, _)| entity).into_iter().collect();
+            let bindings = Bindings::from([(bind.index, VmValue::EntitySet(selected))]);
             let eval = EvalContext {
                 program: spec.program(),
                 pack: self.pack,
@@ -539,21 +645,14 @@ fn require_object(
     plan: &DeploymentPlan,
     definition: CardDefId,
     target: EntityRef,
-) -> Result<(), DeploymentError> {
-    if plan.definition != definition
-        || !plan
-            .object_cost
-            .as_ref()
-            .is_some_and(|choices| choices.iter().any(|choice| choice.target == Some(target)))
-    {
+) -> Result<BoardObjectAction, DeploymentError> {
+    if plan.definition != definition {
         return Err(DeploymentError::InvalidObjectPayment);
     }
-    Ok(())
-}
-
-pub(super) fn destroy_fact(object: EntityRef) -> PaymentFact {
-    PaymentFact::Objects {
-        action: DESTROY_COST,
-        selected: vec![object],
-    }
+    plan.object_cost
+        .iter()
+        .flatten()
+        .filter_map(|choice| choice.target)
+        .find_map(|(entity, action)| (entity == target).then_some(action))
+        .ok_or(DeploymentError::InvalidObjectPayment)
 }

@@ -125,6 +125,12 @@ impl LayerPredicate {
 pub enum LayerOp {
     /// Read the source characteristics as they stand when this rule begins.
     CopyFrom(EntityRef),
+    /// Apply a definition and its base characteristics captured during resolution.
+    CopyCharacteristics {
+        definition: CardDefId,
+        properties: BaseProperties,
+        keywords: KeywordBitset,
+    },
     Control(SeatId),
     SetTypes(u128),
     ChangeTypes {
@@ -185,6 +191,16 @@ impl LayerOp {
                 if let Some(source) = copied {
                     entity.copy_characteristics(source);
                 }
+            }
+            Self::CopyCharacteristics {
+                definition,
+                properties,
+                keywords,
+            } => {
+                entity.definition = definition;
+                entity.types = properties.types;
+                entity.stats = properties.stats;
+                entity.keywords = keywords;
             }
             Self::Control(seat) => {
                 if seat.index() >= seat_count {

@@ -156,7 +156,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(roster)
     }
 
-    pub(super) fn grant_board_keywords(&mut self, intent: &VmIntent) -> Result<VmOutcome> {
+    pub(super) fn grant_board_keywords(
+        &mut self,
+        origin: Origin,
+        intent: &VmIntent,
+    ) -> Result<VmOutcome> {
         let VmIntent::GrantKeywords {
             targets,
             grants,
@@ -195,6 +199,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 });
             }
             count += 1;
+        }
+        if let Some(temporary) = pack_symbol(self.pack, "keyword", "Temporary") {
+            let mut targets = additions
+                .iter()
+                .filter(|grant| grant.keyword == temporary)
+                .map(|grant| grant.target)
+                .peekable();
+            if targets.peek().is_some() {
+                let definition = self
+                    .card_definition(origin.source)
+                    .ok_or(VmError::Malformed("Temporary grant source is absent"))?;
+                self.register_granted_temporary(definition, targets)?;
+            }
         }
         self.facts.grant_keywords(additions);
         Ok(applied(count, None))
@@ -279,10 +296,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn install_board_layers(&self, runtime: impl Iterator<Item = LayerRule>) -> Result<()> {
-        let mut rules = self
-            .rules
-            .showdown_members
-            .witness_might_layers(&self.view())?;
+        let mut rules = self.attachment_copy_layers()?;
+        if self.equipment_copies.has_copies() {
+            self.board.replace_rules(rules.clone())?;
+        }
+        rules.extend(
+            self.rules
+                .showdown_members
+                .witness_might_layers(&self.view())?,
+        );
         rules.extend(self.rules.gear_activations.aura_layers(&self.view())?);
         rules.extend(self.exchange_might_layers()?);
         rules.extend(self.rules.dynamic_battlefield.might_layers(&self.view())?);

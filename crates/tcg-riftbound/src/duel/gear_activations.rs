@@ -753,7 +753,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && self.usage.remaining(
                 self.world(),
                 limit,
-                profile.usage_attempt(actor, source, self.turn.turn()),
+                UsageAttempt {
+                    ability: self.attachment_copy_ability(source, u32::from(profile.slot)),
+                    ..profile.usage_attempt(actor, source, self.turn.turn())
+                },
             )? == 0
         {
             return Ok(None);
@@ -1557,7 +1560,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             usage.record(
                 self.world(),
                 limit,
-                profile.usage_attempt(choice.actor, choice.source, self.turn.turn()),
+                UsageAttempt {
+                    ability: self.attachment_copy_ability(choice.source, u32::from(profile.slot)),
+                    ..profile.usage_attempt(choice.actor, choice.source, self.turn.turn())
+                },
             )?;
             Some(usage)
         } else {

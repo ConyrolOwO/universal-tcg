@@ -2,8 +2,12 @@ use std::fs;
 
 #[path = "audit_regression_tests.rs"]
 mod audit_regression_tests;
+#[path = "batch1_combat_and_choice_tests.rs"]
+mod batch1_combat_and_choice_tests;
 #[path = "battlefield_exchange_tests.rs"]
 mod battlefield_exchange_tests;
+#[path = "cards_batch1_cost_recall_tests.rs"]
+mod cards_batch1_cost_recall_tests;
 #[path = "combat_role_receipts_tests.rs"]
 mod combat_role_receipts_tests;
 #[path = "controlled_unit_tests.rs"]
@@ -16,6 +20,8 @@ mod death_site_tests;
 mod decree_tests;
 #[path = "dynamic_battlefield_tests.rs"]
 mod dynamic_battlefield_tests;
+#[path = "equipment_batch1_tests.rs"]
+mod equipment_batch1_tests;
 #[path = "gear_activation_tests.rs"]
 mod gear_activation_tests;
 #[path = "hand_spell_tests.rs"]

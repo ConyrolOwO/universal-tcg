@@ -264,6 +264,11 @@ pub enum VmIntent {
         host: EntityRef,
         eligibility: AttachmentEligibility,
     },
+    Detach {
+        relation: u32,
+        attachment: EntityRef,
+        host: EntityRef,
+    },
     Destroy {
         cards: Vec<EntityRef>,
     },
@@ -465,6 +470,11 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                     eligibility,
                 }
             }
+            t if t == symbol_tag("detach") => VmIntent::Detach {
+                relation: self.symbol(args, "relation", "relation")?,
+                attachment: self.context.entity(args.node_id("attachment")?)?,
+                host: self.context.entity(args.node_id("host")?)?,
+            },
             t if t == symbol_tag("draw") => VmIntent::Draw {
                 player: self.context.player(args.node_id("player")?)?,
                 count: self.context.int(args.node_id("count")?)?,

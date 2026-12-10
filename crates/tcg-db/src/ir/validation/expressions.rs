@@ -85,7 +85,9 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
     };
 
     match expr {
-        FilterExpr::Any {} | FilterExpr::Orientation { .. } => Ok(()),
+        FilterExpr::Any {} | FilterExpr::MovedThisTurn {} | FilterExpr::Orientation { .. } => {
+            Ok(())
+        }
         FilterExpr::Entity { entity }
         | FilterExpr::SameAllocation { entity }
         | FilterExpr::SameDefinition { entity }
@@ -219,6 +221,10 @@ pub(super) fn check_bool(ctx: &Context<'_>, scope: &Scope, expr: &BoolExpr) -> C
         BoolExpr::ZoneHasKind { zone, zone_kind } => {
             ctx.require("zone", zone_kind)?;
             check_zone(ctx, scope, zone)
+        }
+        BoolExpr::EntityEventThisTurn { entity, event } => {
+            check_entity(ctx, scope, entity)?;
+            ctx.require("event", event)
         }
         BoolExpr::Matches { entity, filter } => {
             check_entity(ctx, scope, entity)?;

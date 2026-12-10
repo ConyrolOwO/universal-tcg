@@ -473,6 +473,9 @@ pub enum Modifier {
         keyword: String,
     },
     RemoveAllAbilities {},
+    /// As this attachment first binds its host, have its controller choose a
+    /// different friendly object to copy until the attachment ends.
+    CopyOnAttach {},
     AddTrait {
         trait_id: String,
     },
@@ -668,6 +671,8 @@ pub enum TriggerCapture {
     EventActorSubject,
     /// The declaration belongs to a donor, but the triggered ability comes from its event subject.
     SubjectAsSource,
+    /// Project the event subject into the source and bind the original donor.
+    SubjectAsSourceWithDonor,
 }
 
 impl TriggerCapture {

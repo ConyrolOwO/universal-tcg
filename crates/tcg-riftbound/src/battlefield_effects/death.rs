@@ -18,6 +18,7 @@ use crate::{
 const HOURGLASS: &str = "riftbound:zhonya-s-hourglass";
 const ATTACHED_RECALL: &str = "rules-attached-recall";
 const SMITE: &str = "riftbound:smite";
+const REGISTERED_RECALL: &str = "turn-heal-exhaust-recall";
 const LEGEND_RECALL: &str = "rules-legend-paid-recall";
 const LEGEND_RECALL_OPERATION: &str = "replace_death_with_paid_legend_recall";
 
@@ -73,6 +74,7 @@ pub enum ReplacementKind {
     OrderLegendRecall,
     LegendRecall,
     DeclineLegendRecall,
+    RegisteredRecall,
 }
 
 impl ReplacementKind {
@@ -104,6 +106,12 @@ pub struct DeathChoice {
     pub source_card: CardDefId,
     source_controller: SeatId,
     registration: Option<TurnReplacement>,
+}
+
+impl DeathChoice {
+    pub(crate) const fn replacement_controller(self) -> SeatId {
+        self.source_controller
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -403,7 +411,7 @@ impl BattlefieldEffects<'_> {
                     to: Some(draft.destination),
                 };
                 let controller = draft.before.controller();
-                let mut available = self.banish_choices(state, turn, target, subject)?;
+                let mut available = self.registered_choices(state, turn, target, subject)?;
                 let mut recall =
                     self.gear_recall_choices(state, &gear, target, controller, subject)?;
                 if recall.len() > 1 {
@@ -585,7 +593,7 @@ impl BattlefieldEffects<'_> {
         Ok(choices)
     }
 
-    fn banish_choices(
+    fn registered_choices(
         &self,
         state: &CombatState<'_, '_>,
         turn: DeathTurn<'_>,
@@ -595,24 +603,41 @@ impl BattlefieldEffects<'_> {
         let mut choices = Vec::new();
         for &entry in turn.registrations {
             let registration = entry.registration;
-            if entry.turn != turn.turn
-                || registration.subject != target
-                || !self.card_is(registration.card, SMITE)
-            {
+            if entry.turn != turn.turn || registration.subject != target {
                 continue;
             }
+            let invalid =
+                BattlefieldEffectError::InvalidReplacement("registered death replacement");
             let rule = read_replacement_spec(self.pack, registration.card, registration.slot)
-                .map_err(|_| BattlefieldEffectError::InvalidReplacement(SMITE))?;
-            check_rule(&rule, SMITE, "redirect-destruction", true, SMITE_BODY)?;
+                .map_err(|_| {
+                    BattlefieldEffectError::InvalidReplacement("registered death replacement")
+                })?;
+            let kind = if rule.id.value == REGISTERED_RECALL {
+                check_rule(
+                    &rule,
+                    REGISTERED_RECALL,
+                    REGISTERED_RECALL,
+                    true,
+                    REGISTERED_RECALL_BODY,
+                )?;
+                ReplacementKind::RegisteredRecall
+            } else if self.card_is(registration.card, SMITE) {
+                check_rule(&rule, SMITE, "redirect-destruction", true, SMITE_BODY)?;
+                ReplacementKind::Banish
+            } else {
+                continue;
+            };
             let alternative = entry
                 .qualify(&rule, &state.view(), turn.turn, subject)
-                .map_err(|_| BattlefieldEffectError::InvalidReplacement(SMITE))?;
+                .map_err(|_| {
+                    BattlefieldEffectError::InvalidReplacement("registered death replacement")
+                })?;
             if let Some(alternative) = alternative {
                 if alternative.chooser != state.view().controller(target) {
-                    return Err(BattlefieldEffectError::InvalidReplacement(SMITE));
+                    return Err(invalid);
                 }
                 choices.push(DeathChoice {
-                    kind: ReplacementKind::Banish,
+                    kind,
                     target,
                     source: entry.origin.source,
                     source_card: registration.card,
@@ -764,6 +789,13 @@ impl BattlefieldEffects<'_> {
                     self.pay_legend_recall(state, choice, rules, pools)?,
                 ));
                 self.heal_exhaust_recall(state, undo, choice, before, None)?
+            } else if choice.kind == ReplacementKind::RegisteredRecall {
+                result.consumed_registrations.push(
+                    choice
+                        .registration
+                        .ok_or(BattlefieldEffectError::StaleDeathChoice)?,
+                );
+                self.heal_exhaust_recall(state, undo, choice, before, None)?
             } else {
                 result.consumed_registrations.extend(
                     turn.registrations
@@ -908,6 +940,12 @@ impl BattlefieldEffects<'_> {
 }
 
 const SMITE_BODY: &[Opcode] = &[Opcode::ReplaceOriginal, Opcode::EmitIntent];
+const REGISTERED_RECALL_BODY: &[Opcode] = &[
+    Opcode::ReplaceOriginal,
+    Opcode::EmitIntent,
+    Opcode::EmitIntent,
+    Opcode::Branch,
+];
 const HOURGLASS_BODY: &[Opcode] = &[
     Opcode::ReplaceOriginal,
     Opcode::EmitIntent,

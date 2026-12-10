@@ -684,12 +684,12 @@ impl<'p> Triggers<'p> {
             })
             .flatten();
         for snapshot in event.lki.iter().filter(|snapshot| {
-            event_observers.card_flags(snapshot.state.definition) & lki_mask != 0
+            event_observers.card_flags(snapshot.card_definition()) & lki_mask != 0
                 && observes(snapshot.entity)
                 && dead_source.is_none_or(|source| source == snapshot.entity)
         }) {
             for spec in self
-                .specs(snapshot.state.definition)
+                .specs(snapshot.card_definition())
                 .iter()
                 .filter(|spec| spec.capture.uses_last_known() && dispatches(spec, event))
             {
@@ -763,6 +763,7 @@ impl<'p> Triggers<'p> {
                 spec.capture_event_destination(event, |payload| payload.to)
             }
             TriggerCapture::EventAmount => event.payload.amount.map(VmValue::Int),
+            TriggerCapture::SubjectAsSourceWithDonor => Some(VmValue::Entity(donor.source)),
             TriggerCapture::EventSubject | TriggerCapture::EventActorSubject => spec
                 .capture_event_subject(event, |payload| {
                     payload.subject.map(|subject| subject.object)
@@ -789,7 +790,7 @@ impl<'p> Triggers<'p> {
         };
         let inputs = bindings(spec, &captures);
         let donor_context = context(self.pack, spec, host, donor, &inputs);
-        let origin = if spec.capture == TriggerCapture::SubjectAsSource {
+        let origin = if spec.capture.uses_subject_source() {
             let Some(source) = spec.capture_subject_origin(&donor_context, event, |payload| {
                 payload
                     .subject
@@ -836,7 +837,7 @@ impl<'p> Triggers<'p> {
             &spec.event,
             context,
             event,
-            spec.capture == TriggerCapture::SubjectAsSource,
+            spec.capture.uses_subject_source(),
         )
     }
 
@@ -1539,11 +1540,18 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
     }
 
     fn counter(&self, entity: EntityRef, counter: u32) -> Option<i32> {
-        self.host.counter(entity, counter)
+        match self.get(entity) {
+            Some(snapshot) => self.host.counter_at_snapshot(snapshot, counter),
+            None => self.host.counter(entity, counter),
+        }
     }
 
     fn resource_amount(&self, player: SeatId, resource: u32) -> Option<u32> {
         self.host.resource_amount(player, resource)
+    }
+
+    fn entity_event_this_turn(&self, entity: EntityRef, event: u32) -> Option<bool> {
+        self.host.entity_event_this_turn(entity, event)
     }
 
     fn player_metric(&self, player: SeatId, metric: u32) -> Option<i32> {

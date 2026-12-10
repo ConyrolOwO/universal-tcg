@@ -1745,7 +1745,9 @@ fn trigger_capture_input(
         "event_origin" | "event_destination" | "source_last_known_origin" => {
             Some(TriggerInput::Zone(name))
         }
-        "event_subject" | "event_actor_subject" => Some(TriggerInput::Entity(name)),
+        "event_subject" | "event_actor_subject" | "subject_as_source_with_donor" => {
+            Some(TriggerInput::Entity(name))
+        }
         "event_amount" => Some(TriggerInput::Amount(name)),
         "event_route" => Some(TriggerInput::Route(
             crate::trigger_spec::event_pair_bindings(pack, ["event_origin", "event_destination"])

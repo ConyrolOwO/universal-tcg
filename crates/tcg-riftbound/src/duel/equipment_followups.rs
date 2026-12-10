@@ -98,9 +98,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let (kind, actions) = match offers {
             WeaponmasterOffers::Immediate => {
-                self.finish_weaponmaster(origin, gear, None, &[])
-                    .map_err(weaponmaster_error)?;
-                return Ok(HostStep::Complete(()));
+                return self
+                    .finish_weaponmaster(origin, gear, None, &[])
+                    .map_err(weaponmaster_error);
             }
             WeaponmasterOffers::Alternatives(prices) => {
                 let actions: Vec<_> = prices
@@ -170,20 +170,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         gear: EntityRef,
         price: Option<EquipPrice>,
         recycled: &[EntityRef],
-    ) -> Result<()> {
+    ) -> Result<HostStep<()>> {
         let Some(relation) = self.rules.action_observers.attached else {
-            return Ok(());
+            return Ok(HostStep::Complete(()));
         };
-        if self.pay_weaponmaster(origin.actor, gear, origin.source, price, recycled)? {
-            self.apply_attachment(
-                origin.actor,
-                relation,
-                gear,
-                origin.source,
-                AttachmentEligibility::Eligible,
-            )?;
+        if !self.pay_weaponmaster(origin.actor, gear, origin.source, price, recycled)? {
+            return Ok(HostStep::Complete(()));
         }
-        Ok(())
+        self.attach_with_followup(
+            origin,
+            relation,
+            gear,
+            origin.source,
+            AttachmentEligibility::Eligible,
+        )
+        .map(super::equipment_copy::discard_outcome)
     }
 
     pub(super) fn resume_weaponmaster(
@@ -209,10 +210,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             _ => return Err(VmError::InvalidChoice),
         };
         let gear = pending.gear;
-        self.finish_weaponmaster(origin, gear, price, recycled)
+        let step = self
+            .finish_weaponmaster(origin, gear, price, recycled)
             .map_err(weaponmaster_error)?;
         self.equipment_followups.choice = None;
-        Ok(HostStep::Complete(()))
+        Ok(step)
     }
 
     pub(super) fn sync_weaponmaster(&mut self, progress: &Progress) -> Result<()> {
@@ -307,32 +309,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         arguments: &[Immediate],
     ) -> std::result::Result<HostStep<()>, VmError> {
         if let Some(gear) = self.declared_trigger_equipment(origin, arguments)? {
-            self.borrow_gear(origin, gear).map_err(weaponmaster_error)?;
+            return self.borrow_gear(origin, gear).map_err(weaponmaster_error);
         }
         Ok(HostStep::Complete(()))
     }
 
-    fn borrow_gear(&mut self, origin: Origin, gear: EntityRef) -> Result<()> {
+    fn borrow_gear(&mut self, origin: Origin, gear: EntityRef) -> Result<HostStep<()>> {
         let actor = origin.actor;
         let Some(previous_controller) = self
             .controller(gear)
             .filter(|&controller| controller != actor)
         else {
-            return Ok(());
+            return Ok(HostStep::Complete(()));
         };
         let Some(from) = self
             .entity_zone(gear)
             .filter(|&zone| self.is_board_zone(zone))
         else {
-            return Ok(());
+            return Ok(HostStep::Complete(()));
         };
         let Some(definition) = self.card_definition(gear) else {
-            return Ok(());
+            return Ok(HostStep::Complete(()));
         };
         let gear_type =
             pack_symbol(self.pack, "card_type", "gear").ok_or(MatchError::MissingSymbol("gear"))?;
         if self.has_card_type(gear, gear_type) != Some(true) {
-            return Ok(());
+            return Ok(HostStep::Complete(()));
         }
         let destination = self
             .zones()
@@ -384,17 +386,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 previous_controller,
             });
             if equipment && let Some(relation) = relation {
-                self.apply_attachment(
-                    actor,
-                    relation,
-                    gear,
-                    source,
-                    AttachmentEligibility::Eligible,
-                )?;
+                return self
+                    .attach_with_followup(
+                        origin,
+                        relation,
+                        gear,
+                        source,
+                        AttachmentEligibility::Eligible,
+                    )
+                    .map(super::equipment_copy::discard_outcome);
             }
         }
         self.refresh_witness_layers()?;
-        self.rebuild_observers(None)
+        self.rebuild_observers(None)?;
+        Ok(HostStep::Complete(()))
     }
 
     pub(super) fn release_borrowed_gear(&mut self, departing: EntityRef) -> Result<()> {

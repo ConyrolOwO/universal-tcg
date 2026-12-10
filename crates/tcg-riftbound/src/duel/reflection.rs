@@ -107,7 +107,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             _ => return Err(invalid()),
         };
         let token = CardDefId(*token);
-        let Some(slot) = self.unit_copy_expiry_slot(token) else {
+        let Some(slot) = self.temporary_expiry_slot(token) else {
             return Err(invalid());
         };
         let intent = VmIntent::PlayUnitTokens {
@@ -151,7 +151,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .is_some_and(|unit| self.view().has_card_type(object, unit) == Some(true))
     }
 
-    fn unit_copy_expiry_slot(&self, token: CardDefId) -> Option<u32> {
+    pub(super) fn register_granted_temporary(
+        &mut self,
+        definition: CardDefId,
+        targets: impl IntoIterator<Item = EntityRef>,
+    ) -> Result<()> {
+        let slot = self
+            .temporary_expiry_slot(definition)
+            .ok_or(VmError::Malformed(
+                "Temporary grant has no expiry declaration",
+            ))?;
+        self.unit_copies
+            .temporary
+            .extend(targets.into_iter().map(|token| CopyExpiry {
+                token,
+                definition,
+                slot,
+            }));
+        Ok(())
+    }
+
+    fn temporary_expiry_slot(&self, token: CardDefId) -> Option<u32> {
         let card = self.pack.cards.get(token.0 as usize)?;
         let start = card.slots.start.to_native();
         (start..start + card.slots.len.to_native()).find(|&slot| {

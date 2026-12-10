@@ -1,0 +1,74 @@
+card: riftbound:shady-spectacles
+static_abilities:
+  - id: rules-copy-on-attachment
+    active_zones: &board [base, battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: related_from, relation: attached, entity: {kind: self}}
+    layer: set_might
+    modifiers:
+      - {kind: copy_on_attach}
+effects:
+  - kind: activated
+    id: rules-equip
+    active_zones: *board
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: resource
+              payer: {kind: actor}
+              resource: energy
+              amount: {kind: constant, value: 1}
+            - kind: resource
+              payer: {kind: actor}
+              resource: power_order
+              amount: {kind: constant, value: 1}
+    targets:
+      - bind: host
+        count: [1, 1]
+        item_filter: &friendly_unit
+          kind: all
+          filters:
+            - &on_board
+              kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+    condition:
+      kind: all
+      conditions:
+        - kind: matches
+          entity: {kind: self}
+          filter:
+            kind: all
+            filters:
+              - *on_board
+              - {kind: card_type, card_type: gear}
+              - {kind: controlled_by, player: {kind: actor}}
+        - kind: compare
+          comparison: {kind: equal}
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter: {kind: related_from, relation: attached, entity: {kind: self}}
+          right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: attach
+          relation: attached
+          attachment: {kind: self}
+          host: {kind: target, bind: host}
+          attachment_filter:
+            kind: all
+            filters:
+              - *on_board
+              - {kind: card_type, card_type: gear}
+              - {kind: not, filter: {kind: card_type, card_type: unit}}
+          host_filter: *friendly_unit

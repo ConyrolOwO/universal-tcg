@@ -264,6 +264,7 @@ pub struct ObservationCache {
     default_visibility: bool,
 }
 
+#[derive(Clone)]
 struct ProjectedObservation {
     tracked: [Option<Tracked>; ENTITY_CAPACITY],
     visible: VisibleEntities,
@@ -755,6 +756,33 @@ impl ObservationCache {
             .get(usize::from(reference.entity.0))?
             .filter(|tracked| tracked.reference == reference)
             .map(|tracked| tracked.handle)
+    }
+
+    /// Project the face of an already visible card without changing its physical identity or handle.
+    pub fn set_visible_face(
+        &mut self,
+        world: &WorldState,
+        reference: EntityRef,
+        definition: CardDefId,
+        keywords: KeywordBitset,
+    ) {
+        let Some(handle) = self.projected_handle(world, reference) else {
+            return;
+        };
+        let Some(index) = self
+            .projection
+            .cards
+            .iter()
+            .position(|entry| entry.handle == handle)
+        else {
+            return;
+        };
+        let entry = self.projection.cards[index];
+        if (entry.definition, entry.keywords) != (definition, keywords) {
+            let entry = &mut Arc::make_mut(&mut self.projection).cards[index];
+            entry.definition = definition;
+            entry.keywords = keywords;
+        }
     }
 
     /// Resolve a response's handle only against the world revision observed.

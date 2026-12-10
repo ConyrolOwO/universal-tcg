@@ -1,0 +1,143 @@
+card: riftbound:shadow-s-call
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: inherit
+    cost_override:
+      kind: base
+    duration:
+      kind: static
+  targets:
+  - bind: target
+    count: [1, 1]
+    item_filter: &friendly_unit_without_temporary
+      kind: all
+      filters:
+      - kind: card_type
+        card_type: unit
+      - kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+      - kind: controlled_by
+        player:
+          kind: actor
+      - kind: not
+        filter:
+          kind: keyword
+          keyword: Temporary
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: branch
+    condition:
+      kind: all
+      conditions:
+      - kind: compare
+        comparison:
+          kind: equal
+        left:
+          kind: count
+          entities:
+            kind: target
+            bind: target
+        right:
+          kind: constant
+          value: 1
+      - kind: matches
+        entity:
+          kind: target
+          bind: target
+        filter: *friendly_unit_without_temporary
+    then:
+    - op: emit_intent
+      intent:
+        kind: grant_keywords
+        targets:
+          kind: target
+          bind: target
+        grants:
+        - keyword: Temporary
+        active_zones:
+        - base
+        - battlefield
+        card_type: unit
+        duration:
+          kind: static
+    else: []
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 2
+
+- kind: triggered
+  id: rules-temporary-expiry
+  active_zones:
+  - base
+  - battlefield
+  event:
+    event: beginning_phase_start
+    player:
+      kind: actor
+    subject: null
+    from: null
+    to: null
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: all
+        filters:
+        - kind: any_of
+          filters:
+          - kind: zone_kind
+            zone: base
+          - kind: zone_kind
+            zone: battlefield
+        - kind: card_type
+          card_type: unit
+        - kind: controlled_by
+          player:
+            kind: actor
+        - kind: keyword
+          keyword: Temporary
+    require_last_timing: false
+  keyword: Temporary
+  optional: false
+  chooser: null
+  targets: []
+  condition: null
+  usage_limit: null
+  body:
+  - op: branch
+    condition:
+      kind: matches
+      entity:
+        kind: self
+      filter:
+        kind: any_of
+        filters:
+        - kind: zone_kind
+          zone: base
+        - kind: zone_kind
+          zone: battlefield
+    then:
+    - op: emit_intent
+      intent:
+        kind: destroy
+        cards:
+          kind: entities
+          entities:
+          - kind: self
+      bind: null
+    else: []

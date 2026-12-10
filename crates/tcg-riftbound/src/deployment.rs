@@ -39,7 +39,7 @@ use crate::{
 };
 
 mod object_cost;
-use object_cost::{DestroyCost, ObjectElection, ObjectOption};
+use object_cost::{ObjectCost, ObjectElection, ObjectOption, PaidObject};
 #[cfg(test)]
 #[path = "deployment/tests.rs"]
 mod tests;
@@ -879,7 +879,7 @@ impl<'p> Deployments<'p> {
         priority: &mut Priority<T>,
         choice: DeploymentChoice,
         mut plan: DeploymentPlan,
-        paid_object: Option<(EntityRef, PaymentReceipt)>,
+        paid_object: Option<PaidObject>,
     ) -> Result<ChainId, DeploymentError> {
         if plan.object_cost.is_some() != paid_object.is_some() {
             return Err(DeploymentError::ObjectPaymentRequired);
@@ -892,11 +892,9 @@ impl<'p> Deployments<'p> {
             timing: plan.request.grant.timing,
         };
         let mut paid = play::play(context.world, context.pools, &payment, &plan.request)?;
-        let object = paid_object.map(|(object, mut resources)| {
-            resources
-                .stages
-                .push(vec![object_cost::destroy_fact(object)]);
-            paid.receipt = resources;
+        let object = paid_object.map(|object| {
+            let (object, receipt) = object.into_receipt();
+            paid.receipt = receipt;
             object
         });
         let item = AnnouncedDeployment {
@@ -1366,7 +1364,7 @@ impl<'p> Deployments<'p> {
         let mut timing = Timing::Main;
         let mut acceleration = None;
         let mut optional_calm = None;
-        let mut destroy_cost = None;
+        let mut board_object_cost = None;
         if let Some(spec) = spec {
             let host = context.board.expressions(world);
             let bindings = Bindings::new();
@@ -1393,12 +1391,14 @@ impl<'p> Deployments<'p> {
                 {
                     return Err(DeploymentError::Unsupported(id));
                 }
-                destroy_cost = Some(self.destroy_cost_options(world, spec, &eval, election)?);
+                board_object_cost = Some(self.object_cost_options(world, spec, &eval, election)?);
             }
             match &grant.cost_override {
                 CostOverrideRef::Base => (),
                 CostOverrideRef::Discount(_)
-                    if destroy_cost.as_ref().is_some_and(DestroyCost::is_optional) => {}
+                    if board_object_cost
+                        .as_ref()
+                        .is_some_and(ObjectCost::is_optional) => {}
                 CostOverrideRef::Discount(discounts)
                     if kind == DeploymentKind::Unit
                         && discounts
@@ -1525,21 +1525,22 @@ impl<'p> Deployments<'p> {
             let paid = ordinary(context.pools).or_else(|| preview.and_then(ordinary));
             Ok::<_, DeploymentError>(paid.map(|paid| (price, paid, preview.is_some())))
         };
-        let (cost, mut costs, scoped_payment, object_cost) = if let Some(objects) = destroy_cost {
-            let preview_scoped = !objects.is_optional() && quote.previews_resources();
-            self.quote_object_price(
-                context,
-                spec.expect("declared object cost"),
-                choice,
-                objects,
-                cost,
-                |cost| price_box(cost, preview_scoped),
-            )?
-        } else {
-            let (cost, costs, scoped) = price_box(cost, quote.previews_resources())?
-                .ok_or(DeploymentError::Unaffordable)?;
-            (cost, costs, scoped, None)
-        };
+        let (cost, mut costs, scoped_payment, object_cost) =
+            if let Some(objects) = board_object_cost {
+                let preview_scoped = !objects.is_optional() && quote.previews_resources();
+                self.quote_object_price(
+                    context,
+                    spec.expect("declared object cost"),
+                    choice,
+                    objects,
+                    cost,
+                    |cost| price_box(cost, preview_scoped),
+                )?
+            } else {
+                let (cost, costs, scoped) = price_box(cost, quote.previews_resources())?
+                    .ok_or(DeploymentError::Unaffordable)?;
+                (cost, costs, scoped, None)
+            };
         let showdown_energy = self.legends.resource_id(SpendingScope::Showdown);
         if let Some(mut fee) = acceleration {
             fee.cap_at_payment(&cost)?;

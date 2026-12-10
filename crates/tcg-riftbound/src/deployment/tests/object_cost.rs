@@ -322,7 +322,10 @@ fn v136_cruel_patron_retains_the_declared_field_after_a_paid_death_or_replacemen
         assert_eq!(item.paid.receipt.spent_amount(A, runes.energy()), 4);
         assert_eq!(
             item.paid.receipt.stages.last().unwrap(),
-            &[super::super::object_cost::destroy_fact(target)]
+            &[tcg_core::play::PaymentFact::Objects {
+                action: 0x22a,
+                selected: vec![target],
+            }]
         );
         let entered = rules
             .finish_entry(&mut context, &priority, id, &item)

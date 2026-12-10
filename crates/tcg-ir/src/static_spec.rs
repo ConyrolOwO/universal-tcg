@@ -57,6 +57,22 @@ pub enum StaticTargetZone {
 }
 
 impl<'p> StaticSpecRef<'p> {
+    /// Read the after-attachment copy instruction without evaluating static modifiers.
+    pub fn copies_on_attach(&self) -> Result<bool, PlaySpecError> {
+        let reader = Reader {
+            pack: self.pack,
+            program: self.program,
+        };
+        for &index in &self.modifiers {
+            let fields = reader.fields(self.program.node(index)?)?;
+            if fields.tag == symbol_tag("copy_on_attach") {
+                fields.shape(&[])?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The source-relative zone required by the selection filter, if one can be inferred.
     pub fn target_zone_scope(&self) -> Result<Option<StaticTargetZone>, PlaySpecError> {
         let reader = Reader {
@@ -325,6 +341,7 @@ pub fn read_static_spec(
                 "add_keyword",
                 "remove_keyword",
                 "remove_all_abilities",
+                "copy_on_attach",
                 "add_trait",
                 "remove_trait",
                 "add_type",

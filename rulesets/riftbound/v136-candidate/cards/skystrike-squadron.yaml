@@ -1,0 +1,37 @@
+card: riftbound:skystrike-squadron
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override:
+      kind: discount
+      adjustments:
+      - resource: energy
+        amount:
+          kind: multiply
+          left: {kind: constant, value: 2}
+          right:
+            kind: count
+            entities: {kind: register, name: returned_gear}
+    duration: {kind: static}
+  additional_cost:
+    stages:
+    - payments:
+      - kind: object
+        action:
+          kind: move
+          destination:
+            kind: owned
+            zone: hand
+            owner: {kind: owner, entity: {kind: current_target}}
+        candidates:
+          kind: all
+          filters:
+          - {kind: card_type, card_type: gear}
+          - {kind: controlled_by, player: {kind: actor}}
+          - kind: any_of
+            filters:
+            - {kind: zone_kind, zone: base}
+            - {kind: zone_kind, zone: battlefield}
+        count: [0, 1]
+        bind: returned_gear

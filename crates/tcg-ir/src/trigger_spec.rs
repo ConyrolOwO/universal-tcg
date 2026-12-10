@@ -86,6 +86,7 @@ pub enum TriggerCapture {
     EventActor,
     EventActorSubject,
     SubjectAsSource,
+    SubjectAsSourceWithDonor,
 }
 
 pub(crate) fn event_pair_bindings(pack: &ArchivedGamePack, names: [&str; 2]) -> Option<[u32; 2]> {
@@ -162,6 +163,10 @@ impl TriggerCapture {
         matches!(self, Self::SourceLastKnown | Self::SourceLastKnownOrigin)
     }
 
+    pub const fn uses_subject_source(self) -> bool {
+        matches!(self, Self::SubjectAsSource | Self::SubjectAsSourceWithDonor)
+    }
+
     pub const fn uses_event_actor(self) -> bool {
         matches!(self, Self::EventActor | Self::EventActorSubject)
     }
@@ -199,7 +204,7 @@ impl<'a> TriggerSpecRef<'a> {
         event: &Event<E>,
         subject: impl FnOnce(&E) -> Option<(EntityRef, SeatId)>,
     ) -> Result<Option<Origin>, EvalError> {
-        if self.capture != TriggerCapture::SubjectAsSource || !self.matches_dispatch(event) {
+        if !self.capture.uses_subject_source() || !self.matches_dispatch(event) {
             return Ok(None);
         }
         let Some((source, actor)) = subject(&event.payload) else {
@@ -293,7 +298,7 @@ impl<'a> TriggerSpecRef<'a> {
             return Ok(None);
         };
         if matches.next().is_some()
-            || snapshot.state.definition != self.card
+            || snapshot.card_definition() != self.card
             || snapshot.state.incarnation != source.incarnation
         {
             return Err(TriggerSpecError::InvalidSourceLki);
@@ -425,6 +430,9 @@ pub fn read_trigger_spec(
             (TriggerCapture::EventActorSubject, Some(value.index))
         }
         Ok(value) if value.value == "subject_as_source" => (TriggerCapture::SubjectAsSource, None),
+        Ok(value) if value.value == "subject_as_source_with_donor" => {
+            (TriggerCapture::SubjectAsSourceWithDonor, Some(value.index))
+        }
         Ok(value) if value.value == "current" => (TriggerCapture::Current, None),
         Err(PlaySpecError::MissingField("capture")) => (TriggerCapture::Current, None),
         Ok(_) => return Err(PlaySpecError::InvalidField("capture").into()),
@@ -447,7 +455,7 @@ pub fn read_trigger_spec(
         Err(error) => return Err(error.into()),
     };
     let event = reader.event(fields.value("event")?)?;
-    if capture == TriggerCapture::SubjectAsSource && event.subject.is_none() {
+    if capture.uses_subject_source() && event.subject.is_none() {
         return Err(PlaySpecError::InvalidField("event.subject").into());
     }
     let player_target = read_player_target(pack, program)?;
@@ -473,8 +481,7 @@ pub fn read_trigger_spec(
     }
     let usage = read_usage_rule(pack, slot_index)?;
     let usage_on_capture = usage.as_ref().is_some_and(|rule| rule.on_capture);
-    if usage_on_capture && (capture.uses_last_known() || capture == TriggerCapture::SubjectAsSource)
-    {
+    if usage_on_capture && (capture.uses_last_known() || capture.uses_subject_source()) {
         return Err(PlaySpecError::InvalidField("usage_limit").into());
     }
     Ok(Some(TriggerSpecRef {

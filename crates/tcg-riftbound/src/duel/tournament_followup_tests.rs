@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use tcg_pack::game_pack::PackBytes;
 
 use super::*;
@@ -1061,5 +1063,180 @@ fn v136_keeper_hidden_stun_preserves_the_original_site_and_source_incarnation() 
             branch.derived_stat(keeper, might),
             Some(if move_source || new_incarnation { 2 } else { 4 })
         );
+    }
+}
+
+#[test]
+#[ignore = "requires the Batch 1 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn batch1_sirens_song_declares_only_moved_enemies_and_revalidates() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for removed in [false, true] {
+        let mut duel = setup(&pack);
+        let source = put(&mut duel, "siren-s-song", A, SeatZone::Hand);
+        let enemy = put(&mut duel, "veteran-poro", B, SeatZone::Base);
+        let other = put(&mut duel, "veteran-poro", B, SeatZone::Base);
+        let friendly = put(&mut duel, "veteran-poro", A, SeatZone::Base);
+        let [origin, destination] = duel.zones().fields;
+        for entity in [friendly, enemy] {
+            duel.relocate_units(
+                A,
+                [VmMoveRoute {
+                    entity,
+                    destination: origin,
+                }],
+            )
+            .unwrap();
+        }
+        assert_eq!(duel.moved_this_turn(other), Some(false));
+
+        let spell = duel
+            .discover_spells(A)
+            .unwrap()
+            .options
+            .into_iter()
+            .find(|option| option.source == source)
+            .unwrap();
+        assert_eq!((spell.energy, spell.power), (2, 0));
+        let PrioritySubmission::OrderedStrike(request) = duel.select_spell(spell).unwrap() else {
+            panic!("declare the enemy unit");
+        };
+        assert_eq!(duel.observe(A).unwrap().candidates().unwrap().len(), 1);
+        assert!(duel.observe(B).unwrap().candidates().is_none());
+        let option = choose(&duel, enemy);
+        let PrioritySubmission::OrderedStrike(request) = duel
+            .submit_ordered_strike(A, OrderedStrikeResponse { request, option })
+            .unwrap()
+        else {
+            panic!("declare the new location");
+        };
+        let view = duel.observe(A).unwrap();
+        let legal = view.candidates().unwrap();
+        let enemy_base = duel.zones().owned(B, SeatZone::Base).unwrap();
+        assert_eq!(
+            legal
+                .iter()
+                .map(|action| action.aux)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([u16::from(destination.0), u16::from(enemy_base.0)])
+        );
+        let option = legal
+            .iter()
+            .position(|action| {
+                action.kind == SELECT_ORDERED_DESTINATION && action.aux == u16::from(destination.0)
+            })
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let PrioritySubmission::Spell(id) = duel
+            .submit_ordered_strike(A, OrderedStrikeResponse { request, option })
+            .unwrap()
+        else {
+            panic!("announce the reaction");
+        };
+        let trash_kind = pack_symbol(pack.body, "zone", "trash").unwrap();
+        if removed {
+            duel.return_to_owners(A, &[enemy], trash_kind).unwrap();
+        }
+        begin(&mut duel, id);
+        complete(&mut duel, id);
+        assert_eq!(
+            duel.world()
+                .locate(enemy.entity)
+                .map(|location| location.zone),
+            if removed {
+                duel.zones().owned(B, SeatZone::Trash)
+            } else {
+                Some(destination)
+            }
+        );
+        assert_eq!(duel.entity_zone(friendly), Some(origin));
+    }
+}
+
+#[test]
+#[ignore = "requires the Batch 1 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn batch1_shadows_call_draws_privately_and_kills_before_scoring() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for removed in [false, true] {
+        let mut duel = setup(&pack);
+        let source = put(&mut duel, "shadow-s-call", A, SeatZone::Hand);
+        let friendly = put(&mut duel, "veteran-poro", A, SeatZone::Base);
+        put(&mut duel, "veteran-poro", B, SeatZone::Base);
+        let sprite = put(&mut duel, "sprite", A, SeatZone::Base);
+        let temporary = pack_symbol(pack.body, "keyword", "Temporary").unwrap();
+        assert_eq!(duel.has_keyword(sprite, temporary), Some(true));
+
+        let spells = duel.discover_spells(A).unwrap();
+        let spell = spells
+            .options
+            .iter()
+            .find(|option| option.source == source)
+            .unwrap();
+        assert_eq!((spell.energy, spell.power), (2, 0));
+        let PrioritySubmission::SpellTarget(request) = duel.select_spell(*spell).unwrap() else {
+            panic!("declare the friendly unit without Temporary");
+        };
+        assert_eq!(duel.observe(A).unwrap().candidates().unwrap().len(), 1);
+        assert!(duel.observe(B).unwrap().candidates().is_none());
+        let option = choose(&duel, friendly);
+        let id = duel
+            .submit_spell_target(
+                A,
+                SpellTargetResponse {
+                    request,
+                    options: &[option],
+                },
+            )
+            .unwrap();
+        let hand = duel.zones().owned(A, SeatZone::Hand).unwrap();
+        let hand_size = duel.world().members(hand).unwrap().len();
+        let trash_kind = pack_symbol(pack.body, "zone", "trash").unwrap();
+        if removed {
+            duel.return_to_owners(B, &[friendly], trash_kind).unwrap();
+        }
+        begin(&mut duel, id);
+        complete(&mut duel, id);
+        assert_eq!(duel.world().members(hand).unwrap().len(), hand_size + 2);
+        assert!(duel.observe(B).unwrap().cards_in(hand).unwrap().is_empty());
+        if removed {
+            continue;
+        }
+
+        assert_eq!(duel.has_keyword(friendly, temporary), Some(true));
+        let banish = pack_symbol(pack.body, "zone", "banish").unwrap();
+        duel.return_to_owners(A, &[sprite], banish).unwrap();
+        end_turn(&mut duel, A);
+        assert_eq!(duel.has_keyword(friendly, temporary), Some(true));
+        duel.begin_ending(B).unwrap();
+        duel.finish_ending().unwrap();
+        duel.awaken(false).unwrap();
+        assert_eq!(duel.capture_beginning().unwrap(), 1);
+        assert_eq!(duel.pending_triggers()[0].origin.source, friendly);
+        assert!(duel.finish_beginning().is_err());
+        duel.begin_trigger_placement().unwrap();
+        let expiry = duel
+            .place_trigger(
+                A,
+                0,
+                Announcement {
+                    accepted: true,
+                    targets: TargetBindings::new(),
+                    payment: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        duel.finish_trigger_placement().unwrap();
+        begin(&mut duel, expiry);
+        complete(&mut duel, expiry);
+        assert_eq!(
+            duel.world()
+                .locate(friendly.entity)
+                .map(|location| location.zone),
+            duel.zones().owned(A, SeatZone::Trash)
+        );
+        duel.finish_beginning().unwrap();
     }
 }

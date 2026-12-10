@@ -333,6 +333,27 @@
         {
           "type": "object",
           "properties": {
+            "entity": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "event": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "entity_event_this_turn"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entity",
+            "event"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "kind": {
               "type": "string",
               "const": "outcome_status"
@@ -1870,6 +1891,20 @@
             "kind": {
               "type": "string",
               "const": "any"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Match an object that performed a Move in the current turn.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "moved_this_turn"
             }
           },
           "additionalProperties": false,
@@ -4163,6 +4198,32 @@
           ]
         },
         {
+          "description": "Remove the specified relation edge if it still links these objects.",
+          "type": "object",
+          "properties": {
+            "attachment": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "host": {
+              "$ref": "#/$defs/EntityExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "detach"
+            },
+            "relation": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "relation",
+            "attachment",
+            "host"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "cards": {
@@ -4807,6 +4868,20 @@
             "kind": {
               "type": "string",
               "const": "remove_all_abilities"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "As this attachment first binds its host, have its controller choose a\ndifferent friendly object to copy until the attachment ends.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "copy_on_attach"
             }
           },
           "additionalProperties": false,
@@ -6764,6 +6839,11 @@
           "description": "The declaration belongs to a donor, but the triggered ability comes from its event subject.",
           "type": "string",
           "const": "subject_as_source"
+        },
+        {
+          "description": "Project the event subject into the source and bind the original donor.",
+          "type": "string",
+          "const": "subject_as_source_with_donor"
         }
       ]
     },

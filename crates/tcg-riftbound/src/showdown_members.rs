@@ -56,6 +56,14 @@ impl ShowdownMembers {
         self.role_designations.is_some()
     }
 
+    pub(crate) fn has_designation_at(&self, object: EntityRef, field: ZoneId) -> bool {
+        self.field == field
+            && self
+                .role_designations
+                .as_ref()
+                .is_some_and(|roles| roles.iter().any(|designated| designated.contains(&object)))
+    }
+
     pub fn participants(&self) -> &[EntityRef] {
         &self.members
     }

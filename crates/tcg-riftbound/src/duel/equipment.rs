@@ -575,6 +575,78 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         })
     }
 
+    pub(super) fn attachment_live(&self, gear: EntityRef, host: EntityRef) -> bool {
+        self.rules
+            .action_observers
+            .attached
+            .is_some_and(|relation| self.facts.relation_target(relation, gear) == Some(host))
+            && self.entity_zone(gear).is_some_and(|zone| {
+                self.is_board_zone(zone) && self.entity_zone(host) == Some(zone)
+            })
+            && self.controller(gear) == self.controller(host)
+    }
+
+    pub(super) fn capture_attached_ending(&mut self, actor: SeatId) -> Result<()> {
+        use tcg_ir::trigger_spec::TriggerCapture;
+
+        let (Some(relation), Some(kind)) = (
+            self.rules.action_observers.attached,
+            self.event_kind("ending_step"),
+        ) else {
+            return Ok(());
+        };
+        let mut captured = Vec::new();
+        for gear in self.view().entities() {
+            let Some(host) = self.facts.relation_target(relation, gear) else {
+                continue;
+            };
+            if self.controller(host) != Some(actor) || !self.attachment_live(gear, host) {
+                continue;
+            }
+            let event = board_event(kind, actor, Some(host));
+            for capture in self.rules.triggers.capture_filtered(
+                self.world(),
+                &self.view(),
+                &event,
+                actor,
+                |_, _| 0,
+                |candidate| candidate == gear,
+            )? {
+                if self.rules.triggers.declaration(&capture)?.capture
+                    == TriggerCapture::SubjectAsSourceWithDonor
+                {
+                    captured.push(capture);
+                }
+            }
+        }
+        self.append_trigger_captures(captured)?;
+        Ok(())
+    }
+
+    pub(super) fn detach_equipment(
+        &mut self,
+        actor: SeatId,
+        relation: u32,
+        gear: EntityRef,
+        host: EntityRef,
+    ) -> Result<VmOutcome> {
+        if self.rules.action_observers.attached != Some(relation)
+            || self.facts.relation_target(relation, gear) != Some(host)
+            || !self.attachment_live(gear, host)
+        {
+            return Ok(applied(0, None));
+        }
+        self.facts.set_relation(relation, gear, host, false);
+        if let Err(error) = self.refresh_witness_layers() {
+            self.facts.set_relation(relation, gear, host, true);
+            return Err(error);
+        }
+        self.facts.attached_this_turn.remove(&gear);
+        self.board_resolution.affects_lethality(actor);
+        self.rebuild_observers(None)?;
+        Ok(applied(1, self.entity_zone(gear)))
+    }
+
     pub(super) fn apply_attachment(
         &mut self,
         actor: SeatId,
@@ -610,6 +682,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if let Some(previous) = self.facts.relation_target(relation, gear) {
             self.facts.set_relation(relation, gear, previous, false);
         }
+        self.equipment_copies.forget_gear(gear);
         self.facts.set_relation(relation, gear, host, true);
         self.facts.attached_this_turn.insert(gear);
         self.refresh_witness_layers()?;

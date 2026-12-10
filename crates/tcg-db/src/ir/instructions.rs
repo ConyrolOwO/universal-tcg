@@ -326,6 +326,12 @@ pub enum Intent {
         attachment_filter: Box<FilterExpr>,
         host_filter: Box<FilterExpr>,
     },
+    /// Remove the specified relation edge if it still links these objects.
+    Detach {
+        relation: String,
+        attachment: EntityExpr,
+        host: EntityExpr,
+    },
     Destroy {
         cards: EntitySetExpr,
     },

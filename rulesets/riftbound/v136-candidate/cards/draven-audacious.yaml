@@ -1,0 +1,38 @@
+card: riftbound:draven-audacious
+effects:
+  - kind: triggered
+    id: rules-first-combat-win
+    active_zones: [battlefield]
+    event:
+      event: combat_member_win
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    usage_limit:
+      kind: per_incarnation_on_capture
+      count: 1
+      reset: {kind: per_turn}
+    body:
+      - op: emit_intent
+        intent:
+          kind: award_points
+          player: {kind: actor}
+          count: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-death-in-combat
+    active_zones: [battlefield]
+    event:
+      event: unit_dies
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: equal}
+        left: {kind: counter, entity: {kind: self}, counter: in_combat}
+        right: {kind: constant, value: 1}
+    capture: source_last_known
+    player_target: {kind: opponent, bind: opponent}
+    body:
+      - op: emit_intent
+        intent:
+          kind: award_points
+          player: {kind: input, name: opponent}
+          count: {kind: constant, value: 1}

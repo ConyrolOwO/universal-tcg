@@ -579,7 +579,7 @@ pub(super) fn check_modifier(ctx: &Context<'_>, scope: &Scope, modifier: &Modifi
             Ok(())
         }
         Modifier::RemoveKeyword { keyword } => ctx.require("keyword", keyword),
-        Modifier::RemoveAllAbilities {} => Ok(()),
+        Modifier::RemoveAllAbilities {} | Modifier::CopyOnAttach {} => Ok(()),
         Modifier::AddTrait { trait_id } | Modifier::RemoveTrait { trait_id } => {
             ctx.require("trait", trait_id)
         }
@@ -796,7 +796,11 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
             body,
             ..
         } => {
-            if matches!(capture, TriggerCapture::SubjectAsSource) && event.subject.is_none() {
+            if matches!(
+                capture,
+                TriggerCapture::SubjectAsSource | TriggerCapture::SubjectAsSourceWithDonor
+            ) && event.subject.is_none()
+            {
                 return Err(invalid(
                     "projecting the trigger source requires an event subject filter",
                 ));
@@ -837,6 +841,11 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
                 scope
                     .inputs
                     .insert("event_actor_subject".into(), RegisterType::Entity);
+            }
+            if matches!(capture, TriggerCapture::SubjectAsSourceWithDonor) {
+                scope
+                    .inputs
+                    .insert("subject_as_source_with_donor".into(), RegisterType::Entity);
             }
             check_event(ctx, &scope, event)?;
             if let Some(keyword) = keyword {

@@ -142,6 +142,7 @@ pub(super) fn project_special<R: RngSource + Clone>(
                         ReplacementKind::OrderLegendRecall => 3,
                         ReplacementKind::LegendRecall => 4,
                         ReplacementKind::DeclineLegendRecall => 5,
+                        ReplacementKind::RegisteredRecall => 6,
                     },
                     ..ActionSpec::default()
                 })

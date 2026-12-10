@@ -106,6 +106,8 @@ pub enum ZoneExpr {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FilterExpr {
     Any {},
+    /// Match an object that performed a Move in the current turn.
+    MovedThisTurn {},
     Entity {
         entity: EntityExpr,
     },
@@ -329,6 +331,10 @@ pub enum BoolExpr {
         player: PlayerExpr,
         history: String,
         excluding: EntityExpr,
+    },
+    EntityEventThisTurn {
+        entity: EntityExpr,
+        event: String,
     },
     OutcomeStatus {
         outcome: String,
