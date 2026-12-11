@@ -2,9 +2,12 @@
 
 from .aux_heads import AllPassAuxHead, AllPassPrediction
 from .chain_supervision import (
+    ONLINE_ALL_PASS_CATEGORIES,
     AllPassSample,
     ChainSupervisionDataset,
     ForkRankingSample,
+    OnlineAllPassPool,
+    classify_all_pass_outcome,
     compute_all_pass_aux_loss,
     compute_fork_ranking_loss,
     extract_leaf_with_masks,
@@ -26,6 +29,7 @@ from .losses import (
 from .reservoir import ValueReservoir, ValueSample, critical_frames
 
 __all__ = [
+    "ONLINE_ALL_PASS_CATEGORIES",
     "AllPassAuxHead",
     "AllPassPrediction",
     "AllPassSample",
@@ -33,10 +37,12 @@ __all__ = [
     "ChainDiagnostics",
     "ChainSupervisionDataset",
     "ForkRankingSample",
+    "OnlineAllPassPool",
     "TrainingLoss",
     "ValueReservoir",
     "ValueSample",
     "action_family_key",
+    "classify_all_pass_outcome",
     "compute_all_pass_aux_loss",
     "compute_fork_ranking_loss",
     "compute_v4_bc_loss",

@@ -38,7 +38,7 @@ from tcg_ai.v4.checkpoint import load_v4_inference_safetensors, save_v4_inferenc
 from tcg_ai.v4.decoder import beam_search
 from tcg_ai.v4.training import ChainAction, ChainDiagnostics, ValueReservoir, critical_frames, sample_chain_action
 from tcg_ai.v4.training.aux_heads import AllPassAuxHead
-from tcg_ai.v4.training.chain_supervision import ChainSupervisionDataset
+from tcg_ai.v4.training.chain_supervision import ChainSupervisionDataset, OnlineAllPassPool
 from tcg_ai.v4.training.distributed import (
     broadcast_modules,
     cleanup_distributed,
@@ -51,12 +51,14 @@ from tcg_ai.v4.training.stage2_compile import Stage2Compiler
 from tcg_ai.v4.training.stage2_runner import (
     CompiledSnapshotCache,
     RolloutBatch,
+    merge_frame_records_to_obs,
     run_chunked_rnad_update,
     split_obs_to_frame_records,
 )
 from tcg_ai.v4.training.stage2_timing import Stage2Timing
 
 _CHAIN_COL = FEAT4_COLUMNS["global"].index("is_chain_window")
+_CHAIN_DEPTH_COL = FEAT4_COLUMNS["global"].index("chain_len")
 
 
 def _sha256_file(path: Path) -> str:
@@ -287,7 +289,7 @@ def _select_group_actions(
     if forced_slots:
         if timing is not None:
             timing.start()
-        forced_obs = pool.observe()
+        forced_obs = pool.observe_for_slots(forced_slots) if hasattr(pool, "observe_for_slots") else pool.observe()
         if timing is not None:
             timing.stop("rollout_rust")
             timing.start()
@@ -493,6 +495,7 @@ def _collect_unroll(
     torch_rng: torch.Generator,
     next_game_id: list[int],
     diagnostics: ChainDiagnostics,
+    online_ap_pool: OnlineAllPassPool | None = None,
     timing: Stage2Timing | None = None,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
     """执行 `unroll_steps × num_envs` 并发自博弈采样并维护蓄水池与联赛结果"""
@@ -599,7 +602,7 @@ def _collect_unroll(
             step_decisions.update(dec_o)
             err_slots.update(err_o)
 
-        # 严格在公开动作决策完成后，批量抓取训练期特权输入。
+        # 严格在公开动作决策完成后，批量抓取训练期特权输入与在线全 Pass 规则真值。
         valid_slots = sorted(step_decisions)
         priv_by_slot: dict[int, np.ndarray] = {}
         if valid_slots:
@@ -612,6 +615,36 @@ def _collect_unroll(
             p_cards = priv_raw["cards"]
             for idx, s in enumerate(priv_raw["slot_ids"].tolist()):
                 priv_by_slot[int(s)] = p_cards[int(p_offs[idx]) : int(p_offs[idx + 1])].copy()
+
+            if not exploiter_mode and online_ap_pool is not None:
+                chain_slots = [s for s in valid_slots if int(step_decisions[s][0].global_row[_CHAIN_DEPTH_COL]) >= 1]
+                if chain_slots:
+                    if timing is not None:
+                        timing.start()
+                    ap_raw = pool.all_pass_outcomes_for_slots(chain_slots, 64)
+                    if timing is not None:
+                        timing.stop("rollout_rust")
+                    statuses = ap_raw["status"].tolist()
+                    opp_ls = ap_raw["opp_lethal"].tolist()
+                    own_ls = ap_raw["own_lethal"].tolist()
+                    lost_ls = ap_raw["provably_lost_public"].tolist()
+                    swings = ap_raw["score_swing"].tolist()
+                    own_sc = ap_raw["own_score"].tolist()
+                    opp_sc = ap_raw["opp_score"].tolist()
+                    for idx, s in enumerate(chain_slots):
+                        rec_s, _, vp_s, _ = step_decisions[s]
+                        online_ap_pool.add(
+                            game_id=episodes[s].game_id,
+                            obs=lambda r=rec_s: merge_frame_records_to_obs([r]),
+                            status=int(statuses[idx]),
+                            opp_lethal=bool(opp_ls[idx]),
+                            own_lethal=bool(own_ls[idx]),
+                            provably_lost_public=bool(lost_ls[idx]),
+                            score_swing=float(swings[idx]),
+                            own_score=int(own_sc[idx]),
+                            opp_score=int(opp_sc[idx]),
+                            v_pub=float(vp_s),
+                        )
 
         fallback_rec = next(iter(step_decisions.values()))[0] if step_decisions else None
         if fallback_rec is None:
@@ -882,6 +915,14 @@ def parse_args() -> argparse.Namespace:
         help="在 Feat4EnvPool 中将严格等价的基本符文操作折叠到规范代表，减少对称叶与无效步",
     )
     cli.add_argument("--chain-supervision-dir", type=Path, help="V4.5 全 Pass 清栈结算与配对分叉监督目录")
+    cli.add_argument(
+        "--online-all-pass",
+        action="store_true",
+        help="在自博弈 rollout 中实时采集纯规则全 Pass 清栈结果并维护五桶 FIFO 滚动监督池（零弱老师、零过拟合）",
+    )
+    cli.add_argument("--online-all-pass-capacity", type=int, default=2048, help="在线全 Pass 滚动池单桶 FIFO 容量")
+    cli.add_argument("--online-all-pass-neutral-keep", type=float, default=0.10, help="无分清栈负例入池降采样率")
+    cli.add_argument("--online-all-pass-min-ready", type=int, default=16, help="在线全 Pass 池启抽最低样本数")
     cli.add_argument("--all-pass-aux-weight", type=float, default=0.0, help="全 Pass 结算辅助头权重（0 表示关闭）")
     cli.add_argument("--all-pass-batch", type=int, default=32)
     cli.add_argument("--all-pass-interval", type=int, default=4)
@@ -954,12 +995,16 @@ def parse_args() -> argparse.Namespace:
             args.pub_value_interval,
             args.all_pass_batch,
             args.all_pass_interval,
+            args.online_all_pass_capacity,
+            args.online_all_pass_min_ready,
             args.fork_rank_batch,
             args.fork_rank_interval,
         )
         < 1
     ):
         cli.error("environment, step, interval and capacity arguments must be positive")
+    if not 0.0 <= args.online_all_pass_neutral_keep <= 1.0:
+        cli.error("online-all-pass-neutral-keep must be in [0, 1]")
     if args.exploiter_start_update < 0:
         cli.error("exploiter-start-update must be nonnegative")
     if not 0.0 <= args.exploiter_update_ratio <= 0.5:
@@ -1086,8 +1131,19 @@ def main() -> None:
         chain_sup_ds: ChainSupervisionDataset | None = None
         if args.chain_supervision_dir is not None and (args.all_pass_aux_weight > 0.0 or args.fork_rank_weight > 0.0):
             chain_sup_ds = ChainSupervisionDataset.load(args.chain_supervision_dir)
+        online_ap_pool: OnlineAllPassPool | None = (
+            OnlineAllPassPool(
+                capacity_per_cat=args.online_all_pass_capacity,
+                neutral_keep_prob=args.online_all_pass_neutral_keep,
+                seed=args.seed + rank * 7919,
+            )
+            if (args.online_all_pass and args.all_pass_aux_weight > 0.0)
+            else None
+        )
         all_pass_head = (
-            AllPassAuxHead(cfg).to(device) if (chain_sup_ds is not None and args.all_pass_aux_weight > 0.0) else None
+            AllPassAuxHead(cfg).to(device)
+            if ((online_ap_pool is not None or chain_sup_ds is not None) and args.all_pass_aux_weight > 0.0)
+            else None
         )
         all_pass_optimizer = (
             torch.optim.AdamW(
@@ -1218,6 +1274,7 @@ def main() -> None:
                 f"league={args.enable_league} exploiter={use_exploiter} bf16={use_bf16} "
                 f"compile_scope={args.compile_scope} snapshot_gpu_cache={args.snapshot_gpu_cache} "
                 f"fold_runes={args.fold_equivalent_runes} proposal={args.proposal_mode} "
+                f"online_ap={online_ap_pool is not None} "
                 f"exp_freeze={args.exploiter_freeze_target} exp_start={args.exploiter_start_update} "
                 f"start={start_update} target={args.total_updates}",
                 flush=True,
@@ -1369,6 +1426,7 @@ def main() -> None:
                 torch_rng=torch_rng,
                 next_game_id=next_game_id,
                 diagnostics=diagnostics,
+                online_ap_pool=online_ap_pool,
                 timing=timing,
             )
 
@@ -1422,17 +1480,27 @@ def main() -> None:
             if bc_ref_net is not None and update > wean_steps:
                 bc_ref_net = None
 
-            ap_batch = (
-                chain_sup_ds.sample_all_pass(args.all_pass_batch, rng)
-                if (
-                    chain_sup_ds is not None
-                    and all_pass_head is not None
-                    and args.all_pass_aux_weight > 0.0
-                    and not in_critic_warmup
-                    and update % args.all_pass_interval == 0
-                )
-                else None
-            )
+            ap_batch = None
+            if (
+                all_pass_head is not None
+                and args.all_pass_aux_weight > 0.0
+                and not in_critic_warmup
+                and update % args.all_pass_interval == 0
+            ):
+                if online_ap_pool is not None:
+                    local_ready = 1 if online_ap_pool.total() >= args.online_all_pass_min_ready else 0
+                    if world_size > 1:
+                        ready_t = torch.tensor([local_ready], dtype=torch.int64, device=device)
+                        dist.all_reduce(ready_t, op=dist.ReduceOp.MIN)
+                        local_ready = int(ready_t.item())
+                    if local_ready:
+                        ap_batch = online_ap_pool.sample(
+                            args.all_pass_batch, rng, min_ready=args.online_all_pass_min_ready
+                        )
+                    elif chain_sup_ds is not None:
+                        ap_batch = chain_sup_ds.sample_all_pass(args.all_pass_batch, rng)
+                elif chain_sup_ds is not None:
+                    ap_batch = chain_sup_ds.sample_all_pass(args.all_pass_batch, rng)
             fk_batch = (
                 chain_sup_ds.sample_forks(args.fork_rank_batch, rng)
                 if (
@@ -1550,6 +1618,7 @@ def main() -> None:
                         "league_snapshots": len(league.snapshots) if league is not None else 0,
                         "exploiter_generation": league.exploiter_generation if league is not None else 0,
                         "reservoir_counts": reservoir.counts.tolist(),
+                        **({"online_all_pass_counts": online_ap_pool.counts()} if online_ap_pool is not None else {}),
                         **{k: round(v, 5) for k, v in metrics.items()},
                         **{k: round(v, 4) for k, v in c_diag.items()},
                     }

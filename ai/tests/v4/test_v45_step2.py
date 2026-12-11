@@ -19,11 +19,14 @@ from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.v4 import PrivilegedCritic, V4Model, V4ModelConfig
 from tcg_ai.v4.checkpoint import load_v4_inference_safetensors
 from tcg_ai.v4.training import (
+    ONLINE_ALL_PASS_CATEGORIES,
     AllPassAuxHead,
     AllPassSample,
     ChainSupervisionDataset,
     ForkRankingSample,
+    OnlineAllPassPool,
     action_family_key,
+    classify_all_pass_outcome,
     compute_all_pass_aux_loss,
     compute_fork_ranking_loss,
     extract_leaf_with_masks,
@@ -486,3 +489,263 @@ def test_stage2_v45_flags_and_legacy_resume_e2e(ext, pack_path, decks_dir, tmp_p
         card_ids_sha256=compute_card_ids_sha256(pool.card_ids),
         embedding_sha256=emb_sha,
     )
+
+
+def test_online_all_pass_pool_five_buckets_dedup_and_fifo(packed_world):
+    """验证五桶分类规则（含 S156 类高误判硬例）、惰性观测构造、同局去重、FIFO 淘汰与均衡抽样"""
+    obs = packed_world(n=12, request=71, viewer=0)
+    assert (
+        classify_all_pass_outcome(
+            status=1, opp_lethal=True, own_lethal=False, score_swing=-0.25, own_score=6, opp_score=7, v_pub=0.10
+        )
+        == "opp_lethal_hard"
+    )
+    assert (
+        classify_all_pass_outcome(
+            status=1, opp_lethal=True, own_lethal=False, score_swing=-0.25, own_score=2, opp_score=7, v_pub=0.60
+        )
+        == "opp_lethal_hard"
+    )
+    assert (
+        classify_all_pass_outcome(
+            status=1, opp_lethal=True, own_lethal=False, score_swing=-0.25, own_score=2, opp_score=7, v_pub=0.10
+        )
+        == "opp_lethal_clear"
+    )
+    assert (
+        classify_all_pass_outcome(
+            status=1, opp_lethal=False, own_lethal=True, score_swing=0.25, own_score=7, opp_score=5
+        )
+        == "own_lethal"
+    )
+    assert (
+        classify_all_pass_outcome(
+            status=0, opp_lethal=False, own_lethal=False, score_swing=0.25, own_score=3, opp_score=3
+        )
+        == "score_swing_nonzero"
+    )
+    assert (
+        classify_all_pass_outcome(
+            status=0, opp_lethal=False, own_lethal=False, score_swing=0.0, own_score=3, opp_score=3
+        )
+        == "neutral_clear"
+    )
+    assert (
+        classify_all_pass_outcome(
+            status=2, opp_lethal=False, own_lethal=False, score_swing=0.0, own_score=3, opp_score=3
+        )
+        is None
+    )
+
+    pool = OnlineAllPassPool(capacity_per_cat=2, neutral_keep_prob=1.0, max_per_game_cat=2, seed=19)
+    builds = 0
+
+    def _lazy_obs():
+        nonlocal builds
+        builds += 1
+        return obs
+
+    # 同一对局同一桶第 3 帧必须被去重跳过，且绝不触发惰性观测构造。
+    for idx in range(3):
+        res = pool.add(
+            game_id=101,
+            obs=_lazy_obs,
+            status=1,
+            opp_lethal=True,
+            own_lethal=False,
+            provably_lost_public=True,
+            score_swing=-0.25,
+            own_score=7,
+            opp_score=7,
+            v_pub=0.80,
+        )
+        assert (res == "opp_lethal_hard") if idx < 2 else (res is None)
+    assert builds == 2
+
+    # 另一对局推入第 3 条：触发 FIFO 淘汰，容量严格锁在 2。
+    assert (
+        pool.add(
+            game_id=102,
+            obs=_lazy_obs,
+            status=1,
+            opp_lethal=True,
+            own_lethal=False,
+            provably_lost_public=False,
+            score_swing=-0.25,
+            own_score=6,
+            opp_score=7,
+            v_pub=0.20,
+        )
+        == "opp_lethal_hard"
+    )
+    assert pool.counts()["opp_lethal_hard"] == 2
+    assert [s.source_seed for s in pool.buckets["opp_lethal_hard"]] == [101, 102]
+
+    # 补齐其余四个桶后验证均衡抽样覆盖全部五个桶。
+    pool.add(
+        game_id=103,
+        obs=obs,
+        status=1,
+        opp_lethal=True,
+        own_lethal=False,
+        provably_lost_public=True,
+        score_swing=-0.25,
+        own_score=2,
+        opp_score=7,
+        v_pub=0.05,
+    )
+    pool.add(
+        game_id=104,
+        obs=obs,
+        status=1,
+        opp_lethal=False,
+        own_lethal=True,
+        provably_lost_public=False,
+        score_swing=0.25,
+        own_score=7,
+        opp_score=4,
+    )
+    pool.add(
+        game_id=105,
+        obs=obs,
+        status=0,
+        opp_lethal=False,
+        own_lethal=False,
+        provably_lost_public=False,
+        score_swing=-0.25,
+        own_score=4,
+        opp_score=4,
+    )
+    pool.add(
+        game_id=106,
+        obs=obs,
+        status=0,
+        opp_lethal=False,
+        own_lethal=False,
+        provably_lost_public=False,
+        score_swing=0.0,
+        own_score=4,
+        opp_score=4,
+    )
+    batch = pool.sample(10, random.Random(7), min_ready=5)
+    assert len(batch) == 10
+    assert {s.category for s in batch} == set(ONLINE_ALL_PASS_CATEGORIES)
+
+
+def test_rust_all_pass_outcomes_and_observe_for_slots_binding(ext, pack_path, decks_dir):
+    """验证 PyO3 侧 observe_for_slots 与 all_pass_outcomes_for_slots 保持调用序且零副作用"""
+    pool = ext.Feat4EnvPool(pack_path, decks_dir, 3, known_to_viewer=True, fold_equivalent_runes=True)
+    pool.reset([(0, 1, 95101), (2, 3, 95102), (4, 5, 95103)])
+    sub_before = pool.observe_for_slots([2, 0])
+    assert sub_before["slot_ids"].tolist() == [2, 0]
+    ap0 = pool.all_pass_outcomes_for_slots([2, 0], 64)
+    assert ap0["slot_ids"].tolist() == [2, 0]
+    sub_after = pool.observe_for_slots([2, 0])
+    np.testing.assert_array_equal(sub_before["frames"], sub_after["frames"])
+
+    online_pool = OnlineAllPassPool(capacity_per_cat=64, neutral_keep_prob=1.0, seed=5)
+    live = [0, 1, 2]
+    for _ in range(300):
+        if not live or online_pool.total() >= 6:
+            break
+        ap = pool.all_pass_outcomes_for_slots(live, 64)
+        hit_idxs = [i for i, st in enumerate(ap["status"].tolist()) if st in (0, 1)]
+        if hit_idxs:
+            hit_slots = [live[i] for i in hit_idxs]
+            obs_hit = pool.observe_for_slots(hit_slots)
+            for pos, i in enumerate(hit_idxs):
+                online_pool.add(
+                    game_id=live[i],
+                    obs={
+                        **{k: v for k, v in obs_hit.items() if k not in ("slot_ids", "winners")},
+                        "frames": obs_hit["frames"][pos : pos + 1],
+                    }
+                    if len(hit_slots) == 1
+                    else pool.observe_for_slots([live[i]]),
+                    status=int(ap["status"][i]),
+                    opp_lethal=bool(ap["opp_lethal"][i]),
+                    own_lethal=bool(ap["own_lethal"][i]),
+                    provably_lost_public=bool(ap["provably_lost_public"][i]),
+                    score_swing=float(ap["score_swing"][i]),
+                    own_score=int(ap["own_score"][i]),
+                    opp_score=int(ap["opp_score"][i]),
+                )
+        acts = pool.tactical_actions_for_slots(live, temperature=0.4, epsilon=0.02)
+        ws, errs, _ = pool.step_resilient_and_fold_forced(acts, 64)
+        assert all(e is None for e in errs)
+        live = [s for (s, _), w in zip(acts, ws, strict=True) if w is None]
+    assert online_pool.total() >= 1
+
+
+def test_stage2_pure_online_all_pass_no_static_dataset_e2e(pack_path, decks_dir, tmp_path):
+    """实包端到端验证零静态数据集、零弱老师的纯规则在线 AllPass 滚动池 Stage 2 训练"""
+    scripts = Path(__file__).resolve().parents[2] / "scripts/v4"
+    s2_dir = tmp_path / "stage2_pure_online"
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-W",
+            "error::UserWarning",
+            str(scripts / "train_v4_stage2_rnad.py"),
+            "--out-dir",
+            str(s2_dir),
+            "--pack",
+            pack_path,
+            "--decks",
+            decks_dir,
+            "--tier",
+            "tiny",
+            "--disable-league",
+            "--fold-equivalent-runes",
+            "--proposal-mode",
+            "hierarchical",
+            "--online-all-pass",
+            "--online-all-pass-capacity",
+            "64",
+            "--online-all-pass-neutral-keep",
+            "1.0",
+            "--online-all-pass-min-ready",
+            "1",
+            "--all-pass-aux-weight",
+            "0.25",
+            "--all-pass-batch",
+            "4",
+            "--all-pass-interval",
+            "1",
+            "--fork-rank-weight",
+            "0.0",
+            "--num-envs",
+            "4",
+            "--unroll-steps",
+            "8",
+            "--learner-chunk-steps",
+            "4",
+            "--total-updates",
+            "3",
+            "--reg-update-interval",
+            "3",
+            "--snapshot-interval",
+            "3",
+            "--checkpoint-interval",
+            "3",
+            "--log-interval",
+            "1",
+            "--value-batch",
+            "8",
+            "--device",
+            "cpu",
+        ],
+        check=True,
+        timeout=360,
+    )
+    ckpt = torch.load(s2_dir / "latest.pt", map_location="cpu", weights_only=False)
+    assert "all_pass_aux" in ckpt
+    rows = [
+        json.loads(line) for line in (s2_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    assert len(rows) == 3
+    assert all("online_all_pass_counts" in r for r in rows)
+    assert all(r["loss_fork_rank"] == 0.0 for r in rows)
+    assert sum(rows[-1]["online_all_pass_counts"].values()) >= 1
+    assert any(r["loss_all_pass_aux"] > 0.0 for r in rows)

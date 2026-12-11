@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import random
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -280,6 +282,163 @@ class ChainSupervisionDataset:
         if extra_meta:
             manifest["meta"] = extra_meta
         (root / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+ONLINE_ALL_PASS_CATEGORIES: tuple[str, ...] = (
+    "opp_lethal_hard",
+    "opp_lethal_clear",
+    "own_lethal",
+    "score_swing_nonzero",
+    "neutral_clear",
+)
+
+
+def classify_all_pass_outcome(
+    *,
+    status: int,
+    opp_lethal: bool,
+    own_lethal: bool,
+    score_swing: float,
+    own_score: int,
+    opp_score: int,
+    v_pub: float | None = None,
+) -> str | None:
+    """将 Rust 全 Pass 清栈结果归类至五个互斥在线滚动桶
+
+    Args:
+        status: Rust 探针状态码（`0=cleared`、`1=terminal`、`2=skipped`）。
+        opp_lethal: 全 Pass 清栈后对手是否立即获胜。
+        own_lethal: 全 Pass 清栈后我方是否立即获胜。
+        score_swing: 归一化净分差变化 `[-1, 1]`。
+        own_score: 当前行动方分数。
+        opp_score: 当前对手分数。
+        v_pub: 模型当前公开胜率预测（若可用，用于捕捉 `>0.35` 的高误判 S156 类必败局）。
+
+    Returns:
+        命中桶名；无效或跳过的帧返回 `None`。
+    """
+    if status not in (0, 1):
+        return None
+    if opp_lethal:
+        looks_close_or_misread = own_score >= opp_score - 1 or (v_pub is not None and v_pub > 0.35)
+        return "opp_lethal_hard" if looks_close_or_misread else "opp_lethal_clear"
+    if own_lethal:
+        return "own_lethal"
+    if abs(score_swing) > 1e-6:
+        return "score_swing_nonzero"
+    return "neutral_clear"
+
+
+class OnlineAllPassPool:
+    """纯规则物理真值的五桶 FIFO 在线自博弈全 Pass 滚动监督池（零弱老师、零过拟合）
+
+    各桶独立维护固定容量 FIFO 环形队列，并对同局同类做上限去重与 `neutral_clear` 降采样，
+    保证每次抽样严格覆盖逆风隐蔽必败、常规对手即胜、我方即胜、非终局得分链与无分清栈负例。
+    """
+
+    def __init__(
+        self,
+        *,
+        capacity_per_cat: int = 2048,
+        neutral_keep_prob: float = 0.10,
+        max_per_game_cat: int = 2,
+        seed: int = 20261211,
+    ) -> None:
+        if capacity_per_cat < 1:
+            raise ValueError("capacity_per_cat must be positive")
+        if not 0.0 <= neutral_keep_prob <= 1.0:
+            raise ValueError("neutral_keep_prob must be in [0, 1]")
+        if max_per_game_cat < 1:
+            raise ValueError("max_per_game_cat must be positive")
+        self.capacity_per_cat = capacity_per_cat
+        self.neutral_keep_prob = neutral_keep_prob
+        self.max_per_game_cat = max_per_game_cat
+        self._rng = random.Random(seed)
+        self.buckets: dict[str, deque[AllPassSample]] = {
+            cat: deque(maxlen=capacity_per_cat) for cat in ONLINE_ALL_PASS_CATEGORIES
+        }
+        self._game_cat_counts: dict[tuple[int, str], int] = {}
+        self._seq: int = 0
+
+    def add(
+        self,
+        *,
+        game_id: int,
+        obs: dict[str, Any] | Callable[[], dict[str, Any]],
+        status: int,
+        opp_lethal: bool,
+        own_lethal: bool,
+        provably_lost_public: bool,
+        score_swing: float,
+        own_score: int,
+        opp_score: int,
+        v_pub: float | None = None,
+    ) -> str | None:
+        """按五桶分层、同局去重与负例降采样规则尝试将单帧在线链样本入池
+
+        Args:
+            obs: 单帧观测字典或其惰性构造函数（仅确认入池后才触发构造，零丢弃拷贝开销）。
+
+        Returns:
+            成功入池时返回所属桶名，未入池返回 `None`。
+        """
+        cat = classify_all_pass_outcome(
+            status=status,
+            opp_lethal=opp_lethal,
+            own_lethal=own_lethal,
+            score_swing=score_swing,
+            own_score=own_score,
+            opp_score=opp_score,
+            v_pub=v_pub,
+        )
+        if cat is None:
+            return None
+        if cat == "neutral_clear" and self._rng.random() >= self.neutral_keep_prob:
+            return None
+        gk = (game_id, cat)
+        prev = self._game_cat_counts.get(gk, 0)
+        if prev >= self.max_per_game_cat:
+            return None
+        if len(self._game_cat_counts) >= 8192:
+            self._game_cat_counts.clear()
+        self._game_cat_counts[gk] = prev + 1
+        self._seq += 1
+        obs_dict = obs() if callable(obs) else obs
+        self.buckets[cat].append(
+            AllPassSample(
+                frame_id=f"onl_{self._seq}",
+                source_seed=game_id,
+                category=cat,
+                obs=_normalize_obs(obs_dict),
+                opp_lethal_on_pass=1.0 if opp_lethal else 0.0,
+                own_lethal_on_pass=1.0 if own_lethal else 0.0,
+                score_swing=float(score_swing),
+                provably_lost_public=bool(provably_lost_public and opp_lethal),
+            )
+        )
+        return cat
+
+    def counts(self) -> dict[str, int]:
+        """返回当前各桶实时样本数"""
+        return {cat: len(self.buckets[cat]) for cat in ONLINE_ALL_PASS_CATEGORIES}
+
+    def total(self) -> int:
+        """返回全池累计驻留样本总数"""
+        return sum(len(q) for q in self.buckets.values())
+
+    def sample(self, batch_size: int, rng: random.Random, *, min_ready: int = 16) -> list[AllPassSample]:
+        """跨所有非空桶均衡抽取在线全 Pass 监督小批"""
+        if batch_size < 1 or self.total() < min_ready:
+            return []
+        cats = [cat for cat in ONLINE_ALL_PASS_CATEGORIES if self.buckets[cat]]
+        if not cats:
+            return []
+        out: list[AllPassSample] = []
+        for idx in range(batch_size):
+            cat = cats[idx % len(cats)] if idx < len(cats) else rng.choice(cats)
+            buf = self.buckets[cat]
+            out.append(buf[rng.randrange(len(buf))])
+        return out
 
 
 def compute_all_pass_aux_loss(

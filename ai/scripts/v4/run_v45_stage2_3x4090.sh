@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# V4.5 Stage 2 生产级 3x4090 训练脚本（零 feat4 ABI 破坏，保留旧 stage2_rnad 不覆盖）。
+# V4.5 Stage 2 生产级 3x4090 训练脚本（零 feat4 ABI 破坏，纯规则零弱老师默认配置）。
 # 默认 V45_MODE=fresh：从满血 stage1_bc_30k_soft/stage1_bc.pt (u0) 干净起跑至 u40000，
-# 全程开启：等价基本符文折叠 + 分层家族链探索(0.03) + 全 Pass 清栈辅助头 + 分叉排序 + 静止靶延迟 Exploiter(u2000)。
+# 全程开启：等价基本符文折叠 + 分层家族链探索(0.03) + 同步在线五桶纯规则 AllPass 辅助头 + 静止靶延迟 Exploiter(u2000)；
+# 弱老师离线 ForkRanking 默认关闭（V45_FORK_RANK_WEIGHT=0.0），彻底零弱老师天花板、零小样本背题。
 # 可选 V45_MODE=fork_u10k：只读拷贝 stage2_rnad/latest.pt，在独立目录短程跑 +1000 步消融对照。
 
 BASE="/home/h3c/sim_test"
@@ -24,7 +25,7 @@ else
   S2_OUT="${V45_OUT:-$RUN_ROOT/stage2_v45_fresh}"
 fi
 
-SUP_DIR="${V45_SUP_DIR:-$REPO/target/v45-step2-review/train_supervision}"
+SUP_DIR="${V45_SUP_DIR:-}"
 HOLDOUT_DIR="${V45_HOLDOUT_DIR:-$REPO/target/v45-step2-review}"
 
 POOL_GPUS="${V4_GPUS:-1,2,3}"
@@ -33,8 +34,10 @@ NUM_ENVS="${V4_S2_NUM_ENVS:-64}"
 TOTAL_UPDATES="${V45_TOTAL_UPDATES:-40000}"
 ADD_UPDATES="${V45_ADD_UPDATES:-1000}"
 EXPLOITER_START="${V45_EXPLOITER_START:-2000}"
+ONLINE_ALL_PASS="${V45_ONLINE_ALL_PASS:-1}"
+ONLINE_AP_CAP="${V45_ONLINE_AP_CAP:-2048}"
 ALL_PASS_WEIGHT="${V45_ALL_PASS_WEIGHT:-0.25}"
-FORK_RANK_WEIGHT="${V45_FORK_RANK_WEIGHT:-0.30}"
+FORK_RANK_WEIGHT="${V45_FORK_RANK_WEIGHT:-0.0}"
 ENABLE_WATCHER="${V45_ENABLE_WATCHER:-1}"
 
 export PATH="$VENV/bin:$PATH"
@@ -46,9 +49,16 @@ export PYTHONUNBUFFERED="1"
 cd "$REPO"
 mkdir -p "$S2_OUT/snapshots" "$S2_OUT/evals"
 
-if [ ! -f "$SUP_DIR/manifest.json" ]; then
-  echo "[V4.5-S2] ERROR: missing supervision dataset at $SUP_DIR/manifest.json" >&2
-  exit 1
+sup_args=()
+if [ "$ONLINE_ALL_PASS" = "1" ]; then
+  sup_args+=(--online-all-pass --online-all-pass-capacity "$ONLINE_AP_CAP")
+fi
+if [ -n "$SUP_DIR" ]; then
+  if [ ! -f "$SUP_DIR/manifest.json" ]; then
+    echo "[V4.5-S2] ERROR: missing supervision dataset at $SUP_DIR/manifest.json" >&2
+    exit 1
+  fi
+  sup_args+=(--chain-supervision-dir "$SUP_DIR")
 fi
 
 align_s2_metrics_to_ckpt() {
@@ -78,6 +88,10 @@ PY
 }
 
 pick_pool_gpus() {
+  if [ "${V4_SKIP_NVSMI_PICK:-0}" = "1" ]; then
+    echo "$POOL_GPUS"
+    return 0
+  fi
   local min_free="${1:-$MIN_FREE_MIB}"
   local max_need="${2:-3}"
   while true; do
@@ -154,7 +168,7 @@ fi
 echo "========================================================================"
 echo "[V4.5 Stage 2] mode=${MODE} target=u${TOTAL_UPDATES} Pool={${POOL_GPUS}}"
 echo "  out_dir = $S2_OUT"
-echo "  sup_dir = $SUP_DIR (all_pass_w=${ALL_PASS_WEIGHT}, fork_rank_w=${FORK_RANK_WEIGHT})"
+echo "  online_all_pass=${ONLINE_ALL_PASS} (cap=${ONLINE_AP_CAP}, all_pass_w=${ALL_PASS_WEIGHT}) fork_rank_w=${FORK_RANK_WEIGHT}"
 echo "  fold_runes=True proposal=hierarchical eps=0.03 exp_freeze=True exp_start=${EXPLOITER_START}"
 echo "========================================================================"
 
@@ -193,7 +207,7 @@ while [ ! -f "$S2_OUT/summary.json" ]; do
     --compile-scope none --snapshot-gpu-cache 16 \
     --epsilon-chain 0.03 --proposal-mode hierarchical \
     --fold-equivalent-runes \
-    --chain-supervision-dir "$SUP_DIR" \
+    "${sup_args[@]}" \
     --all-pass-aux-weight "$ALL_PASS_WEIGHT" --all-pass-batch 32 --all-pass-interval 2 \
     --provably-lost-pub-weight 0.5 \
     --fork-rank-weight "$FORK_RANK_WEIGHT" --fork-rank-batch 16 --fork-rank-interval 2 \
