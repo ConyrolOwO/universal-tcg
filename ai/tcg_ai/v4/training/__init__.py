@@ -1,6 +1,21 @@
-"""公开训练目标、特权价值隔离、动作探索和分层采样接口。"""
+"""公开训练目标、特权价值隔离、动作探索、链监督辅助头和分层采样接口。"""
 
-from .exploration import ChainAction, ChainDiagnostics, sample_chain_action
+from .aux_heads import AllPassAuxHead, AllPassPrediction
+from .chain_supervision import (
+    AllPassSample,
+    ChainSupervisionDataset,
+    ForkRankingSample,
+    compute_all_pass_aux_loss,
+    compute_fork_ranking_loss,
+    extract_leaf_with_masks,
+)
+from .exploration import (
+    ChainAction,
+    ChainDiagnostics,
+    action_family_key,
+    non_pass_proposal_logq,
+    sample_chain_action,
+)
 from .losses import (
     TrainingLoss,
     compute_v4_bc_loss,
@@ -11,15 +26,25 @@ from .losses import (
 from .reservoir import ValueReservoir, ValueSample, critical_frames
 
 __all__ = [
+    "AllPassAuxHead",
+    "AllPassPrediction",
+    "AllPassSample",
     "ChainAction",
     "ChainDiagnostics",
+    "ChainSupervisionDataset",
+    "ForkRankingSample",
     "TrainingLoss",
     "ValueReservoir",
     "ValueSample",
+    "action_family_key",
+    "compute_all_pass_aux_loss",
+    "compute_fork_ranking_loss",
     "compute_v4_bc_loss",
     "compute_v4_bc_loss_from_actions",
     "compute_v4_rnad_loss",
     "critical_frames",
     "decision_vtrace",
+    "extract_leaf_with_masks",
+    "non_pass_proposal_logq",
     "sample_chain_action",
 ]

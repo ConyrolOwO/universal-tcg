@@ -21,6 +21,13 @@ from tcg_ai.v4 import FEAT4_ABI_VERSION, FEAT4_COLUMNS, PrivilegedCritic, V4Mode
 from tcg_ai.v4.actions import ActionBatch
 from tcg_ai.v4.batch import WorldBatch, _prepare_batch
 from tcg_ai.v4.decoder import vtrace_ratio
+from tcg_ai.v4.training.aux_heads import AllPassAuxHead
+from tcg_ai.v4.training.chain_supervision import (
+    AllPassSample,
+    ForkRankingSample,
+    compute_all_pass_aux_loss,
+    compute_fork_ranking_loss,
+)
 from tcg_ai.v4.training.distributed import sync_distributed_grads
 from tcg_ai.v4.training.losses import _private_tokens, _public_loss
 from tcg_ai.v4.training.reservoir import ValueSample
@@ -490,6 +497,13 @@ def run_chunked_rnad_update(
     grad_clip: float = 1.0,
     stage2_compiler: Stage2Compiler | None = None,
     timing: Stage2Timing | None = None,
+    all_pass_head: AllPassAuxHead | None = None,
+    all_pass_optimizer: torch.optim.Optimizer | None = None,
+    all_pass_samples: list[AllPassSample] | None = None,
+    all_pass_weight: float = 0.0,
+    provably_lost_pub_weight: float = 0.5,
+    fork_samples: list[ForkRankingSample] | None = None,
+    fork_rank_weight: float = 0.0,
 ) -> dict[str, float]:
     """执行完整 `[T, B]` 目标回算 + 按时间分块反传的分布式 V4 R-NaD 更新
 
@@ -703,6 +717,8 @@ def run_chunked_rnad_update(
     critic.train()
     params = [*model.parameters(), *critic.parameters()]
     optimizer.zero_grad(set_to_none=True)
+    if all_pass_optimizer is not None:
+        all_pass_optimizer.zero_grad(set_to_none=True)
 
     total_active = max(int(active_mask.sum()), 1)
     total_valid = max(int(rollout.valid_mask.sum()), 1)
@@ -821,12 +837,42 @@ def run_chunked_rnad_update(
 
         chunk_loss.backward()
 
+    ap_stats = {"loss_all_pass_aux": 0.0, "loss_all_pass_pub_lost": 0.0}
+    ran_all_pass = bool(not critic_warmup and all_pass_head is not None and all_pass_samples and all_pass_weight > 0.0)
+    if ran_all_pass:
+        assert all_pass_head is not None and all_pass_samples is not None
+        all_pass_head.train()
+        ap_loss, ap_stats = compute_all_pass_aux_loss(
+            model,
+            all_pass_head,
+            all_pass_samples,
+            device=device,
+            use_bf16=use_bf16,
+            provably_lost_pub_weight=provably_lost_pub_weight,
+        )
+        (all_pass_weight * ap_loss).backward()
+
+    fk_stats = {"loss_fork_rank": 0.0, "fork_rank_acc": 0.0}
+    if not critic_warmup and fork_samples and fork_rank_weight > 0.0:
+        fk_loss, fk_stats = compute_fork_ranking_loss(
+            model,
+            fork_samples,
+            device=device,
+            use_bf16=use_bf16,
+        )
+        (fork_rank_weight * fk_loss).backward()
+
     if timing is not None:
         timing.stop("learner_phase2_fwd_bwd")
         timing.start()
     sync_distributed_grads(params)
     grad_norm = float(torch.nn.utils.clip_grad_norm_(params, grad_clip, error_if_nonfinite=True))
     optimizer.step()
+    if ran_all_pass and all_pass_head is not None and all_pass_optimizer is not None:
+        aux_params = [p for p in all_pass_head.parameters() if p.requires_grad]
+        sync_distributed_grads(aux_params)
+        torch.nn.utils.clip_grad_norm_(aux_params, grad_clip, error_if_nonfinite=True)
+        all_pass_optimizer.step()
     if timing is not None:
         timing.stop("grad_sync_optim")
 
@@ -848,6 +894,9 @@ def run_chunked_rnad_update(
         + z_weight * acc_z
         + logit_l2_weight * acc_logit_l2
         + bc_kl_weight * acc_bc_kl
+        + all_pass_weight
+        * (ap_stats["loss_all_pass_aux"] + provably_lost_pub_weight * ap_stats["loss_all_pass_pub_lost"])
+        + fork_rank_weight * fk_stats["loss_fork_rank"]
     )
     return {
         "loss_total": total_loss,
@@ -856,6 +905,10 @@ def run_chunked_rnad_update(
         "loss_v_pub": loss_pub_val,
         "loss_v_pub_vtrace": acc_pub_vt,
         "loss_v_pub_reservoir": loss_pub_res,
+        "loss_all_pass_aux": ap_stats["loss_all_pass_aux"],
+        "loss_all_pass_pub_lost": ap_stats["loss_all_pass_pub_lost"],
+        "loss_fork_rank": fk_stats["loss_fork_rank"],
+        "fork_rank_acc": fk_stats["fork_rank_acc"],
         "z_loss": acc_z,
         "logit_l2": acc_logit_l2,
         "bc_kl": acc_bc_kl,

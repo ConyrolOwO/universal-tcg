@@ -10,7 +10,11 @@ DECKS="$REPO/decks/reference/tournament"
 
 RUN_ROOT="$REPO/runs/v4_base_feat4_3x4090"
 BC_OUT="${V4_BC_OUT:-$RUN_ROOT/stage1_bc_30k_soft}"
-S2_OUT="$RUN_ROOT/stage2_rnad"
+S2_OUT="${V4_S2_OUT:-$RUN_ROOT/stage2_rnad}"
+INIT_CKPT="${V4_S2_INIT_CKPT:-$BC_OUT/stage1_bc.pt}"
+RESET_PRIV_CRITIC="${V4_S2_RESET_PRIV_CRITIC:-1}"
+CRITIC_WARMUP="${V4_S2_CRITIC_WARMUP:-80}"
+ENABLE_WATCHER="${V4_S2_ENABLE_WATCHER:-1}"
 
 POOL_GPUS="${V4_GPUS:-1,2,3}"
 MIN_FREE_MIB="${V4_MIN_FREE_MIB:-13500}"
@@ -27,6 +31,18 @@ PUB_VALUE_WEIGHT="${V4_S2_PUB_VALUE_WEIGHT:-0.25}"
 PUB_VALUE_SMOOTHING="${V4_S2_PUB_VALUE_SMOOTHING:-0.03}"
 PUB_VALUE_INTERVAL="${V4_S2_PUB_VALUE_INTERVAL:-4}"
 EPSILON_CHAIN="${V4_S2_EPSILON_CHAIN:-0.03}"
+FOLD_EQUIVALENT_RUNES="${V4_S2_FOLD_EQUIVALENT_RUNES:-0}"
+PROPOSAL_MODE="${V4_S2_PROPOSAL_MODE:-uniform}"
+EXPLOITER_START_UPDATE="${V4_S2_EXPLOITER_START_UPDATE:-0}"
+EXPLOITER_FREEZE_TARGET="${V4_S2_EXPLOITER_FREEZE_TARGET:-0}"
+CHAIN_SUPERVISION_DIR="${V4_S2_CHAIN_SUPERVISION_DIR:-}"
+ALL_PASS_AUX_WEIGHT="${V4_S2_ALL_PASS_AUX_WEIGHT:-0.0}"
+PROVABLY_LOST_PUB_WEIGHT="${V4_S2_PROVABLY_LOST_PUB_WEIGHT:-0.5}"
+ALL_PASS_BATCH="${V4_S2_ALL_PASS_BATCH:-32}"
+ALL_PASS_INTERVAL="${V4_S2_ALL_PASS_INTERVAL:-4}"
+FORK_RANK_WEIGHT="${V4_S2_FORK_RANK_WEIGHT:-0.0}"
+FORK_RANK_BATCH="${V4_S2_FORK_RANK_BATCH:-16}"
+FORK_RANK_INTERVAL="${V4_S2_FORK_RANK_INTERVAL:-4}"
 
 export PATH="$VENV/bin:$PATH"
 export PYTHONPATH="$REPO/ai"
@@ -99,8 +115,8 @@ PY
   done
 }
 
-# 启动整千步自动 400 局双教师监考伴随会话（若未运行）。
-if ! tmux has-session -t omni_v4_eval_1k 2>/dev/null; then
+# 启动整千步自动 400 局双教师监考伴随会话（若启用且未运行）。
+if [ "$ENABLE_WATCHER" = "1" ] && ! tmux has-session -t omni_v4_eval_1k 2>/dev/null; then
   tmux new-session -d -s omni_v4_eval_1k \
     "export PATH=\"$VENV/bin:\$PATH\"; export PYTHONPATH=\"$REPO/ai\"; export PYTHONUNBUFFERED=1; \
      cd \"$REPO\" && python ai/scripts/v4/watch_v4_arena_every_1000.py \
@@ -108,6 +124,27 @@ if ! tmux has-session -t omni_v4_eval_1k 2>/dev/null; then
        --tier base --every 1000 --num-pairs 200 --num-envs 72 --gpu-pool \"$POOL_GPUS\" \
        2>&1 | tee -a \"$S2_OUT/arena_watcher.log\""
   echo "[V4-S2] Started companion tmux session omni_v4_eval_1k."
+fi
+
+extra_v45_args=(
+  --proposal-mode "$PROPOSAL_MODE"
+  --exploiter-start-update "$EXPLOITER_START_UPDATE"
+  --all-pass-aux-weight "$ALL_PASS_AUX_WEIGHT"
+  --provably-lost-pub-weight "$PROVABLY_LOST_PUB_WEIGHT"
+  --all-pass-batch "$ALL_PASS_BATCH"
+  --all-pass-interval "$ALL_PASS_INTERVAL"
+  --fork-rank-weight "$FORK_RANK_WEIGHT"
+  --fork-rank-batch "$FORK_RANK_BATCH"
+  --fork-rank-interval "$FORK_RANK_INTERVAL"
+)
+if [ "$FOLD_EQUIVALENT_RUNES" = "1" ]; then
+  extra_v45_args+=(--fold-equivalent-runes)
+fi
+if [ "$EXPLOITER_FREEZE_TARGET" = "1" ]; then
+  extra_v45_args+=(--exploiter-freeze-target)
+fi
+if [ -n "$CHAIN_SUPERVISION_DIR" ]; then
+  extra_v45_args+=(--chain-supervision-dir "$CHAIN_SUPERVISION_DIR")
 fi
 
 echo "========================================================"
@@ -119,10 +156,14 @@ while [ ! -f "$S2_OUT/summary.json" ]; do
   align_s2_metrics_to_ckpt "$S2_OUT"
   gpus=$(pick_pool_gpus "$MIN_FREE_MIB" 3)
   nproc=$(echo "$gpus" | awk -F',' '{print NF}')
+  init_args=()
   if [ -f "$S2_OUT/latest.pt" ]; then
-    init_or_resume="--resume $S2_OUT/latest.pt"
+    init_args=(--resume "$S2_OUT/latest.pt")
   else
-    init_or_resume="--init-checkpoint $BC_OUT/stage1_bc.pt --reset-priv-critic --critic-warmup-updates 80"
+    init_args=(--init-checkpoint "$INIT_CKPT" --critic-warmup-updates "$CRITIC_WARMUP")
+    if [ "$RESET_PRIV_CRITIC" = "1" ]; then
+      init_args+=(--reset-priv-critic)
+    fi
   fi
   echo "[V4-S2] Launching on CUDA_VISIBLE_DEVICES=${gpus} (nproc=${nproc}, envs=${NUM_ENVS}/gpu, attempt=${attempts})"
   set +e
@@ -134,7 +175,7 @@ while [ ! -f "$S2_OUT/summary.json" ]; do
     --decks "$DECKS" \
     --embeddings "$EMB" \
     --tier base \
-    $init_or_resume \
+    "${init_args[@]}" \
     --policy-mode vtrace_pg \
     --enable-league --exploiter-update-ratio 0.10 --exploiter-reset-interval 250 \
     --active-history-opponents 2 --active-opponent-refresh-games "$ACTIVE_OPP_REFRESH" \
@@ -146,6 +187,7 @@ while [ ! -f "$S2_OUT/summary.json" ]; do
     --pub-value-interval "$PUB_VALUE_INTERVAL" \
     --compile-scope "$COMPILE_SCOPE" --snapshot-gpu-cache "$SNAPSHOT_GPU_CACHE" \
     --epsilon-chain "$EPSILON_CHAIN" \
+    "${extra_v45_args[@]}" \
     --total-updates "$TOTAL_UPDATES" \
     --lr 1.5e-4 --warmup-frac 0.03 --min-lr-ratio 0.1 \
     --rnad-eta 0.20 --bc-kl-wean-frac 0.05 --bc-kl-weight 0.05 \

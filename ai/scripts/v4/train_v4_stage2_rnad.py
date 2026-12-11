@@ -37,6 +37,8 @@ from tcg_ai.v4 import FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, a
 from tcg_ai.v4.checkpoint import load_v4_inference_safetensors, save_v4_inference_safetensors
 from tcg_ai.v4.decoder import beam_search
 from tcg_ai.v4.training import ChainAction, ChainDiagnostics, ValueReservoir, critical_frames, sample_chain_action
+from tcg_ai.v4.training.aux_heads import AllPassAuxHead
+from tcg_ai.v4.training.chain_supervision import ChainSupervisionDataset
 from tcg_ai.v4.training.distributed import (
     broadcast_modules,
     cleanup_distributed,
@@ -257,6 +259,7 @@ def _select_group_actions(
     is_learner_group: bool,
     temperature: float,
     epsilon_chain: float,
+    proposal_mode: str = "uniform",
     limit: int,
     beam_width: int,
     device: torch.device,
@@ -354,6 +357,7 @@ def _select_group_actions(
                     cands,
                     is_chain_window=True,
                     epsilon_chain=epsilon_chain,
+                    proposal_mode=proposal_mode,
                     generator=torch_rng,
                 )
                 diagnostics.record(choice)
@@ -478,6 +482,7 @@ def _collect_unroll(
     unroll_steps: int,
     temperature: float,
     epsilon_chain: float,
+    proposal_mode: str = "uniform",
     limit: int,
     beam_width: int,
     max_game_steps: int,
@@ -553,6 +558,7 @@ def _collect_unroll(
             is_learner_group=True,
             temperature=temperature,
             epsilon_chain=epsilon_chain,
+            proposal_mode=proposal_mode,
             limit=limit,
             beam_width=beam_width,
             device=device,
@@ -788,6 +794,9 @@ def _save_stage2_checkpoint(
     exploiter_critic: PrivilegedCritic | None,
     exploiter_reg_net: V4Model | None,
     exploiter_optimizer: torch.optim.Optimizer | None,
+    exploiter_target_net: V4Model | None,
+    all_pass_head: AllPassAuxHead | None,
+    all_pass_optimizer: torch.optim.Optimizer | None,
     league: PFSPLeague | None,
     counters: dict[str, int],
     metadata: dict[str, str],
@@ -818,6 +827,13 @@ def _save_stage2_checkpoint(
             "critic": exploiter_critic.state_dict(),
             "reg_net": exploiter_reg_net.state_dict(),
             "optimizer": exploiter_optimizer.state_dict(),
+        }
+        if exploiter_target_net is not None:
+            payload["exploiter"]["target_net"] = exploiter_target_net.state_dict()
+    if all_pass_head is not None and all_pass_optimizer is not None:
+        payload["all_pass_aux"] = {
+            "head": all_pass_head.state_dict(),
+            "optimizer": all_pass_optimizer.state_dict(),
         }
     torch.save(payload, tmp)
     os.replace(tmp, path)
@@ -854,6 +870,25 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--log-interval", type=int, default=20)
     cli.add_argument("--temperature", type=float, default=1.0)
     cli.add_argument("--epsilon-chain", type=float, default=0.15)
+    cli.add_argument(
+        "--proposal-mode",
+        choices=("uniform", "hierarchical"),
+        default="uniform",
+        help="链窗口探索提议分布：uniform 为叶均匀，hierarchical 为按动作家族先均匀再族内均匀",
+    )
+    cli.add_argument(
+        "--fold-equivalent-runes",
+        action="store_true",
+        help="在 Feat4EnvPool 中将严格等价的基本符文操作折叠到规范代表，减少对称叶与无效步",
+    )
+    cli.add_argument("--chain-supervision-dir", type=Path, help="V4.5 全 Pass 清栈结算与配对分叉监督目录")
+    cli.add_argument("--all-pass-aux-weight", type=float, default=0.0, help="全 Pass 结算辅助头权重（0 表示关闭）")
+    cli.add_argument("--all-pass-batch", type=int, default=32)
+    cli.add_argument("--all-pass-interval", type=int, default=4)
+    cli.add_argument("--provably-lost-pub-weight", type=float, default=0.5)
+    cli.add_argument("--fork-rank-weight", type=float, default=0.0, help="链响应配对分叉排序损失权重（0 表示关闭）")
+    cli.add_argument("--fork-rank-batch", type=int, default=16)
+    cli.add_argument("--fork-rank-interval", type=int, default=4)
     cli.add_argument("--value-batch", type=int, default=128)
     cli.add_argument("--reservoir-capacity", type=int, default=2048)
     cli.add_argument("--reservoir-tau", type=float, default=0.35)
@@ -878,6 +913,12 @@ def parse_args() -> argparse.Namespace:
     league_grp.add_argument("--disable-league", dest="enable_league", action="store_false")
     cli.add_argument("--exploiter-update-ratio", type=float, default=0.10)
     cli.add_argument("--exploiter-reset-interval", type=int, default=250)
+    cli.add_argument("--exploiter-start-update", type=int, default=0, help="延迟至指定全局更新步后才启用在线 Exploiter")
+    cli.add_argument(
+        "--exploiter-freeze-target",
+        action="store_true",
+        help="锁定每个 Exploiter 周期开始时的主战体为静止靶，避免追逐高速移动靶",
+    )
     cli.add_argument("--active-history-opponents", type=int, default=2)
     cli.add_argument("--active-opponent-refresh-games", type=int, default=8)
     cli.add_argument("--snapshot-gpu-cache", type=int, default=4, help="每卡驻留的联赛推理快照数")
@@ -911,12 +952,27 @@ def parse_args() -> argparse.Namespace:
             args.active_opponent_refresh_games,
             args.snapshot_gpu_cache,
             args.pub_value_interval,
+            args.all_pass_batch,
+            args.all_pass_interval,
+            args.fork_rank_batch,
+            args.fork_rank_interval,
         )
         < 1
     ):
         cli.error("environment, step, interval and capacity arguments must be positive")
+    if args.exploiter_start_update < 0:
+        cli.error("exploiter-start-update must be nonnegative")
     if not 0.0 <= args.exploiter_update_ratio <= 0.5:
         cli.error("exploiter-update-ratio must be in [0, 0.5]")
+    if (
+        not math.isfinite(args.all_pass_aux_weight)
+        or args.all_pass_aux_weight < 0.0
+        or not math.isfinite(args.fork_rank_weight)
+        or args.fork_rank_weight < 0.0
+        or not math.isfinite(args.provably_lost_pub_weight)
+        or args.provably_lost_pub_weight < 0.0
+    ):
+        cli.error("chain supervision weights must be nonnegative and finite")
     if not math.isfinite(args.pub_vtrace_weight) or args.pub_vtrace_weight < 0.0:
         cli.error("pub-vtrace-weight must be nonnegative and finite")
     if not math.isfinite(args.pub_value_weight) or args.pub_value_weight < 0.0:
@@ -970,6 +1026,7 @@ def main() -> None:
             args.num_envs,
             known_to_viewer=True,
             enable_privileged=True,
+            fold_equivalent_runes=args.fold_equivalent_runes,
         )
         card_ids = list(pool.card_ids)
         table = load_aligned_card_features(
@@ -1005,6 +1062,11 @@ def main() -> None:
         exploiter_model = V4Model(cfg, table).to(device) if use_exploiter else None
         exploiter_critic = PrivilegedCritic(cfg).to(device) if use_exploiter else None
         exploiter_reg_net = V4Model(cfg, table).to(device).requires_grad_(False).eval() if use_exploiter else None
+        exploiter_target_net = (
+            V4Model(cfg, table).to(device).requires_grad_(False).eval()
+            if (use_exploiter and args.exploiter_freeze_target)
+            else None
+        )
         exploiter_optimizer = (
             torch.optim.AdamW(
                 [*exploiter_model.parameters(), *exploiter_critic.parameters()],  # type: ignore[union-attr]
@@ -1018,6 +1080,25 @@ def main() -> None:
         if use_exploiter and exploiter_model is not None and exploiter_reg_net is not None:
             exploiter_model.load_state_dict(model.state_dict())
             exploiter_reg_net.load_state_dict(model.state_dict())
+            if exploiter_target_net is not None:
+                exploiter_target_net.load_state_dict(model.state_dict())
+
+        chain_sup_ds: ChainSupervisionDataset | None = None
+        if args.chain_supervision_dir is not None and (args.all_pass_aux_weight > 0.0 or args.fork_rank_weight > 0.0):
+            chain_sup_ds = ChainSupervisionDataset.load(args.chain_supervision_dir)
+        all_pass_head = (
+            AllPassAuxHead(cfg).to(device) if (chain_sup_ds is not None and args.all_pass_aux_weight > 0.0) else None
+        )
+        all_pass_optimizer = (
+            torch.optim.AdamW(
+                all_pass_head.parameters(),
+                lr=args.lr,
+                weight_decay=args.weight_decay,
+                fused=device.type == "cuda",
+            )
+            if all_pass_head is not None
+            else None
+        )
 
         league: PFSPLeague | None = (
             PFSPLeague(exploiter_reset_interval=args.exploiter_reset_interval) if args.enable_league else None
@@ -1045,6 +1126,12 @@ def main() -> None:
                 exploiter_critic.load_state_dict(exp_state["critic"])
                 exploiter_reg_net.load_state_dict(exp_state["reg_net"])
                 _load_optimizer_state(exploiter_optimizer, exp_state["optimizer"])
+                if exploiter_target_net is not None:
+                    exploiter_target_net.load_state_dict(exp_state.get("target_net", ckpt["model"]))
+            if all_pass_head is not None and all_pass_optimizer is not None and ckpt.get("all_pass_aux") is not None:
+                ap_state = ckpt["all_pass_aux"]
+                all_pass_head.load_state_dict(ap_state["head"])
+                _load_optimizer_state(all_pass_optimizer, ap_state["optimizer"])
 
         broadcast_modules(model, critic, reg_net)
         if (
@@ -1054,6 +1141,10 @@ def main() -> None:
             and exploiter_reg_net is not None
         ):
             broadcast_modules(exploiter_model, exploiter_critic, exploiter_reg_net)
+            if exploiter_target_net is not None:
+                broadcast_modules(exploiter_target_net)
+        if all_pass_head is not None:
+            broadcast_modules(all_pass_head)
         if bc_ref_net is not None:
             broadcast_modules(bc_ref_net)
 
@@ -1094,6 +1185,7 @@ def main() -> None:
                 args.num_envs,
                 known_to_viewer=True,
                 enable_privileged=True,
+                fold_equivalent_runes=args.fold_equivalent_runes,
             )
             exp_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
             _reset_and_fold_slots(
@@ -1125,6 +1217,8 @@ def main() -> None:
                 f"envs={args.num_envs}/gpu unroll={args.unroll_steps} chunk={args.learner_chunk_steps} "
                 f"league={args.enable_league} exploiter={use_exploiter} bf16={use_bf16} "
                 f"compile_scope={args.compile_scope} snapshot_gpu_cache={args.snapshot_gpu_cache} "
+                f"fold_runes={args.fold_equivalent_runes} proposal={args.proposal_mode} "
+                f"exp_freeze={args.exploiter_freeze_target} exp_start={args.exploiter_start_update} "
                 f"start={start_update} target={args.total_updates}",
                 flush=True,
             )
@@ -1145,10 +1239,16 @@ def main() -> None:
             lr = cosine_lr(update - 1, args.total_updates, args.lr, args.warmup_frac, args.min_lr_ratio)
             for grp in optimizer.param_groups:
                 grp["lr"] = lr
+            if all_pass_optimizer is not None:
+                for grp in all_pass_optimizer.param_groups:
+                    grp["lr"] = lr
 
             # 决定本步是否穿插一次在线 Exploiter 训练更新。
             run_exp = False
-            if use_exploiter and update > (args.critic_warmup_updates if args.reset_priv_critic else 0):
+            exp_ready_step = max(
+                args.exploiter_start_update, args.critic_warmup_updates if args.reset_priv_critic else 0
+            )
+            if use_exploiter and update > exp_ready_step:
                 exp_budget += args.exploiter_update_ratio
                 if exp_budget >= 1.0:
                     exp_budget -= 1.0
@@ -1165,7 +1265,7 @@ def main() -> None:
                     exp_pool,
                     exp_episodes,
                     learner_model=exploiter_model,
-                    main_frozen_model=model,
+                    main_frozen_model=exploiter_target_net if exploiter_target_net is not None else model,
                     snapshot_cache=snapshot_cache,
                     reservoir=None,
                     league=None,
@@ -1174,6 +1274,7 @@ def main() -> None:
                     unroll_steps=args.unroll_steps,
                     temperature=args.temperature,
                     epsilon_chain=args.epsilon_chain,
+                    proposal_mode=args.proposal_mode,
                     limit=args.limit,
                     beam_width=args.beam_width,
                     max_game_steps=args.max_game_steps,
@@ -1233,6 +1334,8 @@ def main() -> None:
                     exploiter_model.load_state_dict(model.state_dict())
                     exploiter_critic.load_state_dict(critic.state_dict())
                     exploiter_reg_net.load_state_dict(model.state_dict())
+                    if exploiter_target_net is not None:
+                        exploiter_target_net.load_state_dict(model.state_dict())
                     exploiter_optimizer.state.clear()
                     league.exploiter_steps = 0
                     league.exploiter_wins = 0.0
@@ -1255,6 +1358,7 @@ def main() -> None:
                 unroll_steps=args.unroll_steps,
                 temperature=args.temperature,
                 epsilon_chain=args.epsilon_chain,
+                proposal_mode=args.proposal_mode,
                 limit=args.limit,
                 beam_width=args.beam_width,
                 max_game_steps=args.max_game_steps,
@@ -1318,6 +1422,28 @@ def main() -> None:
             if bc_ref_net is not None and update > wean_steps:
                 bc_ref_net = None
 
+            ap_batch = (
+                chain_sup_ds.sample_all_pass(args.all_pass_batch, rng)
+                if (
+                    chain_sup_ds is not None
+                    and all_pass_head is not None
+                    and args.all_pass_aux_weight > 0.0
+                    and not in_critic_warmup
+                    and update % args.all_pass_interval == 0
+                )
+                else None
+            )
+            fk_batch = (
+                chain_sup_ds.sample_forks(args.fork_rank_batch, rng)
+                if (
+                    chain_sup_ds is not None
+                    and args.fork_rank_weight > 0.0
+                    and not in_critic_warmup
+                    and update % args.fork_rank_interval == 0
+                )
+                else None
+            )
+
             metrics = run_chunked_rnad_update(
                 model,
                 reg_net,
@@ -1345,6 +1471,13 @@ def main() -> None:
                 grad_clip=args.grad_clip,
                 stage2_compiler=stage2_compiler,
                 timing=timing,
+                all_pass_head=all_pass_head,
+                all_pass_optimizer=all_pass_optimizer,
+                all_pass_samples=ap_batch,
+                all_pass_weight=args.all_pass_aux_weight,
+                provably_lost_pub_weight=args.provably_lost_pub_weight,
+                fork_samples=fk_batch,
+                fork_rank_weight=args.fork_rank_weight,
             )
             if timing is not None:
                 timing_row = {"update": update, **timing.metrics()}
@@ -1382,6 +1515,9 @@ def main() -> None:
                         exploiter_critic=exploiter_critic,
                         exploiter_reg_net=exploiter_reg_net,
                         exploiter_optimizer=exploiter_optimizer,
+                        exploiter_target_net=exploiter_target_net,
+                        all_pass_head=all_pass_head,
+                        all_pass_optimizer=all_pass_optimizer,
                         league=league,
                         counters=counters,
                         metadata=metadata,
