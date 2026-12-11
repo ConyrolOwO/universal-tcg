@@ -202,6 +202,21 @@ pub struct ObserveLegalBatch {
     pub errors: Vec<(usize, String)>,
 }
 
+/// Deterministic all-Pass chain settlement outcome computed on a read-only clone of an active slot.
+#[derive(Clone, Debug)]
+pub struct AllPassOutcome {
+    pub slot_id: u64,
+    /// 0 = cleared, 1 = terminal, 2 = skipped (no chain / non-pass choice / cap / error).
+    pub status: u8,
+    pub opp_lethal: bool,
+    pub own_lethal: bool,
+    pub provably_lost_public: bool,
+    pub score_swing: f32,
+    pub own_score: u32,
+    pub opp_score: u32,
+    pub win_target: u32,
+}
+
 pub enum Decision<'a> {
     Opening(OpeningCodec),
     Main(RequestCodec<'a, 'static, Rng>),
@@ -1165,6 +1180,258 @@ impl EnvPool {
         Ok(())
     }
 
+    /// Encode exact feat4 world observations for a selected subset of active slots in caller order.
+    pub fn observe_for_slots(&mut self, slots: &[usize]) -> Result<Vec<UniversalWorldIr>, String> {
+        let mut order_pos = BTreeMap::new();
+        for (pos, &id) in slots.iter().enumerate() {
+            if order_pos.insert(id, pos).is_some() {
+                return Err("duplicate slot in observe_for_slots".into());
+            }
+            if self.slot_winner_code(id)? != -1 {
+                return Err(format!("slot {id} is not active"));
+            }
+        }
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let visibility = self.visibility;
+        let fold_runes = self.fold_equivalent_runes;
+        let mut work: Vec<(usize, &mut Slot)> = self
+            .slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(id, opt)| {
+                order_pos
+                    .get(&id)
+                    .map(|&pos| (pos, opt.as_mut().expect("validated slot")))
+            })
+            .collect();
+        let encode = |item: &mut (usize, &mut Slot)| -> Result<(usize, UniversalWorldIr), String> {
+            let (pos, ref slot) = *item;
+            let world = Self::decision_for(pack, catalog, visibility, fold_runes, slot)?
+                .into_world();
+            Ok((pos, world))
+        };
+        let mut keyed: Vec<(usize, UniversalWorldIr)> = if work.len() >= 8 {
+            work.par_iter_mut()
+                .map(encode)
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            work.iter_mut().map(encode).collect::<Result<Vec<_>, _>>()?
+        };
+        keyed.sort_unstable_by_key(|(pos, _)| *pos);
+        Ok(keyed.into_iter().map(|(_, w)| w).collect())
+    }
+
+    fn is_reactive_verb(verb: Verb) -> bool {
+        matches!(
+            verb,
+            Verb::Play
+                | Verb::PlayAlt1
+                | Verb::PlayAlt2
+                | Verb::RevealOrFlip
+                | Verb::Activate1
+                | Verb::Activate2
+                | Verb::Activate3
+        )
+    }
+
+    fn check_provably_lost_public(
+        pack: &'static LoadedPack,
+        catalog: &[LoadedDeck],
+        visibility: OppDecklistVisibility,
+        root_slot: &Slot,
+        root_actor: SeatId,
+    ) -> bool {
+        let mut scratch = root_slot.clone();
+        for _ in 0..16 {
+            let State::Main(_, req) = &scratch.state else {
+                return true;
+            };
+            if req.actor != root_actor {
+                return true;
+            }
+            let Ok(codec) = Self::decision_for(pack, catalog, visibility, false, &scratch) else {
+                return false;
+            };
+            let root_mask = codec.mask(&[]);
+            if root_mask
+                .iter()
+                .any(|s| matches!(s, Symbol::Verb(v) if Self::is_reactive_verb(*v)))
+            {
+                return false;
+            }
+            let has_resource = root_mask.iter().any(|s| {
+                matches!(
+                    s,
+                    Symbol::Verb(Verb::ResourceTap) | Symbol::Verb(Verb::ResourceRecycle)
+                )
+            });
+            if !has_resource {
+                return true;
+            }
+            let (paths, _) = codec.legal_sequences(64);
+            let Some(res_path) = paths.into_iter().find(|p| {
+                matches!(
+                    p.first(),
+                    Some(Symbol::Verb(Verb::ResourceTap) | Symbol::Verb(Verb::ResourceRecycle))
+                )
+            }) else {
+                return true;
+            };
+            if Self::advance_slot(pack, catalog, visibility, &mut scratch, &res_path).is_err() {
+                return false;
+            }
+            if let State::Finished(winner) = scratch.state {
+                return winner != root_actor;
+            }
+        }
+        false
+    }
+
+    fn eval_all_pass_slot(
+        pack: &'static LoadedPack,
+        catalog: &[LoadedDeck],
+        visibility: OppDecklistVisibility,
+        id: usize,
+        root_slot: &Slot,
+        max_steps: usize,
+    ) -> AllPassOutcome {
+        let mut out = AllPassOutcome {
+            slot_id: id as u64,
+            status: 2,
+            opp_lethal: false,
+            own_lethal: false,
+            provably_lost_public: false,
+            score_swing: 0.0,
+            own_score: 0,
+            opp_score: 0,
+            win_target: 8,
+        };
+        let State::Main(session, req) = &root_slot.state else {
+            return out;
+        };
+        let root_actor = req.actor;
+        let Some(view) = session.observe(root_actor) else {
+            return out;
+        };
+        if view.public_chain_items().is_empty() {
+            return out;
+        }
+        let own_idx = usize::from(root_actor.index());
+        let opp_idx = 1 - own_idx;
+        let scores_before = view.points;
+        out.own_score = scores_before[own_idx];
+        out.opp_score = scores_before[opp_idx];
+
+        let mut scratch = root_slot.clone();
+        let pass_path = [Symbol::Verb(Verb::Pass), Symbol::Verb(Verb::Stop)];
+        for _ in 0..max_steps.max(1) {
+            let Ok(codec) = Self::decision_for(pack, catalog, visibility, false, &scratch) else {
+                return out;
+            };
+            let root_mask = codec.mask(&[]);
+            let step_path = if root_mask.contains(&Symbol::Verb(Verb::Pass)) {
+                pass_path.to_vec()
+            } else {
+                let (paths, exhaustive) = codec.legal_sequences(2);
+                if exhaustive && paths.len() == 1 {
+                    paths.into_iter().next().unwrap()
+                } else {
+                    return out;
+                }
+            };
+            if Self::advance_slot(pack, catalog, visibility, &mut scratch, &step_path).is_err() {
+                return out;
+            }
+            match &scratch.state {
+                State::Finished(winner) => {
+                    out.status = 1;
+                    out.own_lethal = *winner == root_actor;
+                    out.opp_lethal = *winner != root_actor;
+                    let own_d = if out.own_lethal {
+                        i32::try_from(out.win_target.saturating_sub(out.own_score).max(1))
+                            .unwrap_or(1)
+                    } else {
+                        0
+                    };
+                    let opp_d = if out.opp_lethal {
+                        i32::try_from(out.win_target.saturating_sub(out.opp_score).max(1))
+                            .unwrap_or(1)
+                    } else {
+                        0
+                    };
+                    out.score_swing = ((own_d - opp_d) as f32 / 4.0).clamp(-1.0, 1.0);
+                    if out.opp_lethal {
+                        out.provably_lost_public = Self::check_provably_lost_public(
+                            pack, catalog, visibility, root_slot, root_actor,
+                        );
+                    }
+                    return out;
+                }
+                State::Main(next_sess, next_req) => {
+                    let Some(next_view) = next_sess.observe(next_req.actor) else {
+                        return out;
+                    };
+                    if next_view.public_chain_items().is_empty() {
+                        out.status = 0;
+                        let own_after = next_view.points[own_idx];
+                        let opp_after = next_view.points[opp_idx];
+                        let own_d = own_after as i32 - out.own_score as i32;
+                        let opp_d = opp_after as i32 - out.opp_score as i32;
+                        out.score_swing = ((own_d - opp_d) as f32 / 4.0).clamp(-1.0, 1.0);
+                        return out;
+                    }
+                }
+                State::Mulligan(_) | State::Errored(_) => return out,
+            }
+        }
+        out
+    }
+
+    /// Parallel deterministic all-Pass chain settlement evaluation on read-only clones of selected slots.
+    pub fn all_pass_outcomes_for_slots(
+        &mut self,
+        slots: &[usize],
+        max_steps: usize,
+    ) -> Result<Vec<AllPassOutcome>, String> {
+        let mut order_pos = BTreeMap::new();
+        for (pos, &id) in slots.iter().enumerate() {
+            if order_pos.insert(id, pos).is_some() {
+                return Err("duplicate slot in all_pass_outcomes_for_slots".into());
+            }
+            if self.slot_winner_code(id)? != -1 {
+                return Err(format!("slot {id} is not active"));
+            }
+        }
+        let pack = self.pack;
+        let catalog = &self.catalog;
+        let visibility = self.visibility;
+        let mut work: Vec<(usize, usize, &mut Slot)> = self
+            .slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(id, opt)| {
+                order_pos
+                    .get(&id)
+                    .map(|&pos| (pos, id, opt.as_mut().expect("validated slot")))
+            })
+            .collect();
+        let eval = |item: &mut (usize, usize, &mut Slot)| -> (usize, AllPassOutcome) {
+            let (pos, id, ref slot) = *item;
+            (
+                pos,
+                Self::eval_all_pass_slot(pack, catalog, visibility, id, slot, max_steps),
+            )
+        };
+        let mut keyed: Vec<(usize, AllPassOutcome)> = if work.len() >= 8 {
+            work.par_iter_mut().map(eval).collect()
+        } else {
+            work.iter_mut().map(eval).collect()
+        };
+        keyed.sort_unstable_by_key(|(pos, _)| *pos);
+        Ok(keyed.into_iter().map(|(_, o)| o).collect())
+    }
+
     /// Fork the complete engine and public history for paired offline continuations.
     /// Validate the entire destination list before overwriting any slot.
     pub fn diagnostic_copy_slots(
@@ -1989,6 +2256,62 @@ mod tests {
         assert!(
             folded_leaves_total < raw_leaves_total,
             "expected rune folding to reduce legal leaves: folded={folded_leaves_total} raw={raw_leaves_total}"
+        );
+    }
+
+    #[test]
+    fn all_pass_outcomes_and_observe_for_slots_do_not_mutate_live_pool() {
+        let Some((pack, decks)) = crate::tests::real_pack_and_decks() else {
+            return;
+        };
+        let mut pool = EnvPool::new(
+            &pack,
+            &decks,
+            4,
+            OppDecklistVisibility::KnownToViewer,
+        )
+        .unwrap();
+        let games: Vec<_> = (0..4).map(|i| (i, (i + 3) % 10, 91300 + i as u64)).collect();
+        pool.reset(&games).unwrap();
+
+        let mut cleared_seen = 0usize;
+        let mut terminal_seen = 0usize;
+        for _ in 0..500 {
+            let active = pool.active_actors().unwrap();
+            let slots: Vec<usize> = active.slot_ids.iter().map(|&s| s as usize).collect();
+            if slots.is_empty() {
+                break;
+            }
+            let before = pool.observe_for_slots(&slots).unwrap();
+            let outcomes = pool.all_pass_outcomes_for_slots(&slots, 64).unwrap();
+            let after = pool.observe_for_slots(&slots).unwrap();
+            assert_eq!(outcomes.len(), slots.len());
+            assert_eq!(before.len(), after.len());
+            for (b, a) in before.iter().zip(after.iter()) {
+                assert_eq!(b.request, a.request);
+                assert_eq!(b.tokens.len(), a.tokens.len());
+            }
+            for o in &outcomes {
+                if o.status == 0 {
+                    cleared_seen += 1;
+                } else if o.status == 1 {
+                    terminal_seen += 1;
+                    assert!(o.opp_lethal ^ o.own_lethal);
+                }
+            }
+            let acts = pool
+                .tactical_actions_for_slots(&slots, 0.4, 0.02, false, false)
+                .unwrap();
+            let decoded: Vec<(usize, Vec<Symbol>)> = acts
+                .into_iter()
+                .map(|(s, w)| (s, from_wire(&w).unwrap()))
+                .collect();
+            let (_ws, errs, _) = pool.step_resilient_and_fold_forced(&decoded, 32).unwrap();
+            assert!(errs.iter().all(Option::is_none));
+        }
+        assert!(
+            cleared_seen > 0 || terminal_seen > 0,
+            "expected at least one chain all-pass settlement across 4 full games"
         );
     }
 }

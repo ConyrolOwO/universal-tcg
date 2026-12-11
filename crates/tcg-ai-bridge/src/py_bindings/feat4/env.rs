@@ -256,6 +256,70 @@ impl Feat4EnvPool {
         d.set_item("winners", PyArray1::from_vec(py, observed.winners))?;
         Ok(d)
     }
+    /// Parallel feat4 observation encoding for a caller-selected subset of active slots.
+    fn observe_for_slots<'py>(&self, py: Python<'py>, slots: Vec<usize>) -> PyResult<Bound<'py, PyDict>> {
+        let worlds = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .observe_for_slots(&slots)
+                .map_err(invalid)
+        })?;
+        let refs: Vec<_> = worlds.iter().collect();
+        let d = pack_worlds(py, &refs)?;
+        let slot_ids: Vec<u64> = slots.into_iter().map(|s| s as u64).collect();
+        d.set_item("slot_ids", PyArray1::from_vec(py, slot_ids))?;
+        Ok(d)
+    }
+    /// Parallel deterministic all-Pass chain settlement probe on read-only clones of active slots.
+    #[pyo3(signature=(slots, max_steps=64))]
+    fn all_pass_outcomes_for_slots<'py>(
+        &self,
+        py: Python<'py>,
+        slots: Vec<usize>,
+        max_steps: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let outcomes = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .all_pass_outcomes_for_slots(&slots, max_steps)
+                .map_err(invalid)
+        })?;
+        let n = outcomes.len();
+        let mut slot_ids = Vec::with_capacity(n);
+        let mut status = Vec::with_capacity(n);
+        let mut opp_lethal = Vec::with_capacity(n);
+        let mut own_lethal = Vec::with_capacity(n);
+        let mut provably_lost_public = Vec::with_capacity(n);
+        let mut score_swing = Vec::with_capacity(n);
+        let mut own_score = Vec::with_capacity(n);
+        let mut opp_score = Vec::with_capacity(n);
+        let mut win_target = Vec::with_capacity(n);
+        for o in outcomes {
+            slot_ids.push(o.slot_id);
+            status.push(o.status);
+            opp_lethal.push(o.opp_lethal);
+            own_lethal.push(o.own_lethal);
+            provably_lost_public.push(o.provably_lost_public);
+            score_swing.push(o.score_swing);
+            own_score.push(o.own_score);
+            opp_score.push(o.opp_score);
+            win_target.push(o.win_target);
+        }
+        let d = PyDict::new(py);
+        d.set_item("slot_ids", PyArray1::from_vec(py, slot_ids))?;
+        d.set_item("status", PyArray1::from_vec(py, status))?;
+        d.set_item("opp_lethal", PyArray1::from_vec(py, opp_lethal))?;
+        d.set_item("own_lethal", PyArray1::from_vec(py, own_lethal))?;
+        d.set_item(
+            "provably_lost_public",
+            PyArray1::from_vec(py, provably_lost_public),
+        )?;
+        d.set_item("score_swing", PyArray1::from_vec(py, score_swing))?;
+        d.set_item("own_score", PyArray1::from_vec(py, own_score))?;
+        d.set_item("opp_score", PyArray1::from_vec(py, opp_score))?;
+        d.set_item("win_target", PyArray1::from_vec(py, win_target))?;
+        Ok(d)
+    }
     /// Training-only CSR in active slot order. cards rows contain
     /// [raw definition, kind (0 hidden hand, 1 concealed, 2 deck), is_own, ordinal].
     #[pyo3(signature=(top_k=3))]
