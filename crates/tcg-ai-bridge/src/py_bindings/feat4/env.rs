@@ -217,6 +217,20 @@ impl Feat4EnvPool {
                 .map_err(invalid)
         })
     }
+    /// Clone a complete slot into independent destinations for paired offline diagnostics.
+    fn diagnostic_copy_slots(
+        &mut self,
+        py: Python<'_>,
+        source: usize,
+        destinations: Vec<usize>,
+    ) -> PyResult<()> {
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .diagnostic_copy_slots(source, &destinations)
+                .map_err(invalid)
+        })
+    }
     /// Fast metadata-only scan of active slots and acting seats without encoding world graphs.
     fn active_actors<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let info = py.allow_threads(|| self.lock()?.core.active_actors().map_err(invalid))?;

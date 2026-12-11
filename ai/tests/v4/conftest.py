@@ -22,7 +22,9 @@ def ext():
     name = "_tcg_ai_bridge"
     bridge = _ROOT / "crates/tcg-ai-bridge/target"
     dll = next((p for mode in ("release", "debug") if (p := bridge / mode / f"{name}.dll").is_file()), None)
-    if sys.platform == "win32" and dll is not None:
+    if explicit := os.environ.get("TCG_FEAT4_EXTENSION"):
+        dll = Path(explicit).resolve(strict=True)
+    if dll is not None and ("TCG_FEAT4_EXTENSION" in os.environ or sys.platform == "win32"):
         loader = importlib.machinery.ExtensionFileLoader(name, str(dll))
         spec = importlib.util.spec_from_loader(name, loader)
         module = importlib.util.module_from_spec(spec)

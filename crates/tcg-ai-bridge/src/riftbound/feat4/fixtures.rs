@@ -1262,6 +1262,46 @@ fn same_quote_diverges_after_consumption() {
     }
 }
 
+#[test]
+fn identical_runes_exhaust_distinct_physical_entities() {
+    if crate::tests::real_pack_and_decks().is_none() {
+        return;
+    }
+    let mut setup = Setup::new();
+    let pack = setup.pack;
+    let runes = [
+        setup.owned("order-rune", A, SeatZone::Runes),
+        setup.owned("order-rune", A, SeatZone::Runes),
+    ];
+    let mut session = Session::new(setup.duel());
+    let req = next(&mut session);
+    let codec = encode_request(
+        &session,
+        req,
+        pack,
+        Some(A),
+        Decklist::UnknownToViewer,
+        HistoryView::default(),
+    )
+    .unwrap();
+    let candidates = runes.map(|source| pick(&session, req, 0x100, Some(source)));
+    assert_ne!(candidates[0], candidates[1]);
+    let orientations = candidates.map(|index| {
+        let path = codec.encode(&BridgeAction::Option(index)).unwrap();
+        let fork = codec.replay(&path).unwrap();
+        runes.map(|r| fork.duel().world().entity(r.entity).unwrap().orientation)
+    });
+    assert_eq!(orientations, [[EXHAUSTED, READY], [READY, EXHAUSTED]]);
+    println!(
+        "FORK_EVIDENCE {}",
+        serde_json::json!({
+            "card": "riftbound:order-rune", "kind": 0x100, "native_indices": candidates,
+            "entity_ids": runes.map(|r| r.entity.0), "after": orientations,
+            "ready": READY, "exhausted": EXHAUSTED, "opening_seed": 83,
+        })
+    );
+}
+
 /// Exercise the same projection and codec on valid ballot shapes the V136
 /// tournament pack does not publish. These fixtures stop at the submission boundary.
 #[test]
@@ -1329,6 +1369,51 @@ fn projected_ballots_round_trip_every_codec_leaf() {
         }
         assert!(expected.is_empty())
     };
+    // Captured V136 request 113: the Legend and a granted ability had the
+    // same source and the same ordinal on their respective definitions.
+    let handle = Some(cards[0].handle);
+    let acts = [(597, 6), (504, 7)].map(|(slot, cost_ref)| CandidateAction {
+        cost_ref,
+        ..candidate(0x208, handle, slot)
+    });
+    let phase = SessionPhase::Priority(PriorityPrompt::Choice {
+        request: req.request,
+        actor: req.actor,
+    });
+    let args = [BridgeAction::Option(0), BridgeAction::Option(1)];
+    let singleton = make(phase, ChoiceSchema::Option, &acts[..1]);
+    let legacy = singleton.encode(&args[0]).unwrap();
+    assert!(matches!(
+        &legacy[..],
+        [
+            Symbol::Verb(Verb::Activate1),
+            Symbol::Pointer(_),
+            Symbol::Verb(Verb::Stop)
+        ]
+    ));
+    let both = make(phase, ChoiceSchema::Option, &acts);
+    check(&both, &args);
+    let opposite = make(phase, ChoiceSchema::Option, &[acts[1], acts[0]]);
+    for (n, action) in args.iter().enumerate() {
+        let path = both.encode(action).unwrap();
+        let [
+            Symbol::Verb(Verb::Activate1),
+            Symbol::Pointer(_),
+            Symbol::Pointer(detail),
+            Symbol::Verb(Verb::Stop),
+        ] = path.as_slice()
+        else {
+            panic!("ambiguous activation: {path:?}")
+        };
+        assert_eq!(
+            both.world.tokens[detail.index].entity.option_parameters,
+            Some([0x208, acts[n].aux, 0])
+        );
+        let owner_def = both.world.tokens[detail.index].header.definition.unwrap() as usize;
+        println!("ACTIVATION_SLOT {} {}", acts[n].aux, pack.card_ids[owner_def]);
+        assert_eq!(opposite.encode(&args[1 - n]), Some(path));
+    }
+
     let cs = [0, 1].map(|i| candidate(0x344, Some(cards[i].handle), 0));
     let set = make(
         SessionPhase::Effect,

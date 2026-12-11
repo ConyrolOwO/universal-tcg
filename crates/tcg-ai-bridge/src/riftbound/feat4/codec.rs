@@ -232,9 +232,84 @@ pub(super) fn needs_option(phase: Phase, c: &CandidateAction, large: bool) -> bo
                     stage: SpellModalStage::Fees,
                     ..
                 }),
-                0x27b
+                0x27b,
             ) | (Phase::Priority(P::OptionalSpellCost { .. }), 0x288)
+                | (Phase::Priority(P::EmpowerCost { .. }), 0x28a)
         )
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ActivationRoute {
+    pub(super) definition: u32,
+    pub(super) verb: Verb,
+    pub(super) needs_option: bool,
+}
+
+fn activation_route(definition: u32, ordinal: usize) -> ActivationRoute {
+    let verbs = [Verb::Activate1, Verb::Activate2, Verb::Activate3];
+    ActivationRoute {
+        definition,
+        verb: verbs[ordinal.min(verbs.len() - 1)],
+        needs_option: ordinal >= verbs.len(),
+    }
+}
+
+/// A projected source can use abilities printed on several definitions (for
+/// example, its own Legend ability and one granted by a public Battlefield).
+pub(super) fn activation_routes(
+    archive: &tcg_pack::ArchivedGamePack,
+    phase: Phase,
+    candidates: &[CandidateAction],
+) -> Result<BTreeMap<usize, ActivationRoute>, String> {
+    let mut routes = BTreeMap::new();
+    if !matches!(phase, Phase::Priority(P::Choice { .. })) {
+        return Ok(routes);
+    }
+    let mut first_by_path = BTreeMap::new();
+    for (n, candidate) in candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.kind == 0x208)
+    {
+        let slot = u32::from(candidate.aux);
+        let (def, card) = archive
+            .cards
+            .iter()
+            .enumerate()
+            .find(|(_, card)| {
+                let start = card.slots.start.to_native();
+                (start..start + card.slots.len.to_native()).contains(&slot)
+            })
+            .ok_or("unknown pack activation slot")?;
+        let definition = u32::try_from(def).map_err(|_| "activation definition overflow")?;
+        let mut ordinal = 0;
+        for k in card.slots.start.to_native()..slot {
+            if matches!(
+                archive.bytecode.slots[k as usize].kind,
+                tcg_pack::ArchivedSlotKind::Effect
+            ) && tcg_ir::activation_spec::read_activation_spec(
+                archive,
+                tcg_core::CardDefId(definition),
+                k,
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .is_some()
+            {
+                ordinal += 1;
+            }
+        }
+        let mut route = activation_route(definition, ordinal);
+        let source = candidate.subject.ok_or("missing activation source")?;
+        if let Some(first) = first_by_path.insert((source, route.verb), n) {
+            routes
+                .get_mut(&first)
+                .expect("previous activation")
+                .needs_option = true;
+            route.needs_option = true;
+        }
+        routes.insert(n, route);
+    }
+    Ok(routes)
 }
 
 enum Grammar {
@@ -265,6 +340,7 @@ impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
         index: Index,
         schema: ChoiceSchema,
         cs: &[CandidateAction],
+        activation_routes: &BTreeMap<usize, ActivationRoute>,
     ) -> Result<Self, String> {
         let view = session.observe(req.actor).unwrap();
 
@@ -298,37 +374,8 @@ impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
                         Verb::SelectTarget
                     }
                     CandidateClass::Executable(v) => v,
-                    CandidateClass::ActivationSlot(slot) => {
-                        let archive = session.duel().pack();
-                        let (def, card) = archive
-                            .cards
-                            .iter()
-                            .enumerate()
-                            .find(|(_, card)| {
-                                let start = card.slots.start.to_native();
-                                (start..start + card.slots.len.to_native())
-                                    .contains(&u32::from(slot))
-                            })
-                            .ok_or("unknown pack activation slot")?;
-                        let mut ordinal = 0;
-                        for k in card.slots.start.to_native()..u32::from(slot) {
-                            if matches!(
-                                archive.bytecode.slots[k as usize].kind,
-                                tcg_pack::ArchivedSlotKind::Effect
-                            ) && tcg_ir::activation_spec::read_activation_spec(
-                                archive,
-                                tcg_core::CardDefId(def as u32),
-                                k,
-                            )
-                            .map_err(|e| format!("{e:?}"))?
-                            .is_some()
-                            {
-                                ordinal += 1
-                            }
-                        }
-                        let verb = *[Verb::Activate1, Verb::Activate2, Verb::Activate3]
-                            .get(ordinal)
-                            .ok_or("fourth activated ability")?;
+                    CandidateClass::ActivationSlot(_) => {
+                        let verb = activation_routes[&n].verb;
                         if let Some(cost) = view.priority_cost(c.cost_ref) {
                             let handle = c.subject.ok_or("missing activation source")?;
                             activations.push((
@@ -773,6 +820,23 @@ mod tests {
     use tcg_core::SeatId;
 
     #[test]
+    fn fourth_activation_uses_option_pointer_with_existing_verb() {
+        for (ordinal, verb, needs_option) in [
+            (0, Verb::Activate1, false),
+            (1, Verb::Activate2, false),
+            (2, Verb::Activate3, false),
+            (3, Verb::Activate3, true),
+            (15, Verb::Activate3, true),
+        ] {
+            let route = activation_route(123, ordinal);
+            assert_eq!(
+                (route.definition, route.verb, route.needs_option),
+                (123, verb, needs_option)
+            );
+        }
+    }
+
+    #[test]
     fn optional_spell_cost_fees_allocate_distinct_choice_options() {
         let phase = Phase::Priority(P::OptionalSpellCost {
             request: NonZeroU32::new(1).unwrap(),
@@ -817,5 +881,39 @@ mod tests {
         assert!(needs_option(phase, &pay_zero, false));
         assert!(needs_option(phase, &pay_power, false));
         assert!(!needs_option(phase, &skip, false));
+    }
+
+    #[test]
+    fn empower_cost_options_allocate_distinct_choice_options() {
+        let phase = Phase::Priority(P::EmpowerCost {
+            request: NonZeroU32::new(2).unwrap(),
+            actor: SeatId::new(1).unwrap(),
+        });
+        let opt_a = CandidateAction {
+            kind: 0x28a,
+            aux: 2,
+            cost_ref: 0,
+            flags: 0,
+            subject: None,
+            target: None,
+        };
+        let opt_b = CandidateAction {
+            kind: 0x28a,
+            aux: 3,
+            cost_ref: 0,
+            flags: 0,
+            subject: None,
+            target: None,
+        };
+        assert_eq!(
+            classify(phase, &opt_a).unwrap(),
+            CandidateClass::Executable(Verb::PaySacOrDiscard)
+        );
+        assert_eq!(
+            classify(phase, &opt_b).unwrap(),
+            CandidateClass::Executable(Verb::PaySacOrDiscard)
+        );
+        assert!(needs_option(phase, &opt_a, false));
+        assert!(needs_option(phase, &opt_b, false));
     }
 }

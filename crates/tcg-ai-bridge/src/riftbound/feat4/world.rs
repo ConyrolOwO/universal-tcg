@@ -713,10 +713,17 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
     }
     // Abstract options beyond the four mode slots get distinct, visible temporary tokens.
     let large = super::codec::large_modal(request.phase, candidates);
+    let activation_routes =
+        super::codec::activation_routes(duel.pack(), request.phase, candidates)?;
     let mut options: Vec<_> = candidates
         .iter()
         .enumerate()
-        .filter(|(_, c)| super::codec::needs_option(request.phase, c, large))
+        .filter(|(n, c)| {
+            super::codec::needs_option(request.phase, c, large)
+                || activation_routes
+                    .get(n)
+                    .is_some_and(|route| route.needs_option)
+        })
         .collect();
     options.sort_by_key(|(_, c)| {
         (
@@ -729,9 +736,20 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
         )
     });
     for (p, (n, c)) in options.into_iter().enumerate() {
-        let i = g.push(TokenKind::ChoiceOption, None, ZoneTopology::Ordered1D, p);
+        let definition = activation_routes.get(&n).map(|route| route.definition);
+        let i = g.push(
+            TokenKind::ChoiceOption,
+            definition,
+            ZoneTopology::Ordered1D,
+            p,
+        );
         let third = if c.kind == 0x288 { c.cost_ref } else { c.flags };
         g.tokens[i].entity.option_parameters = Some([c.kind, c.aux, third]);
+        if c.kind == 0x208
+            && let Some(cost) = view.priority_cost(c.cost_ref)
+        {
+            g.tokens[i].entity.quotes.push((cost.energy, cost.power));
+        }
         if c.kind == 0x288 {
             g.tokens[i]
                 .entity
@@ -952,7 +970,15 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
         player.persistent_power_discount = Some(totals.values().map(|v| v[1]).max().unwrap_or(0));
     }
     world.validate()?;
-    RequestCodec::new(session, request, world, g.index, schema, candidates)
+    RequestCodec::new(
+        session,
+        request,
+        world,
+        g.index,
+        schema,
+        candidates,
+        &activation_routes,
+    )
 }
 
 #[cfg(test)]

@@ -1135,6 +1135,32 @@ impl EnvPool {
         Ok(())
     }
 
+    /// Fork the complete engine and public history for paired offline continuations.
+    /// Validate the entire destination list before overwriting any slot.
+    pub fn diagnostic_copy_slots(
+        &mut self,
+        source: usize,
+        destinations: &[usize],
+    ) -> Result<(), String> {
+        if self.slots.get(source).is_none_or(Option::is_none) {
+            return Err("unknown or empty fork source".into());
+        }
+        let mut seen = BTreeSet::new();
+        for &destination in destinations {
+            if destination >= self.slots.len() || destination == source || !seen.insert(destination)
+            {
+                return Err(
+                    "fork destinations must be unique in-range slots distinct from the source"
+                        .into(),
+                );
+            }
+        }
+        for &destination in destinations {
+            self.slots[destination] = self.slots[source].clone();
+        }
+        Ok(())
+    }
+
     /// Reset a nonduplicated subset of slots in parallel, leaving all other slots untouched.
     pub fn reset_slots(
         &mut self,
