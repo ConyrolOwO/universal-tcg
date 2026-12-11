@@ -603,6 +603,55 @@ impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
         }
     }
 
+    /// Collapse strictly equivalent public basic rune exhaust/recycle options to their
+    /// canonically first representative without altering world tokens or feat4 ABI.
+    pub fn fold_equivalent_runes(mut self, pack: &crate::riftbound::pack_store::LoadedPack) -> Self {
+        let Grammar::Options {
+            by_sequence,
+            by_native,
+            ..
+        } = &mut self.grammar
+        else {
+            return self;
+        };
+        let Some(view) = self.session.observe(self.request.actor) else {
+            return self;
+        };
+        let Some(cs) = view.candidates() else {
+            return self;
+        };
+        let groups = crate::riftbound::adapter::rune_representatives(
+            self.session,
+            pack,
+            &view,
+            self.request.actor,
+            cs,
+        );
+        if groups.is_empty() {
+            return self;
+        }
+        let mut seen = BTreeSet::new();
+        let mut drop_paths = Vec::new();
+        for (path, &native) in by_sequence.iter() {
+            let Some(c) = cs.get(usize::from(native)) else {
+                continue;
+            };
+            if crate::riftbound::adapter::is_rune_action(c)
+                && let Some(&group) = c.subject.and_then(|h| groups.get(&h))
+                && !seen.insert((group, c.kind, c.target, c.aux, c.flags, c.cost_ref))
+            {
+                drop_paths.push((path.clone(), native));
+            }
+        }
+        for (path, native) in drop_paths {
+            by_sequence.remove(&path);
+            if let Some(slot) = by_native.get_mut(usize::from(native)) {
+                *slot = None;
+            }
+        }
+        self
+    }
+
     pub fn mask(&self, path: &[Symbol]) -> Vec<Symbol> {
         match &self.grammar {
             Grammar::Options { by_sequence, .. } => by_sequence

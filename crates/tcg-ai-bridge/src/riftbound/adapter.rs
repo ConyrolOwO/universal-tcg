@@ -211,12 +211,12 @@ pub fn extract_choice_info(
     (schema, len)
 }
 
-fn is_rune_action(candidate: &CandidateAction) -> bool {
+pub(crate) fn is_rune_action(candidate: &CandidateAction) -> bool {
     candidate.kind == RuneActionKind::Exhaust as u16
         || candidate.kind == RuneActionKind::Recycle as u16
 }
 
-fn rune_representatives<R: RngSource + Clone>(
+pub(crate) fn rune_representatives<R: RngSource + Clone>(
     session: &RiftboundSession<'_, R>,
     pack: &LoadedPack,
     view: &DuelObservation<'_>,

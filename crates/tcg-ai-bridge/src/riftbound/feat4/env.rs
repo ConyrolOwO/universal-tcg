@@ -274,6 +274,7 @@ pub struct EnvPool {
     slots: Vec<Option<Slot>>,
     visibility: OppDecklistVisibility,
     enable_privileged: bool,
+    fold_equivalent_runes: bool,
     personas: PersonaSuite,
 }
 impl EnvPool {
@@ -293,6 +294,7 @@ impl EnvPool {
             slots: vec![None; size],
             visibility,
             enable_privileged: false,
+            fold_equivalent_runes: false,
             personas: PersonaSuite::default_suite(),
         })
     }
@@ -300,6 +302,14 @@ impl EnvPool {
     pub fn with_privileged(mut self, enabled: bool) -> Self {
         self.enable_privileged = enabled;
         self
+    }
+    /// Collapse strictly equivalent public basic rune actions to canonical representatives.
+    pub fn with_fold_equivalent_runes(mut self, enabled: bool) -> Self {
+        self.fold_equivalent_runes = enabled;
+        self
+    }
+    pub fn fold_equivalent_runes(&self) -> bool {
+        self.fold_equivalent_runes
     }
 
     pub fn load_personas(&mut self, yaml_text: &str) -> Result<(), String> {
@@ -452,6 +462,7 @@ impl EnvPool {
         pack: &'static LoadedPack,
         catalog: &'a [LoadedDeck],
         visibility: OppDecklistVisibility,
+        fold_runes: bool,
         slot: &'a Slot,
     ) -> Result<Decision<'a>, String> {
         match &slot.state {
@@ -465,14 +476,21 @@ impl EnvPool {
                     Self::opponent_for(catalog, visibility, &slot.decks, actor),
                 )?))
             }
-            State::Main(s, r) => Ok(Decision::Main(encode_request(
-                s,
-                *r,
-                pack,
-                Some(slot.first),
-                Self::opponent_for(catalog, visibility, &slot.decks, r.actor),
-                slot.history.for_viewer(r.actor),
-            )?)),
+            State::Main(s, r) => {
+                let codec = encode_request(
+                    s,
+                    *r,
+                    pack,
+                    Some(slot.first),
+                    Self::opponent_for(catalog, visibility, &slot.decks, r.actor),
+                    slot.history.for_viewer(r.actor),
+                )?;
+                Ok(Decision::Main(if fold_runes {
+                    codec.fold_equivalent_runes(pack)
+                } else {
+                    codec
+                }))
+            }
             State::Finished(_) => Err("finished slot has no ballot".into()),
             State::Errored(msg) => Err(format!("errored slot has no ballot: {msg}")),
         }
@@ -657,7 +675,13 @@ impl EnvPool {
                 continue;
             }
             let slot = self.slot(id)?;
-            let codec = Self::decision_for(self.pack, &self.catalog, self.visibility, slot)?;
+            let codec = Self::decision_for(
+                self.pack,
+                &self.catalog,
+                self.visibility,
+                self.fold_equivalent_runes,
+                slot,
+            )?;
             let choice = Self::choose_tactical_for(
                 self.pack,
                 &self.personas,
@@ -701,6 +725,7 @@ impl EnvPool {
         let pack = self.pack;
         let catalog = &self.catalog;
         let visibility = self.visibility;
+        let fold_runes = self.fold_equivalent_runes;
         let personas = &self.personas;
         let mut work: Vec<(usize, &mut Slot)> = self
             .slots
@@ -720,7 +745,7 @@ impl EnvPool {
             max_teacher_paths: 0,
         };
         let run = |&(id, ref slot): &(usize, &mut Slot)| -> Result<(usize, WirePath), String> {
-            let codec = Self::decision_for(pack, catalog, visibility, slot)?;
+            let codec = Self::decision_for(pack, catalog, visibility, fold_runes, slot)?;
             let choice = Self::choose_tactical_for(pack, personas, id, slot, &codec, opts)?;
             Ok((id, to_wire(&choice.step_path)))
         };
@@ -769,6 +794,7 @@ impl EnvPool {
         let pack = self.pack;
         let catalog = &self.catalog;
         let visibility = self.visibility;
+        let fold_runes = self.fold_equivalent_runes;
         let mut active: Vec<(usize, &mut Slot)> = self
             .slots
             .iter_mut()
@@ -778,7 +804,8 @@ impl EnvPool {
             })
             .collect();
         let build = |item: &mut (usize, &mut Slot)| -> Result<(u64, UniversalWorldIr), String> {
-            let world = Self::decision_for(pack, catalog, visibility, item.1)?.into_world();
+            let world =
+                Self::decision_for(pack, catalog, visibility, fold_runes, item.1)?.into_world();
             Ok((item.0 as u64, world))
         };
         let pairs: Vec<(u64, UniversalWorldIr)> = if active.len() >= 8 {
@@ -822,6 +849,7 @@ impl EnvPool {
         let pack = self.pack;
         let catalog = &self.catalog;
         let visibility = self.visibility;
+        let fold_runes = self.fold_equivalent_runes;
         let personas = &self.personas;
         let mut active: Vec<(usize, &mut Slot)> = self
             .slots
@@ -851,7 +879,8 @@ impl EnvPool {
         };
         let run = |item: &mut (usize, &mut Slot)| -> Result<SlotRow, (usize, String)> {
             let (id, ref slot) = *item;
-            let codec = Self::decision_for(pack, catalog, visibility, slot).map_err(|e| (id, e))?;
+            let codec = Self::decision_for(pack, catalog, visibility, fold_runes, slot)
+                .map_err(|e| (id, e))?;
             let choice = Self::choose_tactical_for(pack, personas, id, slot, &codec, opts)
                 .map_err(|e| (id, e))?;
             let mut cache: BTreeMap<&[Symbol], Vec<Symbol>> = BTreeMap::new();
@@ -966,6 +995,7 @@ impl EnvPool {
         let pack = self.pack;
         let catalog = &self.catalog;
         let visibility = self.visibility;
+        let fold_runes = self.fold_equivalent_runes;
         let mut work: Vec<(usize, &mut Slot)> = self
             .slots
             .iter_mut()
@@ -978,7 +1008,7 @@ impl EnvPool {
             .collect();
         let run = |item: &mut (usize, &mut Slot)| -> SlotOutcome {
             let (id, ref slot) = *item;
-            let codec = match Self::decision_for(pack, catalog, visibility, slot) {
+            let codec = match Self::decision_for(pack, catalog, visibility, fold_runes, slot) {
                 Ok(c) => c,
                 Err(e) => return SlotOutcome::Err(id, e),
             };
@@ -1251,38 +1281,14 @@ impl EnvPool {
             decks,
         })
     }
-    fn opponent(&self, decks: &[usize; 2], actor: SeatId) -> Decklist<'_> {
-        match self.visibility {
-            OppDecklistVisibility::UnknownToViewer => Decklist::UnknownToViewer,
-            OppDecklistVisibility::KnownToViewer => {
-                Decklist::KnownToViewer(&self.catalog[decks[1 - usize::from(actor.index())]])
-            }
-        }
-    }
     pub fn decision(&self, id: usize) -> Result<Decision<'_>, String> {
-        let slot = self.slot(id)?;
-        match &slot.state {
-            State::Mulligan(o) => {
-                let OpeningProgress::Mulligan { actor, .. } = o.advance() else {
-                    return Err("stale opening".into());
-                };
-                Ok(Decision::Opening(encode_opening(
-                    o,
-                    self.pack,
-                    self.opponent(&slot.decks, actor),
-                )?))
-            }
-            State::Main(s, r) => Ok(Decision::Main(encode_request(
-                s,
-                *r,
-                self.pack,
-                Some(slot.first),
-                self.opponent(&slot.decks, r.actor),
-                slot.history.for_viewer(r.actor),
-            )?)),
-            State::Finished(_) => Err("finished slot has no ballot".into()),
-            State::Errored(msg) => Err(format!("errored slot has no ballot: {msg}")),
-        }
+        Self::decision_for(
+            self.pack,
+            &self.catalog,
+            self.visibility,
+            self.fold_equivalent_runes,
+            self.slot(id)?,
+        )
     }
     fn opponent_for<'a>(
         catalog: &'a [LoadedDeck],
@@ -1434,6 +1440,7 @@ impl EnvPool {
         pack: &'static LoadedPack,
         catalog: &[LoadedDeck],
         visibility: OppDecklistVisibility,
+        fold_runes: bool,
         slot: &mut Slot,
         max_forced: usize,
     ) -> Result<u32, String> {
@@ -1443,7 +1450,7 @@ impl EnvPool {
                 break;
             }
             let (paths, exhaustive) = {
-                let codec = Self::decision_for(pack, catalog, visibility, slot)?;
+                let codec = Self::decision_for(pack, catalog, visibility, fold_runes, slot)?;
                 codec.legal_sequences(2)
             };
             if !exhaustive || paths.len() != 1 {
@@ -1480,10 +1487,15 @@ impl EnvPool {
         let pack = self.pack;
         let catalog = &self.catalog;
         let visibility = self.visibility;
+        let fold_runes = self.fold_equivalent_runes;
         let step_one =
             |(_, slot, path): &mut (usize, Slot, &[Symbol])| -> (Option<u8>, Option<String>, u32) {
                 let outcome = Self::advance_slot(pack, catalog, visibility, slot, path).and_then(
-                    |()| Self::fold_forced_in_place(pack, catalog, visibility, slot, max_forced),
+                    |()| {
+                        Self::fold_forced_in_place(
+                            pack, catalog, visibility, fold_runes, slot, max_forced,
+                        )
+                    },
                 );
                 match outcome {
                     Ok(folded) => {
@@ -1538,8 +1550,11 @@ impl EnvPool {
         let pack = self.pack;
         let catalog = &self.catalog;
         let visibility = self.visibility;
+        let fold_runes = self.fold_equivalent_runes;
         let run = |(_, slot): &mut (usize, Slot)| -> (Option<u8>, Option<String>, u32) {
-            match Self::fold_forced_in_place(pack, catalog, visibility, slot, max_forced) {
+            match Self::fold_forced_in_place(
+                pack, catalog, visibility, fold_runes, slot, max_forced,
+            ) {
                 Ok(folded) => {
                     let winner = match slot.state {
                         State::Finished(s) => Some(s.index()),
@@ -1892,5 +1907,88 @@ mod tests {
         }
         assert!(saw_multi_path, "expected multi-path soft tactical frames");
         assert!(saw_explore, "expected epsilon explore flag to fire");
+    }
+
+    #[test]
+    fn fold_equivalent_runes_reduces_branching_and_preserves_zero_errors() {
+        let Some((pack, decks)) = crate::tests::real_pack_and_decks() else {
+            return;
+        };
+        let mut raw = EnvPool::new(&pack, &decks, 4, OppDecklistVisibility::KnownToViewer).unwrap();
+        let mut folded = EnvPool::new(&pack, &decks, 4, OppDecklistVisibility::KnownToViewer)
+            .unwrap()
+            .with_fold_equivalent_runes(true);
+        let setup = [(0, 1, 9101), (2, 3, 9102), (4, 5, 9103), (6, 7, 9104)];
+        raw.reset(&setup).unwrap();
+        folded.reset(&setup).unwrap();
+        raw.fold_forced_slots(&[0, 1, 2, 3], 64).unwrap();
+        folded.fold_forced_slots(&[0, 1, 2, 3], 64).unwrap();
+
+        let mut raw_steps = 0usize;
+        let mut folded_steps = 0usize;
+        let mut raw_leaves_total = 0usize;
+        let mut folded_leaves_total = 0usize;
+        let mut raw_done = 0usize;
+        let mut folded_done = 0usize;
+
+        for _ in 0..400 {
+            if raw_done < 4 {
+                let active = raw.active_actors().unwrap();
+                let slots: Vec<usize> = active.slot_ids.iter().map(|&s| s as usize).collect();
+                if !slots.is_empty() {
+                    let obs = raw.observe_and_legal_batch(&slots, 4096).unwrap();
+                    assert!(obs.errors.is_empty());
+                    raw_leaves_total += obs.paths.len();
+                    let acts = raw
+                        .tactical_actions_for_slots(&slots, 0.0, 0.0, false, false)
+                        .unwrap();
+                    let decoded: Vec<(usize, Vec<Symbol>)> = acts
+                        .into_iter()
+                        .map(|(s, w)| (s, from_wire(&w).unwrap()))
+                        .collect();
+                    raw_steps += decoded.len();
+                    let (ws, errs, _) = raw.step_resilient_and_fold_forced(&decoded, 64).unwrap();
+                    assert!(errs.iter().all(Option::is_none));
+                    raw_done += ws.iter().filter(|w| w.is_some()).count();
+                }
+            }
+            if folded_done < 4 {
+                let active = folded.active_actors().unwrap();
+                let slots: Vec<usize> = active.slot_ids.iter().map(|&s| s as usize).collect();
+                if !slots.is_empty() {
+                    let obs = folded.observe_and_legal_batch(&slots, 4096).unwrap();
+                    assert!(obs.errors.is_empty());
+                    folded_leaves_total += obs.paths.len();
+                    let acts = folded
+                        .tactical_actions_for_slots(&slots, 0.0, 0.0, false, false)
+                        .unwrap();
+                    let decoded: Vec<(usize, Vec<Symbol>)> = acts
+                        .into_iter()
+                        .map(|(s, w)| (s, from_wire(&w).unwrap()))
+                        .collect();
+                    folded_steps += decoded.len();
+                    let (ws, errs, _) =
+                        folded.step_resilient_and_fold_forced(&decoded, 64).unwrap();
+                    assert!(errs.iter().all(Option::is_none));
+                    folded_done += ws.iter().filter(|w| w.is_some()).count();
+                }
+            }
+            if raw_done == 4 && folded_done == 4 {
+                break;
+            }
+        }
+        assert_eq!(raw_done, 4);
+        assert_eq!(folded_done, 4);
+        println!(
+            "FEAT4_RUNE_FOLD\traw_steps={raw_steps}\tfolded_steps={folded_steps}\traw_leaves={raw_leaves_total}\tfolded_leaves={folded_leaves_total}"
+        );
+        assert!(
+            folded_steps <= raw_steps,
+            "expected rune folding not to increase non-forced model steps: folded={folded_steps} raw={raw_steps}"
+        );
+        assert!(
+            folded_leaves_total < raw_leaves_total,
+            "expected rune folding to reduce legal leaves: folded={folded_leaves_total} raw={raw_leaves_total}"
+        );
     }
 }

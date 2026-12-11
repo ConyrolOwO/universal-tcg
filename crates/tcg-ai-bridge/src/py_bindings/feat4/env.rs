@@ -124,13 +124,14 @@ impl LockedPool<'_> {
 #[pymethods]
 impl Feat4EnvPool {
     #[new]
-    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false))]
+    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false))]
     fn new(
         pack_path: &str,
         decks_dir: &str,
         num_envs: usize,
         known_to_viewer: bool,
         enable_privileged: bool,
+        fold_equivalent_runes: bool,
     ) -> PyResult<Self> {
         let visibility = if known_to_viewer {
             OppDecklistVisibility::KnownToViewer
@@ -146,9 +147,14 @@ impl Feat4EnvPool {
                     visibility,
                 )
                 .map_err(invalid)?
-                .with_privileged(enable_privileged),
+                .with_privileged(enable_privileged)
+                .with_fold_equivalent_runes(fold_equivalent_runes),
             ),
         })
+    }
+    #[getter]
+    fn fold_equivalent_runes(&self) -> PyResult<bool> {
+        Ok(self.lock()?.core.fold_equivalent_runes())
     }
     #[getter]
     fn num_envs(&self) -> PyResult<usize> {
