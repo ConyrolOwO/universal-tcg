@@ -14,7 +14,6 @@ import math
 import sys
 import time
 from collections import defaultdict
-from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -232,10 +231,15 @@ def run_arena(
                         step_actions.append((int(slot), path_syms[s0:s1].tolist()))
                     else:
                         beam_fallbacks += 1
-                        single = encoded.select(torch.tensor([i], device=device))
-                        mask_fn = partial(pool.prefix_mask, int(slot))
                         width = 1 if ((greedy or temperature <= 0.0) and decode_mode == "step_greedy") else beam_width
-                        candidates = beam_search(model.decoder, single, mask_fn, width)
+                        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                            single = encoded.select(torch.tensor([i], device=device))
+                            candidates = beam_search(
+                                model.decoder,
+                                single,
+                                lambda paths, slot=int(slot): pool.prefix_masks([(slot, p) for p in paths]),
+                                width,
+                            )
                         best_path = max(candidates, key=lambda item: item[1])[0]
                         step_actions.append((int(slot), best_path))
 

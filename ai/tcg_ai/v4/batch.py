@@ -241,6 +241,12 @@ def _split(tables, config, paged):
     targets = tables["ordered_targets"]
     frames = tables["frames"]
     all_rel = tables["rel_bitmask_u16"]
+    # Rust 已按帧分组。外部调用可以乱序，稳定排序以保留同帧边的累加顺序。
+    target_frames = targets[:, 0]
+    if (target_frames[1:] < target_frames[:-1]).any():
+        targets = targets[np.argsort(target_frames, kind="stable")]
+        target_frames = targets[:, 0]
+    target_offsets = np.searchsorted(target_frames, np.arange(len(frames) + 1))
     start = rel_start = 0
     for b, (viewer, request, _, offset, n, _, bucket, rel, p0, pages) in enumerate(frames):
         if n < 3 or start != offset or rel != rel_start or bucket != next((k for k in config.buckets if k >= n), n):
@@ -248,7 +254,7 @@ def _split(tables, config, paged):
         start += n
         rel_start += n * n
         matrix = all_rel[rel:rel_start].reshape(n, n)
-        links = targets[targets[:, 0] == b]
+        links = targets[target_offsets[b] : target_offsets[b + 1]]
         if links.size and ((links < 0).any() or (links[:, [1, 4]] >= n).any() or (links[:, 2] > 255).any()):
             raise ValueError("invalid ordered target")
         if links.size:
@@ -302,32 +308,33 @@ def _split(tables, config, paged):
     return by_bucket, remote_links, remote_rel
 
 
-def _gather(tables, columns, length, pages, width, tensor):
+def _gather(tables, columns, length, pages, width, tensor, frame_map):
     size = len(pages)
     frames = tables["frames"]
     rows = np.array([p.frame for p in pages], dtype=np.int64)
     valid = np.zeros((size, length), dtype=bool)
     keys = np.zeros((size, length, 4), dtype=np.int64)
     rel = np.zeros((size, length, length), dtype=np.int32)
-    links = []
     for i, page in enumerate(pages):
         k = len(page.keys)
         keys[i, :k] = page.keys
         valid[i, :k] = True
         rel[i, :k, :k] = page.relations
-        if len(page.links):
-            page.links[:, 0] = i
-            links.append(page.links)
+    link_counts = [len(page.links) for page in pages]
+    links = _join([page.links for page in pages if len(page.links)], 5)
+    if len(links):
+        links[:, 0] = np.repeat(np.arange(size), link_counts)
     indices = keys[:, :, 2]
     owned = keys[:, :, 3].astype(bool)
-    owners = np.column_stack((np.flatnonzero(owned), (rows[:, None] * width + indices)[owned]))
+    destinations = rows if frame_map is None else frame_map[rows]
+    owners = np.column_stack((np.flatnonzero(owned), (destinations[:, None] * width + indices)[owned]))
     tokens = frames[rows, 3, None] + indices
     return TokenBatch(
         tensor(valid),
         tensor(keys),
         tensor(owners),
         tensor(rel),
-        tensor(_join(links, 5)),
+        tensor(links),
         tensor(tables["global"][rows]),
         tensor(tables["global_player"].reshape(-1, 2, 33)[rows]),
         *(tensor(x[tokens]) for x in columns),
@@ -336,6 +343,79 @@ def _gather(tables, columns, length, pages, width, tensor):
 
 def _join(parts, width):
     return np.concatenate(parts) if parts else np.empty((0, width), dtype=np.int64)
+
+
+@dataclass
+class _PreparedBatch:
+    tables: dict[str, np.ndarray]
+    token_columns: tuple[np.ndarray, ...]
+    bins: dict[int, list[_Page]]
+    cross_links: np.ndarray
+    cross_relations: np.ndarray
+
+    def world(self, device: str | torch.device, rows: np.ndarray | None = None) -> WorldBatch:
+        # 子批沿用原词表宽度，以直接索引已校验的动作张量。页内源位置和帧内指针不变。
+        all_frames = self.tables["frames"]
+        width = int(all_frames[:, 4].max(initial=0))
+        frames = all_frames
+        frame_map = None
+        bins = self.bins
+        bucket_counts = self.tables["bucket_counts"]
+        if rows is not None:
+            frames = all_frames[rows]
+            frame_map = np.full(len(all_frames), -1, dtype=np.int64)
+            frame_map[rows] = np.arange(len(rows))
+            bins = {k: [page for page in pages if frame_map[page.frame] >= 0] for k, pages in bins.items()}
+            buckets, counts = np.unique(frames[:, 6], return_counts=True)
+            bucket_counts = np.column_stack((buckets, counts))
+
+        def tensor(x):
+            return torch.from_numpy(x).to(device=device, non_blocking=True)
+
+        def frame_table(table):
+            if frame_map is None or not len(table):
+                return tensor(table)
+            targets = frame_map[table[:, 0]]
+            keep = targets >= 0
+            selected = table[keep]
+            selected[:, 0] = targets[keep]
+            return tensor(selected)
+
+        groups = tuple(
+            _gather(self.tables, self.token_columns, k, bins[k], width, tensor, frame_map)
+            for k in sorted(bins)
+            if bins[k]
+        )
+        return WorldBatch(
+            groups,
+            tensor(np.arange(width) < frames[:, 4, None]),
+            tensor(frames[:, :2]),
+            frame_table(self.tables["ordered_targets"]),
+            frame_table(self.cross_links),
+            frame_table(self.cross_relations),
+            tensor(frames),
+            tensor(bucket_counts),
+            frame_table(self.tables["opp_pool"]),
+            frame_table(self.tables["known_deck_positions"]),
+            frame_table(self.tables["revealed_faces"]),
+            torch.from_numpy(frames[:, [0, 1, 4]]) if torch.device(device).type != "cpu" else None,
+        )
+
+
+def _prepare_batch(observation, columns, config, paged) -> _PreparedBatch:
+    tables = _tables(observation.get("observation", observation), columns)
+    frames = tables["frames"]
+    if len(tables["global"]) != len(frames) or len(tables["global_player"]) != 2 * len(frames):
+        raise ValueError("expected one game and two player rows per frame")
+    for name in ("opp_pool", "known_deck_positions", "revealed_faces", "ordered_targets"):
+        idx = tables[name][:, 0]
+        if np.any((idx < 0) | (idx >= len(frames))):
+            raise ValueError(f"invalid frame in {name}")
+    if np.any(frames[tables["opp_pool"][:, 0], 2] != 0):
+        raise ValueError("closed list contains opponent inventory")
+    token_columns = _token_columns(tables)
+    bins, remote_links, remote_rel = _split(tables, config or V4ModelConfig(), paged)
+    return _PreparedBatch(tables, token_columns, bins, _join(remote_links, 5), _join(remote_rel, 4))
 
 
 def adapt_batch(
@@ -361,35 +441,4 @@ def adapt_batch(
     Raises:
         ValueError: ABI、尺寸、页作用域或公开信息约束不符。
     """
-    tables = _tables(observation.get("observation", observation), columns)
-    frames = tables["frames"]
-    if len(tables["global"]) != len(frames) or len(tables["global_player"]) != 2 * len(frames):
-        raise ValueError("expected one game and two player rows per frame")
-    for name in ("opp_pool", "known_deck_positions", "revealed_faces", "ordered_targets"):
-        idx = tables[name][:, 0]
-        if np.any((idx < 0) | (idx >= len(frames))):
-            raise ValueError(f"invalid frame in {name}")
-    if np.any(frames[tables["opp_pool"][:, 0], 2] != 0):
-        raise ValueError("closed list contains opponent inventory")
-    token_columns = _token_columns(tables)
-    bins, remote_links, remote_rel = _split(tables, config or V4ModelConfig(), paged)
-    width = int(frames[:, 4].max(initial=0))
-
-    def tensor(x):
-        return torch.from_numpy(x).to(device=device, non_blocking=True)
-
-    groups = tuple(_gather(tables, token_columns, k, bins[k], width, tensor) for k in sorted(bins))
-    return WorldBatch(
-        groups,
-        tensor(np.arange(width) < frames[:, 4, None]),
-        tensor(frames[:, :2]),
-        tensor(tables["ordered_targets"]),
-        tensor(_join(remote_links, 5)),
-        tensor(_join(remote_rel, 4)),
-        tensor(frames),
-        tensor(tables["bucket_counts"]),
-        tensor(tables["opp_pool"]),
-        tensor(tables["known_deck_positions"]),
-        tensor(tables["revealed_faces"]),
-        torch.from_numpy(frames[:, [0, 1, 4]]) if torch.device(device).type != "cpu" else None,
-    )
+    return _prepare_batch(observation, columns, config, paged).world(device)

@@ -15,6 +15,7 @@ from tcg_ai.v4.config import V4ModelConfig
 from tcg_ai.v4.encoder import unpack_relations
 from tcg_ai.v4.model import V4Model
 from tcg_ai.v4.privileged import PrivilegedCritic
+from tcg_ai.v4.training.trajectory import merge_observations
 
 
 def _paths(pointers, request=71):
@@ -134,6 +135,37 @@ def test_ordered_bias_local_swaps_and_overflow(make_model, packed_world):
     layer = model.encoder.layers[0]
     assert layer.ordered.overflow.weight.grad.abs().max() > 0
     print(f"ORDERED swap={delta.item():.8g} overflow={shift:.8g} links={len(links)}")
+
+
+def test_ordered_targets_keep_frame_and_row_order_when_interleaved(packed_world):
+    """帧间交错时保留公开原始顺序、各页边顺序和跨页边校验"""
+    first = _ordered(packed_world(), (3, 1, 4, 5), (4, 2, 2, 6), (3, 1, 1, 5))
+    middle = packed_world(request=72)
+    last = _ordered(packed_world(270, request=73), (3, 1, 8, 262), (3, 2, 1, 7), (5, 1, 0, 263), (5, 2, 3, 4))
+    grouped = merge_observations([first, middle, last])
+    expected = adapt_batch(grouped)
+    targets = grouped["ordered_targets"][[3, 0, 4, 1, 5, 2, 6]]
+    interleaved = {**grouped, "ordered_targets": targets}
+    actual = adapt_batch(interleaved)
+
+    np.testing.assert_array_equal(actual.links.numpy(), targets)
+    np.testing.assert_array_equal(targets, grouped["ordered_targets"][[3, 0, 4, 1, 5, 2, 6]])
+    assert actual.cross_links.shape == (2, 5)
+    torch.testing.assert_close(actual.cross_links, expected.cross_links, rtol=0, atol=0)
+    torch.testing.assert_close(actual.cross_relations, expected.cross_relations, rtol=0, atol=0)
+    for actual_group, expected_group in zip(actual.groups, expected.groups, strict=True):
+        torch.testing.assert_close(actual_group.links, expected_group.links, rtol=0, atol=0)
+        torch.testing.assert_close(actual_group.relations, expected_group.relations, rtol=0, atol=0)
+
+    bad_frames = targets.copy()
+    bad_frames[3, 0] = len(grouped["frames"])
+    with pytest.raises(ValueError, match="invalid frame in ordered_targets"):
+        adapt_batch({**interleaved, "ordered_targets": bad_frames})
+    reversed_bit_missing = grouped["rel_bitmask_u16"].copy()
+    frame = grouped["frames"][2]
+    reversed_bit_missing[int(frame[7] + 262 * frame[4] + 3)] = 0
+    with pytest.raises(ValueError, match="Targets bit"):
+        adapt_batch({**interleaved, "rel_bitmask_u16": reversed_bit_missing})
 
 
 @torch.no_grad()

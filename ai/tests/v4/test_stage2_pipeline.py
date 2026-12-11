@@ -14,7 +14,7 @@ import torch
 
 from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
-from tcg_ai.v4 import PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
+from tcg_ai.v4 import PrivilegedCritic, V4Model, V4ModelConfig
 from tcg_ai.v4.checkpoint import save_v4_inference_safetensors
 from tcg_ai.v4.training import decision_vtrace
 from tcg_ai.v4.training.shards import split_tactical_batch
@@ -22,7 +22,7 @@ from tcg_ai.v4.training.stage2_runner import (
     CompiledSnapshotCache,
     RolloutBatch,
     decision_vtrace_batch,
-    merge_frame_records_to_obs,
+    pack_records_world_and_actions,
     run_chunked_rnad_update,
 )
 
@@ -191,44 +191,58 @@ def test_chunked_rnad_parity_and_critic_warmup_isolation(ext, pack_path, decks_d
     assert any(not torch.equal(p, priv_before[k]) for k, p in c_full.named_parameters())
 
 
-def test_compiled_snapshot_cache_hotswap_exact(ext, pack_path, decks_dir, tmp_path):
-    """验证热切快照缓存按 A -> B -> A 切换与独立模型前向逐元素一致"""
+@pytest.mark.parametrize(
+    "device_name",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_compiled_snapshot_cache_hotswap_exact(ext, pack_path, decks_dir, tmp_path, device_name):
+    """验证 A → B → C → A 驻留命中、LRU 淘汰和回载与独立前向逐元素一致"""
     pool = ext.Feat4EnvPool(pack_path, decks_dir, 1, known_to_viewer=True)
     pool.reset_slots([(0, 0, 1, 7777)])
     tac = pool.tactical_observe_and_decide(temperature=0.6, epsilon=0.0, legacy=False, use_slot_personas=False)
     rec = split_tactical_batch(tac)[0][1]
-    obs = merge_frame_records_to_obs([rec])
-
+    device = torch.device(device_name)
     table = load_aligned_card_features(
         pool.card_ids, struct_features=pool.card_struct_features(), fallback_emb_dim=1024
     )
     cfg = V4ModelConfig.tiny()
     meta = {"card_ids_sha256": compute_card_ids_sha256(pool.card_ids), "embedding_sha256": "a" * 64}
+    world, actions = pack_records_world_and_actions([rec], device=device, config=cfg)
+    refs = {}
+    paths = {}
 
-    torch.manual_seed(1)
-    model_a = V4Model(cfg, table).eval()
-    torch.manual_seed(2)
-    model_b = V4Model(cfg, table).eval()
-    path_a = tmp_path / "snap_a.safetensors"
-    path_b = tmp_path / "snap_b.safetensors"
-    save_v4_inference_safetensors(path_a, model_a, **meta)
-    save_v4_inference_safetensors(path_b, model_b, **meta)
+    @torch.no_grad()
+    def evaluate(model):
+        encoded = model.encode(world)
+        logits = model.decoder(encoded.h, encoded.valid, None, actions.targets)
+        return encoded.h, encoded.v_pub_logit, logits
 
-    cache = CompiledSnapshotCache(cfg, table, torch.device("cpu"), compile_net=False, cpu_cache_size=2)
-    wb = adapt_batch(obs, device="cpu", config=cfg)
+    for seed, key in enumerate("abcd", start=1):
+        torch.manual_seed(seed)
+        model = V4Model(cfg, table).eval()
+        paths[key] = tmp_path / f"snap_{key}.safetensors"
+        save_v4_inference_safetensors(paths[key], model, **meta)
+        refs[key] = evaluate(model.to(device))
 
-    with torch.no_grad():
-        ref_a = model_a.encode(wb)
-        ref_b = model_b.encode(wb)
-        got_a1 = cache.get_runner("a", path_a).encode(wb)
-        got_b = cache.get_runner("b", path_b).encode(wb)
-        got_a2 = cache.get_runner("a", path_a).encode(wb)
+    cache = CompiledSnapshotCache(cfg, table, device, cpu_cache_size=4, gpu_cache_size=3)
+    missing = tmp_path / "should_not_read.safetensors"
 
-    torch.testing.assert_close(got_a1.h, ref_a.h, rtol=0, atol=0)
-    torch.testing.assert_close(got_a1.v_pub_logit, ref_a.v_pub_logit, rtol=0, atol=0)
-    torch.testing.assert_close(got_b.h, ref_b.h, rtol=0, atol=0)
-    torch.testing.assert_close(got_a2.h, ref_a.h, rtol=0, atol=0)
-    torch.testing.assert_close(got_a2.v_pub_logit, ref_a.v_pub_logit, rtol=0, atol=0)
+    def assert_snapshot(key, path):
+        runner = cache.get_runner(key, path)
+        assert not runner.training
+        assert runner.decoder.verb_embedding is runner.encoder.tokens.verb_embedding
+        for result, expected in zip(evaluate(runner), refs[key], strict=True):
+            torch.testing.assert_close(result, expected, rtol=0, atol=0)
+        return runner
+
+    runner_a = assert_snapshot("a", paths["a"])
+    runner_b = assert_snapshot("b", paths["b"])
+    runner_c = assert_snapshot("c", paths["c"])
+    assert len({runner_a, runner_b, runner_c}) == 3
+    assert assert_snapshot("a", missing) is runner_a
+    assert assert_snapshot("d", paths["d"]) is runner_b  # A 刚命中，B 是最旧设备槽。
+    assert assert_snapshot("a", missing) is runner_a
+    assert assert_snapshot("b", missing) is runner_c  # B 已离开设备，仍可从主机回载。
 
 
 def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):

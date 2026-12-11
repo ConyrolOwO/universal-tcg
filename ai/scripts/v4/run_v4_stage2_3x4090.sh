@@ -13,9 +13,20 @@ BC_OUT="${V4_BC_OUT:-$RUN_ROOT/stage1_bc_30k_soft}"
 S2_OUT="$RUN_ROOT/stage2_rnad"
 
 POOL_GPUS="${V4_GPUS:-1,2,3}"
-MIN_FREE_MIB="${V4_MIN_FREE_MIB:-8500}"
+MIN_FREE_MIB="${V4_MIN_FREE_MIB:-13500}"
 NUM_ENVS="${V4_S2_NUM_ENVS:-64}"
 TOTAL_UPDATES="${V4_S2_TOTAL_UPDATES:-40000}"
+RESERVOIR_CAPACITY="${V4_S2_RESERVOIR_CAPACITY:-8192}"
+RESERVOIR_EVICTION="${V4_S2_RESERVOIR_EVICTION:-fifo}"
+COMPILE_SCOPE="${V4_S2_COMPILE_SCOPE:-none}"
+SNAPSHOT_GPU_CACHE="${V4_S2_SNAPSHOT_GPU_CACHE:-16}"
+ACTIVE_OPP_REFRESH="${V4_S2_ACTIVE_OPP_REFRESH:-32}"
+PUB_VALUE_MODE="${V4_S2_PUB_VALUE_MODE:-hybrid}"
+PUB_VTRACE_WEIGHT="${V4_S2_PUB_VTRACE_WEIGHT:-0.5}"
+PUB_VALUE_WEIGHT="${V4_S2_PUB_VALUE_WEIGHT:-0.25}"
+PUB_VALUE_SMOOTHING="${V4_S2_PUB_VALUE_SMOOTHING:-0.03}"
+PUB_VALUE_INTERVAL="${V4_S2_PUB_VALUE_INTERVAL:-4}"
+EPSILON_CHAIN="${V4_S2_EPSILON_CHAIN:-0.03}"
 
 export PATH="$VENV/bin:$PATH"
 export PYTHONPATH="$REPO/ai"
@@ -126,16 +137,21 @@ while [ ! -f "$S2_OUT/summary.json" ]; do
     $init_or_resume \
     --policy-mode vtrace_pg \
     --enable-league --exploiter-update-ratio 0.10 --exploiter-reset-interval 250 \
-    --active-history-opponents 2 --active-opponent-refresh-games 8 \
+    --active-history-opponents 2 --active-opponent-refresh-games "$ACTIVE_OPP_REFRESH" \
     --num-envs "$NUM_ENVS" --unroll-steps 16 --learner-chunk-steps 4 \
-    --value-batch 128 --reservoir-capacity 2048 --reservoir-tau 0.35 \
-    --epsilon-chain 0.15 \
+    --value-batch 128 --reservoir-capacity "$RESERVOIR_CAPACITY" --reservoir-tau 0.35 \
+    --reservoir-eviction "$RESERVOIR_EVICTION" \
+    --pub-value-mode "$PUB_VALUE_MODE" --pub-vtrace-weight "$PUB_VTRACE_WEIGHT" \
+    --pub-value-weight "$PUB_VALUE_WEIGHT" --pub-value-smoothing "$PUB_VALUE_SMOOTHING" \
+    --pub-value-interval "$PUB_VALUE_INTERVAL" \
+    --compile-scope "$COMPILE_SCOPE" --snapshot-gpu-cache "$SNAPSHOT_GPU_CACHE" \
+    --epsilon-chain "$EPSILON_CHAIN" \
     --total-updates "$TOTAL_UPDATES" \
     --lr 1.5e-4 --warmup-frac 0.03 --min-lr-ratio 0.1 \
     --rnad-eta 0.20 --bc-kl-wean-frac 0.05 --bc-kl-weight 0.05 \
     --reg-update-interval 100 --snapshot-interval 250 --checkpoint-interval 250 --log-interval 20 \
     --z-loss-weight 1e-4 --logit-l2-weight 1e-4 \
-    --bf16 --compile
+    --bf16
   rc=$?
   set -e
   if [ "$rc" -ne 0 ] && [ ! -f "$S2_OUT/summary.json" ]; then

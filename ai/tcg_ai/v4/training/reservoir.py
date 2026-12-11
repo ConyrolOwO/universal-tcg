@@ -83,18 +83,24 @@ class ValueReservoir:
         *,
         capacity_per_stratum: int = 2048,
         mixture: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        eviction: str = "reservoir",
     ):
         self._mixture = np.asarray(mixture, dtype=np.float64)
         if self._mixture.shape != (3,) or not np.isfinite(self._mixture).all() or np.any(self._mixture <= 0):
             raise ValueError("three positive finite stratum masses required")
         if not 0 <= tau <= 1 or capacity_per_stratum < 1:
             raise ValueError("invalid residual threshold or capacity")
+        if eviction not in {"reservoir", "fifo"}:
+            raise ValueError(f"unsupported eviction policy {eviction!r}")
         self._tau = tau
         self._capacity = capacity_per_stratum
+        self._eviction = eviction
         self._rng = np.random.default_rng(seed)
         self._games: set[Hashable] = set()
         self._mass = 0.0
         self._bins: list[list[tuple[Any, float, float]]] = [[], [], []]
+        self._cursors = np.zeros(3, dtype=np.int64)
+        self._bin_mass = np.zeros(3, dtype=np.float64)
         self.counts = np.zeros(3, dtype=np.int64)
         self.overlap_count = 0
 
@@ -147,9 +153,16 @@ class ValueReservoir:
             entry = (record, target, mass)
             if len(bucket) < self._capacity:
                 bucket.append(entry)
+                self._bin_mass[s] += mass
+            elif self._eviction == "fifo":
+                pos = int(self._cursors[s])
+                self._bin_mass[s] += mass - bucket[pos][2]
+                bucket[pos] = entry
+                self._cursors[s] = (pos + 1) % self._capacity
             else:
                 j = self._rng.integers(self.counts[s])
                 if j < self._capacity:
+                    self._bin_mass[s] += mass - bucket[j][2]
                     bucket[j] = entry
 
     def sample(self, size: int) -> ValueSample:
@@ -191,7 +204,13 @@ class ValueReservoir:
                 strata.extend([s] * count)
         records, targets, masses = zip(*entries, strict=True)
         s = np.asarray(strata)
-        p = np.asarray(masses) / self._mass
-        # P(驻留) × P(抽中 | 驻留) = available / seen × quota / available。
-        q = quota[s] / (k * self.counts[s])
+        if self._eviction == "fifo":
+            # 滚动环形窗口内以当前驻留帧为近期分布，精确校正分层抽样密度且新帧永不冻结。
+            window_mass = max(float(self._bin_mass.sum()), 1e-12)
+            p = np.asarray(masses) / window_mass
+            q = quota[s] / (k * available[s])
+        else:
+            p = np.asarray(masses) / self._mass
+            # P(驻留) × P(抽中 | 驻留) = available / seen × quota / available。
+            q = quota[s] / (k * self.counts[s])
         return ValueSample(list(records), np.asarray(targets), s, p, q, p / q)

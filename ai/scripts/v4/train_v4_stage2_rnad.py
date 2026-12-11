@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import random
 import sys
@@ -20,7 +21,6 @@ import time
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -45,12 +45,14 @@ from tcg_ai.v4.training.distributed import (
 )
 from tcg_ai.v4.training.runtime import ROOT, bridge
 from tcg_ai.v4.training.shards import FrameRecord
+from tcg_ai.v4.training.stage2_compile import Stage2Compiler
 from tcg_ai.v4.training.stage2_runner import (
     CompiledSnapshotCache,
     RolloutBatch,
     run_chunked_rnad_update,
     split_obs_to_frame_records,
 )
+from tcg_ai.v4.training.stage2_timing import Stage2Timing
 
 _CHAIN_COL = FEAT4_COLUMNS["global"].index("is_chain_window")
 
@@ -261,6 +263,7 @@ def _select_group_actions(
     use_bf16: bool,
     diagnostics: ChainDiagnostics,
     torch_rng: torch.Generator,
+    timing: Stage2Timing | None = None,
 ) -> tuple[dict[int, tuple[FrameRecord, float, float, bool]], list[int]]:
     """对同策略槽位组执行一次 Rust 批量观察枚举与 GPU 前向，返回逐槽决策记录与异常槽"""
     out: dict[int, tuple[FrameRecord, float, float, bool]] = {}
@@ -268,14 +271,23 @@ def _select_group_actions(
     if not slots:
         return out, errored
 
+    if timing is not None:
+        timing.start()
     batch = pool.observe_and_legal_batch(slots, limit=limit)
+    if timing is not None:
+        timing.stop("rollout_rust")
     for err_slot, _msg in batch["errors"]:
         errored.append(int(err_slot))
 
     # 正常经 fold_forced 后极少出现 forced_slots，若触达 max_forced 仍平滑兼容。
     forced_slots = batch["forced_slots"].tolist()
     if forced_slots:
+        if timing is not None:
+            timing.start()
         forced_obs = pool.observe()
+        if timing is not None:
+            timing.stop("rollout_rust")
+            timing.start()
         obs_idx_by_slot = {int(s): idx for idx, s in enumerate(forced_obs["slot_ids"].tolist())}
         for f_slot, f_path in zip(forced_slots, batch["forced_paths"], strict=True):
             if f_slot not in obs_idx_by_slot:
@@ -287,14 +299,21 @@ def _select_group_actions(
             sub_obs = _extract_single_slot_obs(forced_obs, obs_idx_by_slot[f_slot])
             rec = split_obs_to_frame_records(sub_obs, [p_arr], [(m_syms, m_lens)], is_forced=[True])[0]
             out[int(f_slot)] = (rec, 0.0, 0.5, bool(critical_frames(sub_obs)[0]))
+        if timing is not None:
+            timing.stop("rollout_split_records")
 
     m_slots = batch["model_slots"].tolist()
     if not m_slots:
         return out, errored
 
     obs = batch["observation"]
+    if timing is not None:
+        timing.start()
     crit_flags = critical_frames(obs)
     world_batch = adapt_batch(obs, device=device, config=runner.config)
+    if timing is not None:
+        timing.stop("rollout_adapt_h2d")
+        timing.start()
     with torch.inference_mode(), torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
         encoded = runner.encode(world_batch)
         v_probs = encoded.v_pub_logit.float().sigmoid().cpu().numpy()
@@ -305,6 +324,8 @@ def _select_group_actions(
         log_pi_all: torch.Tensor | None = None
         if int(frame_offs[-1]) > 0:
             log_pi_all = runner.decoder.score_sequences(encoded, seqs, frame_offs, masks).log_pi.float().cpu()
+    if timing is not None:
+        timing.stop("rollout_gpu_fwd")
 
     path_offs = seqs["offsets"]
     path_syms = seqs["symbols"]
@@ -353,15 +374,30 @@ def _select_group_actions(
             chosen_logp.append(beh_lp)
         else:
             # 罕见超宽动作节点回退至 Beam Search 并单次查询该路径的原生掩码。
-            with torch.inference_mode():
+            if timing is not None:
+                timing.start()
+            with (
+                torch.inference_mode(),
+                torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16),
+            ):
                 single = encoded.select(torch.tensor([i], device=device))
-                mask_fn = partial(pool.prefix_mask, int(slot))
-                candidates = beam_search(runner.decoder, single, mask_fn, beam_width)
+                candidates = beam_search(
+                    runner.decoder,
+                    single,
+                    lambda paths, slot=int(slot): pool.prefix_masks([(slot, p) for p in paths]),
+                    beam_width,
+                )
+            if timing is not None:
+                timing.stop("rollout_gpu_fwd")
             beam_lp = torch.tensor([sc for _, sc in candidates], dtype=torch.float32)
             beam_dist = torch.log_softmax(beam_lp / max(temperature, 1e-4), dim=0)
             pick = int(torch.multinomial(beam_dist.exp(), 1, generator=torch_rng).item())
             path_list = candidates[pick][0]
+            if timing is not None:
+                timing.start()
             native_masks = pool.prefix_masks([(int(slot), path_list[:k]) for k in range(len(path_list))])
+            if timing is not None:
+                timing.stop("rollout_rust")
             chosen_paths.append(np.asarray(path_list, dtype=np.uint64).reshape(-1, 4))
             chosen_masks.append(
                 (
@@ -371,7 +407,11 @@ def _select_group_actions(
             )
             chosen_logp.append(float(beam_dist[pick].item()))
 
+    if timing is not None:
+        timing.start()
     records = split_obs_to_frame_records(obs, chosen_paths, chosen_masks)
+    if timing is not None:
+        timing.stop("rollout_split_records")
     for i, slot in enumerate(m_slots):
         out[int(slot)] = (records[i], chosen_logp[i], float(v_probs[i]), bool(crit_flags[i]))
     return out, errored
@@ -448,6 +488,7 @@ def _collect_unroll(
     torch_rng: torch.Generator,
     next_game_id: list[int],
     diagnostics: ChainDiagnostics,
+    timing: Stage2Timing | None = None,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
     """执行 `unroll_steps × num_envs` 并发自博弈采样并维护蓄水池与联赛结果"""
     num_envs = len(episodes)
@@ -475,7 +516,11 @@ def _collect_unroll(
         main_frozen_model.eval()
 
     for t in range(unroll_steps):
+        if timing is not None:
+            timing.start()
         info = pool.active_actors()
+        if timing is not None:
+            timing.stop("rollout_rust")
         live_slots = info["slot_ids"].tolist()
         live_actors = info["actors"].tolist()
         actor_by_slot = dict(zip(live_slots, live_actors, strict=True))
@@ -514,6 +559,7 @@ def _collect_unroll(
             use_bf16=use_bf16,
             diagnostics=diagnostics,
             torch_rng=torch_rng,
+            timing=timing,
         )
         step_decisions.update(dec_l)
         err_slots.update(err_l)
@@ -524,7 +570,11 @@ def _collect_unroll(
                 opp_runner = main_frozen_model
             else:
                 assert snap_path is not None
+                if timing is not None:
+                    timing.start()
                 opp_runner = snapshot_cache.get_runner(snap_id, snap_path)
+                if timing is not None:
+                    timing.stop("rollout_snapshot_copy")
             dec_o, err_o = _select_group_actions(
                 pool,
                 opp_runner,
@@ -538,6 +588,7 @@ def _collect_unroll(
                 use_bf16=use_bf16,
                 diagnostics=diagnostics,
                 torch_rng=torch_rng,
+                timing=timing,
             )
             step_decisions.update(dec_o)
             err_slots.update(err_o)
@@ -546,7 +597,11 @@ def _collect_unroll(
         valid_slots = sorted(step_decisions)
         priv_by_slot: dict[int, np.ndarray] = {}
         if valid_slots:
+            if timing is not None:
+                timing.start()
             priv_raw = pool.observe_privileged_for_slots(valid_slots, top_k=3)
+            if timing is not None:
+                timing.stop("rollout_rust")
             p_offs = priv_raw["offsets"]
             p_cards = priv_raw["cards"]
             for idx, s in enumerate(priv_raw["slot_ids"].tolist()):
@@ -585,7 +640,11 @@ def _collect_unroll(
 
         reset_needed: list[int] = list(err_slots)
         if step_actions:
+            if timing is not None:
+                timing.start()
             winners, errors, _ = pool.step_resilient_and_fold_forced(step_actions, max_forced=max_forced)
+            if timing is not None:
+                timing.stop("rollout_rust")
             for (s, _), winner, err in zip(step_actions, winners, errors, strict=True):
                 ep = episodes[s]
                 ep.steps += 1
@@ -626,6 +685,8 @@ def _collect_unroll(
                     reset_needed.append(s)
 
         if reset_needed:
+            if timing is not None:
+                timing.start()
             e_r, d_r = _reset_and_fold_slots(
                 pool,
                 sorted(set(reset_needed)),
@@ -638,6 +699,8 @@ def _collect_unroll(
                 exploiter_mode=exploiter_mode,
                 max_forced=max_forced,
             )
+            if timing is not None:
+                timing.stop("rollout_rust")
             error_games += e_r
             completed_games += d_r
 
@@ -648,14 +711,28 @@ def _collect_unroll(
     next_valid = (~done[-1]) & valid_mask[-1]
     boot_slots = [s for s in range(num_envs) if bool(next_valid[s])]
     if boot_slots:
+        if timing is not None:
+            timing.start()
         obs_end = pool.observe()
+        if timing is not None:
+            timing.stop("rollout_rust")
         obs_slots = obs_end["slot_ids"].tolist()
         dummy_paths = [np.empty((0, 4), dtype=np.uint64)] * len(obs_slots)
         dummy_masks = [(np.empty((0, 4), dtype=np.uint64), np.empty(0, dtype=np.uint64))] * len(obs_slots)
+        if timing is not None:
+            timing.start()
         end_recs = split_obs_to_frame_records(obs_end, dummy_paths, dummy_masks)
+        if timing is not None:
+            timing.stop("rollout_split_records")
         rec_by_slot = dict(zip(obs_slots, end_recs, strict=True))
         live_boot = [s for s in boot_slots if s in rec_by_slot]
-        priv_end = pool.observe_privileged_for_slots(live_boot, top_k=3) if live_boot else None
+        priv_end = None
+        if live_boot:
+            if timing is not None:
+                timing.start()
+            priv_end = pool.observe_privileged_for_slots(live_boot, top_k=3)
+            if timing is not None:
+                timing.stop("rollout_rust")
         p_by_slot: dict[int, np.ndarray] = {}
         if priv_end is not None:
             p_offs = priv_end["offsets"]
@@ -780,6 +857,22 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--value-batch", type=int, default=128)
     cli.add_argument("--reservoir-capacity", type=int, default=2048)
     cli.add_argument("--reservoir-tau", type=float, default=0.35)
+    cli.add_argument(
+        "--reservoir-eviction",
+        choices=("reservoir", "fifo"),
+        default="reservoir",
+        help="蓄水池淘汰策略：reservoir 为 Algorithm R，fifo 为近期滚动环形窗口",
+    )
+    cli.add_argument(
+        "--pub-value-mode",
+        choices=("reservoir", "onpolicy_vtrace", "hybrid"),
+        default="reservoir",
+        help="公开价值监督方式：reservoir 仅蓄水池，onpolicy_vtrace 同流无偏 V-trace，hybrid 两者混合",
+    )
+    cli.add_argument("--pub-vtrace-weight", type=float, default=0.5)
+    cli.add_argument("--pub-value-weight", type=float, default=1.0)
+    cli.add_argument("--pub-value-smoothing", type=float, default=0.0)
+    cli.add_argument("--pub-value-interval", type=int, default=1)
     league_grp = cli.add_mutually_exclusive_group()
     league_grp.add_argument("--enable-league", dest="enable_league", action="store_true", default=True)
     league_grp.add_argument("--disable-league", dest="enable_league", action="store_false")
@@ -787,6 +880,7 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--exploiter-reset-interval", type=int, default=250)
     cli.add_argument("--active-history-opponents", type=int, default=2)
     cli.add_argument("--active-opponent-refresh-games", type=int, default=8)
+    cli.add_argument("--snapshot-gpu-cache", type=int, default=4, help="每卡驻留的联赛推理快照数")
     cli.add_argument("--z-loss-weight", type=float, default=1e-4)
     cli.add_argument("--logit-l2-weight", type=float, default=1e-4)
     cli.add_argument("--grad-clip", type=float, default=1.0)
@@ -795,7 +889,9 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--max-game-steps", type=int, default=1024)
     cli.add_argument("--max-forced", type=int, default=64)
     cli.add_argument("--bf16", action="store_true")
-    cli.add_argument("--compile", action="store_true")
+    cli.add_argument("--compile", action="store_true", help="兼容旧用法，等价于 --compile-scope learner")
+    cli.add_argument("--compile-scope", choices=("none", "encoder", "learner", "all"), help="主策略编译范围")
+    cli.add_argument("--profile-timing", action="store_true", help="同步记录每步分段墙钟和显存峰值")
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     cli.add_argument("--seed", type=int, default=20261210)
     args = cli.parse_args()
@@ -813,12 +909,22 @@ def parse_args() -> argparse.Namespace:
             args.reservoir_capacity,
             args.exploiter_reset_interval,
             args.active_opponent_refresh_games,
+            args.snapshot_gpu_cache,
+            args.pub_value_interval,
         )
         < 1
     ):
         cli.error("environment, step, interval and capacity arguments must be positive")
     if not 0.0 <= args.exploiter_update_ratio <= 0.5:
         cli.error("exploiter-update-ratio must be in [0, 0.5]")
+    if not math.isfinite(args.pub_vtrace_weight) or args.pub_vtrace_weight < 0.0:
+        cli.error("pub-vtrace-weight must be nonnegative and finite")
+    if not math.isfinite(args.pub_value_weight) or args.pub_value_weight < 0.0:
+        cli.error("pub-value-weight must be nonnegative and finite")
+    if not 0.0 <= args.pub_value_smoothing <= 1.0:
+        cli.error("pub-value-smoothing must be in [0, 1]")
+    if args.compile_scope is None:
+        args.compile_scope = "learner" if args.compile else "none"
     return args
 
 
@@ -830,6 +936,15 @@ def _load_init_weights(path: Path, model: V4Model, metadata: dict[str, str]) -> 
     if ckpt.get("feat_abi_version") != "feat4" or ckpt.get("card_ids_sha256") != metadata["card_ids_sha256"]:
         raise ValueError("init checkpoint ABI or card_ids_sha256 mismatch")
     model.load_state_dict(ckpt["model"])
+
+
+def _load_optimizer_state(optimizer: torch.optim.AdamW, state: dict[str, Any]) -> None:
+    # AdamW 使用载入的 param_groups 决定 step 张量设备，须在恢复之前选定融合路径。
+    fused = optimizer.defaults["fused"]
+    param_groups = [
+        dict(group, fused=fused, foreach=None if fused else group.get("foreach")) for group in state["param_groups"]
+    ]
+    optimizer.load_state_dict({**state, "param_groups": param_groups})
 
 
 def main() -> None:
@@ -880,7 +995,10 @@ def main() -> None:
 
         reg_net.load_state_dict(model.state_dict())
         optimizer = torch.optim.AdamW(
-            [*model.parameters(), *critic.parameters()], lr=args.lr, weight_decay=args.weight_decay
+            [*model.parameters(), *critic.parameters()],
+            lr=args.lr,
+            weight_decay=args.weight_decay,
+            fused=device.type == "cuda",
         )
 
         use_exploiter = bool(args.enable_league and args.exploiter_update_ratio > 0.0)
@@ -892,6 +1010,7 @@ def main() -> None:
                 [*exploiter_model.parameters(), *exploiter_critic.parameters()],  # type: ignore[union-attr]
                 lr=args.lr,
                 weight_decay=args.weight_decay,
+                fused=device.type == "cuda",
             )
             if use_exploiter
             else None
@@ -913,7 +1032,7 @@ def main() -> None:
             model.load_state_dict(ckpt["model"])
             critic.load_state_dict(ckpt["critic"])
             reg_net.load_state_dict(ckpt["reg_net"])
-            optimizer.load_state_dict(ckpt["optimizer"])
+            _load_optimizer_state(optimizer, ckpt["optimizer"])
             start_update = int(ckpt.get("update", 0))
             counters.update({k: int(v) for k, v in ckpt.get("counters", {}).items()})
             if league is not None and ckpt.get("league") is not None:
@@ -925,7 +1044,7 @@ def main() -> None:
                 exploiter_model.load_state_dict(exp_state["model"])
                 exploiter_critic.load_state_dict(exp_state["critic"])
                 exploiter_reg_net.load_state_dict(exp_state["reg_net"])
-                exploiter_optimizer.load_state_dict(exp_state["optimizer"])
+                _load_optimizer_state(exploiter_optimizer, exp_state["optimizer"])
 
         broadcast_modules(model, critic, reg_net)
         if (
@@ -938,21 +1057,14 @@ def main() -> None:
         if bc_ref_net is not None:
             broadcast_modules(bc_ref_net)
 
-        if args.compile:
-            model.enable_compile()
-            reg_net.enable_compile()
-            if exploiter_model is not None and exploiter_reg_net is not None:
-                exploiter_model.enable_compile()
-                exploiter_reg_net.enable_compile()
-            if bc_ref_net is not None:
-                bc_ref_net.enable_compile()
-
-        snapshot_cache = CompiledSnapshotCache(cfg, table, device, compile_net=args.compile)
+        stage2_compiler = Stage2Compiler(model, args.compile_scope) if args.compile_scope != "none" else None
+        snapshot_cache = CompiledSnapshotCache(cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache)
         opp_mgr = _ActiveOpponentManager(args.active_history_opponents, args.active_opponent_refresh_games)
         reservoir = ValueReservoir(
             tau=args.reservoir_tau,
             seed=args.seed + rank * 1337,
             capacity_per_stratum=args.reservoir_capacity,
+            eviction=args.reservoir_eviction,
         )
         rng = random.Random(args.seed + rank * 100_003 + start_update)
         torch_rng = torch.Generator(device="cpu").manual_seed(args.seed + rank * 100_003 + start_update)
@@ -1011,12 +1123,16 @@ def main() -> None:
             print(
                 f"[V4-Stage2] tier={args.tier} params={num_params:,} world_size={world_size} "
                 f"envs={args.num_envs}/gpu unroll={args.unroll_steps} chunk={args.learner_chunk_steps} "
-                f"league={args.enable_league} exploiter={use_exploiter} bf16={use_bf16} compile={args.compile} "
+                f"league={args.enable_league} exploiter={use_exploiter} bf16={use_bf16} "
+                f"compile_scope={args.compile_scope} snapshot_gpu_cache={args.snapshot_gpu_cache} "
                 f"start={start_update} target={args.total_updates}",
                 flush=True,
             )
 
         metrics_path = args.out_dir / "metrics.jsonl"
+        if args.profile_timing:
+            profile_name = "profile-timing.jsonl" if world_size == 1 else f"profile-timing-rank{rank}.jsonl"
+            profile_path = args.out_dir / profile_name
         latest_ckpt = args.out_dir / "latest.pt"
         latest_inf = args.out_dir / "stage2_rnad.inference.safetensors"
         t_window = time.perf_counter()
@@ -1025,6 +1141,7 @@ def main() -> None:
         t_start = t_window
 
         for update in range(start_update + 1, args.total_updates + 1):
+            timing = Stage2Timing(device) if args.profile_timing else None
             lr = cosine_lr(update - 1, args.total_updates, args.lr, args.warmup_frac, args.min_lr_ratio)
             for grp in optimizer.param_groups:
                 grp["lr"] = lr
@@ -1038,6 +1155,8 @@ def main() -> None:
                     run_exp = True
 
             if run_exp:
+                if timing is not None:
+                    timing.start()
                 assert exp_pool is not None and exploiter_model is not None and exploiter_critic is not None
                 assert exploiter_reg_net is not None and exploiter_optimizer is not None and league is not None
                 for grp in exploiter_optimizer.param_groups:
@@ -1118,6 +1237,8 @@ def main() -> None:
                     league.exploiter_steps = 0
                     league.exploiter_wins = 0.0
                     league.exploiter_games = 0
+                if timing is not None:
+                    timing.stop("exploiter")
 
             # 主策略更新步。
             in_critic_warmup = bool(args.reset_priv_critic and update <= args.critic_warmup_updates)
@@ -1144,6 +1265,7 @@ def main() -> None:
                 torch_rng=torch_rng,
                 next_game_id=next_game_id,
                 diagnostics=diagnostics,
+                timing=timing,
             )
 
             # 跨卡同步游戏统计与 PFSP 联赛胜负记录。
@@ -1178,7 +1300,13 @@ def main() -> None:
 
             # 按需从三层互斥蓄水池抽样公开价值批次（需池内已有完赛样本）。
             val_sample = None
-            if not in_critic_warmup and int(reservoir.counts.sum()) >= 8:
+            if (
+                not in_critic_warmup
+                and args.pub_value_mode != "onpolicy_vtrace"
+                and args.pub_value_weight
+                and update % args.pub_value_interval == 0
+                and int(reservoir.counts.sum()) >= 8
+            ):
                 val_sample = reservoir.sample(min(args.value_batch, int(reservoir.counts.sum())))
 
             wean_steps = max(1, int(args.total_updates * args.bc_kl_wean_frac))
@@ -1207,9 +1335,25 @@ def main() -> None:
                 bc_ref_net=bc_ref_net,
                 bc_kl_weight=bc_w,
                 value_sample=val_sample,
+                pub_value_mode=args.pub_value_mode,
+                pub_vtrace_weight=args.pub_vtrace_weight,
+                pub_value_weight=args.pub_value_weight,
+                pub_value_smoothing=args.pub_value_smoothing,
+                pub_value_interval=args.pub_value_interval,
+                update=update,
                 critic_warmup=in_critic_warmup,
                 grad_clip=args.grad_clip,
+                stage2_compiler=stage2_compiler,
+                timing=timing,
             )
+            if timing is not None:
+                timing_row = {"update": update, **timing.metrics()}
+                if stage2_compiler is not None:
+                    from torch._dynamo.utils import counters as dynamo_counters
+
+                    timing_row["dynamo_unique_graphs"] = dynamo_counters["stats"]["unique_graphs"]
+                with profile_path.open("a", encoding="utf-8") as profile_file:
+                    profile_file.write(json.dumps(timing_row) + "\n")
 
             if update % args.reg_update_interval == 0:
                 reg_net.load_state_dict(model.state_dict())

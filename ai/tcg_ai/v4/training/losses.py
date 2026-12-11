@@ -45,10 +45,12 @@ def _vector(x, ref: Tensor, dtype=torch.float32) -> Tensor:
     return result
 
 
-def _public_loss(logits: Tensor, targets, weights) -> Tensor:
+def _public_loss(logits: Tensor, targets, weights, *, smoothing: float = 0.0) -> Tensor:
     targets = _vector(targets, logits)
     if torch.any((targets < 0) | (targets > 1)):
         raise ValueError("public outcomes must be probabilities")
+    if smoothing:
+        targets = targets * (1.0 - smoothing) + 0.5 * smoothing
     terms = F.binary_cross_entropy_with_logits(logits.float(), targets, reduction="none")
     if weights is not None:
         weights = _vector(weights, logits)
