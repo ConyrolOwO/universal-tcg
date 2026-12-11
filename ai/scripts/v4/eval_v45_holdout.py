@@ -1,0 +1,284 @@
+"""在冻结的 V4.5 ≥40 对双向翻转留出评测集上评测任意 V4 推理检查点。"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from safetensors import safe_open
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tcg_ai.contracts import compute_card_ids_sha256
+from tcg_ai.embeddings import load_aligned_card_features
+from tcg_ai.v4 import V4Model, V4ModelConfig, adapt_batch
+from tcg_ai.v4.checkpoint import load_v4_inference_safetensors
+from tcg_ai.v4.training.chain_supervision import _load_obs_npz
+from tcg_ai.v4.training.runtime import ROOT, bridge
+
+DEFAULT_PACK = (
+    ROOT.parent
+    / "tcg_database_v2/packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
+)
+DEFAULT_EMB = (
+    ROOT.parent
+    / "tcg_database_v2/embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors"
+)
+DEFAULT_DECKS = ROOT / "decks/reference/tournament"
+DEFAULT_HOLDOUT_DIR = ROOT / "target/v45-step2-review"
+DEFAULT_WEIGHTS = ROOT / "runs/v4_base_feat4_3x4090/stage2_rnad/snapshots/rnad_u008000.inference.safetensors"
+
+
+def _wilson95(hits: int, total: int) -> list[float] | None:
+    """计算二项成功率的 Wilson 95% 置信区间"""
+    if total <= 0:
+        return None
+    z = 1.959964
+    p = hits / total
+    den = 1.0 + z * z / total
+    mid = (p + z * z / (2.0 * total)) / den
+    rad = z * math.sqrt((p * (1.0 - p) + z * z / (4.0 * total)) / total) / den
+    return [max(0.0, mid - rad), min(1.0, mid + rad)]
+
+
+def _load_model(ext: Any, pack: Path, decks: Path, emb: Path, weights: Path, device: torch.device) -> V4Model:
+    """按推理权重元数据严格加载冻结公开模型"""
+    pool = ext.Feat4EnvPool(str(pack), str(decks), 1, known_to_viewer=True)
+    with safe_open(str(weights), framework="pt") as handle:
+        cfg_dict = json.loads(handle.metadata()["model_config_json"])
+    cfg_dict["buckets"] = tuple(cfg_dict["buckets"])
+    table = load_aligned_card_features(
+        pool.card_ids,
+        emb,
+        struct_features=pool.card_struct_features(),
+        fallback_emb_dim=1024,
+    )
+    emb_sha = table.embedding_sha256 or hashlib.sha256(table.frozen_embeddings.contiguous().numpy()).hexdigest()
+    model = V4Model(V4ModelConfig(**cfg_dict), table)
+    load_v4_inference_safetensors(
+        weights,
+        model,
+        card_ids_sha256=compute_card_ids_sha256(pool.card_ids),
+        embedding_sha256=emb_sha,
+    )
+    return model.to(device).eval()
+
+
+@torch.inference_mode()
+def _score_v_pub(model: V4Model, obs: dict[str, Any], device: torch.device) -> float:
+    """计算单帧 FP32 公开胜率预测"""
+    batch = adapt_batch(obs, device=device, config=model.config)
+    return float(model.encode(batch).v_pub_logit.float().sigmoid().item())
+
+
+@torch.inference_mode()
+def _score_pair_paths(
+    model: V4Model,
+    obs: dict[str, Any],
+    pair_npz: Path,
+    device: torch.device,
+) -> tuple[float, float, float]:
+    """在单帧上计算 `(log_pi_preferred, log_pi_disfavored, v_pub)`"""
+    with np.load(pair_npz, allow_pickle=False) as pair:
+        pref_p = np.asarray(pair["preferred_path"], dtype=np.uint64).reshape(-1, 4)
+        pref_ms = np.asarray(pair["preferred_mask_syms"], dtype=np.uint64).reshape(-1, 4)
+        pref_ml = np.asarray(pair["preferred_mask_lens"], dtype=np.int64)
+        disf_p = np.asarray(pair["disfavored_path"], dtype=np.uint64).reshape(-1, 4)
+        disf_ms = np.asarray(pair["disfavored_mask_syms"], dtype=np.uint64).reshape(-1, 4)
+        disf_ml = np.asarray(pair["disfavored_mask_lens"], dtype=np.int64)
+
+    seqs = {
+        "offsets": np.asarray([0, len(pref_p), len(pref_p) + len(disf_p)], dtype=np.uint64),
+        "symbols": np.concatenate([pref_p, disf_p], axis=0),
+    }
+    mask_lens = np.concatenate([pref_ml, disf_ml], axis=0)
+    masks = {
+        "offsets": np.concatenate([np.zeros(1, dtype=np.uint64), np.cumsum(mask_lens, dtype=np.uint64)]),
+        "symbols": np.concatenate([pref_ms, disf_ms], axis=0),
+    }
+    world = model.encode(adapt_batch(obs, device=device, config=model.config))
+    scores = model.decoder.score_sequences(world, seqs, np.asarray([0, 2], dtype=np.int64), masks)
+    lp = scores.log_pi.float().cpu().tolist()
+    return float(lp[0]), float(lp[1]), float(world.v_pub_logit.float().sigmoid().item())
+
+
+def evaluate_holdout(model: V4Model, holdout_dir: Path, device: torch.device) -> dict[str, Any]:
+    """在锁定留出集的全部三大双向翻转类别上计算逐对指标与汇总统计"""
+    spec = json.loads((holdout_dir / "holdout_flips.json").read_text(encoding="utf-8"))
+
+    # 1) 类别 A：同链项正反席位受益人翻转。
+    ben_rows = []
+    provably_lost_vals = []
+    for pair in spec["beneficiary_flip_pairs"]:
+        w_obs = _load_obs_npz(holdout_dir / pair["winner_view"]["obs_file"])
+        l_obs = _load_obs_npz(holdout_dir / pair["loser_view"]["obs_file"])
+        v_win = _score_v_pub(model, w_obs, device)
+        v_lose = _score_v_pub(model, l_obs, device)
+        order_hit = v_win > v_lose
+        sign_flip_hit = v_win > 0.5 > v_lose
+        if pair["loser_view"].get("provably_lost_public", False):
+            provably_lost_vals.append(v_lose)
+        ben_rows.append(
+            {
+                "pair_id": pair["pair_id"],
+                "seed": pair["seed"],
+                "top_card": pair["top_card"],
+                "v_win": v_win,
+                "v_lose": v_lose,
+                "margin": v_win - v_lose,
+                "order_hit": order_hit,
+                "bidirectional_sign_hit": sign_flip_hit,
+                "provably_lost_public": bool(pair["loser_view"].get("provably_lost_public", False)),
+            }
+        )
+
+    # 2) 类别 B：认证正/负链响应双向翻转对。
+    resp_rows = []
+    pos_hits = 0
+    neg_hits = 0
+    own_pos_hits, own_pos_n = 0, 0
+    own_neg_hits, own_neg_n = 0, 0
+    for pair in spec["response_direction_flip_pairs"]:
+        pos = pair["positive"]
+        neg = pair["negative"]
+        p_obs = _load_obs_npz(holdout_dir / pos["obs_file"])
+        n_obs = _load_obs_npz(holdout_dir / neg["obs_file"])
+        lp_pos_pref, lp_pos_disf, _ = _score_pair_paths(model, p_obs, holdout_dir / pos["pair_file"], device)
+        lp_neg_pref, lp_neg_disf, _ = _score_pair_paths(model, n_obs, holdout_dir / neg["pair_file"], device)
+        p_ok = lp_pos_pref > lp_pos_disf
+        n_ok = lp_neg_pref > lp_neg_disf
+        pos_hits += int(p_ok)
+        neg_hits += int(n_ok)
+        if pos.get("top_own"):
+            own_pos_n += 1
+            own_pos_hits += int(p_ok)
+        if neg.get("top_own"):
+            own_neg_n += 1
+            own_neg_hits += int(n_ok)
+        resp_rows.append(
+            {
+                "pair_id": pair["pair_id"],
+                "pos_seed": pos["seed"],
+                "neg_seed": neg["seed"],
+                "pos_react": pos["react_name"],
+                "neg_react": neg["react_name"],
+                "pos_margin": lp_pos_pref - lp_pos_disf,
+                "neg_margin": lp_neg_pref - lp_neg_disf,
+                "pos_hit": p_ok,
+                "neg_hit": n_ok,
+                "bidirectional_hit": bool(p_ok and n_ok),
+            }
+        )
+
+    # 3) 类别 C：同家族兄弟目标辨别对。
+    tgt_rows = []
+    for pair in spec["target_choice_flip_pairs"]:
+        obs = _load_obs_npz(holdout_dir / pair["obs_file"])
+        lp_pref, lp_disf, _ = _score_pair_paths(model, obs, holdout_dir / pair["pair_file"], device)
+        hit = lp_pref > lp_disf
+        tgt_rows.append(
+            {
+                "pair_id": pair["pair_id"],
+                "seed": pair["seed"],
+                "contrast_tag": pair["contrast_tag"],
+                "preferred": pair["preferred_name"],
+                "disfavored": pair["disfavored_name"],
+                "margin": lp_pref - lp_disf,
+                "hit": bool(hit),
+            }
+        )
+
+    n_ben = len(ben_rows)
+    ben_order_hits = sum(r["order_hit"] for r in ben_rows)
+    ben_sign_hits = sum(r["bidirectional_sign_hit"] for r in ben_rows)
+
+    n_resp = len(resp_rows)
+    resp_bi_hits = sum(r["bidirectional_hit"] for r in resp_rows)
+
+    n_tgt = len(tgt_rows)
+    tgt_hits = sum(r["hit"] for r in tgt_rows)
+
+    total_pairs = n_ben + n_resp + n_tgt
+    total_bi_hits = ben_sign_hits + resp_bi_hits + tgt_hits
+
+    return {
+        "summary": {
+            "total_certified_pairs": total_pairs,
+            "overall_bidirectional_hits": total_bi_hits,
+            "overall_bidirectional_acc": total_bi_hits / max(1, total_pairs),
+            "overall_wilson95": _wilson95(total_bi_hits, total_pairs),
+            "beneficiary_flip": {
+                "n": n_ben,
+                "order_hits": ben_order_hits,
+                "order_acc": ben_order_hits / max(1, n_ben),
+                "bidirectional_sign_hits": ben_sign_hits,
+                "bidirectional_sign_acc": ben_sign_hits / max(1, n_ben),
+                "bidirectional_sign_wilson95": _wilson95(ben_sign_hits, n_ben),
+                "mean_v_win": float(np.mean([r["v_win"] for r in ben_rows])) if n_ben else None,
+                "mean_v_lose": float(np.mean([r["v_lose"] for r in ben_rows])) if n_ben else None,
+                "provably_lost_n": len(provably_lost_vals),
+                "provably_lost_v_pub_mean": float(np.mean(provably_lost_vals)) if provably_lost_vals else None,
+                "provably_lost_v_pub_p90": float(np.quantile(provably_lost_vals, 0.90)) if provably_lost_vals else None,
+            },
+            "response_direction_flip": {
+                "n": n_resp,
+                "bidirectional_hits": resp_bi_hits,
+                "bidirectional_acc": resp_bi_hits / max(1, n_resp),
+                "bidirectional_wilson95": _wilson95(resp_bi_hits, n_resp),
+                "positive_react_acc": pos_hits / max(1, n_resp),
+                "negative_pass_acc": neg_hits / max(1, n_resp),
+                "own_chain_positive_acc": own_pos_hits / own_pos_n if own_pos_n else None,
+                "own_chain_positive_n": own_pos_n,
+                "own_chain_self_counter_avoid_acc": own_neg_hits / own_neg_n if own_neg_n else None,
+                "own_chain_self_counter_avoid_n": own_neg_n,
+            },
+            "target_choice_flip": {
+                "n": n_tgt,
+                "hits": tgt_hits,
+                "acc": tgt_hits / max(1, n_tgt),
+                "wilson95": _wilson95(tgt_hits, n_tgt),
+            },
+        },
+        "beneficiary_rows": ben_rows,
+        "response_rows": resp_rows,
+        "target_rows": tgt_rows,
+    }
+
+
+def main() -> None:
+    """加载指定 V4 推理检查点并在锁定的 V4.5 翻转留出集上运行评测"""
+    cli = argparse.ArgumentParser(description="在 V4.5 认证双向翻转留出集上评测 V4 模型")
+    cli.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
+    cli.add_argument("--holdout-dir", type=Path, default=DEFAULT_HOLDOUT_DIR)
+    cli.add_argument("--pack", type=Path, default=DEFAULT_PACK)
+    cli.add_argument("--decks", type=Path, default=DEFAULT_DECKS)
+    cli.add_argument("--embeddings", type=Path, default=DEFAULT_EMB)
+    cli.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    cli.add_argument("--out", type=Path, default=None)
+    args = cli.parse_args()
+
+    torch.set_num_threads(2)
+    torch.set_float32_matmul_precision("highest")
+    device = torch.device(args.device)
+    ext = bridge(training=False)
+    model = _load_model(ext, args.pack, args.decks, args.embeddings, args.weights, device)
+    report = evaluate_holdout(model, args.holdout_dir, device)
+    report["weights"] = str(args.weights)
+    report["device"] = args.device
+    report["dll"] = os.environ.get("TCG_FEAT4_EXTENSION", str(getattr(ext, "__file__", "")))
+
+    out_path = args.out or (args.holdout_dir / f"holdout_eval_{args.weights.stem}.json")
+    out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report["summary"], ensure_ascii=False, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()
