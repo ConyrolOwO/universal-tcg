@@ -361,6 +361,7 @@ fn single_admitted_action_is_still_searchable_and_timeout_is_not_completion() {
 fn quiescence_follows_real_priority_and_preserves_forced_denominator() {
     let (session, pack, request) = super::super::fixtures::search_chain();
     let root = || RiftPosition {
+        fold_equivalent_runes: false,
         session: session.clone(),
         request,
         history: PublicHistory::default(),

@@ -110,6 +110,7 @@ impl PackedPaths {
 }
 
 pub struct SearchRoot<'a> {
+    pub fold_equivalent_runes: bool,
     pub session: &'a Session,
     pub request: SessionRequest,
     pub history: &'a PublicHistory,
@@ -1539,6 +1540,7 @@ impl EnvPool {
         let decks = (self.visibility == OppDecklistVisibility::KnownToViewer)
             .then(|| slot.decks.map(|i| &self.catalog[i]));
         Ok(SearchRoot {
+            fold_equivalent_runes: self.fold_equivalent_runes,
             session,
             request: *request,
             history: &slot.history,

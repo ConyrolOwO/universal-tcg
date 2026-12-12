@@ -24,6 +24,7 @@ use std::{
 
 type Row = (usize, u64, f32, Vec<f32>, Vec<WirePath>);
 type Layout = std::collections::BTreeMap<u8, Vec<Option<u32>>>;
+type SearchTrace = Vec<(usize, Vec<crate::v4::mcts::TraceNode<WirePath>>)>;
 
 fn bad(reason: impl ToString) -> PyErr {
     PyValueError::new_err(reason.to_string())
@@ -42,6 +43,12 @@ fn budget(options: Option<&Bound<'_, PyDict>>) -> PyResult<V4SearchBudget> {
             }
         }
         parse!(
+            unified_fold,
+            skip_forced,
+            exploration,
+            first_budget,
+            local_parameters,
+            pass_extension,
             sims_per_world,
             max_depth,
             quiescence_depth,
@@ -373,6 +380,44 @@ impl PySearch {
     }
     fn is_done(&mut self) -> PyResult<bool> {
         Ok(self.inner()?.iter_mut().all(|(_, s)| s.check_stop()))
+    }
+    /// Offline verification on the sampled branch, after voting. Only the root seat's
+    /// own projection is available. Traversal statistics stay separate from inference.
+    fn diagnostic_positions<'py>(
+        &mut self,
+        py: Python<'py>,
+        slot: usize,
+        world: usize,
+        node_ids: Vec<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (_, s) = self
+            .inner()?
+            .iter_mut()
+            .find(|(k, _)| *k == slot)
+            .ok_or_else(|| bad("unknown slot"))?;
+        if !s.check_stop() {
+            return Err(bad("search still needs evaluations"));
+        }
+        let observations = node_ids
+            .into_iter()
+            .map(|id| {
+                let pos = s
+                    .diagnostic_position(world, id)
+                    .ok_or_else(|| bad("invalid node or seat"))?;
+                Ok(pos.codec().map_err(bad)?.world)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        pack_worlds(py, &observations.iter().collect::<Vec<_>>())
+    }
+    fn diagnostic_tree(&mut self) -> PyResult<SearchTrace> {
+        let searches = self.inner()?;
+        if !searches.iter_mut().all(|(_, s)| s.check_stop()) {
+            return Err(bad("tree diagnostics require a completed search"));
+        }
+        Ok(searches
+            .iter()
+            .map(|(slot, s)| (*slot, s.diagnostic_tree(|p| to_wire(p))))
+            .collect())
     }
     fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         self.inner()?

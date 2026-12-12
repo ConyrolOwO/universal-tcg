@@ -28,6 +28,7 @@ pub type RiftSearch = Search<RiftPosition>;
 type Session = RiftboundSession<'static, Xoshiro256PlusPlus>;
 
 pub struct RiftPosition {
+    fold_equivalent_runes: bool,
     session: Session,
     request: SessionRequest,
     history: PublicHistory,
@@ -47,18 +48,69 @@ impl RiftPosition {
         }
     }
     pub fn codec(&self) -> Result<RequestCodec<'_, 'static, Xoshiro256PlusPlus>, String> {
-        encode_request(
+        let codec = encode_request(
             &self.session,
             self.request,
             self.pack,
             self.first,
             self.deck(),
             self.history.for_viewer(self.request.actor),
-        )
+        )?;
+        Ok(if self.fold_equivalent_runes {
+            codec.fold_equivalent_runes(self.pack)
+        } else {
+            codec
+        })
     }
 }
 impl Position for RiftPosition {
     type Action = Action;
+    fn tactical_key(&self, seq: &Action) -> Option<(u8, usize)> {
+        use tcg_riftbound::duel::{PriorityPrompt, SessionPhase};
+        if !matches!(
+            self.request.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        ) {
+            return None;
+        }
+        let Symbol::Verb(verb) = seq.first()? else {
+            return None;
+        };
+        if !matches!(
+            verb,
+            Verb::Play
+                | Verb::PlayAlt1
+                | Verb::PlayAlt2
+                | Verb::Move
+                | Verb::HideOrSet
+                | Verb::RevealOrFlip
+                | Verb::Activate1
+                | Verb::Activate2
+                | Verb::Activate3
+        ) {
+            return None;
+        }
+        let ptr = seq.iter().find_map(|s| match s {
+            Symbol::Pointer(k) => Some(k.index),
+            _ => None,
+        })?;
+        Some((*verb as u8, ptr))
+    }
+    fn local_parameter(&self) -> bool {
+        use tcg_riftbound::duel::{PriorityPrompt as Q, SessionPhase as S};
+        // Declaration ballots only. In particular, do not run through arbitrary effects,
+        // revealed hands, payment choices, hidden predictions or trigger ordering.
+        matches!(
+            self.request.phase,
+            S::Move
+                | S::Priority(
+                    Q::SpellTarget { .. } | Q::OrderedStrike { .. } | Q::SpellZoneFirst { .. }
+                )
+        )
+    }
+    fn pass_action(&self, path: &Action) -> bool {
+        matches!(path.first(), Some(Symbol::Verb(Verb::Pass)))
+    }
     fn actor(&self) -> u8 {
         self.request.actor.index()
     }
@@ -134,6 +186,7 @@ impl Position for RiftPosition {
         )? {
             SessionProgress::Finished { winner } => Ok(Successor::Winner(winner.index())),
             SessionProgress::Choice(request) => Ok(Successor::Play(Self {
+                fold_equivalent_runes: self.fold_equivalent_runes,
                 session,
                 request,
                 history,
@@ -242,6 +295,7 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
             .map_err(|err| format!("world {i}: {err}"))?;
         let history = root.history.for_search(&session, root.request.actor);
         positions.push(RiftPosition {
+            fold_equivalent_runes: input.budget.unified_fold && root.fold_equivalent_runes,
             session,
             request: root.request,
             history,

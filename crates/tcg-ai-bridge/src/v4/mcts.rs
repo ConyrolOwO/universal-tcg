@@ -8,9 +8,20 @@ use std::{
     time::{Duration, Instant},
 };
 use tcg_core::random::Xoshiro256PlusPlus;
+mod exploration;
+#[cfg(feature = "python")]
+pub(crate) use exploration::TraceNode;
+#[cfg(test)]
+mod v5_guess;
 
 #[derive(Clone, Debug)]
 pub struct V4SearchBudget {
+    pub unified_fold: bool,
+    pub skip_forced: bool,
+    pub exploration: String,
+    pub first_budget: usize,
+    pub local_parameters: bool,
+    pub pass_extension: bool,
     pub sims_per_world: u32,
     pub max_depth: u16,
     pub quiescence_depth: u8,
@@ -31,6 +42,12 @@ pub struct V4SearchBudget {
 impl Default for V4SearchBudget {
     fn default() -> Self {
         Self {
+            unified_fold: false,
+            skip_forced: false,
+            exploration: String::new(),
+            first_budget: 12,
+            local_parameters: false,
+            pass_extension: false,
             sims_per_world: 64,
             max_depth: 64,
             quiescence_depth: 0,
@@ -51,6 +68,13 @@ impl Default for V4SearchBudget {
 }
 impl V4SearchBudget {
     pub fn validate(&self) -> Result<(), String> {
+        if !matches!(
+            self.exploration.as_str(),
+            "" | "puct" | "first_visit" | "gumbel_sh"
+        ) || self.first_budget > 64
+        {
+            return Err("unknown exploration mode or first_budget > 64".into());
+        }
         if self.max_depth == 0
             || self.sims_per_world == 0
             || self.b0 == 0
@@ -92,6 +116,15 @@ pub enum Successor<P> {
 }
 pub trait Position: Sized {
     type Action: Clone + Ord;
+    fn tactical_key(&self, _: &Self::Action) -> Option<(u8, usize)> {
+        None
+    }
+    fn local_parameter(&self) -> bool {
+        false
+    }
+    fn pass_action(&self, _: &Self::Action) -> bool {
+        false
+    }
     fn actor(&self) -> u8;
     fn project(
         &self,
@@ -180,6 +213,7 @@ enum Child {
 }
 #[derive(Clone, Debug, Default)]
 struct Edge {
+    first: u64,
     log_pi: f32,
     prior: f32,
     visits: u32,
@@ -274,6 +308,7 @@ impl<A: Clone + Ord> Policy<A> {
     ) {
         for (a, logp, prior) in &union.entries {
             let edge = self.edges.entry(a.clone()).or_insert_with(|| Edge {
+                first: 0,
                 gumbel_logit: noise.as_mut().map_or(0., |(scale, rng)| {
                     f64::from(*scale) * f64::from(sample_gumbel(*rng))
                 }),
@@ -310,6 +345,8 @@ struct Union<A> {
 }
 
 struct Node<P: Position> {
+    auto: bool,
+    explore: Option<Box<exploration::Schedule<P::Action>>>,
     state: Box<P>,
     policy: Policy<P::Action>,
     visits: u32,
@@ -319,6 +356,8 @@ struct Node<P: Position> {
 impl<P: Position> Node<P> {
     fn new(state: P) -> Self {
         Self {
+            auto: false,
+            explore: None,
             state: Box::new(state),
             policy: Policy::new(),
             visits: 0,
@@ -345,6 +384,8 @@ impl<P: Position> Node<P> {
     }
 }
 struct Tree<P: Position> {
+    simulation: u64,
+    skipped: usize,
     nodes: Vec<Node<P>>,
     cursor: usize,
     path: Vec<(usize, P::Action)>,
@@ -355,6 +396,8 @@ struct Tree<P: Position> {
 impl<P: Position> Tree<P> {
     fn new(position: P, seed: u64) -> Self {
         Self {
+            skipped: 0,
+            simulation: 0,
             nodes: vec![Node::new(position)],
             cursor: 0,
             path: Vec::new(),
@@ -376,6 +419,7 @@ impl<P: Position> Tree<P> {
             parent.visits += 1;
         }
         self.cursor = 0;
+        self.skipped = 0;
         self.quiet = None;
     }
     /// Run at most one simulation per wave, pausing at every required inference.
@@ -384,14 +428,30 @@ impl<P: Position> Tree<P> {
         b: &V4SearchBudget,
         deadline: Instant,
         stats: &mut Telemetry,
+        started: &mut u64,
     ) -> Result<Option<usize>, String> {
         while Instant::now() < deadline {
             let node = &self.nodes[self.cursor];
             if node.policy.edges.is_empty() {
                 return Ok(Some(b.b0));
             }
-            if self.path.len() >= usize::from(b.max_depth)
-                || self.quiet.is_some_and(|left| left == 0 || !node.noisy)
+            let depth = self.path.len() - self.skipped;
+            let local = b.local_parameters
+                && self.quiet.is_some()
+                && !node.auto
+                && node.state.local_parameter()
+                && node.policy.exhausted
+                && node.policy.edges.len() <= 4
+                && self
+                    .path
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .take_while(|(i, _)| self.nodes[*i].state.actor() == node.state.actor())
+                    .find(|(i, _)| !self.nodes[*i].state.local_parameter())
+                    .is_some_and(|(i, a)| self.nodes[*i].state.tactical_key(a).is_some());
+            if depth >= usize::from(b.max_depth)
+                || (!node.auto && !local && self.quiet.is_some_and(|left| left == 0 || !node.noisy))
             {
                 self.backup(node.state.actor(), node.value);
                 break;
@@ -402,7 +462,29 @@ impl<P: Position> Tree<P> {
             {
                 return Ok(Some(width));
             }
-            let action = node.select(b, self.quiet.is_some());
+            let auto = node.auto;
+            if self.cursor == 0 {
+                *started += 1;
+                self.simulation = *started;
+            }
+            let action = if self.quiet.is_some() && b.pass_extension && !auto && !local {
+                let Some(action) = node.policy.edges.keys().find(|a| node.state.pass_action(a))
+                else {
+                    self.backup(node.state.actor(), node.value);
+                    break;
+                };
+                action.clone()
+            } else if !auto
+                && self.quiet.is_none()
+                && matches!(b.exploration.as_str(), "first_visit" | "gumbel_sh")
+            {
+                let node = &mut self.nodes[self.cursor];
+                node.explore_action(b, depth, &mut self.rng)
+                    .unwrap_or_else(|| node.select(b, false))
+            } else {
+                node.select(b, self.quiet.is_some())
+            };
+            let node = &self.nodes[self.cursor];
             let child = if let Some(child) = node.policy.edges[&action].child {
                 child
             } else {
@@ -414,18 +496,24 @@ impl<P: Position> Tree<P> {
                     }
                     Successor::Winner(winner) => Child::Winner(winner),
                 };
-                self.nodes[self.cursor]
+                let first = self.simulation;
+                let edge = self.nodes[self.cursor]
                     .policy
                     .edges
                     .get_mut(&action)
-                    .unwrap()
-                    .child = Some(child);
+                    .unwrap();
+                edge.child = Some(child);
+                edge.first = first;
                 child
             };
             if Instant::now() >= deadline {
                 break;
             }
-            if let Some(left) = &mut self.quiet {
+            if auto {
+                self.skipped += 1;
+            } else if local {
+                // Resolve a bounded same-seat parameter before starting the quiet horizon.
+            } else if let Some(left) = &mut self.quiet {
                 *left -= 1;
                 stats.quiescence_steps += 1;
             }
@@ -471,6 +559,7 @@ pub struct Search<P: Position> {
     budget: V4SearchBudget,
     pending: Vec<Pending<P::Action>>,
     serial: u64,
+    started_sims: u64,
     stats: Telemetry,
     fallback: Option<P::Action>,
     start: Instant,
@@ -516,6 +605,7 @@ impl<P: Position> Search<P> {
             budget,
             pending: vec![],
             serial: 0,
+            started_sims: 0,
             stats: Telemetry {
                 worlds_validated,
                 world_validate_us: micros(validation),
@@ -564,6 +654,22 @@ impl<P: Position> Search<P> {
             self.deadline,
         )?;
         self.encoding += begin.elapsed();
+        if let Some(i) = index
+            && self.budget.skip_forced
+            && proj.exact
+            && proj.count == 1
+            && proj.actions.len() == 1
+            && self.trees[i].skipped < 64
+        {
+            let tree = &mut self.trees[i];
+            let node = &mut tree.nodes[tree.cursor];
+            let forced = node
+                .policy
+                .union(&[(proj.actions[0].clone(), 0.)], Some(1))?;
+            node.policy.install(&forced, 1, None);
+            node.auto = true;
+            return Ok(());
+        }
         if !proj.exact && proj.count < 2 {
             return Err("uncertified legal action count".into());
         }
@@ -593,7 +699,7 @@ impl<P: Position> Search<P> {
         } else {
             EvaluationKind::Beam
         };
-        let depth = index.map_or(0, |i| self.trees[i].path.len());
+        let depth = index.map_or(0, |i| self.trees[i].path.len() - self.trees[i].skipped);
         self.serial += 1;
         self.pending.push(Pending {
             total: proj.exact.then_some(proj.count),
@@ -782,7 +888,12 @@ impl<P: Position> Search<P> {
                     continue;
                 }
                 let begin = Instant::now();
-                let query = tree.walk(&self.budget, self.deadline, &mut self.stats)?;
+                let query = tree.walk(
+                    &self.budget,
+                    self.deadline,
+                    &mut self.stats,
+                    &mut self.started_sims,
+                )?;
                 self.advancing += begin.elapsed();
                 if let Some(width) = query
                     && Instant::now() < self.deadline
