@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 
 import l1_local as lib
 import numpy as np
@@ -244,8 +243,6 @@ def _verify(pool, fixture):
 
 
 def _main():
-    if os.environ.get("TCG_V5_OVERLAP_PAYMENT") == "1":
-        raise ValueError("夹具必须使用默认支付")
     ext = lib.local_bridge()
     pool = lib.world_pool(ext, 1)
     folded = ext.Feat4EnvPool(

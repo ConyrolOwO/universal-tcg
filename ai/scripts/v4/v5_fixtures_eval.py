@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import os
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -226,8 +225,6 @@ def _main():
         "--output", choices=("fixtures_eval.json", "fixtures_eval_q0.json"), default="fixtures_eval.json"
     )
     args = parser.parse_args()
-    if os.environ.get("TCG_V5_OVERLAP_PAYMENT") == "1":
-        raise ValueError("本组夹具要求默认支付")
     torch.set_num_threads(2)
     ext = lib.local_bridge()
     if not hasattr(ext.Feat4MctsBatchSearch, "diagnostic_positions"):
