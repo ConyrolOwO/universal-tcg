@@ -233,6 +233,9 @@ pub struct RuneRules {
     rune_kind: u8,
     resource_timing: u16,
     domains: BTreeMap<CardDefId, RuneDomain>,
+    // Snapshot once at rules construction so all quotes and commits in a
+    // session (including cloned search worlds) use the same payment policy.
+    overlap_payment: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -301,6 +304,8 @@ impl RuneRules {
             rune_kind,
             resource_timing,
             domains,
+            overlap_payment: std::env::var_os("TCG_V5_OVERLAP_PAYMENT").as_deref()
+                == Some(std::ffi::OsStr::new("1")),
         })
     }
 
@@ -454,7 +459,7 @@ impl RuneRules {
         let missing = cost
             .energy
             .saturating_sub(pools.amount(actor, self.energy)?);
-        let exhausted: Vec<_> = available
+        let mut exhausted: Vec<_> = available
             .iter()
             .filter(|rune| rune.ready)
             .take(missing as usize)
@@ -479,6 +484,10 @@ impl RuneRules {
         if cost.power.rainbow() != 0 {
             power_plan.one_of(cost.power.rainbow(), &RuneDomain::ALL)?;
         }
+        let PowerPlan { recycle, spend, .. } = power_plan;
+        if self.overlap_payment && !exhausted.is_empty() && !recycle.is_empty() {
+            overlap_exhaustions(&available, &recycle, &mut exhausted);
+        }
         let mut stage: Vec<_> = exhausted
             .iter()
             .map(|&source| {
@@ -489,7 +498,7 @@ impl RuneRules {
                 .as_payment()
             })
             .collect();
-        stage.extend(power_plan.recycle.iter().map(|&source| {
+        stage.extend(recycle.iter().map(|&source| {
             RuneAction {
                 source,
                 kind: RuneActionKind::Recycle,
@@ -503,16 +512,11 @@ impl RuneRules {
                 amount: cost.energy,
             });
         }
-        stage.extend(
-            power_plan
-                .spend
-                .into_iter()
-                .map(|(resource, amount)| Payment::Spend {
-                    payer: actor,
-                    resource,
-                    amount,
-                }),
-        );
+        stage.extend(spend.into_iter().map(|(resource, amount)| Payment::Spend {
+            payer: actor,
+            resource,
+            amount,
+        }));
         Some(CostBundle {
             stages: vec![stage],
         })
@@ -636,6 +640,27 @@ struct LiveRune {
     source: EntityRef,
     domain: RuneDomain,
     ready: bool,
+}
+
+/// Retain the existing Power allocation (including stored credits and exact
+/// recycle order). Only substitute a ready rune about to be recycled for a
+/// tap that would otherwise consume a surviving ready rune. Manual payments
+/// remain separate actions; this does not claim that their histories match.
+fn overlap_exhaustions(available: &[LiveRune], recycle: &[EntityRef], exhausted: &mut [EntityRef]) {
+    let mut changed = false;
+    for &source in recycle {
+        if exhausted.contains(&source) || !available.iter().any(|r| r.source == source && r.ready) {
+            continue;
+        }
+        let Some(slot) = exhausted.iter_mut().rev().find(|r| !recycle.contains(r)) else {
+            break;
+        };
+        *slot = source;
+        changed = true;
+    }
+    if changed {
+        exhausted.sort_by_key(|&source| available.iter().position(|r| r.source == source));
+    }
 }
 
 struct PowerPlan<'a> {

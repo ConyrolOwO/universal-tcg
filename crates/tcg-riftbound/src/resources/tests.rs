@@ -13,6 +13,106 @@ const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 const SNAPSHOT: &str = "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f";
 
+#[test]
+fn v5_overlap_maximizes_ready_survivors_for_fixed_recycle() {
+    // All 5-rune readiness/recycle masks, both orders, all payable energy deficits.
+    for ready in 0..32 {
+        let available = (0..5)
+            .map(|i| LiveRune {
+                source: EntityRef {
+                    entity: EntityId(i),
+                    incarnation: Default::default(),
+                },
+                ready: ready & (1 << i) != 0,
+                domain: RuneDomain::Body,
+            })
+            .collect::<Vec<_>>();
+        let live = available
+            .iter()
+            .filter(|r| r.ready)
+            .map(|r| r.source)
+            .collect::<Vec<_>>();
+        for mask in 0..32 {
+            let mut recycle = available
+                .iter()
+                .filter(|r| mask & (1 << r.source.entity.0) != 0)
+                .map(|r| r.source)
+                .collect::<Vec<_>>();
+            for _ in 0..2 {
+                recycle.reverse();
+                let recycled_ready = live.iter().filter(|r| recycle.contains(r)).count();
+                for energy in 0..=live.len() {
+                    let mut taps = live[..energy].to_vec();
+                    overlap_exhaustions(&available, &recycle, &mut taps);
+                    assert!(taps.windows(2).all(|p| p[0] < p[1]));
+                    assert!(taps.iter().all(|r| live.contains(r)));
+                    let survivors = live
+                        .iter()
+                        .filter(|r| !recycle.contains(r) && !taps.contains(r))
+                        .count();
+                    assert_eq!(survivors, live.len() - energy.max(recycled_ready));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the real V136 Constructed archive in TCG_RIFTBOUND_RESOURCE_PACK"]
+fn v5_overlap_trigger_fee_keeps_recycle_order_and_payment_receipt() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for overlap in [false, true] {
+        for reversed in [false, true] {
+            let mut fixture = Fixture::new(pack.body);
+            fixture.runes.overlap_payment = overlap;
+            let source = fixture.add("sprite-fountain", A, fixture.a_unrelated);
+            for slug in ["body-rune", "body-rune", "calm-rune", "mind-rune"] {
+                fixture.add_rune(slug, A, true);
+            }
+            let mut pools = ResourcePools::default();
+            let cost = BoxCost {
+                energy: 2,
+                power: PowerRequirement::OneOf {
+                    amount: 2,
+                    domains: vec![RuneDomain::Calm, RuneDomain::Mind],
+                },
+            };
+            let mut bundle = fixture
+                .runes
+                .quote_box(&fixture.world, &pools, A, &cost)
+                .unwrap();
+            // Two explicit choices with identical residual colors but different
+            // rune-deck order must remain distinct, including trigger records.
+            if reversed {
+                bundle.stages[0].swap(2, 3);
+            }
+            let mut preview = fixture.world.clone();
+            let staged = fixture
+                .runes
+                .stage_trigger_cost(&mut preview, &pools, A, source, &bundle)
+                .unwrap();
+            let paid = fixture
+                .runes
+                .pay_trigger_cost(&mut fixture.world, &mut pools, A, source, &bundle)
+                .unwrap();
+            assert_eq!(pools, staged);
+            for zone in [fixture.runes.zones[0].board, fixture.runes.zones[0].deck] {
+                assert_eq!(preview.members(zone), fixture.world.members(zone));
+            }
+            let taps = if overlap { [4, 5] } else { [2, 3] };
+            let deck = if reversed { [5, 4] } else { [4, 5] };
+            assert_eq!(fixture.positions(A), (vec![2, 3], deck.to_vec()));
+            let expected = taps
+                .map(|n| (RuneActionKind::Exhaust, n))
+                .into_iter()
+                .chain(deck.map(|n| (RuneActionKind::Recycle, n)))
+                .collect::<Vec<_>>();
+            assert_eq!(productions(&paid), expected);
+        }
+    }
+}
+
 fn archive() -> PackBytes {
     let file = std::env::var_os("TCG_RIFTBOUND_RESOURCE_PACK")
         .expect("set TCG_RIFTBOUND_RESOURCE_PACK to the actual V136 candidate");
