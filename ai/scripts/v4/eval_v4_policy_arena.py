@@ -26,6 +26,7 @@ from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.v4 import V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.v4.checkpoint import load_v4_inference_safetensors, load_v4_inference_safetensors_compat
 from tcg_ai.v4.decoder import beam_search
+from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
 from tcg_ai.v4.training.runtime import ROOT, bridge
 
 
@@ -329,6 +330,7 @@ def run_arena(
 def parse_args() -> argparse.Namespace:
     """解析高速并发 V4 镜像赛评测参数"""
     cli = argparse.ArgumentParser(description="高速并发 V4 纯策略镜像赛评测（vs tactical / legacy_tactical）")
+    add_rule_arguments(cli, search=False)
     cli.add_argument("--weights", type=Path, required=True, help="V4 公开推理权重 .safetensors")
     cli.add_argument("--pack", type=Path, required=True, help="V136 .tcgpak 路径")
     cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament", help="赛事构筑目录")
@@ -368,7 +370,8 @@ def main() -> None:
         torch.set_float32_matmul_precision("high")
 
     ext = bridge(training=False)
-    pool = ext.Feat4EnvPool(str(args.pack), str(args.decks), args.num_envs, known_to_viewer=True)
+    rules = Feat4Rules.from_args(args)
+    pool = ext.Feat4EnvPool(str(args.pack), str(args.decks), args.num_envs, known_to_viewer=True, **rules.pool_kwargs())
     card_ids = list(pool.card_ids)
     table = load_aligned_card_features(
         card_ids, args.embeddings, struct_features=pool.card_struct_features(), fallback_emb_dim=1024
@@ -421,6 +424,7 @@ def main() -> None:
         )
 
     payload = results[opponents[0]] if len(opponents) == 1 else {"weights": str(args.weights), "results": results}
+    payload["action_rules"] = rules.metadata()
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

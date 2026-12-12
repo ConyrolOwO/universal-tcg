@@ -37,6 +37,7 @@ from tcg_ai.training.league import LeagueSnapshot, PFSPLeague
 from tcg_ai.v4 import FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.v4.checkpoint import load_v4_inference_safetensors, save_v4_inference_safetensors
 from tcg_ai.v4.decoder import beam_search
+from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
 from tcg_ai.v4.training import ChainAction, ChainDiagnostics, ValueReservoir, critical_frames, sample_chain_action
 from tcg_ai.v4.training.aux_heads import AllPassAuxHead
 from tcg_ai.v4.training.chain_supervision import ChainSupervisionDataset, OnlineAllPassPool
@@ -833,7 +834,7 @@ def _save_stage2_checkpoint(
     all_pass_optimizer: torch.optim.Optimizer | None,
     league: PFSPLeague | None,
     counters: dict[str, int],
-    metadata: dict[str, str],
+    metadata: dict[str, Any],
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".pt.tmp")
@@ -932,11 +933,7 @@ def parse_args() -> argparse.Namespace:
         default="uniform",
         help="链窗口探索提议分布：uniform 为叶均匀，hierarchical 为按动作家族先均匀再族内均匀",
     )
-    cli.add_argument(
-        "--fold-equivalent-runes",
-        action="store_true",
-        help="在 Feat4EnvPool 中将严格等价的基本符文操作折叠到规范代表，减少对称叶与无效步",
-    )
+    add_rule_arguments(cli, search=False)
     cli.add_argument("--chain-supervision-dir", type=Path, help="V4.5 全 Pass 清栈结算与配对分叉监督目录")
     cli.add_argument(
         "--online-all-pass",
@@ -1121,13 +1118,14 @@ def main() -> None:
             dist.barrier()
 
         ext = bridge(training=True)
+        rules = Feat4Rules.from_args(args)
         pool = ext.Feat4EnvPool(
             str(args.pack),
             str(args.decks),
             args.num_envs,
             known_to_viewer=True,
             enable_privileged=True,
-            fold_equivalent_runes=args.fold_equivalent_runes,
+            **rules.pool_kwargs(),
         )
         card_ids = list(pool.card_ids)
         table = load_aligned_card_features(
@@ -1220,6 +1218,8 @@ def main() -> None:
 
         if args.resume is not None:
             ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
+            if Feat4Rules.from_replay(ckpt).payment_version != rules.payment_version:
+                raise ValueError("resume checkpoint payment_version mismatch")
             if ckpt.get("feat_abi_version") != "feat4" or ckpt.get("card_ids_sha256") != card_ids_sha256:
                 raise ValueError("resume checkpoint ABI or card_ids_sha256 mismatch")
             model.load_state_dict(ckpt["model"])
@@ -1297,7 +1297,7 @@ def main() -> None:
                 args.num_envs,
                 known_to_viewer=True,
                 enable_privileged=True,
-                fold_equivalent_runes=args.fold_equivalent_runes,
+                **rules.pool_kwargs(),
             )
             exp_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
             _reset_and_fold_slots(
@@ -1685,7 +1685,7 @@ def main() -> None:
                         all_pass_optimizer=all_pass_optimizer,
                         league=league,
                         counters=counters,
-                        metadata=metadata,
+                        metadata={**metadata, "action_rules": rules.metadata()},
                     )
                     if saved_latest_here:
                         _save_stage2_checkpoint(latest_ckpt, **ckpt_kwargs)
@@ -1761,6 +1761,7 @@ def main() -> None:
                 "latest_checkpoint": str(latest_ckpt),
                 "inference_weights": str(latest_inf),
                 "pack_sha256": pack_sha256,
+                "action_rules": rules.metadata(),
                 **metadata,
             }
             (args.out_dir / "summary.json").write_text(

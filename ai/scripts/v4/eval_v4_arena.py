@@ -10,9 +10,13 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from v5_g0_options import PROFILES
+from v5_g0_options import options as profile_options
+
 from tcg_ai.v4 import adapt_batch, enumerate_actions, evaluate_mcts_wave
 from tcg_ai.v4.checkpoint import load_v4_belief_safetensors, load_v4_inference_safetensors
 from tcg_ai.v4.inference import sample_belief_worlds
+from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
 from tcg_ai.v4.training.runtime import DEFAULT_OUT, ROOT, build_belief_model, build_model, parser, report, setup
 
 
@@ -27,7 +31,7 @@ def _policy(pool, obs, model, device):
     return paths["symbols"][start:end].tolist(), len(logp)
 
 
-def _search(ext, pool, model, options, worlds, seed, timings, elapsed_us, belief_net):
+def _search(ext, pool, model, options, worlds, seed, timings, elapsed_us, belief_net, *, stable_beam=False):
     started = perf_counter_ns()
     assignments = None
     if belief_net is not None:
@@ -45,8 +49,15 @@ def _search(ext, pool, model, options, worlds, seed, timings, elapsed_us, belief
     timings["belief_and_root_init_us"] += (perf_counter_ns() - started) // 1000
     while not search.is_done():
         wave = search.observe_leaves()
+        if not wave["rows"] and search.is_done():
+            break
         start = perf_counter_ns()
-        replies = evaluate_mcts_wave(model, search, wave, timings=timings)
+        try:
+            replies = evaluate_mcts_wave(model, search, wave, timings=timings, stable_beam=stable_beam)
+        except ValueError as exc:
+            if str(exc) != "search deadline reached" or not search.is_done():
+                raise
+            break
         timings["network_us"] += (perf_counter_ns() - start) // 1000
         search.apply_leaf_evaluations(replies)
     (row,) = search.finish()
@@ -63,6 +74,9 @@ def _search(ext, pool, model, options, worlds, seed, timings, elapsed_us, belief
 
 def _series(ext, pool, model, args, mode, teacher, games, worlds, options, belief_net):
     counts, timings = Counter(), Counter()
+    rules = Feat4Rules.from_args(args)
+    rules.check_pool(pool)
+    replays = []
     winners, latencies, belief_latencies = [], [], []
     for key in (
         "pack_h2d_us",
@@ -80,6 +94,7 @@ def _series(ext, pool, model, args, mode, teacher, games, worlds, options, belie
     for game in range(games):
         deck = game % len(pool.deck_ids)
         pool.reset([(deck, (deck + 1) % len(pool.deck_ids), args.seed + game)])
+        history = []
         seat = game % 2
         for ply in range(4096):
             start = perf_counter_ns()
@@ -102,6 +117,7 @@ def _series(ext, pool, model, args, mode, teacher, games, worlds, options, belie
                         timings,
                         elapsed_us,
                         belief_net,
+                        stable_beam=args.stable_beam,
                     )
                     if belief_net is not None:
                         belief_latencies.append(timings["belief_net_us"] - before)
@@ -130,12 +146,28 @@ def _series(ext, pool, model, args, mode, teacher, games, worlds, options, belie
                 counts["timeout"] += int(timeout or elapsed >= options["deadline_ms"] * 1000)
                 actions = [(0, path)]
             (winner,) = pool.step(actions)
+            if args.record_replays:
+                history.append(np.asarray(actions[0][1]).tolist())
             if winner is not None:
                 winners.append(int(winner == seat))
+                if args.record_replays:
+                    replays.append(
+                        {
+                            "action_rules": rules.metadata(),
+                            "search_options": options,
+                            "stable_beam": getattr(args, "stable_beam", False),
+                            "decks": [pool.deck_ids[deck], pool.deck_ids[(deck + 1) % len(pool.deck_ids)]],
+                            "seed": args.seed + game,
+                            "first_seat": None,
+                            "history": history,
+                            "winner": int(winner),
+                        }
+                    )
                 break
         else:
             raise RuntimeError("arena game exceeded 4096 requests without an outcome")
     return {
+        **({"replays": replays} if args.record_replays else {}),
         "mode": mode,
         "teacher": teacher,
         "games": games,
@@ -165,19 +197,29 @@ def _series(ext, pool, model, args, mode, teacher, games, worlds, options, belie
 def main():
     """按相同对局种子比较纯网与含静态延伸的搜索，对每种教师分别统计"""
     cli = parser(__doc__)
+    add_rule_arguments(cli)
+    cli.add_argument("--g0-profile", choices=PROFILES, help="显式使用 G0 对照配置，自动启用稳定 Beam")
+    cli.add_argument("--stable-beam", action="store_true", help="使用固定批布局重评分")
+    cli.add_argument("--record-replays", action="store_true", help="在 arena.json 中逐局保存全部原生提交及动作配置")
     cli.add_argument("--checkpoint", type=Path)
     cli.add_argument("--belief-checkpoint", type=Path, help="独立校准 Belief 权重，启用显式多世界搜索")
     cli.add_argument("--games", type=int)
     cli.add_argument("--teacher", choices=("both", "tactical", "legacy_tactical"), default="both")
     cli.add_argument("--worlds", type=int)
     cli.add_argument("--sims", type=int)
-    cli.add_argument("--quiescence-depth", type=int, default=2)
+    cli.add_argument("--quiescence-depth", type=int)
     cli.add_argument("--deadline-ms", type=int, default=2000)
     cli.set_defaults(out_dir=None)
     args = cli.parse_args()
+    if args.g0_profile:
+        if args.g0_profile == "A" and (args.fold_equivalent_runes or args.skip_forced):
+            cli.error("A 对照不启用折叠与跳过，需单独配置时请省略 --g0-profile")
+        args.fold_equivalent_runes = args.skip_forced = args.g0_profile != "A"
+        args.stable_beam = True
     if args.out_dir is None:
         args.out_dir = ROOT / "target/feat43-review/arena" if args.belief_checkpoint else DEFAULT_OUT
     ext, pool = setup(args)
+    rules = Feat4Rules.from_args(args)
     model, metadata = build_model(pool, args)
     checkpoint = args.checkpoint or args.out_dir / "bc.safetensors"
     load_v4_inference_safetensors(checkpoint, model, **metadata)
@@ -194,10 +236,15 @@ def main():
         cli.error("games, worlds, sims and deadline must be positive")
     options = dict(
         sims_per_world=sims,
-        quiescence_depth=args.quiescence_depth,
+        quiescence_depth=2,
         deadline_ms=args.deadline_ms,
         max_depth=2 if args.smoke else 64,
+        **rules.search_options(),
     )
+    if args.g0_profile:
+        options = profile_options(args.g0_profile, sims, args.deadline_ms)
+    if args.quiescence_depth is not None:
+        options["quiescence_depth"] = args.quiescence_depth
     teachers = ["tactical", "legacy_tactical"] if args.teacher == "both" else [args.teacher]
     results = [
         _series(ext, pool, model, args, mode, teacher, games, worlds, options, belief_net)
@@ -207,6 +254,9 @@ def main():
     report(
         args.out_dir / "arena.json",
         results=results,
+        action_rules=rules.metadata(),
+        stable_beam=args.stable_beam,
+        g0_profile=args.g0_profile,
         options=options,
         worlds=worlds,
         checkpoint=str(checkpoint),

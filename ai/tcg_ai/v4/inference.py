@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
-from .batch import adapt_batch
+from .batch import _tables, adapt_batch
 from .decoder import beam_search
 
 if TYPE_CHECKING:
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from .belief_net import BeliefNet
     from .model import V4Model
+    from .wave_buffers import WaveBuffers
 
 _Packed = dict[str, np.ndarray]
 _Reply = tuple[int, int, float, list[float], list[list[list[int]]]]
@@ -62,6 +63,20 @@ def enumerate_actions(pool: Any, observation: dict, *, limit: int = 4096) -> tup
     return sequences, np.asarray(frame_offsets, dtype=np.uint64), pool.prefix_masks(queries)
 
 
+def _csr_rows(csr, start, end):
+    offsets = csr["offsets"][start : end + 1]
+    return {"symbols": csr["symbols"][offsets[0] : offsets[-1]], "offsets": offsets - offsets[0]}
+
+
+def _protected_scores(model, single, wave, i):
+    a, b = map(int, wave["sequence_offsets"][i : i + 2])
+    paths = wave["sequences"]
+    masks = _csr_rows(wave["masks"], paths["offsets"][a], paths["offsets"][b])
+    scores = model.decoder.score_serial(single, _csr_rows(paths, a, b), np.array([0, b - a]), masks, stable_layout=True)
+    # 与 Beam 一样按顺序累加每步 FP32 log π，避免不同路径补齐长度改变求和次序。
+    return [sum(row) for row in scores.log_p_t.tolist()]
+
+
 @torch.inference_mode()
 def evaluate_mcts_wave(
     model: V4Model,
@@ -71,6 +86,8 @@ def evaluate_mcts_wave(
     columns: Mapping[str, Sequence[str]] | None = None,
     paged: bool = True,
     timings: dict[str, int] | None = None,
+    stable_beam: bool = False,
+    buffers: WaveBuffers | None = None,
 ) -> list[_Reply]:
     """用同一次公开编码评估多根、多世界的一波叶子
 
@@ -81,6 +98,8 @@ def evaluate_mcts_wave(
         columns: 真实扩展的 FEAT4_COLUMNS 列契约。
         paged: 溢出帧是否按归属页编码。
         timings: 可选的分项微秒累计表，仅在要求计时时同步 CUDA。
+        stable_beam: 对加宽与保护动作按单帧、固定前缀分块评分。一次搜索中需保持一致。
+        buffers: 显式复用纯枚举波的传输缓冲和合并读回，仅限单个搜索线程。
 
     Returns:
         按原有行序交给 search.apply_leaf_evaluations 的回复列表。
@@ -106,36 +125,66 @@ def evaluate_mcts_wave(
             started = now
 
     started = perf_counter_ns() if timings is not None else 0
-    batch = adapt_batch(wave["observation"], columns=columns, device=device, paged=paged, config=model.config)
-    mark("pack_h2d_us")
-    encoded = model.encode(batch)
-    mark("encoder_us")
+    stable = stable_beam and any(r[2] in ("beam", "protected") for r in rows)
+    source = wave["observation"]
+    if stable:
+        if columns is not None:
+            source = dict(_tables(source, columns), abi=source["abi"])
+        source = dict(source, slot_ids=np.arange(len(rows)))
     offsets = wave["sequence_offsets"]
-    # Beam 行的序列区间为空，其他行（包括单独补算的受保护动作）共享一次并行前向。
-    teacher = []
-    if offsets[-1]:
-        scores = model.decoder.score_sequences(encoded, wave["sequences"], offsets, wave["masks"])
-        teacher = scores.log_pi.tolist()
+    # 普通枚举行保持原批量策略与验证。加宽时其他行数、页长均可能变化，不能沿用批内表征。
+    if buffers is not None and offsets[-1] and all(r[2] == "enumerate" for r in rows):
+        host = adapt_batch(source, columns=columns, device="cpu", paged=paged, config=model.config)
+        batch = buffers._world(host, device)
+        mark("pack_h2d_us")
+        encoded = model.encode(batch) if buffers.graphs is None else buffers.graphs.encode(model, batch, host)
+        mark("encoder_us")
+        log_pi = buffers._score(model.decoder, encoded, host, wave)
         mark("teacher_forcing_us")
+        values, teacher = buffers._read(encoded.value, log_pi)
+        mark("combined_d2h_us")
+    elif not stable or any(row[2] == "enumerate" for row in rows):
+        batch = adapt_batch(wave["observation"], columns=columns, device=device, paged=paged, config=model.config)
+        mark("pack_h2d_us")
+        encoded = model.encode(batch)
+        mark("encoder_us")
+        values = encoded.value.tolist()
+        teacher = []
+        if offsets[-1]:
+            scores = model.decoder.score_sequences(encoded, wave["sequences"], offsets, wave["masks"])
+            teacher = scores.log_pi.tolist()
+            mark("teacher_forcing_us")
     replies = []
-    values = encoded.value.tolist()
     for i, (slot, leaf_id, kind, width, _, _) in enumerate(rows):
+        if kind not in ("beam", "protected", "enumerate"):
+            raise ValueError(f"unknown feat4 evaluation kind {kind!r}")
+        if stable and kind != "enumerate":
+            batch = adapt_batch(_root_observation(source, i), device=device, paged=paged, config=model.config)
+            mark("pack_h2d_us")
+            single = model.encode(batch)
+            mark("encoder_us")
+            value = single.value.item()
+        else:
+            value = values[i]
         if kind == "beam":
             started = perf_counter_ns() if timings is not None else 0
-            single = encoded.select(torch.tensor([i], device=device))
+            if not stable:
+                single = encoded.select(torch.tensor([i], device=device))
             mask_fn = partial(search.prefix_masks, slot, leaf_id)
-            candidates = beam_search(model.decoder, single, mask_fn, width)
+            candidates = beam_search(model.decoder, single, mask_fn, width, stable_layout=stable)
             mark("beam_us")
             paths = [path for path, _ in candidates]
             log_pi = [score for _, score in candidates]
-        elif kind in ("enumerate", "protected"):
+        elif stable and kind == "protected":
+            paths = []
+            log_pi = _protected_scores(model, single, wave, i)
+            mark("teacher_forcing_us")
+        else:
             paths = []
             log_pi = teacher[offsets[i] : offsets[i + 1]]
-        else:
-            raise ValueError(f"unknown feat4 evaluation kind {kind!r}")
         if len(log_pi) != width:
             raise ValueError(f"slot {slot}, leaf {leaf_id}: expected {width} actions, received {len(log_pi)}")
-        replies.append((slot, leaf_id, values[i], log_pi, paths))
+        replies.append((slot, leaf_id, value, log_pi, paths))
     return replies
 
 
@@ -166,7 +215,9 @@ def _root_observation(obs, slot):
         "pages": pages,
         "page_keys": obs["page_keys"][first : first + int(pages[:, 2].sum())],
     }
-    for name in ("opp_pool", "known_deck_positions", "revealed_faces", "ordered_targets"):
+    for name in ("opp_pool", "known_deck_positions", "revealed_faces", "ordered_targets", "own_pool"):
+        if name == "own_pool" and name not in obs:
+            continue
         table = obs[name]
         root[name] = table[table[:, 0] == i]
         root[name][:, 0] = 0

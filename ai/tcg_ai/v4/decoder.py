@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .encoder import EncodedWorld
 
 _KV = tuple[Tensor, Tensor]
+_PREFIX_BLOCK = 16
 PrefixMaskFn = Callable[[list[WirePath]], PackedPaths]
 AllocationFn = Callable[[list[WirePath]], Tensor]
 
@@ -35,6 +36,7 @@ class SequenceScores:
         z_loss: 所有有效步的对数配分函数平方均值。
         frames: 每条路径对应的输入帧行号。
         num_frames: 原始帧数。
+        z_a: 可选的末个有效 STOP 预测位置的归一化隐藏向量 [K,D]。
     """
 
     log_pi: Tensor
@@ -44,6 +46,7 @@ class SequenceScores:
     z_loss: Tensor
     frames: Tensor
     num_frames: int
+    z_a: Tensor | None = None
 
 
 def exact_tree_entropy(scores: SequenceScores) -> Tensor:
@@ -109,6 +112,13 @@ def allocation_context(target: Tensor, remaining: Tensor, remaining_valid: Tenso
     mask = remaining_valid.unsqueeze(-1)
     summary = remaining.masked_fill(~mask, 0).sum(-2) / mask.sum(-2).clamp_min(1)
     return torch.cat((target, features.to(target), summary), -1)
+
+
+def _prefix_block(t: Tensor, first: int) -> Tensor:
+    part = t[first : first + _PREFIX_BLOCK]
+    if len(part) == _PREFIX_BLOCK:
+        return part.contiguous()
+    return torch.cat((part, part[:1].expand(_PREFIX_BLOCK - len(part), *part.shape[1:])))
 
 
 def _frame_rows(x: Tensor, frames: Tensor | None) -> Tensor:
@@ -221,7 +231,7 @@ class V4Decoder(nn.Module):
         alloc_ctx: Tensor | None,
         offset: int = 0,
         past: list[_KV] | None = None,
-    ) -> tuple[Tensor, list[_KV]]:
+    ) -> tuple[Tensor, list[_KV], Tensor]:
         x = self._embed(h, frames, previous, offset)
         key_mask = _frame_rows(valid, frames)[:, None, None, :]
         cache = []
@@ -237,7 +247,7 @@ class V4Decoder(nn.Module):
             alloc_ctx = z.new_zeros((*z.shape[:-1], 2 * z.shape[-1] + 6))
         integers = self.amount(torch.cat((z, alloc_ctx.to(z)), -1))
         logits = torch.cat((verbs, pointers, integers), -1).float()
-        return self.cap * torch.tanh(logits / self.cap), cache
+        return self.cap * torch.tanh(logits / self.cap), cache, z
 
     def forward(
         self, h: Tensor, valid: Tensor, frames: Tensor | None, targets: Tensor, alloc_ctx: Tensor | None = None
@@ -258,15 +268,36 @@ class V4Decoder(nn.Module):
         memory = [layer.memory(h) for layer in self.layers]
         return self._decode(h, valid, frames, previous, memory, alloc_ctx)[0]
 
+    def _stable_step(self, encoded, previous, memory, offset, past):
+        # 同一前缀在加宽和补评时可能属于不同的批次。固定增量 GEMM 与 SDPA 的行数，
+        # 补位只参与自己的注意力。保留调用方的 autocast 精度和原生指针作用域。
+        if encoded.h.shape[0] != 1:
+            raise ValueError("stable decoding requires exactly one frame")
+        frames = previous.new_zeros(_PREFIX_BLOCK)
+        chunks = []
+        for first in range(0, len(previous), _PREFIX_BLOCK):
+            size = min(_PREFIX_BLOCK, len(previous) - first)
+            context = None if past is None else [(_prefix_block(k, first), _prefix_block(v, first)) for k, v in past]
+            logits, cache, _ = self._decode(
+                encoded.h, encoded.valid, frames, _prefix_block(previous, first), memory, None, offset, context
+            )
+            chunks.append((logits[:size], [(k[:size], v[:size]) for k, v in cache]))
+        if len(chunks) == 1:
+            return chunks[0]
+        return torch.cat([part for part, _ in chunks]), [
+            (torch.cat([k for k, _ in layer]), torch.cat([v for _, v in layer]))
+            for layer in zip(*(c for _, c in chunks), strict=True)
+        ]
+
     @staticmethod
-    def _scores(logits: Tensor, batch: ActionBatch, num_frames: int) -> SequenceScores:
+    def _scores(logits: Tensor, batch: ActionBatch, num_frames: int, z_a: Tensor | None = None) -> SequenceScores:
         logp, masked = _distribution(logits, batch.legal)
         selected = logp.gather(-1, batch.targets[..., None]).squeeze(-1).masked_fill(~batch.valid, 0.0)
         entropy = -(logp.exp() * logp.masked_fill(~batch.legal, 0.0)).sum(-1)
         entropy = entropy.masked_fill(~batch.valid, 0.0)
         partition = torch.logsumexp(masked, dim=-1)
         z_loss = partition.square().masked_fill(~batch.valid, 0.0).sum() / batch.valid.sum()
-        return SequenceScores(selected.sum(-1), selected, entropy, batch.valid, z_loss, batch.frames, num_frames)
+        return SequenceScores(selected.sum(-1), selected, entropy, batch.valid, z_loss, batch.frames, num_frames, z_a)
 
     def score_sequences(
         self,
@@ -275,6 +306,8 @@ class V4Decoder(nn.Module):
         sequence_offsets: np.ndarray,
         masks: PackedPaths,
         alloc_ctx: Tensor | None = None,
+        *,
+        return_stop: bool = False,
     ) -> SequenceScores:
         """用同一次前向对所有帧的规范序列执行教师强制打分。
 
@@ -284,6 +317,7 @@ class V4Decoder(nn.Module):
             sequence_offsets: 每个帧对应路径的起止边界。
             masks: 每个路径符号对应的原生合法候选 CSR。
             alloc_ctx: 由 allocation_context 生成的 [K,T,2D+6]，缺省为零。
+            return_stop: 训练或诊断时同时收集每条路径预测 STOP 时的表征。
 
         Returns:
             逐步概率、熵、联合分数、配分函数正则和有效位掩码。
@@ -292,7 +326,15 @@ class V4Decoder(nn.Module):
             ValueError: CSR 损坏、指针作用域失效或标签不合法。
         """
         batch = ActionBatch.pack(encoded, sequences, sequence_offsets, masks)
-        logits = self(encoded.h, encoded.valid, None if batch.aligned else batch.frames, batch.targets, alloc_ctx)
+        frames = None if batch.aligned else batch.frames
+        if return_stop:
+            previous = F.pad(batch.targets[:, :-1], (1, 0), value=-1)
+            memory = [layer.memory(encoded.h) for layer in self.layers]
+            logits, _, z = self._decode(encoded.h, encoded.valid, frames, previous, memory, alloc_ctx)
+            # pack 已校验每条路径恰有一个末位 STOP。右移后该位置尚未读到 STOP。
+            rows = torch.arange(len(z), device=z.device)
+            return self._scores(logits, batch, encoded.h.shape[0], z[rows, batch.valid.sum(1) - 1])
+        logits = self(encoded.h, encoded.valid, frames, batch.targets, alloc_ctx)
         return self._scores(logits, batch, encoded.h.shape[0])
 
     def score_serial(
@@ -302,6 +344,8 @@ class V4Decoder(nn.Module):
         sequence_offsets: np.ndarray,
         masks: PackedPaths,
         alloc_ctx: Tensor | None = None,
+        *,
+        stable_layout: bool = False,
     ) -> SequenceScores:
         """按时间步串行打分，K 条轨迹共享编码器投影并分别缓存因果 KV。
 
@@ -311,6 +355,7 @@ class V4Decoder(nn.Module):
             sequence_offsets: 帧到路径的偏移。
             masks: 各步合法候选 CSR。
             alloc_ctx: 与教师强制路径相同的逐步金额上下文。
+            stable_layout: 搜索内单帧保护动作沿用 Beam 的固定分块与逐步打分，不接受外置金额上下文。
 
         Returns:
             与并行打分相同形状的逐步和联合结果。
@@ -319,13 +364,20 @@ class V4Decoder(nn.Module):
             ValueError: CSR 损坏、指针作用域失效或标签不合法。
         """
         batch = ActionBatch.pack(encoded, sequences, sequence_offsets, masks)
+        if stable_layout and alloc_ctx is not None:
+            raise ValueError("external allocation context is unsupported in stable search")
         memory = [layer.memory(encoded.h) for layer in self.layers]
         previous = torch.full_like(batch.targets[:, :1], -1)
         outputs = []
         past = None
         for i in range(batch.targets.shape[1]):
             context = None if alloc_ctx is None else alloc_ctx[:, i : i + 1]
-            logits, past = self._decode(encoded.h, encoded.valid, batch.frames, previous, memory, context, i, past)
+            if stable_layout:
+                logits, past = self._stable_step(encoded, previous, memory, i, past)
+            else:
+                logits, past, _ = self._decode(
+                    encoded.h, encoded.valid, batch.frames, previous, memory, context, i, past
+                )
             outputs.append(logits)
             previous = batch.targets[:, i : i + 1]
         return self._scores(torch.cat(outputs, dim=1), batch, encoded.h.shape[0])
@@ -339,9 +391,12 @@ class V4Decoder(nn.Module):
         allocation_fn: AllocationFn | None,
         sample: bool,
         generator: torch.Generator | None,
+        stable_layout: bool = False,
     ) -> list[tuple[WirePath, float]]:
         if width < 1 or encoded.h.shape[0] != 1:
             raise ValueError("search requires a single frame and positive width")
+        if stable_layout and allocation_fn is not None:
+            raise ValueError("external allocation context is unsupported in stable search")
         h = encoded.h
         layout = WireLayout.from_world(encoded)
         memory = [layer.memory(h) for layer in self.layers]
@@ -353,9 +408,12 @@ class V4Decoder(nn.Module):
         while paths:
             raw = prefix_mask_fn(paths)
             legal, parents, cols = layout.masks(raw, np.zeros(len(paths), dtype=np.int64))
-            frames = torch.zeros(len(paths), device=h.device, dtype=torch.long)
-            ctx = allocation_fn(paths) if allocation_fn is not None else None
-            logits, past = self._decode(h, encoded.valid, frames, previous, memory, ctx, len(paths[0]), past)
+            if stable_layout:
+                logits, past = self._stable_step(encoded, previous, memory, len(paths[0]), past)
+            else:
+                frames = torch.zeros(len(paths), device=h.device, dtype=torch.long)
+                ctx = allocation_fn(paths) if allocation_fn is not None else None
+                logits, past, _ = self._decode(h, encoded.valid, frames, previous, memory, ctx, len(paths[0]), past)
             logp, _ = _distribution(logits[:, 0], torch.as_tensor(legal, device=h.device))
             # 只把合法候选的联合分数带回 CPU。保留已完成路径参与竞争，
             # 使不同深度的叶子共享同一个束宽预算。
@@ -397,6 +455,7 @@ def beam_search(
     width: int,
     *,
     allocation_fn: AllocationFn | None = None,
+    stable_layout: bool = False,
 ) -> list[tuple[WirePath, float]]:
     """对单帧做有限宽前缀搜索，返回互异完整路径和原始联合对数概率。
 
@@ -406,6 +465,7 @@ def beam_search(
         prefix_mask_fn: 批量前缀到原生 PackedPaths 掩码的回调。
         width: 同时保留的最大路径数，包括已完成路径。
         allocation_fn: 可选的批量前缀到 [K,1,2D+6] 金额上下文的回调。
+        stable_layout: 搜索内固定前缀分块，要求单帧独立编码且无外置金额上下文。
 
     Returns:
         按原始联合概率降序排列的路径和分数，最多 width 条。
@@ -413,7 +473,7 @@ def beam_search(
     Raises:
         ValueError: 束宽非正、输入不止一帧或原生掩码无效。
     """
-    return decoder._search(encoded, prefix_mask_fn, width, allocation_fn, False, None)
+    return decoder._search(encoded, prefix_mask_fn, width, allocation_fn, False, None, stable_layout)
 
 
 def sample_action(

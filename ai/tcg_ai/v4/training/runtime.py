@@ -18,6 +18,7 @@ from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.v4 import FEAT4_COLUMNS, V4Model, V4ModelConfig
 from tcg_ai.v4.belief_net import BeliefNet
+from tcg_ai.v4.rules import Feat4Rules
 
 ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_OUT = ROOT / "target/feat423-review"
@@ -72,7 +73,14 @@ def setup(args, *, privileged=False):
     torch.manual_seed(args.seed)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     ext = bridge()
-    pool = ext.Feat4EnvPool(args.pack, args.decks, 1, known_to_viewer=True, enable_privileged=privileged)
+    pool = ext.Feat4EnvPool(
+        args.pack,
+        args.decks,
+        1,
+        known_to_viewer=True,
+        enable_privileged=privileged,
+        **Feat4Rules.from_args(args).pool_kwargs(),
+    )
     return ext, pool
 
 
