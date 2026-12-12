@@ -14,9 +14,10 @@ use tcg_riftbound::{
     hidden::HiddenBackHandle,
     setup::READY,
     spells::{
-        SELECT_CHAIN_SPELL, SPELL_REPEAT_PAY_ACTION, SPELL_REPEAT_SKIP_ACTION, SPELL_TARGET_ACTION,
+        SELECT_CHAIN_SPELL, SELECT_ORDERED_DESTINATION, SPELL_CHOOSE_ZONE, SPELL_REPEAT_PAY_ACTION,
+        SPELL_REPEAT_SKIP_ACTION, SPELL_TARGET_ACTION,
     },
-    triggers::target_ballot::TriggerActionKind,
+    triggers::{target_ballot::TriggerActionKind, zone_ballot::CHOOSE_ZONE},
     turn::EXHAUSTED,
 };
 
@@ -24,6 +25,8 @@ use super::*;
 
 const SPLIT_AMOUNT: u16 = 0x285;
 const OVERFLOW_AMOUNT: u16 = 0x348;
+const CHOOSE_REPLAY_DESTINATION: u16 = 0x27f;
+const TOKEN_DESTINATION_ACTION: u16 = 261;
 
 impl RiftboundEnvPoolCore {
     /// Describe an active slot using only the current actor's projected information.
@@ -583,8 +586,18 @@ fn describe_ballot<R: RngSource + Clone>(
             let cost = view
                 .priority_cost(cost_ref)
                 .map(|cost| json!({"energy": cost.energy, "power": cost.power}));
-            let destination = (matches!(kind, 0x200..=0x202 | 0x205 | 0x207 | 0x291)
-                || (kind == 0x206 && flags & 8 != 0))
+            let destination = (matches!(
+                kind,
+                0x200..=0x202
+                    | 0x205
+                    | 0x207
+                    | 0x291
+                    | SPELL_CHOOSE_ZONE
+                    | CHOOSE_ZONE
+                    | SELECT_ORDERED_DESTINATION
+                    | CHOOSE_REPLAY_DESTINATION
+                    | TOKEN_DESTINATION_ACTION
+            ) || (kind == 0x206 && flags & 8 != 0))
                 .then(|| u8::try_from(aux).ok())
                 .flatten()
                 .and_then(|zone| visible.labels.get(&ZoneId(zone)))
@@ -646,6 +659,7 @@ fn action_name(kind: u16) -> &'static str {
     match kind {
         0x100 => "ExhaustRune",
         0x101 => "RecycleRune",
+        TOKEN_DESTINATION_ACTION => "ChooseTokenDestination",
         0x200 => "PlayUnit",
         0x201 => "PlayGear",
         0x202 => "Move",
@@ -664,6 +678,8 @@ fn action_name(kind: u16) -> &'static str {
         kind if kind == TriggerActionKind::Accept as u16 => "AcceptTrigger",
         kind if kind == TriggerActionKind::Decline as u16 => "DeclineTrigger",
         kind if kind == TriggerActionKind::Target as u16 => "SelectTriggerTarget",
+        CHOOSE_ZONE => "ChooseTriggerZone",
+        CHOOSE_REPLAY_DESTINATION => "ChooseReplayDestination",
         0x280 => "PayTriggerFee",
         0x281 => "SkipTriggerFee",
         0x282 => "DetachEquipment",
@@ -683,6 +699,8 @@ fn action_name(kind: u16) -> &'static str {
         0x297 => "PayCounterEnergy",
         0x298 => "DeclineCounterEnergy",
         0x299 => "AddCounterEnergy",
+        SELECT_ORDERED_DESTINATION => "SelectOrderedDestination",
+        SPELL_CHOOSE_ZONE => "ChooseSpellZone",
         0x2c1 => "PerformOptionalMove",
         0x2c2 => "SkipOptionalMove",
         0x340 => "MoveUnit",
