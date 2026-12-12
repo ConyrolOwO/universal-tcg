@@ -224,6 +224,16 @@ impl fmt::Display for ResourceError {
 
 impl std::error::Error for ResourceError {}
 
+/// Stable replay codes for automatic quotes. Explicit rune actions are unaffected.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum PaymentVersion {
+    #[default]
+    Legacy = 0,
+    /// Minimize lost readiness for the legacy power plan, without changing its order.
+    Overlap = 1,
+}
+
 #[derive(Clone)]
 pub struct RuneRules {
     zones: [RuneZones; 2],
@@ -233,9 +243,7 @@ pub struct RuneRules {
     rune_kind: u8,
     resource_timing: u16,
     domains: BTreeMap<CardDefId, RuneDomain>,
-    // Snapshot once at rules construction so all quotes and commits in a
-    // session (including cloned search worlds) use the same payment policy.
-    overlap_payment: bool,
+    payment_version: PaymentVersion,
 }
 
 #[derive(Clone, Copy)]
@@ -245,6 +253,15 @@ struct RuneZones {
 }
 
 impl RuneRules {
+    pub fn with_payment_version(mut self, version: PaymentVersion) -> Self {
+        self.payment_version = version;
+        self
+    }
+
+    pub const fn payment_version(&self) -> PaymentVersion {
+        self.payment_version
+    }
+
     pub fn read(pack: &PackView<'_>, zones: Zones) -> Result<Self, ResourceError> {
         Self::read_archived(pack.body, zones)
     }
@@ -304,8 +321,7 @@ impl RuneRules {
             rune_kind,
             resource_timing,
             domains,
-            overlap_payment: std::env::var_os("TCG_V5_OVERLAP_PAYMENT").as_deref()
-                == Some(std::ffi::OsStr::new("1")),
+            payment_version: PaymentVersion::Legacy,
         })
     }
 
@@ -485,7 +501,10 @@ impl RuneRules {
             power_plan.one_of(cost.power.rainbow(), &RuneDomain::ALL)?;
         }
         let PowerPlan { recycle, spend, .. } = power_plan;
-        if self.overlap_payment && !exhausted.is_empty() && !recycle.is_empty() {
+        if self.payment_version == PaymentVersion::Overlap
+            && !exhausted.is_empty()
+            && !recycle.is_empty()
+        {
             overlap_exhaustions(&available, &recycle, &mut exhausted);
         }
         let mut stage: Vec<_> = exhausted

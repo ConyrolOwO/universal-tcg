@@ -259,6 +259,14 @@ impl<'p> BattlefieldEffects<'p> {
         pack: &'p ArchivedGamePack,
         zones: Zones,
     ) -> Result<Self, BattlefieldEffectError> {
+        Self::from_archive_with_payment(pack, zones, crate::resources::PaymentVersion::Legacy)
+    }
+
+    pub(crate) fn from_archive_with_payment(
+        pack: &'p ArchivedGamePack,
+        zones: Zones,
+        version: crate::resources::PaymentVersion,
+    ) -> Result<Self, BattlefieldEffectError> {
         let get = |namespace, name| {
             pack_symbol(pack, namespace, name).ok_or(BattlefieldEffectError::MissingSymbol(name))
         };
@@ -266,7 +274,8 @@ impl<'p> BattlefieldEffects<'p> {
         let legend_recall = death::legend_recall_slots(pack);
         let legend_recall_runes = (!legend_recall.is_empty())
             .then(|| {
-                crate::resources::RuneRules::read_archived(pack, zones).map(std::sync::Arc::new)
+                crate::resources::RuneRules::read_archived(pack, zones)
+                    .map(|rules| std::sync::Arc::new(rules.with_payment_version(version)))
             })
             .transpose()
             .map_err(|_| BattlefieldEffectError::InvalidReplacement("legend recall payment"))?;

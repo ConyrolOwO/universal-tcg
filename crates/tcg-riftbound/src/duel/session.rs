@@ -437,6 +437,16 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
     }
 
     pub fn advance(&mut self) -> Result<SessionProgress> {
+        self.advance_observing_combat(|_, _| {})
+    }
+
+    /// As `advance`, with a read-only observer of the frozen assignment roster.
+    /// A battle may finish inside one transition without issuing a ballot. The
+    /// same roster can be observed again when a pending choice is resumed.
+    pub fn advance_observing_combat(
+        &mut self,
+        mut observe: impl FnMut(tcg_core::ZoneId, &[crate::combat::CombatUnit]),
+    ) -> Result<SessionProgress> {
         if let Some((request, _)) = &self.pending {
             return Ok(SessionProgress::Choice(*request));
         }
@@ -544,7 +554,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                             .publish_native(native)?
                             .ok_or_else(|| MatchError::Window(window).into());
                     }
-                    match self.showdown.advance(&mut self.duel)? {
+                    match self.showdown.advance(&mut self.duel, &mut observe)? {
                         combat::ShowdownStep::Choice(request) => {
                             return self.publish_combat(request);
                         }

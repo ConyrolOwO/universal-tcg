@@ -15,6 +15,7 @@ const SNAPSHOT: &str = "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9
 
 #[test]
 fn v5_overlap_maximizes_ready_survivors_for_fixed_recycle() {
+    let mut checked = 0;
     // All 5-rune readiness/recycle masks, both orders, all payable energy deficits.
     for ready in 0..32 {
         let available = (0..5)
@@ -44,6 +45,8 @@ fn v5_overlap_maximizes_ready_survivors_for_fixed_recycle() {
                 for energy in 0..=live.len() {
                     let mut taps = live[..energy].to_vec();
                     overlap_exhaustions(&available, &recycle, &mut taps);
+                    checked += 1;
+                    assert_eq!(taps.len(), energy);
                     assert!(taps.windows(2).all(|p| p[0] < p[1]));
                     assert!(taps.iter().all(|r| live.contains(r)));
                     let survivors = live
@@ -55,6 +58,7 @@ fn v5_overlap_maximizes_ready_survivors_for_fixed_recycle() {
             }
         }
     }
+    assert_eq!(checked, 7168);
 }
 
 #[test]
@@ -62,10 +66,12 @@ fn v5_overlap_maximizes_ready_survivors_for_fixed_recycle() {
 fn v5_overlap_trigger_fee_keeps_recycle_order_and_payment_receipt() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    for overlap in [false, true] {
+    for version in [PaymentVersion::Legacy, PaymentVersion::Overlap] {
         for reversed in [false, true] {
             let mut fixture = Fixture::new(pack.body);
-            fixture.runes.overlap_payment = overlap;
+            assert_eq!(fixture.runes.payment_version(), PaymentVersion::Legacy);
+            fixture.runes = fixture.runes.with_payment_version(version);
+            let overlap = version == PaymentVersion::Overlap;
             let source = fixture.add("sprite-fountain", A, fixture.a_unrelated);
             for slug in ["body-rune", "body-rune", "calm-rune", "mind-rune"] {
                 fixture.add_rune(slug, A, true);

@@ -47,6 +47,7 @@ impl ShowdownFlow {
     pub(super) fn advance<R: RngSource + Clone>(
         &mut self,
         duel: &mut Duel<'_, R>,
+        observe: &mut impl FnMut(tcg_core::ZoneId, &[CombatUnit]),
     ) -> Result<ShowdownStep> {
         let priority = duel.turn().priority();
         let window = priority.window();
@@ -88,6 +89,12 @@ impl ShowdownFlow {
             };
         }
 
+        if let Stage::Assign {
+            showdown, roster, ..
+        } = &self.stage
+        {
+            observe(showdown.battlefield, roster);
+        }
         self.stage = match &mut self.stage {
             Stage::Start => unreachable!("initialized above"),
             Stage::Assign {

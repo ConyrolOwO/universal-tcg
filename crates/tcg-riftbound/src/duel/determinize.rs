@@ -242,6 +242,17 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
                 }
                 let partition = card_partition(state.definition)
                     .ok_or(SamplingError::ViolatesKnownConstraints)?;
+                let registered = partition == Partition::Main && self.registered_main.is_some();
+                if registered
+                    && self
+                        .registered_main
+                        .as_ref()
+                        .is_some_and(|ids| !ids.contains(world, state.owner, object))
+                {
+                    // A generated on-board object can have the same definition
+                    // as a registered card without consuming one of its copies.
+                    continue;
+                }
                 if let Some(count) = remaining[usize::from(state.owner.index())][partition as usize]
                     .get_mut(&state.definition)
                 {
@@ -251,6 +262,8 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
                             definition: state.definition,
                         },
                     ))?;
+                } else if registered {
+                    return Err(SamplingError::ViolatesKnownConstraints);
                 }
             }
             if hidden > 0 || !fixed.is_empty() {
@@ -372,7 +385,7 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
             |zone| Ok(cards.remove(&zone.zone).unwrap_or_default()),
             |sample| self.visible_unchanged(viewer, sample),
         )?;
-        self.finish_determinization(viewer, world, world_seed)
+        self.finish_determinization(viewer, world, world_seed, decks)
     }
 
     fn hidden_card(&self, seat: SeatId, definition: CardDefId) -> HiddenCard {
@@ -449,7 +462,7 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
             |zone, _| Ok(assignments.remove(&zone.zone).unwrap_or_default()),
             |sample| self.visible_unchanged(viewer, sample),
         )?;
-        self.finish_determinization(viewer, sampled, world_seed)
+        self.finish_determinization(viewer, sampled, world_seed, decks)
     }
 
     fn visible_unchanged(&self, viewer: SeatId, sample: &WorldState) -> bool {
@@ -472,6 +485,7 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
         viewer: SeatId,
         sampled: WorldState,
         world_seed: u64,
+        decks: [DeterminizationDeck<'_>; 2],
     ) -> SampleResult<Self> {
         let world = self.world();
         let viewer_index = usize::from(viewer.index());
@@ -487,6 +501,11 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
         });
 
         let mut fork = self.clone();
+        // On a seat change the simulated opponent knows its sampled list, never
+        // the original closed-list opponent's private registered inventory.
+        if let Some(registry) = &self.registered_main {
+            fork.registered_main = Some(Arc::new(registry.with_lists(decks.map(|d| d.main))));
+        }
         fork.entry.rng = Xoshiro256PlusPlus::from_seed(world_seed);
         fork.entry.world = sampled;
         // The search starts at this public decision. Opening receipts, old draws

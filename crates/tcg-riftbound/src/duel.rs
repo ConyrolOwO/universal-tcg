@@ -18,6 +18,7 @@ mod delayed_triggers;
 #[cfg(test)]
 mod deploy_gear_tests;
 mod deployment_cost;
+mod deck_summary;
 mod determinize;
 pub(crate) mod dynamic_battlefield;
 mod equipment;
@@ -201,7 +202,7 @@ use crate::{
     points::{BattlefieldAward, BattlefieldOutcome, BattlefieldScore, PointOutcome, ScorePolicy},
     predict::{KnownDeckPosition, Predict, PredictEvent},
     priority::{ChainId, Window},
-    resources::{RuneAction, RuneRules},
+    resources::{PaymentVersion, RuneAction, RuneRules},
     scoring::{HuntError, HuntRules, UnitScoringDispatch, UnitScoringKind},
     setup::{DuelEntry, READY, SeatZone, Zones},
     showdown_members::{ShowdownMemberRules, ShowdownMembers},
@@ -932,6 +933,23 @@ pub struct DuelRules<'p> {
 
 impl<'p> DuelRules<'p> {
     pub fn prepare(pack: &PackView<'p>, zones: Zones) -> Result<Arc<Self>> {
+        Self::prepare_with_payment(pack, zones, PaymentVersion::Legacy)
+    }
+
+    pub fn payment_version(&self) -> PaymentVersion {
+        self.runes.payment_version()
+    }
+
+    pub fn zones(&self) -> Zones {
+        self.zones
+    }
+
+    /// Bind payment to the immutable rules shared by a game and all its search forks.
+    pub fn prepare_with_payment(
+        pack: &PackView<'p>,
+        zones: Zones,
+        version: PaymentVersion,
+    ) -> Result<Arc<Self>> {
         let site_relation =
             pack_symbol(pack.body, "relation", "site").ok_or(MatchError::MissingSymbol("site"))?;
         let mut events = std::collections::BTreeMap::new();
@@ -1092,11 +1110,13 @@ impl<'p> DuelRules<'p> {
                 .and_then(|action| 1u128.checked_shl(action))
                 .unwrap_or_default(),
             movement: Movement::from_archive(pack.body, zones)?,
-            runes: RuneRules::read(pack, zones)?,
+            runes: RuneRules::read(pack, zones)?.with_payment_version(version),
             spells: Spells::from_pack(pack.body, zones)?,
             deployment: Deployments::from_pack(pack.body, zones)?,
             combat: CombatApplication::from_archive(pack.body, zones)?,
-            battlefield_effects: BattlefieldEffects::from_archive(pack.body, zones)?,
+            battlefield_effects: BattlefieldEffects::from_archive_with_payment(
+                pack.body, zones, version,
+            )?,
             damage: damage_rules::DamageRules::read(pack.body)?,
             showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
             triggers: Triggers::from_archive(pack.body)?,
@@ -1113,6 +1133,7 @@ pub struct Duel<'p, R> {
     pack: &'p ArchivedGamePack,
     rules: Arc<DuelRules<'p>>,
     entry: DuelEntry<R>,
+    registered_main: Option<Arc<deck_summary::RegisteredMain>>,
     turn: TurnFlow<Item>,
     resources: ResourcePools,
     board: BoardModel<'p>,
@@ -1243,6 +1264,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             pack: pack.body,
             rules,
             entry,
+            registered_main: None,
             turn,
             resources: ResourcePools::default(),
             board,
