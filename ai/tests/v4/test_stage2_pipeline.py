@@ -287,6 +287,20 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
             "2",
             "--checkpoint-interval",
             "2",
+            "--archive-checkpoint-interval",
+            "4",
+            "--entropy-coef",
+            "3e-3",
+            "--log-ratio-clip",
+            "5.0",
+            "--vtrace-value-clip",
+            "1.5",
+            "--adv-clip",
+            "2.0",
+            "--reg-sync-max-kl",
+            "0.25",
+            "--reg-sync-max-z-loss",
+            "10.0",
             "--log-interval",
             "2",
             "--value-batch",
@@ -298,8 +312,13 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
     summary1 = json.loads((s2_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary1["total_updates"] == 4 and summary1["exploiter_generation"] >= 1
     assert (s2_dir / "latest.pt").is_file()
+    assert (s2_dir / "checkpoints/ckpt_u000004.pt").is_file()
     assert (s2_dir / "snapshots/rnad_u000002.inference.safetensors").is_file()
     assert (s2_dir / "snapshots/rnad_u000004.inference.safetensors").is_file()
+    m_rows = [
+        json.loads(line) for line in (s2_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    assert all("log_ratio_clip_rate" in row for row in m_rows)
 
     # 第二段：从 latest.pt 续训至 u6。
     run(
@@ -334,6 +353,20 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
             "2",
             "--checkpoint-interval",
             "2",
+            "--archive-checkpoint-interval",
+            "4",
+            "--entropy-coef",
+            "3e-3",
+            "--log-ratio-clip",
+            "5.0",
+            "--vtrace-value-clip",
+            "1.5",
+            "--adv-clip",
+            "2.0",
+            "--reg-sync-max-kl",
+            "0.25",
+            "--reg-sync-max-z-loss",
+            "10.0",
             "--log-interval",
             "2",
             "--value-batch",
@@ -376,3 +409,53 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
     ]
     assert [r["update"] for r in rows] == [2, 4, 6]
     assert all(r["errors"] == 0 for r in rows)
+
+    # 第三段：验证从 .inference.safetensors 快照接力启动（零浪费历史步数 + 独立目录 + 护栏生效）。
+    relay_dir = tmp_path / "stage2_relay"
+    run(
+        [
+            str(scripts / "train_v4_stage2_rnad.py"),
+            "--out-dir",
+            str(relay_dir),
+            "--pack",
+            pack_path,
+            "--decks",
+            decks_dir,
+            "--tier",
+            "tiny",
+            "--init-checkpoint",
+            str(s2_dir / "snapshots/rnad_u000004.inference.safetensors"),
+            "--reset-priv-critic",
+            "--critic-warmup-updates",
+            "1",
+            "--bc-kl-weight",
+            "0.0",
+            "--entropy-coef",
+            "3e-3",
+            "--num-envs",
+            "2",
+            "--unroll-steps",
+            "4",
+            "--learner-chunk-steps",
+            "2",
+            "--total-updates",
+            "2",
+            "--reg-update-interval",
+            "1",
+            "--snapshot-interval",
+            "2",
+            "--checkpoint-interval",
+            "2",
+            "--archive-checkpoint-interval",
+            "2",
+            "--log-interval",
+            "1",
+            "--value-batch",
+            "4",
+            "--device",
+            "cpu",
+        ]
+    )
+    assert (relay_dir / "snapshots/rnad_u000000.inference.safetensors").is_file()
+    assert (relay_dir / "snapshots/rnad_u000002.inference.safetensors").is_file()
+    assert (relay_dir / "checkpoints/ckpt_u000002.pt").is_file()

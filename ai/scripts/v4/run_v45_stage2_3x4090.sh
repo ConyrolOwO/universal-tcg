@@ -3,8 +3,10 @@ set -euo pipefail
 
 # V4.5 Stage 2 生产级 3x4090 训练脚本（零 feat4 ABI 破坏，纯规则零弱老师默认配置）。
 # 默认 V45_MODE=fresh：从满血 stage1_bc_30k_soft/stage1_bc.pt (u0) 干净起跑至 u40000，
-# 全程开启：等价基本符文折叠 + 分层家族链探索(0.03) + 同步在线五桶纯规则 AllPass 辅助头 + 静止靶延迟 Exploiter(u2000)；
+# 全程开启：等价基本符文折叠 + 分层家族链探索(0.03) + 同步在线五桶纯规则 AllPass 辅助头 + 静止靶延迟 Exploiter(u2000)
+# + V3 对齐四重 R-NaD 数值护栏（log_ratio/vs/adv 截断 + 熵正则 + 增强 z/l2 + reg_net 健康门控 + 周期归档断点）；
 # 弱老师离线 ForkRanking 默认关闭（V45_FORK_RANK_WEIGHT=0.0），彻底零弱老师天花板、零小样本背题。
+# 可选 V45_MODE=relay_u12k：从健康峰值快照 rnad_u012000.inference.safetensors 接力续训 +28000 步至等效 u40000。
 # 可选 V45_MODE=fork_u10k：只读拷贝 stage2_rnad/latest.pt，在独立目录短程跑 +1000 步消融对照。
 
 BASE="/home/h3c/sim_test"
@@ -21,6 +23,8 @@ MODE="${V45_MODE:-fresh}"
 
 if [ "$MODE" = "fork_u10k" ]; then
   S2_OUT="${V45_OUT:-$RUN_ROOT/stage2_v45_ablation_u10k}"
+elif [ "$MODE" = "relay_u12k" ]; then
+  S2_OUT="${V45_OUT:-$RUN_ROOT/stage2_v45_relay_u12k}"
 else
   S2_OUT="${V45_OUT:-$RUN_ROOT/stage2_v45_fresh}"
 fi
@@ -39,6 +43,16 @@ ONLINE_AP_CAP="${V45_ONLINE_AP_CAP:-2048}"
 ALL_PASS_WEIGHT="${V45_ALL_PASS_WEIGHT:-0.25}"
 FORK_RANK_WEIGHT="${V45_FORK_RANK_WEIGHT:-0.0}"
 ENABLE_WATCHER="${V45_ENABLE_WATCHER:-1}"
+WATCHER_TMUX="${V45_WATCHER_TMUX:-omni_v45_eval_1k}"
+LOG_RATIO_CLIP="${V45_LOG_RATIO_CLIP:-5.0}"
+VTRACE_VALUE_CLIP="${V45_VTRACE_VALUE_CLIP:-1.5}"
+ADV_CLIP="${V45_ADV_CLIP:-2.0}"
+ENTROPY_COEF="${V45_ENTROPY_COEF:-3e-3}"
+Z_LOSS_WEIGHT="${V45_Z_LOSS_WEIGHT:-5e-4}"
+LOGIT_L2_WEIGHT="${V45_LOGIT_L2_WEIGHT:-5e-4}"
+REG_SYNC_MAX_KL="${V45_REG_SYNC_MAX_KL:-0.25}"
+REG_SYNC_MAX_Z_LOSS="${V45_REG_SYNC_MAX_Z_LOSS:-10.0}"
+ARCHIVE_CKPT_INTERVAL="${V45_ARCHIVE_CKPT_INTERVAL:-2500}"
 
 export PATH="$VENV/bin:$PATH"
 export PYTHONPATH="$REPO/ai"
@@ -127,11 +141,12 @@ PY
   done
 }
 
-# fork_u10k 模式首次初始化时只读拷贝主训断点；fresh 模式直接从 stage1_bc.pt 起跑。
-LR="1.5e-4"
-WARMUP_FRAC="0.03"
-MIN_LR_RATIO="0.1"
+# fork_u10k 模式首次初始化时只读拷贝主训断点；relay_u12k 从健康峰值 safetensors 接力；fresh 从 stage1_bc.pt 起跑。
+LR="${V45_LR:-1.5e-4}"
+WARMUP_FRAC="${V45_WARMUP_FRAC:-0.03}"
+MIN_LR_RATIO="${V45_MIN_LR_RATIO:-0.1}"
 BC_KL_WEIGHT="0.05"
+INIT_CKPT="$BC_OUT/stage1_bc.pt"
 if [ "$MODE" = "fork_u10k" ]; then
   if [ ! -f "$S2_OUT/latest.pt" ]; then
     if [ ! -f "$SRC_S2/latest.pt" ]; then
@@ -152,24 +167,38 @@ PY
   WARMUP_FRAC="0.001"
   MIN_LR_RATIO="0.97"
   BC_KL_WEIGHT="0.0"
+elif [ "$MODE" = "relay_u12k" ]; then
+  INIT_CKPT="${V45_RELAY_WEIGHTS:-$RUN_ROOT/stage2_v45_fresh/snapshots/rnad_u012000.inference.safetensors}"
+  if [ ! -f "$S2_OUT/latest.pt" ] && [ ! -f "$INIT_CKPT" ]; then
+    echo "[V4.5-S2] ERROR: missing relay weights $INIT_CKPT" >&2
+    exit 1
+  fi
+  TOTAL_UPDATES="${V45_TOTAL_UPDATES:-28000}"
+  EXPLOITER_START="${V45_EXPLOITER_START:-250}"
+  LR="${V45_LR:-1.25e-4}"
+  WARMUP_FRAC="${V45_WARMUP_FRAC:-0.01}"
+  MIN_LR_RATIO="${V45_MIN_LR_RATIO:-0.12}"
+  BC_KL_WEIGHT="0.0"
 fi
 
 # 启动整千步自动 400 局双教师监考伴随会话（与旧 omni_v4_eval_1k 独立命名，互不覆盖）。
-if [ "$ENABLE_WATCHER" = "1" ] && ! tmux has-session -t omni_v45_eval_1k 2>/dev/null; then
-  tmux new-session -d -s omni_v45_eval_1k \
+if [ "$ENABLE_WATCHER" = "1" ] && ! tmux has-session -t "$WATCHER_TMUX" 2>/dev/null; then
+  tmux new-session -d -s "$WATCHER_TMUX" \
     "export PATH=\"$VENV/bin:\$PATH\"; export PYTHONPATH=\"$REPO/ai\"; export PYTHONUNBUFFERED=1; \
      cd \"$REPO\" && python ai/scripts/v4/watch_v4_arena_every_1000.py \
        --stage2-dir \"$S2_OUT\" --pack \"$PACK\" --decks \"$DECKS\" --embeddings \"$EMB\" \
        --tier base --every 1000 --num-pairs 200 --num-envs 72 --gpu-pool \"$POOL_GPUS\" \
        2>&1 | tee -a \"$S2_OUT/arena_watcher.log\""
-  echo "[V4.5-S2] Started companion tmux session omni_v45_eval_1k."
+  echo "[V4.5-S2] Started companion tmux session ${WATCHER_TMUX}."
 fi
 
 echo "========================================================================"
 echo "[V4.5 Stage 2] mode=${MODE} target=u${TOTAL_UPDATES} Pool={${POOL_GPUS}}"
 echo "  out_dir = $S2_OUT"
+echo "  init_ckpt = $INIT_CKPT"
 echo "  online_all_pass=${ONLINE_ALL_PASS} (cap=${ONLINE_AP_CAP}, all_pass_w=${ALL_PASS_WEIGHT}) fork_rank_w=${FORK_RANK_WEIGHT}"
 echo "  fold_runes=True proposal=hierarchical eps=0.03 exp_freeze=True exp_start=${EXPLOITER_START}"
+echo "  guards: lr_clip=${LOG_RATIO_CLIP} v_clip=${VTRACE_VALUE_CLIP} adv_clip=${ADV_CLIP} ent=${ENTROPY_COEF} z=${Z_LOSS_WEIGHT} l2=${LOGIT_L2_WEIGHT} reg_gate=(kl<=${REG_SYNC_MAX_KL},z<=${REG_SYNC_MAX_Z_LOSS}) archive=${ARCHIVE_CKPT_INTERVAL}"
 echo "========================================================================"
 
 attempts=0
@@ -182,7 +211,7 @@ while [ ! -f "$S2_OUT/summary.json" ]; do
   if [ -f "$S2_OUT/latest.pt" ]; then
     init_args=(--resume "$S2_OUT/latest.pt")
   else
-    init_args=(--init-checkpoint "$BC_OUT/stage1_bc.pt" --reset-priv-critic --critic-warmup-updates 80)
+    init_args=(--init-checkpoint "$INIT_CKPT" --reset-priv-critic --critic-warmup-updates 80)
   fi
   echo "[V4.5-S2] Launching on CUDA_VISIBLE_DEVICES=${gpus} (nproc=${nproc}, envs=${NUM_ENVS}/gpu, attempt=${attempts})"
   set +e
@@ -214,8 +243,12 @@ while [ ! -f "$S2_OUT/summary.json" ]; do
     --total-updates "$TOTAL_UPDATES" \
     --lr "$LR" --warmup-frac "$WARMUP_FRAC" --min-lr-ratio "$MIN_LR_RATIO" \
     --rnad-eta 0.20 --bc-kl-wean-frac 0.05 --bc-kl-weight "$BC_KL_WEIGHT" \
-    --reg-update-interval 100 --snapshot-interval 250 --checkpoint-interval 250 --log-interval 20 \
-    --z-loss-weight 1e-4 --logit-l2-weight 1e-4 \
+    --log-ratio-clip "$LOG_RATIO_CLIP" --vtrace-value-clip "$VTRACE_VALUE_CLIP" \
+    --adv-clip "$ADV_CLIP" --entropy-coef "$ENTROPY_COEF" \
+    --reg-update-interval 100 --reg-sync-max-kl "$REG_SYNC_MAX_KL" --reg-sync-max-z-loss "$REG_SYNC_MAX_Z_LOSS" \
+    --snapshot-interval 250 --checkpoint-interval 250 --archive-checkpoint-interval "$ARCHIVE_CKPT_INTERVAL" \
+    --log-interval 20 \
+    --z-loss-weight "$Z_LOSS_WEIGHT" --logit-l2-weight "$LOGIT_L2_WEIGHT" \
     --bf16
   rc=$?
   set -e

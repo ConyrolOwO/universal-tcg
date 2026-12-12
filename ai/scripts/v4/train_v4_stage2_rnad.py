@@ -16,6 +16,7 @@ import json
 import math
 import os
 import random
+import shutil
 import sys
 import time
 from collections import defaultdict
@@ -895,11 +896,33 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--rnad-eta", type=float, default=0.20)
     cli.add_argument("--policy-mode", choices=("vtrace_pg", "neurd"), default="vtrace_pg")
     cli.add_argument("--neurd-p-min", type=float, default=0.05)
+    cli.add_argument("--log-ratio-clip", type=float, default=5.0, help="R-NaD 对数概率比对称截断上限（0 表示关闭）")
+    cli.add_argument("--vtrace-value-clip", type=float, default=1.5, help="特权 V-trace 目标价值截断上限（0 表示关闭）")
+    cli.add_argument("--adv-clip", type=float, default=2.0, help="vtrace_pg 策略优势对称截断上限（0 表示关闭）")
+    cli.add_argument("--entropy-coef", type=float, default=0.0, help="逐步策略熵正则系数，防止低熵塌缩与 Logit 膨胀")
     cli.add_argument("--bc-kl-wean-frac", type=float, default=0.05)
     cli.add_argument("--bc-kl-weight", type=float, default=0.05)
     cli.add_argument("--reg-update-interval", type=int, default=100)
+    cli.add_argument(
+        "--reg-sync-max-kl",
+        type=float,
+        default=0.25,
+        help="允许覆盖 reg_net 的最大 kl_to_reg 门控，超限时保留健康锚点（0 表示不门控）",
+    )
+    cli.add_argument(
+        "--reg-sync-max-z-loss",
+        type=float,
+        default=10.0,
+        help="允许覆盖 reg_net 的最大 z_loss 门控，超限时保留健康锚点（0 表示不门控）",
+    )
     cli.add_argument("--snapshot-interval", type=int, default=250)
     cli.add_argument("--checkpoint-interval", type=int, default=250)
+    cli.add_argument(
+        "--archive-checkpoint-interval",
+        type=int,
+        default=0,
+        help="额外归档不可覆写完整断点 checkpoints/ckpt_uXXXXXX.pt 的间隔步数（0 表示关闭）",
+    )
     cli.add_argument("--log-interval", type=int, default=20)
     cli.add_argument("--temperature", type=float, default=1.0)
     cli.add_argument("--epsilon-chain", type=float, default=0.15)
@@ -1007,6 +1030,20 @@ def parse_args() -> argparse.Namespace:
         cli.error("online-all-pass-neutral-keep must be in [0, 1]")
     if args.exploiter_start_update < 0:
         cli.error("exploiter-start-update must be nonnegative")
+    if args.archive_checkpoint_interval < 0:
+        cli.error("archive-checkpoint-interval must be nonnegative")
+    if any(
+        not math.isfinite(v) or v < 0.0
+        for v in (
+            args.log_ratio_clip,
+            args.vtrace_value_clip,
+            args.adv_clip,
+            args.entropy_coef,
+            args.reg_sync_max_kl,
+            args.reg_sync_max_z_loss,
+        )
+    ):
+        cli.error("R-NaD guardrail, entropy and reg-sync gate arguments must be nonnegative and finite")
     if not 0.0 <= args.exploiter_update_ratio <= 0.5:
         cli.error("exploiter-update-ratio must be in [0, 0.5]")
     if (
@@ -1027,6 +1064,25 @@ def parse_args() -> argparse.Namespace:
     if args.compile_scope is None:
         args.compile_scope = "learner" if args.compile else "none"
     return args
+
+
+def _should_sync_reg_net(
+    metrics: dict[str, float],
+    *,
+    max_kl: float,
+    max_z_loss: float,
+    device: torch.device,
+    world_size: int,
+) -> bool:
+    """在所有 rank 一致判定当前策略是否健康，异常飙升时阻止覆盖 `reg_net` 锚点"""
+    blocked = int(
+        (max_kl > 0.0 and metrics["kl_to_reg"] > max_kl) or (max_z_loss > 0.0 and metrics["z_loss"] > max_z_loss)
+    )
+    if world_size > 1:
+        flag = torch.tensor([blocked], dtype=torch.int64, device=device)
+        dist.all_reduce(flag, op=dist.ReduceOp.MAX)
+        blocked = int(flag.item())
+    return blocked == 0
 
 
 def _load_init_weights(path: Path, model: V4Model, metadata: dict[str, str]) -> None:
@@ -1276,6 +1332,10 @@ def main() -> None:
                 f"fold_runes={args.fold_equivalent_runes} proposal={args.proposal_mode} "
                 f"online_ap={online_ap_pool is not None} "
                 f"exp_freeze={args.exploiter_freeze_target} exp_start={args.exploiter_start_update} "
+                f"guards=(lr_clip={args.log_ratio_clip},v_clip={args.vtrace_value_clip},"
+                f"adv_clip={args.adv_clip},ent={args.entropy_coef},z={args.z_loss_weight},l2={args.logit_l2_weight}) "
+                f"reg_gate=(kl<={args.reg_sync_max_kl},z<={args.reg_sync_max_z_loss}) "
+                f"archive_ckpt={args.archive_checkpoint_interval} "
                 f"start={start_update} target={args.total_updates}",
                 flush=True,
             )
@@ -1343,7 +1403,7 @@ def main() -> None:
                     next_game_id=next_game_id,
                     diagnostics=diagnostics,
                 )
-                run_chunked_rnad_update(
+                exp_metrics = run_chunked_rnad_update(
                     exploiter_model,
                     exploiter_reg_net,
                     exploiter_critic,
@@ -1355,6 +1415,10 @@ def main() -> None:
                     policy_mode=args.policy_mode,
                     eta=args.rnad_eta,
                     neurd_p_min=args.neurd_p_min,
+                    log_ratio_clip=args.log_ratio_clip,
+                    vtrace_value_clip=args.vtrace_value_clip,
+                    adv_clip=args.adv_clip,
+                    entropy_coef=args.entropy_coef,
                     z_weight=args.z_loss_weight,
                     logit_l2_weight=args.logit_l2_weight,
                     critic_warmup=False,
@@ -1369,7 +1433,20 @@ def main() -> None:
                 league.exploiter_wins += float(exp_vec[0].item())
                 league.exploiter_games += int(exp_vec[1].item())
                 if league.exploiter_steps % max(1, args.reg_update_interval // 2) == 0:
-                    exploiter_reg_net.load_state_dict(exploiter_model.state_dict())
+                    if _should_sync_reg_net(
+                        exp_metrics,
+                        max_kl=args.reg_sync_max_kl,
+                        max_z_loss=args.reg_sync_max_z_loss,
+                        device=device,
+                        world_size=world_size,
+                    ):
+                        exploiter_reg_net.load_state_dict(exploiter_model.state_dict())
+                    elif rank == 0:
+                        print(
+                            f"[V4-S2 WARN u{update:05d}] Skipped exploiter_reg_net sync "
+                            f"(kl={exp_metrics['kl_to_reg']:.4f}, z={exp_metrics['z_loss']:.2f})",
+                            flush=True,
+                        )
 
                 exp_wr = league.exploiter_wins / max(league.exploiter_games, 1)
                 should_reset = league.exploiter_steps >= league.exploiter_reset_interval or (
@@ -1524,6 +1601,10 @@ def main() -> None:
                 policy_mode=args.policy_mode,
                 eta=args.rnad_eta,
                 neurd_p_min=args.neurd_p_min,
+                log_ratio_clip=args.log_ratio_clip,
+                vtrace_value_clip=args.vtrace_value_clip,
+                adv_clip=args.adv_clip,
+                entropy_coef=args.entropy_coef,
                 z_weight=args.z_loss_weight,
                 logit_l2_weight=args.logit_l2_weight,
                 bc_ref_net=bc_ref_net,
@@ -1557,7 +1638,20 @@ def main() -> None:
                     profile_file.write(json.dumps(timing_row) + "\n")
 
             if update % args.reg_update_interval == 0:
-                reg_net.load_state_dict(model.state_dict())
+                if _should_sync_reg_net(
+                    metrics,
+                    max_kl=args.reg_sync_max_kl,
+                    max_z_loss=args.reg_sync_max_z_loss,
+                    device=device,
+                    world_size=world_size,
+                ):
+                    reg_net.load_state_dict(model.state_dict())
+                elif rank == 0:
+                    print(
+                        f"[V4-S2 WARN u{update:05d}] Skipped reg_net sync to keep healthy anchor "
+                        f"(kl={metrics['kl_to_reg']:.4f}, z={metrics['z_loss']:.2f})",
+                        flush=True,
+                    )
 
             if update % args.snapshot_interval == 0 or update == args.total_updates:
                 snap_path = args.out_dir / "snapshots" / f"rnad_u{update:06d}.inference.safetensors"
@@ -1569,10 +1663,13 @@ def main() -> None:
                 if league is not None:
                     league.register(LeagueSnapshot(f"main_u{update:06d}", "main", update, str(snap_path)))
 
-            if update % args.checkpoint_interval == 0 or update == args.total_updates:
+            saved_latest_here = update % args.checkpoint_interval == 0 or update == args.total_updates
+            save_archive_here = args.archive_checkpoint_interval > 0 and (
+                update % args.archive_checkpoint_interval == 0 or update == args.total_updates
+            )
+            if saved_latest_here or save_archive_here:
                 if rank == 0:
-                    _save_stage2_checkpoint(
-                        latest_ckpt,
+                    ckpt_kwargs = dict(
                         update=update,
                         tier=args.tier,
                         model=model,
@@ -1590,6 +1687,17 @@ def main() -> None:
                         counters=counters,
                         metadata=metadata,
                     )
+                    if saved_latest_here:
+                        _save_stage2_checkpoint(latest_ckpt, **ckpt_kwargs)
+                    if save_archive_here:
+                        archive_path = args.out_dir / "checkpoints" / f"ckpt_u{update:06d}.pt"
+                        archive_path.parent.mkdir(parents=True, exist_ok=True)
+                        if saved_latest_here:
+                            archive_tmp = archive_path.with_suffix(".pt.tmp")
+                            shutil.copy2(latest_ckpt, archive_tmp)
+                            os.replace(archive_tmp, archive_path)
+                        else:
+                            _save_stage2_checkpoint(archive_path, **ckpt_kwargs)
                 if world_size > 1:
                     dist.barrier()
 
@@ -1630,8 +1738,9 @@ def main() -> None:
                         f"err={counters['error_games']} cap={counters['cap_games']} "
                         f"loss={row['loss_total']:.3f} (pol={row['loss_policy']:.3f} "
                         f"priv={row['loss_v_priv']:.3f} pub={row['loss_v_pub']:.3f}) "
-                        f"ent={row['entropy']:.3f} kl={row['kl_to_reg']:.4f} ess={row['ess']:.1f} "
-                        f"expG={row['exploiter_generation']} vram={peak_vram:.2f}G",
+                        f"ent={row['entropy']:.3f} kl={row['kl_to_reg']:.4f} "
+                        f"z={row['z_loss']:.2f} l2={row['logit_l2']:.2f} "
+                        f"ess={row['ess']:.1f} expG={row['exploiter_generation']} vram={peak_vram:.2f}G",
                         flush=True,
                     )
 

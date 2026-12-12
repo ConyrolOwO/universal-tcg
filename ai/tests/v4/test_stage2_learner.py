@@ -10,6 +10,7 @@ from tcg_ai.v4 import PrivilegedCritic
 from tcg_ai.v4.training.reservoir import ValueReservoir, ValueSample
 from tcg_ai.v4.training.stage2_runner import (
     RolloutBatch,
+    decision_vtrace_batch,
     pack_records_world_and_actions,
     run_chunked_rnad_update,
     split_obs_to_frame_records,
@@ -175,3 +176,82 @@ def test_stage2_onpolicy_vtrace_and_fifo_reservoir(mixed_rollout, make_model):
     assert out_hyb["loss_v_pub"] == pytest.approx(
         out_hyb["loss_v_pub_vtrace"] + out_hyb["loss_v_pub_reservoir"], abs=1e-6
     )
+
+
+def test_stage2_rnad_numerical_guardrails_and_entropy_bonus(mixed_rollout, make_model):
+    """验证 V-trace 目标截断、log_ratio/优势截断、安全 KL 估计与熵正则的分块等价性"""
+    # 1) decision_vtrace_batch 启用 value_clip 时应把极端虚拟奖励冲击严格截断在 [-1.5, 1.5]。
+    log_pi = torch.zeros((3, 2), dtype=torch.float32)
+    rewards = torch.tensor([[-25.0, 25.0], [0.0, 0.0], [1.0, -1.0]], dtype=torch.float32)
+    values = torch.zeros((3, 2), dtype=torch.float32)
+    done = torch.tensor([[False, False], [False, False], [True, True]])
+    actors = torch.zeros((3, 2), dtype=torch.long)
+    boot = torch.zeros(2, dtype=torch.float32)
+    boot_actors = torch.zeros(2, dtype=torch.long)
+
+    vs_raw, _ = decision_vtrace_batch(
+        log_pi, log_pi, rewards, values, done, actors, bootstrap=boot, bootstrap_actors=boot_actors
+    )
+    vs_clipped, _ = decision_vtrace_batch(
+        log_pi, log_pi, rewards, values, done, actors, bootstrap=boot, bootstrap_actors=boot_actors, value_clip=1.5
+    )
+    assert float(vs_raw.abs().max()) > 20.0
+    assert float(vs_clipped.abs().max()) <= 1.5 + 1e-6
+
+    # 2) 构造极端偏离的 reg_net（模拟 u14000 级 Logit 反转），验证四道护栏截断并压制梯度尖峰。
+    # mixed_rollout 首步为整数符号 [2, 1+b]，通过 amount 末层偏置反转制造 >20 的对数概率差。
+    initial = make_model(16, seed=31)
+    initial_critic = PrivilegedCritic(initial.config)
+    with torch.no_grad():
+        initial.decoder.amount[-1].bias.zero_()
+        initial.decoder.amount[-1].bias[1] = 15.0
+        initial.decoder.amount[-1].bias[2] = -15.0
+    extreme_reg = deepcopy(initial).requires_grad_(False).eval()
+    with torch.no_grad():
+        extreme_reg.decoder.amount[-1].bias.neg_()
+
+    def run_variant(reg_model=extreme_reg, **kwargs):
+        model = deepcopy(initial)
+        critic = deepcopy(initial_critic)
+        opt = torch.optim.SGD([*model.parameters(), *critic.parameters()], lr=0.01)
+        torch.manual_seed(41)
+        out = run_chunked_rnad_update(model, reg_model, critic, opt, mixed_rollout, device=_CPU, **kwargs)
+        return model, out
+
+    _, out_unguarded = run_variant(
+        chunk_steps=1, log_ratio_clip=0.0, vtrace_value_clip=0.0, adv_clip=0.0, entropy_coef=0.0, grad_clip=100.0
+    )
+    _, out_guarded = run_variant(
+        chunk_steps=1, log_ratio_clip=5.0, vtrace_value_clip=1.5, adv_clip=2.0, entropy_coef=0.0, grad_clip=100.0
+    )
+    assert out_guarded["log_ratio_clip_rate"] > 0.0
+    assert np.isfinite(out_guarded["kl_to_reg"]) and out_guarded["kl_to_reg"] < 200.0
+    assert out_guarded["loss_v_priv"] < out_unguarded["loss_v_priv"]
+    assert out_guarded["pre_clip_grad_norm"] < out_unguarded["pre_clip_grad_norm"]
+
+    # 3) 熵正则必须满足分块反传与整批反传完全等价，且 critic_warmup 期间公开网参数零漂移。
+    healthy_reg = deepcopy(initial).requires_grad_(False).eval()
+    m_full, out_full = run_variant(reg_model=healthy_reg, chunk_steps=3, entropy_coef=0.05)
+    m_chunk, out_chunk = run_variant(reg_model=healthy_reg, chunk_steps=1, entropy_coef=0.05)
+    assert out_chunk["loss_total"] == pytest.approx(out_full["loss_total"], abs=1e-5)
+    for p1, p2 in zip(m_full.parameters(), m_chunk.parameters(), strict=True):
+        torch.testing.assert_close(p1, p2, rtol=1e-5, atol=1e-5)
+
+    m_warm = deepcopy(initial)
+    c_warm = deepcopy(initial_critic)
+    opt_warm = torch.optim.SGD([*m_warm.parameters(), *c_warm.parameters()], lr=0.01)
+    before = {k: p.detach().clone() for k, p in m_warm.named_parameters()}
+    out_warm = run_chunked_rnad_update(
+        m_warm,
+        healthy_reg,
+        c_warm,
+        opt_warm,
+        mixed_rollout,
+        device=_CPU,
+        chunk_steps=1,
+        entropy_coef=0.05,
+        critic_warmup=True,
+    )
+    for k, p in m_warm.named_parameters():
+        assert torch.equal(p, before[k])
+    assert out_warm["loss_total"] == pytest.approx(out_warm["loss_v_priv"], abs=1e-6)

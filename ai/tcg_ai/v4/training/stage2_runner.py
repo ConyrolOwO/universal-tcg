@@ -304,6 +304,7 @@ def decision_vtrace_batch(
     gamma: float = 1.0,
     rho_bar: float = 1.0,
     c_bar: float = 1.0,
+    value_clip: float | None = None,
 ) -> tuple[Tensor, Tensor]:
     """沿 `[T, B]` 并发决策时间轴回算双人零和 V-trace 目标价值与优势
 
@@ -319,12 +320,15 @@ def decision_vtrace_batch(
         gamma: 折扣系数。
         rho_bar: 价值误差与策略优势的重要度截断上界。
         c_bar: 递推跟踪的重要度截断上界。
+        value_clip: 可选目标价值对称截断上限，用于隔离 R-NaD 正则奖励极端尖峰。
 
     Returns:
         `(vs, advantages)`，形状均为 `[T, B]`，与梯度图分离。
     """
     if log_pi.ndim != 2 or not 0.0 <= gamma <= 1.0:
         raise ValueError("expected [T, B] tensors and gamma in [0, 1]")
+    if value_clip is not None and (not math.isfinite(value_clip) or value_clip <= 0.0):
+        raise ValueError("value_clip must be positive and finite")
     t_len, batch = log_pi.shape
     flat_lp = log_pi.float().reshape(-1)
     flat_beh = behavior_logp.float().reshape(-1)
@@ -351,6 +355,8 @@ def decision_vtrace_batch(
         correction[t] = acc
 
     vs = values_f + correction
+    if value_clip is not None:
+        vs = vs.clamp(-value_clip, value_clip)
     next_vs = torch.cat((vs[1:], boot_f.unsqueeze(0)), dim=0)
     advantages = rho * (rewards_f + discount * next_vs - values_f)
     return vs, advantages
@@ -482,6 +488,10 @@ def run_chunked_rnad_update(
     gamma: float = 1.0,
     neurd_clip: float = 2.0,
     neurd_p_min: float = 0.05,
+    log_ratio_clip: float = 5.0,
+    vtrace_value_clip: float = 1.5,
+    adv_clip: float = 2.0,
+    entropy_coef: float = 0.0,
     z_weight: float = 1e-4,
     logit_l2_weight: float = 1e-4,
     bc_ref_net: V4Model | None = None,
@@ -511,6 +521,10 @@ def run_chunked_rnad_update(
     与优化器更新，数学等价于整批反传而峰值激活显存降低为 `chunk_steps / T`。
 
     Args:
+        log_ratio_clip: R-NaD 对数概率比对称截断上限，为零时关闭截断。
+        vtrace_value_clip: 特权 V-trace 目标价值对称截断上限，为零时关闭截断。
+        adv_clip: `vtrace_pg` 策略优势对称截断上限，为零时关闭截断。
+        entropy_coef: 逐步策略熵奖励系数，防止低熵塌缩与 Logit 膨胀。
         pub_value_weight: 公开价值损失系数，为零时跳过此项。
         pub_value_smoothing: 将公开胜率标签向 0.5 平滑的比例。
         pub_value_interval: 仅在全局更新步为该间隔整数倍时执行公开监督。
@@ -539,6 +553,17 @@ def run_chunked_rnad_update(
         raise ValueError("invalid public value weight or smoothing")
     if pub_value_interval < 1 or update < 1:
         raise ValueError("public value interval and update must be positive")
+    if (
+        not math.isfinite(log_ratio_clip)
+        or log_ratio_clip < 0.0
+        or not math.isfinite(vtrace_value_clip)
+        or vtrace_value_clip < 0.0
+        or not math.isfinite(adv_clip)
+        or adv_clip < 0.0
+        or not math.isfinite(entropy_coef)
+        or entropy_coef < 0.0
+    ):
+        raise ValueError("invalid R-NaD numerical guardrail or entropy parameters")
     if pub_value_mode == "onpolicy_vtrace" or not pub_value_weight or update % pub_value_interval or critic_warmup:
         value_sample = None
     use_onpolicy_pub = pub_value_mode in {"onpolicy_vtrace", "hybrid"} and pub_vtrace_weight > 0.0 and not critic_warmup
@@ -659,7 +684,8 @@ def run_chunked_rnad_update(
 
         if timing is not None:
             timing.start()
-        log_ratio = torch.where(active_mask_t, curr_logp - reg_logp, 0.0)
+        raw_log_ratio = torch.where(active_mask_t, curr_logp - reg_logp, 0.0)
+        log_ratio = raw_log_ratio.clamp(-log_ratio_clip, log_ratio_clip) if log_ratio_clip > 0.0 else raw_log_ratio
         target_logp = torch.where(active_mask_t, curr_logp, behavior_t)
         shaped = rewards_t - eta * log_ratio
         boot_actors_t = torch.as_tensor(rollout.next_actors, dtype=torch.long, device=device)
@@ -675,6 +701,7 @@ def run_chunked_rnad_update(
             gamma=gamma,
             rho_bar=rho_bar,
             c_bar=c_bar,
+            value_clip=vtrace_value_clip if vtrace_value_clip > 0.0 else None,
         )
         pub_vtrace_targets: Tensor | None = None
         if use_onpolicy_pub:
@@ -697,16 +724,22 @@ def run_chunked_rnad_update(
             if pub_value_smoothing:
                 pub_vtrace_targets = pub_vtrace_targets * (1.0 - pub_value_smoothing) + 0.5 * pub_value_smoothing
 
-        # 诊断统计：KL(pi || pi_reg)、未截断 ESS 与 V-trace 截断率。
+        # 诊断统计：KL(pi || pi_reg)、未截断 ESS、V-trace 截断率与 log_ratio 截断率。
         if active_mask.any():
             log_rho = (target_logp - behavior_t)[active_mask_t].double()
             rel = (log_rho - log_rho.max()).exp()
             ess = float((rel.sum().square() / rel.square().sum()).item())
             d_val = log_ratio[active_mask_t].double()
-            kl_to_reg = float(((log_rho - d_val).exp() + log_rho.exp() * (d_val - 1.0)).mean().clamp_min(0.0).item())
+            rho_w = log_rho.clamp(-10.0, 10.0).exp().clamp(max=1.0)
+            kl_to_reg = float((rho_w * (torch.expm1(-d_val) + d_val)).mean().clamp_min(0.0).item())
             vtrace_clip = float((log_rho > math.log(rho_bar) + 1e-6).float().mean().item())
+            log_ratio_clip_rate = (
+                float((raw_log_ratio[active_mask_t].abs() > log_ratio_clip + 1e-6).float().mean().item())
+                if log_ratio_clip > 0.0
+                else 0.0
+            )
         else:
-            ess, kl_to_reg, vtrace_clip = 0.0, 0.0, 0.0
+            ess, kl_to_reg, vtrace_clip, log_ratio_clip_rate = 0.0, 0.0, 0.0, 0.0
         if timing is not None:
             timing.stop("learner_phase1_model")
 
@@ -783,13 +816,19 @@ def run_chunked_rnad_update(
                     loss_pol_chunk = -(score * adv_scaled * gate.float()).sum() / total_active
                     gates = gate.sum()
                 else:
-                    loss_pol_chunk = -(scores.log_pi * adv_flat * act_flat.float()).sum() / total_active
+                    adv_pg = adv_flat.clamp(-adv_clip, adv_clip) if adv_clip > 0.0 else adv_flat
+                    loss_pol_chunk = -(scores.log_pi * adv_pg * act_flat.float()).sum() / total_active
                     gates = act_flat.sum()
 
                 z_terms = logits_f.masked_fill(~legal, -torch.inf).logsumexp(-1).square()
                 loss_z_chunk = z_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
                 l2_terms = logits_f.masked_fill(~legal, 0.0).square().sum(-1) / legal.sum(-1).clamp_min(1)
                 loss_l2_chunk = l2_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
+                loss_ent_chunk = (
+                    scores.entropy.masked_fill(~steps_mask, 0.0).sum() / total_active_steps
+                    if entropy_coef > 0.0
+                    else zero
+                )
 
                 if bc_logp is not None and bc_kl_weight > 0.0:
                     bc_ref_flat = bc_logp[t0:t1].reshape(-1)
@@ -802,6 +841,7 @@ def run_chunked_rnad_update(
                     + z_weight * loss_z_chunk
                     + logit_l2_weight * loss_l2_chunk
                     + bc_kl_weight * loss_bc_chunk
+                    - entropy_coef * loss_ent_chunk
                 )
             chunk_metrics.append(
                 torch.stack(
@@ -886,6 +926,8 @@ def run_chunked_rnad_update(
         loss_pub_val = acc_pub_vt
     else:
         loss_pub_val = acc_pub_vt + loss_pub_res
+    mean_entropy = acc_entropy / max(total_steps_valid, 1.0)
+    ent_bonus = entropy_coef * mean_entropy if (not critic_warmup and active_mask.any()) else 0.0
     total_loss = (
         acc_policy
         + acc_priv
@@ -894,6 +936,7 @@ def run_chunked_rnad_update(
         + z_weight * acc_z
         + logit_l2_weight * acc_logit_l2
         + bc_kl_weight * acc_bc_kl
+        - ent_bonus
         + all_pass_weight
         * (ap_stats["loss_all_pass_aux"] + provably_lost_pub_weight * ap_stats["loss_all_pass_pub_lost"])
         + fork_rank_weight * fk_stats["loss_fork_rank"]
@@ -912,10 +955,11 @@ def run_chunked_rnad_update(
         "z_loss": acc_z,
         "logit_l2": acc_logit_l2,
         "bc_kl": acc_bc_kl,
-        "entropy": acc_entropy / max(total_steps_valid, 1.0),
+        "entropy": mean_entropy,
         "kl_to_reg": kl_to_reg,
         "ess": ess,
         "vtrace_clip_rate": vtrace_clip,
+        "log_ratio_clip_rate": log_ratio_clip_rate,
         "neurd_gate_rate": acc_gate / total_active,
         "pre_clip_grad_norm": grad_norm,
         "value_ess": float(value_sample.ess) if value_sample is not None else 0.0,
