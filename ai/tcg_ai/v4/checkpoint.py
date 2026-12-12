@@ -18,6 +18,20 @@ from tcg_ai.v4.belief_net import BeliefNet
 from tcg_ai.v4.config import FEAT4_ABI_VERSION
 from tcg_ai.v4.model import V4Model
 
+_GATE = "encoder.deck_gate"
+
+
+def _config_json(model: V4Model, *, legacy: bool = False) -> str:
+    config = asdict(model.config)
+    if legacy or not config["use_deck_summary"]:
+        del config["use_deck_summary"]
+    return json.dumps(config, sort_keys=True, separators=(",", ":"))
+
+
+def _hot_start(model: V4Model, metadata: dict[str, str]) -> bool:
+    # 只允许精确的旧配置升到开启模式，带门控的检查点必须携带训练后的参数。
+    return model.config.use_deck_summary and metadata.get("model_config_json") == _config_json(model, legacy=True)
+
 
 def _metadata(model: V4Model, card_ids_sha256: str, embedding_sha256: str) -> dict[str, str]:
     if not isinstance(model, V4Model) or model.feat_abi_version != FEAT4_ABI_VERSION:
@@ -29,7 +43,7 @@ def _metadata(model: V4Model, card_ids_sha256: str, embedding_sha256: str) -> di
     table = model.encoder.tokens.card_table.detach().cpu().contiguous().view(torch.uint8).numpy()
     return {
         "feat_abi_version": FEAT4_ABI_VERSION,
-        "model_config_json": json.dumps(asdict(model.config), sort_keys=True, separators=(",", ":")),
+        "model_config_json": _config_json(model),
         "card_ids_sha256": card_ids_sha256,
         "embedding_sha256": embedding_sha256,
         "card_table_sha256": hashlib.sha256(table).hexdigest(),
@@ -106,13 +120,18 @@ def load_v4_inference_safetensors(
         meta = reader.metadata() or {}
         if meta.get("feat_abi_version") != FEAT4_ABI_VERSION:
             raise ValueError("expected feat4 ABI")
+        hot = _hot_start(model, meta)
         for key, value in _metadata(model, card_ids_sha256, embedding_sha256).items():
+            if hot and key == "model_config_json":
+                continue
             if meta.get(key) != value:
                 raise ValueError(f"feat4 metadata mismatch: {key}")
         params = _public(model)
-        if set(reader.keys()) != set(params):
+        if set(reader.keys()) != set(params).difference({_GATE} if hot else ()):
             raise ValueError("unexpected or missing feat4 parameter keys")
-        tensors = {key: reader.get_tensor(key) for key in params}
+        tensors = {key: reader.get_tensor(key) for key in reader.keys()}
+        if hot:
+            tensors[_GATE] = torch.zeros_like(params[_GATE], device="cpu")
         for key, p in params.items():
             t = tensors[key]
             if t.shape != p.shape or t.dtype != p.dtype or not torch.isfinite(t).all():
@@ -153,8 +172,8 @@ def load_v4_inference_safetensors_compat(
         meta = reader.metadata() or {}
         if meta.get("feat_abi_version") != FEAT4_ABI_VERSION:
             raise ValueError("expected feat4 ABI")
-        expected_cfg = json.dumps(asdict(model.config), sort_keys=True, separators=(",", ":"))
-        if meta.get("model_config_json") != expected_cfg:
+        hot = _hot_start(model, meta)
+        if not hot and meta.get("model_config_json") != _config_json(model):
             raise ValueError("feat4 metadata mismatch: model_config_json")
         if source_card_ids is None:
             raw_ids = meta.get("card_ids_json")
@@ -166,11 +185,14 @@ def load_v4_inference_safetensors_compat(
         if compute_card_ids_sha256(src_ids) != meta.get("card_ids_sha256"):
             raise ValueError("source_card_ids does not match checkpoint card_ids_sha256")
         params = _public(model)
-        if set(reader.keys()) != set(params):
+        if set(reader.keys()) != set(params).difference({_GATE} if hot else ()):
             raise ValueError("unexpected or missing feat4 parameter keys")
         ready: dict[str, torch.Tensor] = {}
         matched = 0
         for key, param in params.items():
+            if hot and key == _GATE:
+                ready[key] = torch.zeros_like(param)
+                continue
             tensor = reader.get_tensor(key)
             if tensor.dtype != param.dtype or not torch.isfinite(tensor).all():
                 raise ValueError(f"invalid feat4 parameter: {key}")

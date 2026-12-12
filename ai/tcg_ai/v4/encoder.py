@@ -8,6 +8,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from tcg_ai.contracts import CARD_ID_OFFSET
 from tcg_ai.embeddings import CardFeatureTable
 from tcg_ai.v4.batch import TokenBatch, WorldBatch
 from tcg_ai.v4.config import V4ModelConfig
@@ -177,6 +178,32 @@ class V4Encoder(nn.Module):
         self.norm = nn.RMSNorm(config.d_model, eps=1e-6)
         self.value_head = PublicValueHead(config)
         self._compiled_group = None
+        if config.use_deck_summary:
+            self.deck_gate = nn.Parameter(torch.zeros(()))
+
+    def deck_summary(self, batch: WorldBatch) -> Tensor:
+        """按未见注册副本数加权复用卡文投影，返回门控前表征
+
+        Args:
+            batch: 含显式己方台账和可见对手台账的批次。
+
+        Returns:
+            形状为 [帧数, 2, 通道数] 的张量。先己方再对手，未知或空池为零。
+
+        Raises:
+            ValueError: 未开启构筑汇总或缺少己方台账。
+        """
+        if not self.tokens.config.use_deck_summary or batch.own_pool is None:
+            raise ValueError("deck summaries require use_deck_summary and own_pool")
+        own, other = batch.own_pool, batch.opp_pool
+        b = batch.valid.size(0)
+        index = torch.cat((2 * own[:, 0], 2 * other[:, 0] + 1))
+        pool = torch.cat((own[:, 1:], other[:, 1:]))
+        cards = self.tokens.project_cards(pool[:, 0] + CARD_ID_OFFSET).float()
+        weights = pool[:, 1:].float()
+        total = weights.new_zeros(2 * b, 1).index_add_(0, index, weights)
+        pooled = cards.new_zeros(2 * b, cards.size(-1)).index_add_(0, index, cards * weights)
+        return (pooled / total.clamp_min(1)).view(b, 2, cards.size(-1))
 
     def enable_compile(self, mode: str = "default", *, backend: str = "inductor") -> None:
         """编译桶内张量计算，保留原始权重键与共享投影
@@ -205,11 +232,16 @@ class V4Encoder(nn.Module):
         card_ids: Tensor,
         keywords: Tensor,
         summary: Tensor,
+        deck: Tensor | None = None,
     ) -> Tensor:
         group = TokenBatch(
             valid, keys, owners, relations, links, game, players, header, entity, history, card_ids, keywords, summary
         )
         x = self.tokens(group)
+        if deck is not None:
+            # 每页都保留游戏头与两个玩家头，包括非归属的跨页副本。
+            players = x[:, 1:3] + (self.deck_gate * deck).to(x.dtype)
+            x = torch.cat((x[:, :1], players, x[:, 3:]), dim=1)
         dtype = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
         multi_hot = unpack_relations(relations, dtype)
         offsets = _edge_indices(links, x.shape[1])
@@ -249,7 +281,15 @@ class V4Encoder(nn.Module):
         run = self._group_tensors if self._compiled_group is None else self._compiled_group
         rows = []
         positions = []
+        summaries = self.deck_summary(batch) if self.tokens.config.use_deck_summary else None
         for group in batch.groups:
+            local, original = group.owners.unbind(1)
+            deck = None
+            if summaries is not None:
+                page = local // group.valid.size(1)
+                frame = original // batch.valid.size(1)
+                page_frames = frame.new_zeros(group.valid.size(0)).scatter_(0, page, frame)
+                deck = summaries.index_select(0, page_frames)
             encoded = run(
                 group.valid,
                 group.keys,
@@ -264,8 +304,8 @@ class V4Encoder(nn.Module):
                 group.card_ids,
                 group.keywords,
                 group.summary,
+                deck,
             )
-            local, original = group.owners.unbind(1)
             rows.append(encoded.flatten(0, 1).index_select(0, local))
             positions.append(original)
         b, n = batch.valid.shape

@@ -29,6 +29,7 @@ class V4ModelConfig:
         num_rel_bits: 关系位数。
         num_keywords: 关键词位数。
         player_dialect_dim: 玩家方言特征数。
+        use_deck_summary: 把可见构筑的剩余副本加权汇总到两个玩家节点。
     """
 
     d_model: int = 256
@@ -48,6 +49,7 @@ class V4ModelConfig:
     num_rel_bits: int = 16
     num_keywords: int = 64
     player_dialect_dim: int = 15
+    use_deck_summary: bool = False
 
     def __post_init__(self) -> None:
         if min(self.nhead, self.d_model, self.d_ff, self.encoder_layers, self.decoder_layers, self.max_ord_bucket) < 1:

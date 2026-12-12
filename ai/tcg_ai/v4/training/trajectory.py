@@ -58,6 +58,11 @@ def merge_observations(observations: list[dict]) -> dict:
     if not observations or any(o.get("abi") != FEAT4_ABI_VERSION or len(o["frames"]) != 1 for o in observations):
         raise ValueError("expected one active feat4 frame per observation")
     out = {k: np.concatenate([o[k] for o in observations]) for k in FEAT4_COLUMNS if k != "symbols"}
+    if any("own_pool" in o for o in observations):
+        if not all("own_pool" in o for o in observations):
+            raise ValueError("mixed deck summary modes")
+        out["own_pool"] = np.concatenate([o["own_pool"] for o in observations])
+        out["own_pool"][:, 0] = np.repeat(np.arange(len(observations)), [len(o["own_pool"]) for o in observations])
     out["abi"] = FEAT4_ABI_VERSION
     rows = out["frames"]
     tokens = rows[:, 4]

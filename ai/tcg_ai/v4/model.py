@@ -32,9 +32,24 @@ class V4Model(nn.Module):
         """编码一批公开决策，供多路径打分或自回归推理复用"""
         return self.encoder(batch)
 
+    def deck_summary(self, batch: WorldBatch) -> Tensor:
+        """提取现有两个玩家节点在门控前的未见副本加权投影
+
+        Args:
+            batch: 开启构筑台账并按行动席对齐的公开输入。
+
+        Returns:
+            按己方、对手排列的 [帧数, 2, 通道数] 张量。
+        """
+        return self.encoder.deck_summary(batch)
+
     def forward(self, batch: WorldBatch) -> EncodedWorld:
         """返回整帧公开表征和公开胜率 logit"""
         return self.encode(batch)
+
+    def score_actions(self, batch: WorldBatch, sequences, offsets, masks, *, return_stop=False):
+        """按公开输入评分，可在离线训练时复用同次计算的 STOP 表征。"""
+        return self.decoder.score_sequences(self.encode(batch), sequences, offsets, masks, return_stop=return_stop)
 
     def enable_compile(self, mode: str = "default", *, backend: str = "inductor") -> None:
         """编译重编码和轻解码的张量路径，保留原有权重键名

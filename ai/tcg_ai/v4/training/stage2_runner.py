@@ -31,7 +31,7 @@ from tcg_ai.v4.training.chain_supervision import (
 from tcg_ai.v4.training.distributed import sync_distributed_grads
 from tcg_ai.v4.training.losses import _private_tokens, _public_loss
 from tcg_ai.v4.training.reservoir import ValueSample
-from tcg_ai.v4.training.shards import FRAME_TABLES, TOKEN_TABLES, FrameRecord
+from tcg_ai.v4.training.shards import TOKEN_TABLES, FrameRecord, frame_tables, shared_frame_tables
 
 if TYPE_CHECKING:
     from tcg_ai.v4.training.stage2_compile import Stage2Compiler
@@ -108,7 +108,7 @@ def split_obs_to_frame_records(
     side_bounds: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     frame_edges = np.arange(n_frames + 1, dtype=np.int64)
     token_starts = frames[:, 3].astype(np.int64)
-    for name in FRAME_TABLES:
+    for name in frame_tables(obs):
         arr = np.asarray(obs[name], dtype=np.int64)
         edges = np.searchsorted(arr[:, 0] if len(arr) else np.empty(0, dtype=np.int64), frame_edges)
         side_bounds[name] = (arr, edges[:-1], edges[1:])
@@ -143,7 +143,7 @@ def split_obs_to_frame_records(
         f_row[8] = 0
 
         side: dict[str, np.ndarray] = {}
-        for name in FRAME_TABLES:
+        for name in frame_tables(obs):
             arr, a, b = side_bounds[name]
             sub = arr[a[i] : b[i]].copy()
             if len(sub):
@@ -225,8 +225,8 @@ def merge_frame_records_to_obs(records: Sequence[FrameRecord]) -> dict[str, Any]
         "pages": pages,
         "page_keys": page_keys,
     }
-    for name in FRAME_TABLES:
-        cols = len(FEAT4_COLUMNS[name])
+    for name in shared_frame_tables(r.side_tables for r in records):
+        cols = 3 if name == "own_pool" else len(FEAT4_COLUMNS[name])
         lens = np.asarray([len(r.side_tables[name]) for r in records], dtype=np.int64)
         arr = _concat_rows([r.side_tables[name] for r in records], cols, np.dtype(np.int64))
         if len(arr):

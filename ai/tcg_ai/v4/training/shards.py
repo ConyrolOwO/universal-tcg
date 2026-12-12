@@ -29,6 +29,20 @@ TOKEN_TABLES: tuple[str, ...] = (
 )
 SIDE_TABLES: tuple[str, ...] = (*FRAME_TABLES, *TOKEN_TABLES)
 
+
+def frame_tables(observation: dict) -> tuple[str, ...]:
+    """返回当前帧的稀疏表名，保留没有己方台账的旧数据格式"""
+    return (*FRAME_TABLES, "own_pool") if "own_pool" in observation else FRAME_TABLES
+
+
+def shared_frame_tables(observations) -> tuple[str, ...]:
+    """拒绝混合缺少台账和台账实际为空的帧"""
+    modes = {frame_tables(obs) for obs in observations}
+    if len(modes) != 1:
+        raise ValueError("mixed deck summary modes")
+    return modes.pop()
+
+
 _TABLE_DTYPES: dict[str, np.dtype] = {
     "frames": np.dtype(np.uint64),
     "global": np.dtype(np.int64),
@@ -139,7 +153,7 @@ def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]
     # 一次性用 searchsorted 定位全部 10 张稀疏侧表在各帧中的区间，避免逐帧全表扫描。
     token_ends = (frames[:, 3] + frames[:, 4]).astype(np.int64)
     side_bounds: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-    for name in FRAME_TABLES:
+    for name in frame_tables(obs):
         arr = np.asarray(obs[name], dtype=np.int64)
         col = arr[:, 0] if len(arr) else np.empty(0, dtype=np.int64)
         starts = np.searchsorted(col, np.arange(n_frames, dtype=np.int64), side="left")
@@ -176,7 +190,7 @@ def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]
         f_row[8] = 0
 
         side: dict[str, np.ndarray] = {}
-        for name in FRAME_TABLES:
+        for name in frame_tables(obs):
             a, b = side_bounds[name]
             sub = np.asarray(obs[name], dtype=np.int64)[a[i] : b[i]].copy()
             if len(sub):
@@ -308,8 +322,8 @@ def write_v4_shard(
         "persona_ids": np.asarray([r.persona_id for r in records], dtype=np.uint8),
     }
 
-    for name in SIDE_TABLES:
-        cols = len(FEAT4_COLUMNS[name])
+    for name in (*shared_frame_tables(r.side_tables for r in records), *TOKEN_TABLES):
+        cols = 3 if name == "own_pool" else len(FEAT4_COLUMNS[name])
         lens = np.asarray([len(r.side_tables[name]) for r in records], dtype=np.uint64)
         offs = np.zeros(n_frames + 1, dtype=np.uint64)
         np.cumsum(lens, out=offs[1:])
@@ -454,8 +468,8 @@ def merge_v4_shards(shards: Sequence[dict[str, np.ndarray]]) -> dict[str, np.nda
         "persona_ids": np.concatenate([s["persona_ids"] for s in shards], axis=0),
     }
 
-    for name in SIDE_TABLES:
-        cols = len(FEAT4_COLUMNS[name])
+    for name in (*shared_frame_tables(shards), *TOKEN_TABLES):
+        cols = 3 if name == "own_pool" else len(FEAT4_COLUMNS[name])
         merged[name] = _concat_rows([s[name] for s in shards], cols, np.dtype(np.int64))
         lens = np.concatenate([np.diff(s[f"{name}_offsets"].astype(np.uint64)) for s in shards], axis=0)
         offs = np.zeros(len(lens) + 1, dtype=np.uint64)
@@ -568,7 +582,7 @@ def slice_v4_shard(
         "page_keys": page_keys,
     }
 
-    for name in FRAME_TABLES:
+    for name in frame_tables(shard):
         offs = shard[f"{name}_offsets"]
         arr, lens = _gather_csr(shard[name], offs[idx].astype(np.int64), offs[idx + 1].astype(np.int64))
         arr = arr.copy()
@@ -684,6 +698,7 @@ def move_world_batch(batch: WorldBatch, device: torch.device | str, *, non_block
         frames=batch.frames.to(device, non_blocking=non_blocking),
         bucket_counts=batch.bucket_counts.to(device, non_blocking=non_blocking),
         opp_pool=batch.opp_pool.to(device, non_blocking=non_blocking),
+        own_pool=batch.own_pool.to(device, non_blocking=non_blocking) if batch.own_pool is not None else None,
         known_deck_positions=batch.known_deck_positions.to(device, non_blocking=non_blocking),
         revealed_faces=batch.revealed_faces.to(device, non_blocking=non_blocking),
         host_keys=batch.host_keys,

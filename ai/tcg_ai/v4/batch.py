@@ -113,6 +113,7 @@ class WorldBatch:
         frames: 原始长度、可见性与偏移表。
         bucket_counts: 原帧长度分桶统计。
         opp_pool: 仅公开构筑可用的候选库存。
+        own_pool: 启用构筑台账时该视角未见的己方注册副本。空表表示已耗尽。
         known_deck_positions: 公开已知的牌库位置。
         revealed_faces: 已揭示牌面。
         host_keys: 加速器批次保留的只读 CPU 席位、请求号和有效长度，用于原生 CSR 校验。
@@ -130,6 +131,7 @@ class WorldBatch:
     known_deck_positions: Tensor
     revealed_faces: Tensor
     host_keys: Tensor | None = None
+    own_pool: Tensor | None = None
 
 
 def _tables(obs, columns):
@@ -154,6 +156,19 @@ def _tables(obs, columns):
         if cols != fields:
             raw = raw[:, [cols.index(f) for f in fields]]
         out[name] = raw.view(np.int64) if raw.dtype == np.uint64 else raw.astype(np.int64, copy=False)
+    if "own_pool" in obs:
+        own = np.asarray(obs["own_pool"])
+        if own.dtype != np.int64 or own.ndim != 2 or own.shape[1] != 3:
+            raise ValueError("expected int64 [frame,definition,count] in own_pool")
+        out["own_pool"] = own
+        for name in ("own_pool", "opp_pool"):
+            frame, definition, count = out[name].T
+            if np.any((frame < 0) | (frame >= len(out["frames"])) | (definition < 0) | (count <= 0)):
+                raise ValueError(f"invalid registered copies in {name}")
+            if len(frame) > 1:
+                ordered = (frame[1:] > frame[:-1]) | ((frame[1:] == frame[:-1]) & (definition[1:] > definition[:-1]))
+                if not ordered.all():
+                    raise ValueError(f"duplicate or unsorted registered copies in {name}")
     return out
 
 
@@ -399,11 +414,14 @@ class _PreparedBatch:
             frame_table(self.tables["known_deck_positions"]),
             frame_table(self.tables["revealed_faces"]),
             torch.from_numpy(frames[:, [0, 1, 4]]) if torch.device(device).type != "cpu" else None,
+            frame_table(self.tables["own_pool"]) if "own_pool" in self.tables else None,
         )
 
 
 def _prepare_batch(observation, columns, config, paged) -> _PreparedBatch:
     tables = _tables(observation.get("observation", observation), columns)
+    if config is not None and config.use_deck_summary and "own_pool" not in tables:
+        raise ValueError("deck summaries require an explicit own_pool")
     frames = tables["frames"]
     if len(tables["global"]) != len(frames) or len(tables["global_player"]) != 2 * len(frames):
         raise ValueError("expected one game and two player rows per frame")
