@@ -23,6 +23,7 @@ use std::{
     path::Path,
     sync::{Mutex, MutexGuard},
 };
+use tcg_riftbound::resources::PaymentVersion;
 
 fn invalid(msg: impl ToString) -> PyErr {
     PyValueError::new_err(msg.to_string())
@@ -111,6 +112,10 @@ pub(super) struct LockedPool<'a> {
     core: MutexGuard<'a, EnvPool>,
 }
 impl LockedPool<'_> {
+    pub(super) fn search_defaults(&self) -> (bool, bool) {
+        (self.core.fold_equivalent_runes(), self.core.skip_forced())
+    }
+
     pub(super) fn root(&self, slot: usize) -> PyResult<SearchRoot<'_>> {
         self.core.root(slot).map_err(invalid)
     }
@@ -124,7 +129,8 @@ impl LockedPool<'_> {
 #[pymethods]
 impl Feat4EnvPool {
     #[new]
-    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false))]
+    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         pack_path: &str,
         decks_dir: &str,
@@ -132,7 +138,15 @@ impl Feat4EnvPool {
         known_to_viewer: bool,
         enable_privileged: bool,
         fold_equivalent_runes: bool,
+        payment_version: u8,
+        skip_forced: bool,
+        use_deck_summary: bool,
     ) -> PyResult<Self> {
+        let payment_version = match payment_version {
+            0 => PaymentVersion::Legacy,
+            1 => PaymentVersion::Overlap,
+            _ => return Err(invalid("payment_version must be 0 (Legacy) or 1 (Overlap)")),
+        };
         let visibility = if known_to_viewer {
             OppDecklistVisibility::KnownToViewer
         } else {
@@ -140,14 +154,17 @@ impl Feat4EnvPool {
         };
         Ok(Self {
             core: Mutex::new(
-                EnvPool::new(
+                EnvPool::new_with_payment(
                     Path::new(pack_path),
                     Path::new(decks_dir),
                     num_envs,
                     visibility,
+                    payment_version,
                 )
                 .map_err(invalid)?
                 .with_privileged(enable_privileged)
+                .with_skip_forced(skip_forced)
+                .with_deck_summary(use_deck_summary)
                 .with_fold_equivalent_runes(fold_equivalent_runes),
             ),
         })
@@ -155,6 +172,18 @@ impl Feat4EnvPool {
     #[getter]
     fn fold_equivalent_runes(&self) -> PyResult<bool> {
         Ok(self.lock()?.core.fold_equivalent_runes())
+    }
+    #[getter]
+    fn skip_forced(&self) -> PyResult<bool> {
+        Ok(self.lock()?.core.skip_forced())
+    }
+    #[getter]
+    fn use_deck_summary(&self) -> PyResult<bool> {
+        Ok(self.lock()?.core.use_deck_summary())
+    }
+    #[getter]
+    fn payment_version(&self) -> PyResult<u8> {
+        Ok(self.lock()?.core.payment_version() as u8)
     }
     #[getter]
     fn num_envs(&self) -> PyResult<usize> {
@@ -223,6 +252,26 @@ impl Feat4EnvPool {
                 .map_err(invalid)
         })
     }
+    fn diagnostic_worlds(&self, source: usize, seeds: Vec<u64>) -> PyResult<()> {
+        self.lock()?
+            .core
+            .diagnostic_worlds(source, &seeds)
+            .map_err(invalid)
+    }
+    fn diagnostic_combat(
+        &self,
+        deck: usize,
+        seed: u64,
+        site: usize,
+        attacker: &str,
+        defenders: Vec<String>,
+        bonus: i16,
+    ) -> PyResult<Vec<u8>> {
+        self.lock()?
+            .core
+            .diagnostic_combat(deck, seed, site, attacker, &defenders, bonus)
+            .map_err(invalid)
+    }
     /// Clone a complete slot into independent destinations for paired offline diagnostics.
     fn diagnostic_copy_slots(
         &mut self,
@@ -257,18 +306,50 @@ impl Feat4EnvPool {
         Ok(d)
     }
     /// Parallel feat4 observation encoding for a caller-selected subset of active slots.
-    fn observe_for_slots<'py>(&self, py: Python<'py>, slots: Vec<usize>) -> PyResult<Bound<'py, PyDict>> {
-        let worlds = py.allow_threads(|| {
-            self.lock()?
-                .core
-                .observe_for_slots(&slots)
-                .map_err(invalid)
-        })?;
+    fn observe_for_slots<'py>(
+        &self,
+        py: Python<'py>,
+        slots: Vec<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let worlds =
+            py.allow_threads(|| self.lock()?.core.observe_for_slots(&slots).map_err(invalid))?;
         let refs: Vec<_> = worlds.iter().collect();
         let d = pack_worlds(py, &refs)?;
         let slot_ids: Vec<u64> = slots.into_iter().map(|s| s as u64).collect();
         d.set_item("slot_ids", PyArray1::from_vec(py, slot_ids))?;
         Ok(d)
+    }
+    /// Training-only deterministic fork. Optional entity/field arguments are
+    /// root-local token indices. Internal IDs and snapshots are private data.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(slot, wire, *, entities=None, battlefield=None, max_steps=64, snapshot=false))]
+    fn collect_consequence<'py>(
+        &self,
+        py: Python<'py>,
+        slot: usize,
+        wire: WirePath,
+        entities: Option<[Option<usize>; 2]>,
+        battlefield: Option<usize>,
+        max_steps: usize,
+        snapshot: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let path = from_wire(&wire).map_err(invalid)?;
+        let data = py.allow_threads(|| {
+            let row = self
+                .lock()?
+                .core
+                .collect_consequence(
+                    slot,
+                    &path,
+                    entities.unwrap_or_default(),
+                    battlefield,
+                    max_steps,
+                    snapshot,
+                )
+                .map_err(invalid)?;
+            serde_json::to_string(&row).map_err(invalid)
+        })?;
+        py.import("json")?.call_method1("loads", (data,))
     }
     /// Parallel deterministic all-Pass chain settlement probe on read-only clones of active slots.
     #[pyo3(signature=(slots, max_steps=64))]
@@ -451,10 +532,7 @@ impl Feat4EnvPool {
             PyArray1::from_vec(py, batch.frame_path_offsets),
         )?;
         out.set_item("paths", pack_paths(py, &batch.paths)?)?;
-        out.set_item(
-            "teacher_probs",
-            PyArray1::from_vec(py, batch.teacher_probs),
-        )?;
+        out.set_item("teacher_probs", PyArray1::from_vec(py, batch.teacher_probs))?;
         out.set_item("masks", pack_paths(py, &batch.masks)?)?;
         out.set_item("is_forced", PyArray1::from_vec(py, batch.is_forced))?;
         out.set_item(

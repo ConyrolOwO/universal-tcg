@@ -21,12 +21,13 @@ macro_rules! buffers {
         #[derive(Debug, PartialEq, Eq)]
         pub struct PackedWorldBatch {
             pub abi: &'static str,
+            pub own_pool: Option<Vec<[i64; 3]>>,
             $(pub $name: Vec<[$ty; {[$(stringify!($col)),+].len()}]>,)+
             pub rel_bitmask_u16:Vec<u16>,
         }
         impl Default for PackedWorldBatch {
             fn default() -> Self { Self {
-                abi: FEAT_ABI_VERSION, $($name:Vec::new(),)+ rel_bitmask_u16:Vec::new(),
+                abi: FEAT_ABI_VERSION, own_pool: None, $($name:Vec::new(),)+ rel_bitmask_u16:Vec::new(),
             } }
         }
         impl PackedWorldBatch {
@@ -36,8 +37,12 @@ macro_rules! buffers {
             ];
             /// Transfer ownership without a per-row copy or boxed scalar conversion.
             pub fn into_buffers(self) -> Vec<NamedBuffer> {
-                vec![$((stringify!($name), &[$(stringify!($col)),+][..], NumericBuffer::$variant(self.$name.into_flattened())),)+
-                    ("rel_bitmask_u16",&["bits"],NumericBuffer::U16(self.rel_bitmask_u16))]
+                let mut buffers = vec![$((stringify!($name), &[$(stringify!($col)),+][..], NumericBuffer::$variant(self.$name.into_flattened())),)+
+                    ("rel_bitmask_u16",&["bits"],NumericBuffer::U16(self.rel_bitmask_u16))];
+                if let Some(rows) = self.own_pool {
+                    buffers.push(("own_pool", &["frame","definition","count"],NumericBuffer::I64(rows.into_flattened())));
+                }
+                buffers
             }
         }
     }
@@ -86,6 +91,14 @@ impl PackedWorldBatch {
         for (index, &w) in worlds.iter().enumerate() {
             w.validate()?;
             let frame = index as i64;
+            if w.own_pool.is_some() != worlds[0].own_pool.is_some() {
+                return Err("mixed deck summary modes".into());
+            }
+            if let Some(pool) = &w.own_pool {
+                out.own_pool
+                    .get_or_insert_with(Vec::new)
+                    .extend(pool.iter().map(|(&d, &n)| [frame, d.into(), n.into()]));
+            }
             let bucket = w.bucket_or_exact() as u64;
             *buckets.entry(bucket).or_default() += 1;
             let pages = w.pages();

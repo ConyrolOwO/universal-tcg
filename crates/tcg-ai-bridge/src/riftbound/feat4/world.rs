@@ -347,6 +347,31 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
     history: super::HistoryView<'_>,
     (schema, candidates): (ChoiceSchema, &[tcg_core::observation::CandidateAction]),
 ) -> Result<RequestCodec<'s, 'p, R>, String> {
+    encode_indexed_ballot(
+        session,
+        request,
+        pack,
+        first,
+        deck,
+        history,
+        (schema, candidates),
+        |_| {},
+    )
+}
+
+/// Offline labelling can resolve visible root token indices using the same
+/// post-eviction mapping. Neither the mapping nor engine IDs enter the IR.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn encode_indexed_ballot<'s, 'p, R: RngSource + Clone>(
+    session: &'s RiftboundSession<'p, R>,
+    request: SessionRequest,
+    pack: &LoadedPack,
+    first: Option<SeatId>,
+    deck: Decklist<'_>,
+    history: super::HistoryView<'_>,
+    (schema, candidates): (ChoiceSchema, &[tcg_core::observation::CandidateAction]),
+    inspect: impl FnOnce(&Index),
+) -> Result<RequestCodec<'s, 'p, R>, String> {
     let actor = request.actor;
     let view = session.observe(actor).ok_or("missing seat projection")?;
     let duel = session.duel();
@@ -884,18 +909,38 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
         }
     }
     let revealed_faces = revealed.into_iter().collect();
-    let (decklist_visibility, opp_pool) = match deck {
-        Decklist::UnknownToViewer => (OppDecklistVisibility::UnknownToViewer, BTreeMap::new()),
-        Decklist::KnownToViewer(deck) => (
-            OppDecklistVisibility::KnownToViewer,
-            deck.main_counts
-                .iter()
-                .filter_map(|(d, n)| {
-                    let remaining = n.saturating_sub(seen.get(&d.0).copied().unwrap_or(0));
-                    (remaining > 0).then_some((d.0, remaining))
-                })
-                .collect(),
-        ),
+    let registered = duel.remaining_registered_main(
+        actor,
+        match &deck {
+            Decklist::UnknownToViewer => None,
+            Decklist::KnownToViewer(d) => Some(&d.main_counts),
+        },
+    )?;
+    let mut own_pool = None;
+    let (decklist_visibility, opp_pool) = if let Some([own, other]) = registered {
+        let flat = |counts: BTreeMap<tcg_core::CardDefId, u16>| {
+            counts.into_iter().map(|(d, n)| (d.0, n)).collect()
+        };
+        own_pool = Some(flat(own));
+        let visibility = match deck {
+            Decklist::UnknownToViewer => OppDecklistVisibility::UnknownToViewer,
+            Decklist::KnownToViewer(_) => OppDecklistVisibility::KnownToViewer,
+        };
+        (visibility, flat(other))
+    } else {
+        match deck {
+            Decklist::UnknownToViewer => (OppDecklistVisibility::UnknownToViewer, BTreeMap::new()),
+            Decklist::KnownToViewer(deck) => (
+                OppDecklistVisibility::KnownToViewer,
+                deck.main_counts
+                    .iter()
+                    .filter_map(|(d, n)| {
+                        let remaining = n.saturating_sub(seen.get(&d.0).copied().unwrap_or(0));
+                        (remaining > 0).then_some((d.0, remaining))
+                    })
+                    .collect(),
+            ),
+        }
     };
     let untrimmed_len = g.tokens.len();
     let relations = g.trim();
@@ -925,6 +970,7 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
         relations,
         ordered_targets: g.links,
         decklist_visibility,
+        own_pool,
         opp_pool,
         known_deck_positions,
         revealed_faces,
@@ -970,6 +1016,7 @@ pub(super) fn encode_ballot<'s, 'p, R: RngSource + Clone>(
         player.persistent_power_discount = Some(totals.values().map(|v| v[1]).max().unwrap_or(0));
     }
     world.validate()?;
+    inspect(&g.index);
     RequestCodec::new(
         session,
         request,

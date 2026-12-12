@@ -16,13 +16,20 @@ use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Arc,
 };
 use tcg_core::{SeatId, ZoneId, random::Xoshiro256PlusPlus};
 use tcg_riftbound::{
-    duel::{Duel, RiftboundSession, SessionProgress, SessionRequest},
+    duel::{Duel, DuelRules, RiftboundSession, SessionProgress, SessionRequest},
     hidden::FACE_DOWN,
+    resources::PaymentVersion,
     setup::{Opening, OpeningProgress, PreparedOpening, SeatZone},
 };
+
+#[path = "consequence.rs"]
+pub(crate) mod consequence;
+#[path = "g1_cases.rs"]
+mod g1_cases;
 
 type Rng = Xoshiro256PlusPlus;
 type Session = RiftboundSession<'static, Rng>;
@@ -123,13 +130,14 @@ pub struct SearchRoot<'a> {
 
 #[derive(Clone)]
 enum State {
-    Mulligan(Box<Opening<Rng>>),
+    Mulligan(Box<Opening<Rng>>, Arc<DuelRules<'static>>),
     Main(Box<Session>, SessionRequest),
     Finished(SeatId),
     Errored(String),
 }
 #[derive(Clone)]
 struct Slot {
+    use_deck_summary: bool,
     state: State,
     history: PublicHistory,
     first: SeatId,
@@ -291,6 +299,9 @@ pub struct EnvPool {
     visibility: OppDecklistVisibility,
     enable_privileged: bool,
     fold_equivalent_runes: bool,
+    skip_forced: bool,
+    use_deck_summary: bool,
+    rules: Arc<DuelRules<'static>>,
     personas: PersonaSuite,
 }
 impl EnvPool {
@@ -300,10 +311,34 @@ impl EnvPool {
         size: usize,
         visibility: OppDecklistVisibility,
     ) -> Result<Self, String> {
+        Self::new_with_payment(
+            pack_path,
+            decks_dir,
+            size,
+            visibility,
+            PaymentVersion::Legacy,
+        )
+    }
+
+    pub fn new_with_payment(
+        pack_path: &Path,
+        decks_dir: &Path,
+        size: usize,
+        visibility: OppDecklistVisibility,
+        payment_version: PaymentVersion,
+    ) -> Result<Self, String> {
         if size == 0 {
             return Err("a feat4 pool needs at least one slot".into());
         }
         let (pack, catalog) = load_pack_and_decks(pack_path, decks_dir)?;
+        // The archive cache is process-wide. Each pool pins its own immutable
+        // rules so a second pool cannot change quotes for an existing replay.
+        let rules = if payment_version == pack.default_rules.payment_version() {
+            Arc::clone(&pack.default_rules)
+        } else {
+            DuelRules::prepare_with_payment(&pack.view, pack.default_rules.zones(), payment_version)
+                .map_err(|e| e.to_string())?
+        };
         Ok(Self {
             pack,
             catalog,
@@ -311,6 +346,9 @@ impl EnvPool {
             visibility,
             enable_privileged: false,
             fold_equivalent_runes: false,
+            skip_forced: false,
+            use_deck_summary: false,
+            rules,
             personas: PersonaSuite::default_suite(),
         })
     }
@@ -328,6 +366,29 @@ impl EnvPool {
         self.fold_equivalent_runes
     }
 
+    /// Search default only. Native step and replay still consume one request.
+    pub fn with_skip_forced(mut self, enabled: bool) -> Self {
+        self.skip_forced = enabled;
+        self
+    }
+
+    pub fn skip_forced(&self) -> bool {
+        self.skip_forced
+    }
+
+    pub fn with_deck_summary(mut self, enabled: bool) -> Self {
+        self.use_deck_summary = enabled;
+        self
+    }
+
+    pub fn use_deck_summary(&self) -> bool {
+        self.use_deck_summary
+    }
+
+    pub fn payment_version(&self) -> PaymentVersion {
+        self.rules.payment_version()
+    }
+
     pub fn load_personas(&mut self, yaml_text: &str) -> Result<(), String> {
         self.personas = PersonaSuite::from_yaml(yaml_text)?;
         Ok(())
@@ -343,7 +404,7 @@ impl EnvPool {
 
     fn privileged_cards_for(slot: &Slot, top_k: usize) -> Result<Vec<[u64; 4]>, String> {
         let (world, zones, actor, session) = match &slot.state {
-            State::Mulligan(o) => {
+            State::Mulligan(o, _) => {
                 let OpeningProgress::Mulligan { actor, .. } = o.advance() else {
                     return Err("stale opening".into());
                 };
@@ -482,14 +543,15 @@ impl EnvPool {
         slot: &'a Slot,
     ) -> Result<Decision<'a>, String> {
         match &slot.state {
-            State::Mulligan(o) => {
+            State::Mulligan(o, _) => {
                 let OpeningProgress::Mulligan { actor, .. } = o.advance() else {
                     return Err("stale opening".into());
                 };
-                Ok(Decision::Opening(encode_opening(
+                Ok(Decision::Opening(super::world::opening::encode_opening_with_inventory(
                     o,
                     pack,
                     Self::opponent_for(catalog, visibility, &slot.decks, actor),
+                    slot.use_deck_summary.then(|| &catalog[slot.decks[usize::from(actor.index())]]),
                 )?))
             }
             State::Main(s, r) => {
@@ -540,7 +602,7 @@ impl EnvPool {
         let mut is_random_explore = false;
         let mut soft_candidates: Vec<(f32, u16)> = Vec::new();
         let action = match &slot.state {
-            State::Mulligan(o) => {
+            State::Mulligan(o, _) => {
                 let view = o.observe(actor).ok_or("missing opening projection")?;
                 let zone = o
                     .zones()
@@ -659,13 +721,13 @@ impl EnvPool {
         Ok(match self.slot(id)?.state {
             State::Finished(s) => i16::from(s.index()),
             State::Errored(_) => -2,
-            State::Mulligan(_) | State::Main(_, _) => -1,
+            State::Mulligan(..) | State::Main(_, _) => -1,
         })
     }
 
     fn slot_actor(&self, id: usize) -> Result<Option<u8>, String> {
         match &self.slot(id)?.state {
-            State::Mulligan(o) => match o.advance() {
+            State::Mulligan(o, _) => match o.advance() {
                 OpeningProgress::Mulligan { actor, .. } => Ok(Some(actor.index())),
                 _ => Err("stale opening".into()),
             },
@@ -1124,14 +1186,16 @@ impl EnvPool {
         self.reset_with_first(games, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_slot(
         pack: &'static LoadedPack,
         catalog: &[LoadedDeck],
-        a: usize,
-        b: usize,
+        rules: &Arc<DuelRules<'static>>,
+        [a, b]: [usize; 2],
         seed: u64,
         first: Option<SeatId>,
         personas: [usize; 2],
+        use_deck_summary: bool,
     ) -> Result<Slot, String> {
         let spec = |n| {
             catalog
@@ -1144,12 +1208,13 @@ impl EnvPool {
             .start(first, Rng::from_seed(seed))
             .map_err(|e| e.to_string())?;
         Ok(Slot {
+            use_deck_summary,
             first: opening.first(),
             decks: [a, b],
             seed,
             personas,
             history: PublicHistory::from_opening(),
-            state: State::Mulligan(Box::new(opening)),
+            state: State::Mulligan(Box::new(opening), Arc::clone(rules)),
         })
     }
 
@@ -1167,10 +1232,10 @@ impl EnvPool {
         if games.len() != self.slots.len() {
             return Err("expected one matchup per slot".into());
         }
-        let pack = self.pack;
-        let catalog = &self.catalog;
+        let (pack, catalog, rules) = (self.pack, &self.catalog, &self.rules);
+        let summary = self.use_deck_summary;
         let build = |&(a, b, seed): &(usize, usize, u64)| {
-            Self::build_slot(pack, catalog, a, b, seed, first, [0, 0]).map(Some)
+            Self::build_slot(pack, catalog, rules, [a, b], seed, first, [0, 0], summary).map(Some)
         };
         let next = if games.len() >= 8 {
             games.par_iter().map(build).collect::<Result<Vec<_>, _>>()?
@@ -1208,8 +1273,8 @@ impl EnvPool {
             .collect();
         let encode = |item: &mut (usize, &mut Slot)| -> Result<(usize, UniversalWorldIr), String> {
             let (pos, ref slot) = *item;
-            let world = Self::decision_for(pack, catalog, visibility, fold_runes, slot)?
-                .into_world();
+            let world =
+                Self::decision_for(pack, catalog, visibility, fold_runes, slot)?.into_world();
             Ok((pos, world))
         };
         let mut keyed: Vec<(usize, UniversalWorldIr)> = if work.len() >= 8 {
@@ -1383,7 +1448,7 @@ impl EnvPool {
                         return out;
                     }
                 }
-                State::Mulligan(_) | State::Errored(_) => return out,
+                State::Mulligan(..) | State::Errored(_) => return out,
             }
         }
         out
@@ -1492,13 +1557,13 @@ impl EnvPool {
                 return Err("duplicate slot in reset_slots".into());
             }
         }
-        let pack = self.pack;
-        let catalog = &self.catalog;
+        let (pack, catalog, rules) = (self.pack, &self.catalog, &self.rules);
+        let summary = self.use_deck_summary;
         let build = |(idx, &(slot_id, a, b, seed)): (usize, &(usize, usize, usize, u64))| {
             let pair = slot_personas.map_or([0, 0], |ps| [ps[idx].0, ps[idx].1]);
             Ok((
                 slot_id,
-                Self::build_slot(pack, catalog, a, b, seed, first, pair)?,
+                Self::build_slot(pack, catalog, rules, [a, b], seed, first, pair, summary)?,
             ))
         };
         let built: Vec<(usize, Slot)> = if games.len() >= 8 {
@@ -1582,7 +1647,7 @@ impl EnvPool {
     ) -> Result<(), String> {
         let prev = std::mem::replace(&mut slot.state, State::Errored("in-flight".into()));
         let next_state = match prev {
-            State::Mulligan(mut opening) => {
+            State::Mulligan(mut opening, rules) => {
                 let OpeningProgress::Mulligan { actor, .. } = opening.advance() else {
                     return Err("stale opening".into());
                 };
@@ -1593,13 +1658,16 @@ impl EnvPool {
                 )?;
                 c.submit(&mut opening, path)?;
                 if matches!(opening.advance(), OpeningProgress::Mulligan { .. }) {
-                    State::Mulligan(opening)
+                    State::Mulligan(opening, rules)
                 } else {
                     let entry = opening
                         .into_beginning()
                         .ok_or("opening did not enter beginning")?;
-                    let d = Duel::from_prepared(&pack.view, entry, pack.default_rules.clone())
-                        .map_err(|e| e.to_string())?;
+                    let mut d =
+                        Duel::from_prepared(&pack.view, entry, rules).map_err(|e| e.to_string())?;
+                    if slot.use_deck_summary {
+                        d.track_main_copies(slot.decks.map(|index| &catalog[index].main_counts))?;
+                    }
                     let mut s = Box::new(Session::new(d));
                     let p = s.advance().map_err(|e| e.to_string())?;
                     State::advance(s, p)
@@ -1662,7 +1730,7 @@ impl EnvPool {
             match &self.slot(id)?.state {
                 State::Finished(_) => return Err("cannot advance finished slot".into()),
                 State::Errored(msg) => return Err(format!("cannot advance errored slot: {msg}")),
-                State::Mulligan(_) | State::Main(_, _) => {}
+                State::Mulligan(..) | State::Main(_, _) => {}
             }
         }
         let mut work: Vec<(usize, Slot, &[Symbol])> = actions
@@ -1746,7 +1814,7 @@ impl EnvPool {
             match &self.slot(id)?.state {
                 State::Finished(_) => return Err("cannot advance finished slot".into()),
                 State::Errored(msg) => return Err(format!("cannot advance errored slot: {msg}")),
-                State::Mulligan(_) | State::Main(_, _) => {}
+                State::Mulligan(..) | State::Main(_, _) => {}
             }
         }
         let mut work: Vec<(usize, Slot, &[Symbol])> = actions
@@ -1759,13 +1827,12 @@ impl EnvPool {
         let fold_runes = self.fold_equivalent_runes;
         let step_one =
             |(_, slot, path): &mut (usize, Slot, &[Symbol])| -> (Option<u8>, Option<String>, u32) {
-                let outcome = Self::advance_slot(pack, catalog, visibility, slot, path).and_then(
-                    |()| {
+                let outcome =
+                    Self::advance_slot(pack, catalog, visibility, slot, path).and_then(|()| {
                         Self::fold_forced_in_place(
                             pack, catalog, visibility, fold_runes, slot, max_forced,
                         )
-                    },
-                );
+                    });
                 match outcome {
                     Ok(folded) => {
                         let winner = match slot.state {
@@ -1897,7 +1964,7 @@ mod tests {
         assert_eq!(pool.privileged_cards(0, 0).unwrap(), truth[..4]);
         assert_eq!(teachers(&pool), before);
         assert_eq!(pool.decision(0).unwrap().into_world(), public);
-        let State::Mulligan(o) = &pool.slot(0).unwrap().state else {
+        let State::Mulligan(o, _) = &pool.slot(0).unwrap().state else {
             unreachable!()
         };
         let other = SeatId::new(1 - public.viewer).unwrap();
@@ -1910,7 +1977,8 @@ mod tests {
                 tcg_core::CardDefId(replacement as u32),
             )])
             .unwrap();
-        pool.slots[0].as_mut().unwrap().state = State::Mulligan(Box::new(fork));
+        pool.slots[0].as_mut().unwrap().state =
+            State::Mulligan(Box::new(fork), Arc::clone(&pool.rules));
         assert_ne!(pool.privileged_cards(0, 3).unwrap(), truth);
         assert_eq!(pool.decision(0).unwrap().into_world(), public);
         assert_eq!(teachers(&pool), before);
@@ -2128,8 +2196,8 @@ mod tests {
         let Some((pack, decks)) = crate::tests::real_pack_and_decks() else {
             return;
         };
-        let mut pool = EnvPool::new(&pack, &decks, 4, OppDecklistVisibility::KnownToViewer)
-            .unwrap();
+        let mut pool =
+            EnvPool::new(&pack, &decks, 4, OppDecklistVisibility::KnownToViewer).unwrap();
         pool.reset(&[(0, 1, 7001), (2, 3, 7002), (4, 5, 7003), (6, 7, 7004)])
             .unwrap();
         let mut saw_multi_path = false;
@@ -2266,14 +2334,11 @@ mod tests {
         let Some((pack, decks)) = crate::tests::real_pack_and_decks() else {
             return;
         };
-        let mut pool = EnvPool::new(
-            &pack,
-            &decks,
-            4,
-            OppDecklistVisibility::KnownToViewer,
-        )
-        .unwrap();
-        let games: Vec<_> = (0..4).map(|i| (i, (i + 3) % 10, 91300 + i as u64)).collect();
+        let mut pool =
+            EnvPool::new(&pack, &decks, 4, OppDecklistVisibility::KnownToViewer).unwrap();
+        let games: Vec<_> = (0..4)
+            .map(|i| (i, (i + 3) % 10, 91300 + i as u64))
+            .collect();
         pool.reset(&games).unwrap();
 
         let mut cleared_seen = 0usize;

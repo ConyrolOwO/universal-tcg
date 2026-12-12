@@ -51,6 +51,15 @@ pub fn encode_opening<R: RngSource + Clone>(
     pack: &LoadedPack,
     deck: Decklist<'_>,
 ) -> Result<OpeningCodec, String> {
+    encode_opening_with_inventory(opening, pack, deck, None)
+}
+
+pub(crate) fn encode_opening_with_inventory<R: RngSource + Clone>(
+    opening: &Opening<R>,
+    pack: &LoadedPack,
+    deck: Decklist<'_>,
+    own: Option<&LoadedDeck>,
+) -> Result<OpeningCodec, String> {
     let OpeningProgress::Mulligan { actor, request_id } = opening.advance() else {
         return Err("no mulligan".into());
     };
@@ -148,8 +157,35 @@ pub fn encode_opening<R: RngSource + Clone>(
             }
         }
     }
+    let inventory = |s: SeatId, d: &LoadedDeck| -> Result<BTreeMap<u32, u16>, String> {
+        let mut counts = d.main_counts.clone();
+        for role in [SeatZone::Hand, SeatZone::Champion] {
+            for c in view.cards_in(zone(s, role)).unwrap_or_default() {
+                let n = counts
+                    .get_mut(&c.definition)
+                    .ok_or("unknown opening main card")?;
+                *n = n.checked_sub(1).ok_or("extra opening copy")?;
+            }
+        }
+        let p = &players[usize::from(s != actor)];
+        if counts.values().map(|&n| usize::from(n)).sum::<usize>()
+            != usize::from(p.deck_left) + usize::from(p.hidden_hand_count)
+        {
+            return Err("opening pool size mismatch".into());
+        }
+        Ok(counts
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(d, n)| (d.0, n))
+            .collect())
+    };
+    let own_pool = own.map(|d| inventory(actor, d)).transpose()?;
     let (visibility, pool) = match deck {
         Decklist::UnknownToViewer => (OppDecklistVisibility::UnknownToViewer, BTreeMap::new()),
+        Decklist::KnownToViewer(d) if own.is_some() => (
+            OppDecklistVisibility::KnownToViewer,
+            inventory(seats[1], d)?,
+        ),
         Decklist::KnownToViewer(d) => {
             let mut counts = d.main_counts.clone();
             for role in [SeatZone::Hand, SeatZone::Champion] {
@@ -192,6 +228,7 @@ pub fn encode_opening<R: RngSource + Clone>(
         relations,
         ordered_targets: vec![],
         decklist_visibility: visibility,
+        own_pool,
         opp_pool: pool,
         known_deck_positions: vec![],
         revealed_faces: vec![],

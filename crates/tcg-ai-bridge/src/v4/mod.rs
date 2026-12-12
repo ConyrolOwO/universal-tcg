@@ -296,6 +296,8 @@ pub struct UniversalWorldIr {
     pub ordered_targets: Vec<OrderedTargetLink>,
     pub decklist_visibility: OppDecklistVisibility,
     pub opp_pool: BTreeMap<u32, u16>,
+    /// None is the legacy layout. Some(empty) is an enabled, exhausted pool.
+    pub own_pool: Option<BTreeMap<u32, u16>>,
     /// (own deck, slot, definition), independent of rolling history.
     pub known_deck_positions: Vec<(bool, u16, u32)>,
     /// Publicly revealed faces, without asserting that their old location still holds.

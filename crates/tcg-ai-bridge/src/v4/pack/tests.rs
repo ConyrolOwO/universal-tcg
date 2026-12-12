@@ -1,5 +1,22 @@
 use super::*;
 
+#[test]
+fn optional_deck_summary_preserves_empty_pool_and_rejects_mixed_modes() {
+    let old = synthetic_world();
+    let mut on = old.clone();
+    on.own_pool = Some(BTreeMap::from([(7, 3), (9, 1)]));
+    assert!(PackedWorldBatch::pack(&[&old, &on]).is_err());
+    let mut empty = old.clone();
+    empty.own_pool = Some(BTreeMap::new());
+    let b = PackedWorldBatch::pack(&[&empty, &on]).unwrap();
+    assert_eq!(
+        b.own_pool.as_deref(),
+        Some([[1, 7, 3], [1, 9, 1]].as_slice())
+    );
+    assert_eq!(unpack(&b, 1), on);
+    assert_eq!(unpack(&b, 0), empty);
+}
+
 fn synthetic_world() -> UniversalWorldIr {
     let n = 261;
     let mut world = UniversalWorldIr {
@@ -43,6 +60,7 @@ fn synthetic_world() -> UniversalWorldIr {
         relations: RelBitmaskMatrix::new(n),
         ordered_targets: vec![],
         decklist_visibility: OppDecklistVisibility::KnownToViewer,
+        own_pool: None,
         opp_pool: BTreeMap::from([(0, 2), (1, 1)]),
         known_deck_positions: vec![(false, 0, 1)],
         revealed_faces: vec![(true, 4)],
@@ -471,6 +489,12 @@ fn unpack(b: &PackedWorldBatch, i: usize) -> UniversalWorldIr {
                 target_idx: r[4] as usize,
             })
             .collect(),
+        own_pool: b.own_pool.as_ref().map(|rows| {
+            rows.iter()
+                .filter(|r| r[0] == frame)
+                .map(|r| (r[1] as u32, r[2] as u16))
+                .collect()
+        }),
         opp_pool: b
             .opp_pool
             .iter()
