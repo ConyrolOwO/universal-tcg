@@ -98,7 +98,7 @@ impl<P: Position> super::Search<P> {
                         Some(super::Child::Node(k)) => k as i64,
                         Some(super::Child::Winner(winner)) => -1 - i64::from(winner),
                     };
-                    used.push((j, child, e.first, e.visits));
+                    used.push((j, child, e.first, e.traversals()));
                 }
                 nodes.push((
                     w,

@@ -77,6 +77,7 @@ impl Position for Game {
             relations: RelBitmaskMatrix::new(3),
             ordered_targets: vec![],
             decklist_visibility: OppDecklistVisibility::UnknownToViewer,
+            own_pool: None,
             opp_pool: BTreeMap::new(),
             known_deck_positions: vec![],
             revealed_faces,

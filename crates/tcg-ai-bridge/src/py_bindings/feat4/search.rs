@@ -25,6 +25,7 @@ use std::{
 type Row = (usize, u64, f32, Vec<f32>, Vec<WirePath>);
 type Layout = std::collections::BTreeMap<u8, Vec<Option<u32>>>;
 type SearchTrace = Vec<(usize, Vec<crate::v4::mcts::TraceNode<WirePath>>)>;
+type ConditionalTrace = Vec<(usize, Vec<(usize, usize, usize, u32)>)>;
 
 fn bad(reason: impl ToString) -> PyErr {
     PyValueError::new_err(reason.to_string())
@@ -43,6 +44,14 @@ fn budget(options: Option<&Bound<'_, PyDict>>) -> PyResult<V4SearchBudget> {
             }
         }
         parse!(
+            fast_pass,
+            split_visits,
+            adapt_steps,
+            stage_quota,
+            review_top_k,
+            review_rounds,
+            guard_ms,
+            parallel_worlds,
             unified_fold,
             skip_forced,
             exploration,
@@ -126,7 +135,7 @@ impl PySearch {
         elapsed_us: u64,
     ) -> PyResult<Self> {
         let started = Instant::now();
-        let budget = budget(options)?;
+        let mut budget = budget(options)?;
         if slots.is_empty()
             || slots.iter().collect::<BTreeSet<_>>().len() != slots.len()
             || [
@@ -141,6 +150,23 @@ impl PySearch {
             return Err(bad("expected unique slots and one input group per slot"));
         }
         let pool = pool.lock()?;
+        let (fold, skip) = pool.search_defaults();
+        if skip {
+            if !options
+                .map(|o| o.contains("skip_forced"))
+                .transpose()?
+                .unwrap_or(false)
+            {
+                budget.skip_forced = true;
+            }
+            if !options
+                .map(|o| o.contains("unified_fold"))
+                .transpose()?
+                .unwrap_or(false)
+            {
+                budget.unified_fold = fold;
+            }
+        }
         let mut searches = Vec::new();
         for (i, slot) in slots.into_iter().enumerate() {
             let root = pool.root(slot)?;
@@ -243,7 +269,7 @@ impl PySearch {
         let mut offsets = vec![0u64];
         let mut protected_offsets = vec![0u64];
         for (slot, s) in self.inner()? {
-            if s.check_stop() {
+            if !s.begin_wave() {
                 continue;
             }
             let started = Instant::now();
@@ -419,6 +445,16 @@ impl PySearch {
             .map(|(slot, s)| (*slot, s.diagnostic_tree(|p| to_wire(p))))
             .collect())
     }
+    fn diagnostic_g0(&mut self) -> PyResult<ConditionalTrace> {
+        let searches = self.inner()?;
+        if !searches.iter_mut().all(|(_, s)| s.check_stop()) {
+            return Err(bad("search still active"));
+        }
+        Ok(searches
+            .iter()
+            .map(|(slot, s)| (*slot, s.conditional_edges()))
+            .collect())
+    }
     fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         self.inner()?
             .iter_mut()
@@ -427,6 +463,11 @@ impl PySearch {
                 let d = PyDict::new(py);
                 d.set_item("slot", *slot)?;
                 d.set_item("best_action", result.best_action.map(|path| to_wire(&path)))?;
+                d.set_item(
+                    "original_action",
+                    result.original_action.map(|path| to_wire(&path)),
+                )?;
+                d.set_item("reviewed", result.reviewed)?;
                 d.set_item("actions", pack_paths(py, &result.actions)?)?;
                 d.set_item("log_pi", result.log_pi.into_pyarray(py))?;
                 d.set_item("prior", result.prior.into_pyarray(py))?;
@@ -436,6 +477,21 @@ impl PySearch {
                 d.set_item("per_world_visits", result.per_world_visits)?;
                 d.set_item("per_world_q", result.per_world_q)?;
                 let t = result.telemetry;
+                d.set_item("fast_pass_steps", t.fast_pass_steps)?;
+                d.set_item("verified", s.verified())?;
+                if s.split_visits() {
+                    for (prefix, paired) in [("probe", false), ("review", true)] {
+                        let (counts, q) = s.accounts(paired);
+                        d.set_item(format!("per_world_{prefix}_visits"), counts)?;
+                        d.set_item(format!("per_world_{prefix}_q"), q)?;
+                    }
+                }
+                d.set_item("response_reviews", s.responses())?;
+                d.set_item("fast_pass_us", t.fast_pass_us)?;
+                d.set_item("review_sims", t.review_sims)?;
+                d.set_item("review_pairs", t.review_pairs)?;
+                d.set_item("vote_us", t.vote_us)?;
+                d.set_item("guarded", t.guarded)?;
                 d.set_item("native_legal_action_count", t.native_legal_action_count)?;
                 d.set_item("native_count_exact", t.native_count_exact)?;
                 d.set_item("is_forced_single_action", t.is_forced_single_action)?;

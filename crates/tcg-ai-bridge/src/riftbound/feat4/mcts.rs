@@ -65,6 +65,54 @@ impl RiftPosition {
 }
 impl Position for RiftPosition {
     type Action = Action;
+    fn main_turn(&self) -> Option<u32> {
+        use tcg_riftbound::{
+            duel::{PriorityPrompt, SessionPhase},
+            priority::Window,
+        };
+        let turn = self.session.duel().turn();
+        (matches!(
+            self.request.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        ) && matches!(turn.priority().window(), Window::Main(_)))
+        .then(|| turn.turn())
+    }
+    fn response(&self) -> bool {
+        use tcg_riftbound::duel::{PriorityPrompt, SessionPhase};
+        matches!(
+            self.request.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        ) && self.main_turn().is_none()
+    }
+    fn mobility(&self, a: &Action) -> bool {
+        matches!(a.first(), Some(Symbol::Verb(Verb::Move)))
+    }
+    fn public_margin(&self) -> i32 {
+        let o = self
+            .session
+            .observe(self.request.actor)
+            .expect("supported seat");
+        let i = usize::from(self.request.actor.index());
+        o.points[i] as i32 - o.points[1 - i] as i32
+    }
+    fn information_changed(&self, next: &Self) -> bool {
+        let a = self.session.duel();
+        let b = next.session.duel();
+        if a.rng() != b.rng()
+            || a.turn().turn() != b.turn().turn()
+            || a.deck_actions().len() != b.deck_actions().len()
+        {
+            return true;
+        }
+        [0, 1].into_iter().any(|i| {
+            let seat = SeatId::new(i).unwrap();
+            let x = self.session.observe(seat).unwrap();
+            let y = next.session.observe(seat).unwrap();
+            x.information_events().ne(y.information_events())
+                || x.known_deck_positions() != y.known_deck_positions()
+                || x.predict_events().ne(y.predict_events())
+        })
+    }
     fn tactical_key(&self, seq: &Action) -> Option<(u8, usize)> {
         use tcg_riftbound::duel::{PriorityPrompt, SessionPhase};
         if !matches!(
@@ -96,6 +144,23 @@ impl Position for RiftPosition {
         })?;
         Some((*verb as u8, ptr))
     }
+    fn review_parameter(&self) -> bool {
+        use tcg_riftbound::duel::{PriorityPrompt as Q, SessionPhase as S};
+        self.local_parameter()
+            || matches!(
+                self.request.phase,
+                S::TriggerOrder
+                    | S::TriggerOptional
+                    | S::Combat
+                    | S::Priority(
+                        Q::ChainSpell { .. }
+                            | Q::SpellModal { .. }
+                            | Q::SpellBuff { .. }
+                            | Q::TokenProducer { .. }
+                            | Q::OptionalZoneMove { .. }
+                    )
+            )
+    }
     fn local_parameter(&self) -> bool {
         use tcg_riftbound::duel::{PriorityPrompt as Q, SessionPhase as S};
         // Declaration ballots only. In particular, do not run through arbitrary effects,
@@ -110,6 +175,9 @@ impl Position for RiftPosition {
     }
     fn pass_action(&self, path: &Action) -> bool {
         matches!(path.first(), Some(Symbol::Verb(Verb::Pass)))
+    }
+    fn end_turn(&self, path: &Action) -> bool {
+        matches!(path.first(), Some(Symbol::Verb(Verb::EndTurn)))
     }
     fn actor(&self) -> u8 {
         self.request.actor.index()

@@ -9,13 +9,23 @@ use std::{
 };
 use tcg_core::random::Xoshiro256PlusPlus;
 mod exploration;
+mod g0;
 #[cfg(feature = "python")]
 pub(crate) use exploration::TraceNode;
+use g0::{Clock, Frontier, Review};
 #[cfg(test)]
 mod v5_guess;
 
 #[derive(Clone, Debug)]
 pub struct V4SearchBudget {
+    pub fast_pass: u8,
+    pub split_visits: bool,
+    pub adapt_steps: u8,
+    pub stage_quota: u32,
+    pub review_top_k: usize,
+    pub review_rounds: u32,
+    pub guard_ms: u64,
+    pub parallel_worlds: bool,
     pub unified_fold: bool,
     pub skip_forced: bool,
     pub exploration: String,
@@ -42,6 +52,14 @@ pub struct V4SearchBudget {
 impl Default for V4SearchBudget {
     fn default() -> Self {
         Self {
+            fast_pass: 0,
+            split_visits: false,
+            adapt_steps: 0,
+            stage_quota: 0,
+            review_top_k: 0,
+            review_rounds: 0,
+            guard_ms: 0,
+            parallel_worlds: false,
             unified_fold: false,
             skip_forced: false,
             exploration: String::new(),
@@ -68,6 +86,18 @@ impl Default for V4SearchBudget {
 }
 impl V4SearchBudget {
     pub fn validate(&self) -> Result<(), String> {
+        if self.fast_pass > 16
+            || self.adapt_steps > 64
+            || self.review_top_k > 8
+            || self.guard_ms >= self.deadline_ms && self.guard_ms != 0
+            || (self.review_top_k == 0) != (self.review_rounds == 0)
+            || self.review_top_k == 1
+            || u64::from(self.stage_quota)
+                + self.review_top_k as u64 * u64::from(self.review_rounds)
+                > u64::from(self.sims_per_world)
+        {
+            return Err("invalid G0 probe, quota, vote or timing limits".into());
+        }
         if !matches!(
             self.exploration.as_str(),
             "" | "puct" | "first_visit" | "gumbel_sh"
@@ -114,15 +144,36 @@ pub enum Successor<P> {
     Play(P),
     Winner(u8),
 }
-pub trait Position: Sized {
-    type Action: Clone + Ord;
+pub trait Position: Sized + Send {
+    type Action: Clone + Ord + Send + Sync;
+    fn main_turn(&self) -> Option<u32> {
+        None
+    }
+    fn response(&self) -> bool {
+        false
+    }
+    fn information_changed(&self, _next: &Self) -> bool {
+        false
+    }
+    fn public_margin(&self) -> i32 {
+        0
+    }
+    fn mobility(&self, _a: &Self::Action) -> bool {
+        false
+    }
     fn tactical_key(&self, _: &Self::Action) -> Option<(u8, usize)> {
         None
     }
     fn local_parameter(&self) -> bool {
         false
     }
+    fn review_parameter(&self) -> bool {
+        self.local_parameter()
+    }
     fn pass_action(&self, _: &Self::Action) -> bool {
+        false
+    }
+    fn end_turn(&self, _: &Self::Action) -> bool {
         false
     }
     fn actor(&self) -> u8;
@@ -160,6 +211,12 @@ pub struct Evaluation<A> {
 }
 #[derive(Default, Clone, Debug, serde::Serialize)]
 pub struct Telemetry {
+    pub fast_pass_steps: u64,
+    pub fast_pass_us: u64,
+    pub review_sims: u64,
+    pub review_pairs: u64,
+    pub vote_us: u64,
+    pub guarded: bool,
     pub native_legal_action_count: usize,
     pub native_count_exact: bool,
     pub is_forced_single_action: bool,
@@ -195,6 +252,8 @@ impl Telemetry {
 }
 
 pub struct SearchOutput<A> {
+    pub original_action: Option<A>,
+    pub reviewed: bool,
     pub best_action: Option<A>,
     pub actions: Vec<A>,
     pub prior: Vec<f32>,
@@ -213,6 +272,9 @@ enum Child {
 }
 #[derive(Clone, Debug, Default)]
 struct Edge {
+    probe: g0::Returns,
+    paired: g0::Returns,
+    conditional: u32,
     first: u64,
     log_pi: f32,
     prior: f32,
@@ -225,6 +287,9 @@ struct Edge {
     exploration_prior: f32,
 }
 impl Edge {
+    fn traversals(&self) -> u32 {
+        self.visits + self.probe.n + self.paired.n
+    }
     fn q(&self, default: f32) -> f32 {
         if self.visits == 0 {
             default
@@ -345,6 +410,7 @@ struct Union<A> {
 }
 
 struct Node<P: Position> {
+    deferred: bool,
     auto: bool,
     explore: Option<Box<exploration::Schedule<P::Action>>>,
     state: Box<P>,
@@ -356,6 +422,7 @@ struct Node<P: Position> {
 impl<P: Position> Node<P> {
     fn new(state: P) -> Self {
         Self {
+            deferred: false,
             auto: false,
             explore: None,
             state: Box::new(state),
@@ -366,7 +433,12 @@ impl<P: Position> Node<P> {
         }
     }
     fn select(&self, b: &V4SearchBudget, greedy: bool) -> P::Action {
-        let scale = b.c_puct * ((self.visits as f32) + 1.).sqrt();
+        let n = if b.split_visits {
+            self.policy.edges.values().map(|e| e.visits).sum()
+        } else {
+            self.visits
+        };
+        let scale = b.c_puct * ((n as f32) + 1.).sqrt();
         let score = |e: &Edge| {
             if greedy {
                 e.log_pi
@@ -384,6 +456,7 @@ impl<P: Position> Node<P> {
     }
 }
 struct Tree<P: Position> {
+    g0: Frontier<P::Action>,
     simulation: u64,
     skipped: usize,
     nodes: Vec<Node<P>>,
@@ -396,6 +469,7 @@ struct Tree<P: Position> {
 impl<P: Position> Tree<P> {
     fn new(position: P, seed: u64) -> Self {
         Self {
+            g0: Frontier::new(seed),
             skipped: 0,
             simulation: 0,
             nodes: vec![Node::new(position)],
@@ -406,6 +480,8 @@ impl<P: Position> Tree<P> {
         }
     }
     fn backup(&mut self, seat: u8, value: f32) {
+        let account = self.g0.account();
+        self.finish_probe(seat, value);
         for (id, key) in self.path.drain(..) {
             let parent = &mut self.nodes[id];
             let sign = if parent.state.actor() == seat {
@@ -414,8 +490,16 @@ impl<P: Position> Tree<P> {
                 -1.
             };
             let edge = parent.policy.edges.get_mut(&key).unwrap();
-            edge.visits += 1;
-            edge.value_sum += sign * f64::from(value);
+            let v = sign * f64::from(value);
+            match account {
+                g0::Account::Play => {
+                    edge.visits += 1;
+                    edge.value_sum += v;
+                }
+                g0::Account::Probe => edge.probe.add(v),
+                g0::Account::Pair => edge.paired.add(v),
+            }
+            // Independent clock for the fixed budget and admission schedule.
             parent.visits += 1;
         }
         self.cursor = 0;
@@ -431,11 +515,30 @@ impl<P: Position> Tree<P> {
         started: &mut u64,
     ) -> Result<Option<usize>, String> {
         while Instant::now() < deadline {
-            let node = &self.nodes[self.cursor];
-            if node.policy.edges.is_empty() {
-                return Ok(Some(b.b0));
+            if self.cursor == 0
+                && (b.fast_pass > 0 || b.stage_quota > 0 || b.review_top_k > 0)
+                && self.nodes[0].state.main_turn().is_some()
+            {
+                self.plan_probe(b);
             }
             let depth = self.path.len() - self.skipped;
+            let pass = depth < usize::from(b.max_depth) && self.roll_pass(b, deadline)?;
+            let scripted = self.scheduled();
+            let node = &self.nodes[self.cursor];
+            let reselect = self.g0.verifying
+                && (b.adapt_steps == 0 || node.state.actor() != self.nodes[0].state.actor());
+            if node.policy.edges.is_empty() || node.deferred && (!scripted || reselect) {
+                return Ok(Some(b.b0));
+            }
+            let adapting = self.g0.adapting()
+                && node
+                    .state
+                    .main_turn()
+                    .is_none_or(|t| Some(t) == self.nodes[0].state.main_turn());
+            if self.g0.verifying && !scripted && !adapting {
+                self.backup(node.state.actor(), node.value);
+                break;
+            }
             let local = b.local_parameters
                 && self.quiet.is_some()
                 && !node.auto
@@ -451,12 +554,17 @@ impl<P: Position> Tree<P> {
                     .find(|(i, _)| !self.nodes[*i].state.local_parameter())
                     .is_some_and(|(i, a)| self.nodes[*i].state.tactical_key(a).is_some());
             if depth >= usize::from(b.max_depth)
-                || (!node.auto && !local && self.quiet.is_some_and(|left| left == 0 || !node.noisy))
+                || (!scripted
+                    && !adapting
+                    && !node.auto
+                    && !local
+                    && self.quiet.is_some_and(|left| left == 0 || !node.noisy))
             {
                 self.backup(node.state.actor(), node.value);
                 break;
             }
             if self.cursor != 0
+                && !scripted
                 && self.quiet.is_none()
                 && let Some(width) = node.policy.next_width(b, node.visits)
             {
@@ -467,7 +575,16 @@ impl<P: Position> Tree<P> {
                 *started += 1;
                 self.simulation = *started;
             }
-            let action = if self.quiet.is_some() && b.pass_extension && !auto && !local {
+            let action = if scripted {
+                self.scripted(b).expect("scripted edge")
+            } else if adapting {
+                let a = node.select(b, true);
+                self.g0.adapt(node.state.end_turn(&a));
+                a
+            } else if local && self.g0.live {
+                self.stage_parameter()
+                    .unwrap_or_else(|| node.select(b, true))
+            } else if self.quiet.is_some() && b.pass_extension && !auto && !local {
                 let Some(action) = node.policy.edges.keys().find(|a| node.state.pass_action(a))
                 else {
                     self.backup(node.state.actor(), node.value);
@@ -476,15 +593,35 @@ impl<P: Position> Tree<P> {
                 action.clone()
             } else if !auto
                 && self.quiet.is_none()
+                && (!self.g0.split || (self.cursor == 0 && node.visits >= 2))
                 && matches!(b.exploration.as_str(), "first_visit" | "gumbel_sh")
             {
                 let node = &mut self.nodes[self.cursor];
-                node.explore_action(b, depth, &mut self.rng)
-                    .unwrap_or_else(|| node.select(b, false))
+                if let Some(a) = node.explore_action(b, depth, &mut self.rng) {
+                    self.g0.scout = true;
+                    a
+                } else {
+                    node.select(b, false)
+                }
             } else {
                 node.select(b, self.quiet.is_some())
             };
             let node = &self.nodes[self.cursor];
+            if self.g0.live
+                && (!self.g0.split || self.g0.discovery())
+                && !self.g0.changed
+                && self.g0.evaluating.is_none()
+                && !self.g0.verifying
+                && b.fast_pass > 0
+                && node.state.actor() == self.nodes[0].state.actor()
+                && ((node.state.main_turn().is_some()
+                    && node.state.tactical_key(&action).is_some())
+                    || ((local || scripted || auto) && node.state.review_parameter()))
+                && (self.g0.split || node.policy.edges[&action].child.is_none())
+            {
+                self.g0.left = b.fast_pass;
+            }
+            let began = pass.then(Instant::now);
             let child = if let Some(child) = node.policy.edges[&action].child {
                 child
             } else {
@@ -506,12 +643,24 @@ impl<P: Position> Tree<P> {
                 edge.first = first;
                 child
             };
+            if self.g0.live
+                && let Child::Node(j) = child
+                && self.nodes[self.cursor]
+                    .state
+                    .information_changed(&self.nodes[j].state)
+            {
+                self.g0.left = 0;
+                self.g0.changed = true;
+            }
+            if let Some(t) = began {
+                self.g0.elapsed += t.elapsed();
+            }
             if Instant::now() >= deadline {
                 break;
             }
             if auto {
                 self.skipped += 1;
-            } else if local {
+            } else if local || scripted || adapting {
                 // Resolve a bounded same-seat parameter before starting the quiet horizon.
             } else if let Some(left) = &mut self.quiet {
                 *left -= 1;
@@ -554,6 +703,8 @@ fn micros(d: Duration) -> u64 {
 /// At most one outstanding row per world, or a single common root row.
 /// No simulator references cross the inference boundary.
 pub struct Search<P: Position> {
+    clock: Clock,
+    review: Review<P::Action>,
     trees: Vec<Tree<P>>,
     weights: Option<Vec<f32>>,
     budget: V4SearchBudget,
@@ -591,7 +742,7 @@ impl<P: Position> Search<P> {
             return Err("invalid world weights".into());
         }
         let deadline = start
-            .checked_add(Duration::from_millis(budget.deadline_ms))
+            .checked_add(Duration::from_millis(budget.deadline_ms - budget.guard_ms))
             .ok_or("deadline overflow")?;
         let worlds_validated = positions.len();
         let trees = positions
@@ -600,6 +751,8 @@ impl<P: Position> Search<P> {
             .map(|(i, p)| Tree::new(p, seed.wrapping_add(i as u64)))
             .collect();
         let mut search = Self {
+            clock: Clock::default(),
+            review: Review::new(),
             trees,
             weights: weights.map(<[f32]>::to_vec),
             budget,
@@ -654,6 +807,14 @@ impl<P: Position> Search<P> {
             self.deadline,
         )?;
         self.encoding += begin.elapsed();
+        self.install_request(index, width, proj)
+    }
+    fn install_request(
+        &mut self,
+        index: Option<usize>,
+        width: usize,
+        proj: Projection<P::Action>,
+    ) -> Result<(), String> {
         if let Some(i) = index
             && self.budget.skip_forced
             && proj.exact
@@ -668,6 +829,7 @@ impl<P: Position> Search<P> {
                 .union(&[(proj.actions[0].clone(), 0.)], Some(1))?;
             node.policy.install(&forced, 1, None);
             node.auto = true;
+            node.deferred = false;
             return Ok(());
         }
         if !proj.exact && proj.count < 2 {
@@ -778,7 +940,20 @@ impl<P: Position> Search<P> {
             eval.value = held.value;
             eval.scores.extend_from_slice(&held.scores);
         }
-        let policy = node.policy.union(&eval.scores, row.total)?;
+        let policy = if node.deferred {
+            if row.total != Some(node.policy.edges.len())
+                || eval.scores.len() != node.policy.edges.len()
+                || eval
+                    .scores
+                    .iter()
+                    .any(|(a, _)| !node.policy.edges.contains_key(a))
+            {
+                return Err("deferred response ballot changed".into());
+            }
+            Policy::new().union(&eval.scores, row.total)?
+        } else {
+            node.policy.union(&eval.scores, row.total)?
+        };
         let noisy = q.world.global.chain_len != 0
             || q.world.global.showdown_site.is_some()
             || q.world
@@ -822,6 +997,7 @@ impl<P: Position> Search<P> {
         Ok(Prepared(updates))
     }
     pub(crate) fn commit(&mut self, Prepared(updates): Prepared<P::Action>) -> Result<(), String> {
+        self.clock.complete();
         if self.check_stop() {
             return Ok(());
         }
@@ -842,7 +1018,7 @@ impl<P: Position> Search<P> {
                     noisy,
                 } => {
                     let root = index.is_none();
-                    if !self.node(index).policy.edges.is_empty() {
+                    if !self.node(index).policy.edges.is_empty() && !self.node(index).deferred {
                         self.stats.widening_count += 1;
                     }
                     if root {
@@ -857,6 +1033,11 @@ impl<P: Position> Search<P> {
                         let scale = self.budget.root_gumbel_scale;
                         let noise = (root && scale > 0.).then_some((scale, &mut tree.rng));
                         node.policy.install(&policy, width, noise);
+                        if node.deferred {
+                            node.deferred = false;
+                            node.value = value;
+                            node.noisy = noisy;
+                        }
                         if fresh {
                             node.value = value;
                             node.noisy = noisy;
@@ -877,6 +1058,11 @@ impl<P: Position> Search<P> {
             let n = self.trees.iter().map(|t| t.nodes[0].visits).min().unwrap();
             if let Some(width) = self.node(None).policy.next_width(&self.budget, n) {
                 self.request(None, width)?;
+                continue;
+            }
+            self.schedule_review(n);
+            if self.budget.parallel_worlds && self.trees.len() > 1 {
+                self.parallel_step()?;
                 continue;
             }
             for i in 0..self.trees.len() {
@@ -915,7 +1101,7 @@ impl<P: Position> Search<P> {
             .sum::<u64>();
         let reached = completed == self.trees.len() as u64 * u64::from(self.budget.sims_per_world);
         let expired = Instant::now() >= self.deadline;
-        if !self.stats.is_searchable_request || reached || expired {
+        if !self.stats.is_searchable_request || reached || expired || self.stats.guarded {
             self.stats.completed_sims = completed;
             self.stats.reached_target_sims = reached;
             self.stats.timed_out = expired;
@@ -941,6 +1127,11 @@ impl<P: Position> Search<P> {
     fn final_stats(&self, started: Instant) -> Telemetry {
         let mut stats = self.stats.clone();
         let vote_us = micros(started.elapsed());
+        stats.vote_us = vote_us;
+        stats.fast_pass_steps = self.trees.iter().map(|t| t.g0.passes).sum();
+        stats.fast_pass_us = self.trees.iter().map(|t| micros(t.g0.elapsed)).sum();
+        stats.review_sims = self.trees.iter().map(|t| u64::from(t.g0.used)).sum();
+        stats.review_pairs = self.trees.iter().map(|t| t.g0.checked.len() as u64).sum();
         stats.total_us += vote_us;
         stats.tree_advance_us += vote_us;
         stats.timed_out |= stats.total_us >= self.budget.deadline_ms.saturating_mul(1000);
@@ -963,6 +1154,8 @@ impl<P: Position> Search<P> {
                 .into_iter()
                 .collect();
             return Ok(SearchOutput {
+                original_action: self.fallback.clone(),
+                reviewed: false,
                 best_action: self.fallback.clone(),
                 prior: vec![1.; actions.len()],
                 log_pi: vec![0.; actions.len()],
@@ -1000,8 +1193,11 @@ impl<P: Position> Search<P> {
             &vote,
             self.weights.as_deref(),
         )?;
+        let checked = self.review_vote(&actions, &per_world_visits);
         Ok(SearchOutput {
-            best_action: Some(actions[result.best_action].clone()),
+            original_action: Some(actions[result.best_action].clone()),
+            reviewed: checked.is_some(),
+            best_action: Some(actions[checked.unwrap_or(result.best_action)].clone()),
             actions,
             prior,
             log_pi,
