@@ -21,7 +21,7 @@ import sys
 import time
 from collections import defaultdict
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,8 @@ from tcg_ai.v4.training.distributed import (
     cosine_lr,
     init_distributed,
 )
+from tcg_ai.v4.training.g1 import ConsequenceHead
+from tcg_ai.v4.training.online_consequence import OnlineConsequencePool, global_ready
 from tcg_ai.v4.training.runtime import ROOT, bridge
 from tcg_ai.v4.training.shards import FrameRecord
 from tcg_ai.v4.training.stage2_compile import Stage2Compiler
@@ -58,6 +60,7 @@ from tcg_ai.v4.training.stage2_runner import (
     split_obs_to_frame_records,
 )
 from tcg_ai.v4.training.stage2_timing import Stage2Timing
+from tcg_ai.v4.training.v5_relay import prepare_relay
 
 _CHAIN_COL = FEAT4_COLUMNS["global"].index("is_chain_window")
 _CHAIN_DEPTH_COL = FEAT4_COLUMNS["global"].index("chain_len")
@@ -128,6 +131,7 @@ class _SlotEpisode:
     learner_seat: int = -1  # -1 表示双方均由学习者控制（纯自博弈）
     game_id: int = 0
     steps: int = 0
+    setup: tuple[int, int, int] | None = None
     records: list[FrameRecord] = field(default_factory=list)
     predictions: list[float] = field(default_factory=list)
     critical: list[bool] = field(default_factory=list)
@@ -241,6 +245,7 @@ def _reset_and_fold_slots(
                         learner_seat=rng.randrange(2),
                         game_id=gid,
                     )
+            episodes[s].setup = (d0, d1, seed)
         pool.reset_slots(games)
         winners, errors, _ = pool.fold_forced_slots(pending, max_forced=max_forced)
         retry = []
@@ -271,6 +276,7 @@ def _select_group_actions(
     diagnostics: ChainDiagnostics,
     torch_rng: torch.Generator,
     timing: Stage2Timing | None = None,
+    consequence_rows: dict[int, tuple[dict[str, Any], int, int]] | None = None,
 ) -> tuple[dict[int, tuple[FrameRecord, float, float, bool]], list[int]]:
     """对同策略槽位组执行一次 Rust 批量观察枚举与 GPU 前向，返回逐槽决策记录与异常槽"""
     out: dict[int, tuple[FrameRecord, float, float, bool]] = {}
@@ -375,6 +381,9 @@ def _select_group_actions(
                     diagnostics.record(ChainAction(pick, [], beh_lp, False, False, False, 1.0))
 
             p_idx = a + pick
+            # 沿用本步现成的完整公开枚举。强制步和 Beam 子集均不进入后果监督。
+            if consequence_rows is not None:
+                consequence_rows[int(slot)] = (batch, i, pick)
             s0, s1 = int(path_offs[p_idx]), int(path_offs[p_idx + 1])
             m0, m1 = int(mask_offs[s0]), int(mask_offs[s1])
             chosen_paths.append(path_syms[s0:s1])
@@ -472,6 +481,25 @@ def _extract_single_slot_obs(obs: dict[str, Any], index: int) -> dict[str, Any]:
     return out
 
 
+def _record_rejected_episode(
+    log: Path | None, episode: _SlotEpisode, error: str, max_forced: int, rules: Feat4Rules | None
+) -> None:
+    # 只保留可重放的起点和已提交的动作。全程不写特权张量或真实暗区。
+    if log is None:
+        return
+    row = dict(
+        game_id=episode.game_id,
+        setup=episode.setup,
+        role=episode.role,
+        max_forced=max_forced,
+        error=error,
+        action_rules=rules.metadata() if rules else None,
+        decisions=[rec.path_symbols.tolist() for rec in episode.records],
+    )
+    with log.open("a", encoding="utf8") as stream:
+        stream.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+
 def _collect_unroll(
     pool,
     episodes: list[_SlotEpisode],
@@ -498,7 +526,10 @@ def _collect_unroll(
     next_game_id: list[int],
     diagnostics: ChainDiagnostics,
     online_ap_pool: OnlineAllPassPool | None = None,
+    online_consequence_pool: OnlineConsequencePool | None = None,
     timing: Stage2Timing | None = None,
+    error_log: Path | None = None,
+    error_rules: Feat4Rules | None = None,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
     """执行 `unroll_steps × num_envs` 并发自博弈采样并维护蓄水池与联赛结果"""
     num_envs = len(episodes)
@@ -554,6 +585,7 @@ def _collect_unroll(
                 opp_groups[(ep.snapshot_id, ep.snapshot_path)].append(s)
 
         step_decisions: dict[int, tuple[FrameRecord, float, float, bool]] = {}
+        consequence_rows = {} if not exploiter_mode and online_consequence_pool is not None else None
         err_slots: set[int] = set(missing_slots)
 
         dec_l, err_l = _select_group_actions(
@@ -561,6 +593,7 @@ def _collect_unroll(
             learner_model,
             learner_slots,
             is_learner_group=True,
+            consequence_rows=consequence_rows,
             temperature=temperature,
             epsilon_chain=epsilon_chain,
             proposal_mode=proposal_mode,
@@ -591,6 +624,7 @@ def _collect_unroll(
                 opp_runner,
                 group_slots,
                 is_learner_group=False,
+                consequence_rows=consequence_rows,
                 temperature=temperature,
                 epsilon_chain=0.0,
                 limit=limit,
@@ -617,6 +651,14 @@ def _collect_unroll(
             p_cards = priv_raw["cards"]
             for idx, s in enumerate(priv_raw["slot_ids"].tolist()):
                 priv_by_slot[int(s)] = p_cards[int(p_offs[idx]) : int(p_offs[idx + 1])].copy()
+
+            if consequence_rows is not None and online_consequence_pool is not None:
+                if timing is not None:
+                    timing.start()
+                online_consequence_pool.collect(pool, step_decisions, consequence_rows)
+                consequence_rows.clear()
+                if timing is not None:
+                    timing.stop("rollout_consequence")
 
             if not exploiter_mode and online_ap_pool is not None:
                 chain_slots = [s for s in valid_slots if int(step_decisions[s][0].global_row[_CHAIN_DEPTH_COL]) >= 1]
@@ -669,6 +711,7 @@ def _collect_unroll(
                     ep.predictions.append(v_prob)
                     ep.critical.append(is_crit)
             else:
+                _record_rejected_episode(error_log, episodes[s], "observation", max_forced, error_rules)
                 row_recs.append(fallback_rec)
                 row_priv.append(np.empty((0, 4), dtype=np.uint64))
                 valid_mask[t, s] = False
@@ -690,6 +733,7 @@ def _collect_unroll(
                 ep = episodes[s]
                 ep.steps += 1
                 if err is not None:
+                    _record_rejected_episode(error_log, ep, str(err), max_forced, error_rules)
                     error_games += 1
                     valid_mask[t, s] = False
                     policy_mask[t, s] = False
@@ -720,6 +764,7 @@ def _collect_unroll(
                             league_results.append((ep.snapshot_id, float(int(winner) == ep.learner_seat)))
                     reset_needed.append(s)
                 elif ep.steps >= max_game_steps:
+                    _record_rejected_episode(error_log, ep, "step_cap", max_forced, error_rules)
                     cap_games += 1
                     done[t, s] = True
                     rewards[t, s] = 0.0
@@ -832,6 +877,7 @@ def _save_stage2_checkpoint(
     exploiter_target_net: V4Model | None,
     all_pass_head: AllPassAuxHead | None,
     all_pass_optimizer: torch.optim.Optimizer | None,
+    consequence_aux: dict[str, Any] | None,
     league: PFSPLeague | None,
     counters: dict[str, int],
     metadata: dict[str, Any],
@@ -870,6 +916,8 @@ def _save_stage2_checkpoint(
             "head": all_pass_head.state_dict(),
             "optimizer": all_pass_optimizer.state_dict(),
         }
+    if consequence_aux is not None:
+        payload["consequence_aux"] = consequence_aux
     torch.save(payload, tmp)
     os.replace(tmp, path)
 
@@ -886,6 +934,10 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--reset-priv-critic", action="store_true", help="初始化特权 Critic 并执行预热")
     cli.add_argument("--critic-warmup-updates", type=int, default=80)
     cli.add_argument("--resume", type=Path, help="Stage 2 完整断点 latest.pt")
+    cli.add_argument("--v5-stage", help="显式从完整断点进入指定实验阶段。同名恢复保留爬坡进度")
+    cli.add_argument("--relay-ramp-steps", type=int, default=0, help="从父断点学习率线性过渡到 --lr 的步数")
+    cli.add_argument("--consequence-head-only", type=int, default=0, help="仅阻断后果损失回传主干的步数")
+    cli.add_argument("--consequence-ramp", type=int, default=0, help="后果主干梯度由零开放到目标值的步数")
     cli.add_argument("--num-envs", type=int, default=64, help="每卡并发环境槽位数")
     cli.add_argument("--unroll-steps", type=int, default=16)
     cli.add_argument("--learner-chunk-steps", type=int, default=4)
@@ -945,6 +997,19 @@ def parse_args() -> argparse.Namespace:
         help="uniform 叶均匀，hierarchical 家族均匀，response 仅在有 Pass 时按主动响应家族探索",
     )
     add_rule_arguments(cli, search=False)
+    cli.add_argument("--use-deck-summary", action="store_true", help="注入双方可见的剩余构筑摘要")
+    cli.add_argument("--own-deck-only", action="store_true", help="仅向己方节点注入构筑摘要")
+    cli.add_argument("--deck-gate-lr-mult", type=float, default=1.0, help="构筑门学习率相对主干的倍率")
+    cli.add_argument("--online-consequence", action="store_true", help="从本轮公开选择采集确定性后果监督")
+    cli.add_argument("--consequence-aux-weight", type=float, default=0.0)
+    cli.add_argument("--consequence-batch", type=int, default=16)
+    cli.add_argument("--consequence-interval", type=int, default=2)
+    cli.add_argument("--consequence-capacity", type=int, default=1024, help="每个后果桶的容量")
+    cli.add_argument("--consequence-min-ready", type=int, default=64)
+    cli.add_argument("--consequence-sample-prob", type=float, default=0.15)
+    cli.add_argument("--consequence-max-per-step", type=int, default=8)
+    cli.add_argument("--consequence-neutral-keep", type=float, default=0.15)
+    cli.add_argument("--consequence-lr-mult", type=float, default=1.0)
     cli.add_argument("--chain-supervision-dir", type=Path, help="V4.5 全 Pass 清栈结算与配对分叉监督目录")
     cli.add_argument(
         "--online-all-pass",
@@ -1008,6 +1073,17 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     cli.add_argument("--seed", type=int, default=20261210)
     args = cli.parse_args()
+    if args.v5_stage is not None and (not args.v5_stage.strip() or not args.resume or args.init_checkpoint):
+        cli.error("--v5-stage requires a nonempty name and --resume only")
+    if args.own_deck_only and not args.use_deck_summary:
+        cli.error("--own-deck-only requires --use-deck-summary")
+    ramps = (args.relay_ramp_steps, args.consequence_head_only, args.consequence_ramp)
+    if min(ramps) < 0 or (not args.v5_stage and any(ramps)):
+        cli.error("relay ramps require a named V5 stage and nonnegative steps")
+    if args.v5_stage and (not math.isfinite(args.lr) or args.lr <= 0 or not 0 <= args.epsilon_chain < 1):
+        cli.error("invalid V5 learning rate or chain exploration")
+    if args.v5_stage and args.fork_rank_weight > 0 and not args.chain_supervision_dir:
+        cli.error("ranking requires --chain-supervision-dir")
     if (
         min(
             args.num_envs,
@@ -1028,6 +1104,11 @@ def parse_args() -> argparse.Namespace:
             args.all_pass_interval,
             args.online_all_pass_capacity,
             args.online_all_pass_min_ready,
+            args.consequence_batch,
+            args.consequence_interval,
+            args.consequence_capacity,
+            args.consequence_min_ready,
+            args.consequence_max_per_step,
             args.fork_rank_batch,
             args.fork_rank_interval,
         )
@@ -1036,6 +1117,16 @@ def parse_args() -> argparse.Namespace:
         cli.error("environment, step, interval and capacity arguments must be positive")
     if not 0.0 <= args.online_all_pass_neutral_keep <= 1.0:
         cli.error("online-all-pass-neutral-keep must be in [0, 1]")
+    if not 0 <= args.consequence_sample_prob <= 1 or not 0 <= args.consequence_neutral_keep <= 1:
+        cli.error("consequence-sample-prob and consequence-neutral-keep must be in [0, 1]")
+    if not math.isfinite(args.consequence_aux_weight) or args.consequence_aux_weight < 0:
+        cli.error("consequence-aux-weight must be finite and nonnegative")
+    if any(not math.isfinite(m) or m <= 0 for m in (args.consequence_lr_mult, args.deck_gate_lr_mult)):
+        cli.error("consequence and deck gate LR multipliers must be finite and positive")
+    if args.consequence_aux_weight > 0 and not args.online_consequence:
+        cli.error("--consequence-aux-weight requires --online-consequence")
+    if args.online_consequence and args.consequence_min_ready > 4 * args.consequence_capacity:
+        cli.error("consequence-min-ready exceeds total FIFO capacity")
     if args.exploiter_start_update < 0:
         cli.error("exploiter-start-update must be nonnegative")
     if args.archive_checkpoint_interval < 0:
@@ -1102,7 +1193,44 @@ def _load_init_weights(path: Path, model: V4Model, metadata: dict[str, str]) -> 
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     if ckpt.get("feat_abi_version") != "feat4" or ckpt.get("card_ids_sha256") != metadata["card_ids_sha256"]:
         raise ValueError("init checkpoint ABI or card_ids_sha256 mismatch")
-    model.load_state_dict(ckpt["model"])
+    state = ckpt["model"]
+    if model.config.use_deck_summary and not ckpt.get("model_config", {}).get("use_deck_summary", False):
+        if "encoder.deck_gate" in state:
+            raise ValueError("init checkpoint deck gate contradicts model_config")
+        state = {**state, "encoder.deck_gate": torch.zeros_like(model.encoder.deck_gate)}
+    model.load_state_dict(state)
+
+
+def _learner_optimizer(
+    model: V4Model, critic: PrivilegedCritic, args: argparse.Namespace, device: torch.device
+) -> torch.optim.AdamW:
+    # 原训练配置保留单组和旧参数顺序，使已有 AdamW 动量仍按原索引恢复。
+    params = [*model.parameters(), *critic.parameters()]
+    groups = [{"params": params}]
+    if model.config.use_deck_summary:
+        gate = model.encoder.deck_gate
+        groups = [
+            {"params": [p for p in params if p is not gate]},
+            {"params": [gate], "name": "deck_gate", "lr": args.lr * args.deck_gate_lr_mult},
+        ]
+    return torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.weight_decay, fused=device.type == "cuda")
+
+
+def _schedule_learner(optimizer: torch.optim.Optimizer, lr: float, gate_multiplier: float) -> None:
+    for group in optimizer.param_groups:
+        group["lr"] = lr * gate_multiplier if group.get("name") == "deck_gate" else lr
+
+
+def _consequence_state(
+    pool: OnlineConsequencePool, head: ConsequenceHead, optimizer: torch.optim.Optimizer, world_size: int
+) -> dict[str, Any]:
+    # 在线样本与在途自博弈一样需要重新采鲜，只保存每个 rank 的统计和私有采样随机流。
+    pools = [pool.state_dict()]
+    if world_size > 1:
+        states = [None] * world_size
+        dist.all_gather_object(states, pools[0])
+        pools = states
+    return {"head": head.state_dict(), "optimizer": optimizer.state_dict(), "pools": pools}
 
 
 def _load_optimizer_state(optimizer: torch.optim.AdamW, state: dict[str, Any]) -> None:
@@ -1132,13 +1260,16 @@ def main() -> None:
 
         ext = bridge(training=True)
         rules = Feat4Rules.from_args(args)
+        pool_kwargs = rules.pool_kwargs()
+        if args.use_deck_summary:
+            pool_kwargs["use_deck_summary"] = True
         pool = ext.Feat4EnvPool(
             str(args.pack),
             str(args.decks),
             args.num_envs,
             known_to_viewer=True,
             enable_privileged=True,
-            **rules.pool_kwargs(),
+            **pool_kwargs,
         )
         card_ids = list(pool.card_ids)
         table = load_aligned_card_features(
@@ -1151,7 +1282,9 @@ def main() -> None:
         )
         metadata = {"card_ids_sha256": card_ids_sha256, "embedding_sha256": embedding_sha256}
 
-        cfg = _build_config(args.tier)
+        cfg = replace(
+            _build_config(args.tier), use_deck_summary=args.use_deck_summary, own_deck_only=args.own_deck_only
+        )
         model = V4Model(cfg, table).to(device)
         critic = PrivilegedCritic(cfg).to(device)
         reg_net = V4Model(cfg, table).to(device).requires_grad_(False).eval()
@@ -1163,12 +1296,7 @@ def main() -> None:
                 bc_ref_net = deepcopy(model).requires_grad_(False).eval()
 
         reg_net.load_state_dict(model.state_dict())
-        optimizer = torch.optim.AdamW(
-            [*model.parameters(), *critic.parameters()],
-            lr=args.lr,
-            weight_decay=args.weight_decay,
-            fused=device.type == "cuda",
-        )
+        optimizer = _learner_optimizer(model, critic, args, device)
 
         use_exploiter = bool(args.enable_league and args.exploiter_update_ratio > 0.0)
         exploiter_model = V4Model(cfg, table).to(device) if use_exploiter else None
@@ -1180,13 +1308,8 @@ def main() -> None:
             else None
         )
         exploiter_optimizer = (
-            torch.optim.AdamW(
-                [*exploiter_model.parameters(), *exploiter_critic.parameters()],  # type: ignore[union-attr]
-                lr=args.lr,
-                weight_decay=args.weight_decay,
-                fused=device.type == "cuda",
-            )
-            if use_exploiter
+            _learner_optimizer(exploiter_model, exploiter_critic, args, device)
+            if exploiter_model is not None and exploiter_critic is not None
             else None
         )
         if use_exploiter and exploiter_model is not None and exploiter_reg_net is not None:
@@ -1198,6 +1321,14 @@ def main() -> None:
         chain_sup_ds: ChainSupervisionDataset | None = None
         if args.chain_supervision_dir is not None and (args.all_pass_aux_weight > 0.0 or args.fork_rank_weight > 0.0):
             chain_sup_ds = ChainSupervisionDataset.load(args.chain_supervision_dir)
+            if args.v5_stage and args.fork_rank_weight and not chain_sup_ds.forks:
+                raise ValueError("empty V5 fork ranking set")
+            if args.use_deck_summary and any(
+                "own_pool" not in sample.obs
+                for group in (chain_sup_ds.all_pass, chain_sup_ds.forks)
+                for sample in group
+            ):
+                raise ValueError("static chain supervision lacks own_pool; regenerate with deck summaries enabled")
         online_ap_pool: OnlineAllPassPool | None = (
             OnlineAllPassPool(
                 capacity_per_cat=args.online_all_pass_capacity,
@@ -1223,16 +1354,61 @@ def main() -> None:
             else None
         )
 
+        online_consequence_pool = None
+        consequence_head = None
+        consequence_optimizer = None
+        if args.online_consequence:
+            online_consequence_pool = OnlineConsequencePool(
+                capacity=args.consequence_capacity,
+                sample_prob=args.consequence_sample_prob,
+                max_per_step=args.consequence_max_per_step,
+                neutral_keep=args.consequence_neutral_keep,
+                seed=args.seed + rank * 7919 + 5351,
+            )
+            # 保持主干与旧辅助头的随机流不受新头初始化影响。
+            with torch.random.fork_rng(devices=[]):
+                consequence_head = ConsequenceHead(cfg.d_model).to(device)
+            consequence_optimizer = torch.optim.AdamW(
+                consequence_head.parameters(),
+                lr=args.lr * args.consequence_lr_mult,
+                weight_decay=args.weight_decay,
+                fused=device.type == "cuda",
+            )
+
         league: PFSPLeague | None = (
             PFSPLeague(exploiter_reset_interval=args.exploiter_reset_interval) if args.enable_league else None
         )
         start_update = 0
+        critic_warmup_until = args.critic_warmup_updates if args.reset_priv_critic else 0
+        exp_budget = 0.0
+        g2_enabled = args.use_deck_summary or args.online_consequence
+        relay = None
         counters = {"completed_games": 0, "error_games": 0, "cap_games": 0}
 
         if args.resume is not None:
             ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
-            if Feat4Rules.from_replay(ckpt).payment_version != rules.payment_version:
+            if args.v5_stage:
+                relay = prepare_relay(
+                    ckpt, args, cfg, rules, {**metadata, "pack_sha256": pack_sha256}, optimizer, exploiter_optimizer
+                )
+            elif ckpt.get("v5_relay"):
+                raise ValueError("V5 relay checkpoint requires --v5-stage")
+            saved_deck = ckpt.get("model_config", {}).get("use_deck_summary", False)
+            if relay is None and (
+                saved_deck is not args.use_deck_summary
+                or ckpt.get("use_deck_summary", saved_deck) is not saved_deck
+                or ckpt.get("model_config", {}).get("own_deck_only", False) is not args.own_deck_only
+            ):
+                raise ValueError("resume checkpoint use_deck_summary mismatch")
+            if relay is None and (ckpt.get("consequence_aux") is not None) != args.online_consequence:
+                raise ValueError("resume checkpoint online_consequence mismatch")
+            saved_rules = Feat4Rules.from_replay(ckpt)
+            if relay is None and saved_rules.payment_version != rules.payment_version:
                 raise ValueError("resume checkpoint payment_version mismatch")
+            if relay is None and saved_rules.suppress_basic_runes != rules.suppress_basic_runes:
+                raise ValueError("resume checkpoint suppress_basic_runes mismatch")
+            if relay is None and g2_enabled and saved_rules.fold_equivalent_runes != rules.fold_equivalent_runes:
+                raise ValueError("resume checkpoint fold_equivalent_runes mismatch")
             if ckpt.get("feat_abi_version") != "feat4" or ckpt.get("card_ids_sha256") != card_ids_sha256:
                 raise ValueError("resume checkpoint ABI or card_ids_sha256 mismatch")
             model.load_state_dict(ckpt["model"])
@@ -1240,6 +1416,9 @@ def main() -> None:
             reg_net.load_state_dict(ckpt["reg_net"])
             _load_optimizer_state(optimizer, ckpt["optimizer"])
             start_update = int(ckpt.get("update", 0))
+            # torchrun 从 latest.pt 重启时不会重复传初始参数，提前中断也要先跑完 Critic 预热。
+            critic_warmup_until = int(ckpt.get("critic_warmup_until", critic_warmup_until))
+            exp_budget = float(ckpt.get("exploiter_budget", 0.0))
             counters.update({k: int(v) for k, v in ckpt.get("counters", {}).items()})
             if league is not None and ckpt.get("league") is not None:
                 league = _league_from_dict(ckpt["league"])
@@ -1257,6 +1436,14 @@ def main() -> None:
                 ap_state = ckpt["all_pass_aux"]
                 all_pass_head.load_state_dict(ap_state["head"])
                 _load_optimizer_state(all_pass_optimizer, ap_state["optimizer"])
+            if online_consequence_pool is not None and ckpt.get("consequence_aux") is not None:
+                assert consequence_head is not None and consequence_optimizer is not None
+                f_state = ckpt["consequence_aux"]
+                consequence_head.load_state_dict(f_state["head"])
+                _load_optimizer_state(consequence_optimizer, f_state["optimizer"])
+                if rank < len(f_state["pools"]):
+                    online_consequence_pool.load_state_dict(f_state["pools"][rank])
+            del ckpt
 
         broadcast_modules(model, critic, reg_net)
         if (
@@ -1270,11 +1457,15 @@ def main() -> None:
                 broadcast_modules(exploiter_target_net)
         if all_pass_head is not None:
             broadcast_modules(all_pass_head)
+        if consequence_head is not None:
+            broadcast_modules(consequence_head)
         if bc_ref_net is not None:
             broadcast_modules(bc_ref_net)
 
         stage2_compiler = Stage2Compiler(model, args.compile_scope) if args.compile_scope != "none" else None
-        snapshot_cache = CompiledSnapshotCache(cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache)
+        snapshot_cache = CompiledSnapshotCache(
+            cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache, metadata=metadata
+        )
         opp_mgr = _ActiveOpponentManager(args.active_history_opponents, args.active_opponent_refresh_games)
         reservoir = ValueReservoir(
             tau=args.reservoir_tau,
@@ -1286,6 +1477,7 @@ def main() -> None:
         torch_rng = torch.Generator(device="cpu").manual_seed(args.seed + rank * 100_003 + start_update)
         next_game_id = [rank * 100_000_000_000 + start_update * 10_000]
         diagnostics = ChainDiagnostics()
+        exp_diagnostics = ChainDiagnostics() if relay is not None else diagnostics
 
         # 初始化主线环境池；若启用 Exploiter 则维护独立槽位池，避免切换时中断主线在途对局。
         main_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
@@ -1310,7 +1502,7 @@ def main() -> None:
                 args.num_envs,
                 known_to_viewer=True,
                 enable_privileged=True,
-                **rules.pool_kwargs(),
+                **pool_kwargs,
             )
             exp_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
             _reset_and_fold_slots(
@@ -1337,13 +1529,20 @@ def main() -> None:
 
         num_params = sum(p.numel() for p in model.parameters())
         if rank == 0:
+            extra = (
+                f"online_consequence={online_consequence_pool is not None} "
+                f"deck_summary={cfg.use_deck_summary} payment_version={rules.payment_version} "
+                f"critic_warmup_until={critic_warmup_until} "
+                if g2_enabled
+                else ""
+            )
             print(
                 f"[V4-Stage2] tier={args.tier} params={num_params:,} world_size={world_size} "
                 f"envs={args.num_envs}/gpu unroll={args.unroll_steps} chunk={args.learner_chunk_steps} "
                 f"league={args.enable_league} exploiter={use_exploiter} bf16={use_bf16} "
                 f"compile_scope={args.compile_scope} snapshot_gpu_cache={args.snapshot_gpu_cache} "
                 f"fold_runes={args.fold_equivalent_runes} proposal={args.proposal_mode} "
-                f"online_ap={online_ap_pool is not None} "
+                f"online_ap={online_ap_pool is not None} {extra}"
                 f"exp_freeze={args.exploiter_freeze_target} exp_start={args.exploiter_start_update} "
                 f"guards=(lr_clip={args.log_ratio_clip},v_clip={args.vtrace_value_clip},"
                 f"adv_clip={args.adv_clip},neg_floor={args.neg_prob_floor},"
@@ -1363,23 +1562,28 @@ def main() -> None:
         latest_inf = args.out_dir / "stage2_rnad.inference.safetensors"
         t_window = time.perf_counter()
         window_samples = 0
-        exp_budget = 0.0
         t_start = t_window
+        reg_sync_skip_streak = 0
 
         for update in range(start_update + 1, args.total_updates + 1):
             timing = Stage2Timing(device) if args.profile_timing else None
-            lr = cosine_lr(update - 1, args.total_updates, args.lr, args.warmup_frac, args.min_lr_ratio)
-            for grp in optimizer.param_groups:
-                grp["lr"] = lr
+            lr = (
+                relay.lr(update)
+                if relay
+                else cosine_lr(update - 1, args.total_updates, args.lr, args.warmup_frac, args.min_lr_ratio)
+            )
+            shared_scale = relay.shared(update) if relay else 1.0
+            _schedule_learner(optimizer, lr, args.deck_gate_lr_mult)
             if all_pass_optimizer is not None:
                 for grp in all_pass_optimizer.param_groups:
                     grp["lr"] = lr
+            if consequence_optimizer is not None:
+                for grp in consequence_optimizer.param_groups:
+                    grp["lr"] = lr * args.consequence_lr_mult
 
             # 决定本步是否穿插一次在线 Exploiter 训练更新。
             run_exp = False
-            exp_ready_step = max(
-                args.exploiter_start_update, args.critic_warmup_updates if args.reset_priv_critic else 0
-            )
+            exp_ready_step = max(args.exploiter_start_update, critic_warmup_until)
             if use_exploiter and update > exp_ready_step:
                 exp_budget += args.exploiter_update_ratio
                 if exp_budget >= 1.0:
@@ -1391,8 +1595,7 @@ def main() -> None:
                     timing.start()
                 assert exp_pool is not None and exploiter_model is not None and exploiter_critic is not None
                 assert exploiter_reg_net is not None and exploiter_optimizer is not None and league is not None
-                for grp in exploiter_optimizer.param_groups:
-                    grp["lr"] = lr
+                _schedule_learner(exploiter_optimizer, lr, args.deck_gate_lr_mult)
                 rollout, r_stats = _collect_unroll(
                     exp_pool,
                     exp_episodes,
@@ -1416,7 +1619,7 @@ def main() -> None:
                     rng=rng,
                     torch_rng=torch_rng,
                     next_game_id=next_game_id,
-                    diagnostics=diagnostics,
+                    diagnostics=exp_diagnostics,
                 )
                 exp_metrics = run_chunked_rnad_update(
                     exploiter_model,
@@ -1495,7 +1698,7 @@ def main() -> None:
                     timing.stop("exploiter")
 
             # 主策略更新步。
-            in_critic_warmup = bool(args.reset_priv_critic and update <= args.critic_warmup_updates)
+            in_critic_warmup = update <= critic_warmup_until
             rollout, r_stats = _collect_unroll(
                 pool,
                 main_episodes,
@@ -1521,7 +1724,10 @@ def main() -> None:
                 next_game_id=next_game_id,
                 diagnostics=diagnostics,
                 online_ap_pool=online_ap_pool,
+                online_consequence_pool=online_consequence_pool,
                 timing=timing,
+                error_log=args.out_dir / f"rejected_rank{rank}.jsonl" if relay is not None else None,
+                error_rules=rules,
             )
 
             # 跨卡同步游戏统计与 PFSP 联赛胜负记录。
@@ -1595,8 +1801,21 @@ def main() -> None:
                         ap_batch = chain_sup_ds.sample_all_pass(args.all_pass_batch, rng)
                 elif chain_sup_ds is not None:
                     ap_batch = chain_sup_ds.sample_all_pass(args.all_pass_batch, rng)
+            f_batch = None
+            if (
+                online_consequence_pool is not None
+                and args.consequence_aux_weight > 0.0
+                and not in_critic_warmup
+                and update % args.consequence_interval == 0
+            ):
+                local_ready = online_consequence_pool.total() >= args.consequence_min_ready
+                if global_ready(local_ready, device):
+                    f_batch = online_consequence_pool.sample(args.consequence_batch)
             fk_batch = (
-                chain_sup_ds.sample_forks(args.fork_rank_batch, rng)
+                chain_sup_ds.sample_forks(
+                    args.fork_rank_batch,
+                    random.Random((args.seed + update * 1_000_003) * world_size + rank) if relay is not None else rng,
+                )
                 if (
                     chain_sup_ds is not None
                     and args.fork_rank_weight > 0.0
@@ -1643,6 +1862,11 @@ def main() -> None:
                 all_pass_optimizer=all_pass_optimizer,
                 all_pass_samples=ap_batch,
                 all_pass_weight=args.all_pass_aux_weight,
+                consequence_head=consequence_head,
+                consequence_optimizer=consequence_optimizer,
+                consequence_samples=f_batch,
+                consequence_weight=args.consequence_aux_weight,
+                consequence_shared_scale=shared_scale,
                 provably_lost_pub_weight=args.provably_lost_pub_weight,
                 fork_samples=fk_batch,
                 fork_rank_weight=args.fork_rank_weight,
@@ -1665,12 +1889,16 @@ def main() -> None:
                     world_size=world_size,
                 ):
                     reg_net.load_state_dict(model.state_dict())
-                elif rank == 0:
-                    print(
-                        f"[V4-S2 WARN u{update:05d}] Skipped reg_net sync to keep healthy anchor "
-                        f"(kl={metrics['kl_to_reg']:.4f}, z={metrics['z_loss']:.2f})",
-                        flush=True,
-                    )
+                    reg_sync_skip_streak = 0
+                else:
+                    reg_sync_skip_streak += 1
+                    if rank == 0:
+                        print(
+                            f"[V4-S2 WARN u{update:05d}] Skipped reg_net sync to keep healthy anchor "
+                            f"(streak={reg_sync_skip_streak}, "
+                            f"kl={metrics['kl_to_reg']:.4f}, z={metrics['z_loss']:.2f})",
+                            flush=True,
+                        )
 
             if update % args.snapshot_interval == 0 or update == args.total_updates:
                 snap_path = args.out_dir / "snapshots" / f"rnad_u{update:06d}.inference.safetensors"
@@ -1687,7 +1915,22 @@ def main() -> None:
                 update % args.archive_checkpoint_interval == 0 or update == args.total_updates
             )
             if saved_latest_here or save_archive_here:
+                f_state = None
+                if online_consequence_pool is not None:
+                    assert consequence_head is not None and consequence_optimizer is not None
+                    f_state = _consequence_state(
+                        online_consequence_pool, consequence_head, consequence_optimizer, world_size
+                    )
                 if rank == 0:
+                    checkpoint_meta = {**metadata, "action_rules": rules.metadata()}
+                    if relay is not None:
+                        checkpoint_meta.update(v5_relay=asdict(relay), pack_sha256=pack_sha256)
+                    if g2_enabled or relay is not None:
+                        checkpoint_meta.update(
+                            use_deck_summary=cfg.use_deck_summary,
+                            critic_warmup_until=critic_warmup_until,
+                            exploiter_budget=exp_budget,
+                        )
                     ckpt_kwargs = dict(
                         update=update,
                         tier=args.tier,
@@ -1702,9 +1945,10 @@ def main() -> None:
                         exploiter_target_net=exploiter_target_net,
                         all_pass_head=all_pass_head,
                         all_pass_optimizer=all_pass_optimizer,
+                        consequence_aux=f_state,
                         league=league,
                         counters=counters,
-                        metadata={**metadata, "action_rules": rules.metadata()},
+                        metadata=checkpoint_meta,
                     )
                     if saved_latest_here:
                         _save_stage2_checkpoint(latest_ckpt, **ckpt_kwargs)
@@ -1726,9 +1970,15 @@ def main() -> None:
                 sps = window_samples / max(now - t_window, 1e-6)
                 t_window = now
                 window_samples = 0
+                # 接力统计只计学习者。先跨进程求和，再算比例和 ESS，避免平均分卡比例。
+                log_diag = diagnostics
+                if relay is not None and world_size > 1:
+                    totals = torch.tensor(list(asdict(diagnostics).values()), dtype=torch.float64, device=device)
+                    dist.all_reduce(totals)
+                    log_diag = ChainDiagnostics(*totals.tolist())
                 if rank == 0:
                     peak_vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
-                    c_diag = diagnostics.metrics()
+                    c_diag = log_diag.metrics()
                     row = {
                         "update": update,
                         "phase": "critic_warmup" if in_critic_warmup else "rnad",
@@ -1749,6 +1999,24 @@ def main() -> None:
                         **{k: round(v, 5) for k, v in metrics.items()},
                         **{k: round(v, 4) for k, v in c_diag.items()},
                     }
+                    f_log = ""
+                    if relay is not None:
+                        row.update(
+                            v5_stage=relay.name,
+                            stage_update=update - relay.origin,
+                            consequence_shared_scale=shared_scale,
+                        )
+                    if online_consequence_pool is not None:
+                        row["online_consequence_counts"] = online_consequence_pool.counts()
+                        row["online_consequence_stats"] = dict(online_consequence_pool.stats)
+                        row["consequence_batch"] = len(f_batch) if f_batch else 0
+                        f_log = (
+                            f" loss_consequence_aux={row['loss_consequence_aux']:.5f}"
+                            f" F={row['online_consequence_counts']}"
+                        )
+                    if cfg.use_deck_summary:
+                        row["deck_gate"] = float(model.encoder.deck_gate.detach())
+                        f_log += f" gate={row['deck_gate']:.6g}"
                     with metrics_path.open("a", encoding="utf-8") as mf:
                         mf.write(json.dumps(row, ensure_ascii=False) + "\n")
                     print(
@@ -1759,7 +2027,7 @@ def main() -> None:
                         f"priv={row['loss_v_priv']:.3f} pub={row['loss_v_pub']:.3f}) "
                         f"ent={row['entropy']:.3f} kl={row['kl_to_reg']:.4f} "
                         f"z={row['z_loss']:.2f} l2={row['logit_l2']:.2f} "
-                        f"ess={row['ess']:.1f} expG={row['exploiter_generation']} vram={peak_vram:.2f}G",
+                        f"ess={row['ess']:.1f} expG={row['exploiter_generation']} vram={peak_vram:.2f}G{f_log}",
                         flush=True,
                     )
 
@@ -1783,6 +2051,14 @@ def main() -> None:
                 "action_rules": rules.metadata(),
                 **metadata,
             }
+            if relay is not None:
+                summary["v5_relay"] = asdict(relay)
+            if g2_enabled:
+                summary.update(
+                    use_deck_summary=cfg.use_deck_summary,
+                    online_consequence=args.online_consequence,
+                    critic_warmup_until=critic_warmup_until,
+                )
             (args.out_dir / "summary.json").write_text(
                 json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
