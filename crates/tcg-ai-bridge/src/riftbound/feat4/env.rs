@@ -118,6 +118,7 @@ impl PackedPaths {
 
 pub struct SearchRoot<'a> {
     pub fold_equivalent_runes: bool,
+    pub suppress_basic_runes: bool,
     pub session: &'a Session,
     pub request: SessionRequest,
     pub history: &'a PublicHistory,
@@ -138,6 +139,7 @@ enum State {
 #[derive(Clone)]
 struct Slot {
     use_deck_summary: bool,
+    suppress_basic_runes: bool,
     state: State,
     history: PublicHistory,
     first: SeatId,
@@ -300,6 +302,7 @@ pub struct EnvPool {
     enable_privileged: bool,
     fold_equivalent_runes: bool,
     skip_forced: bool,
+    suppress_basic_runes: bool,
     use_deck_summary: bool,
     rules: Arc<DuelRules<'static>>,
     personas: PersonaSuite,
@@ -347,6 +350,7 @@ impl EnvPool {
             enable_privileged: false,
             fold_equivalent_runes: false,
             skip_forced: false,
+            suppress_basic_runes: payment_version == PaymentVersion::Auto,
             use_deck_summary: false,
             rules,
             personas: PersonaSuite::default_suite(),
@@ -364,6 +368,24 @@ impl EnvPool {
     }
     pub fn fold_equivalent_runes(&self) -> bool {
         self.fold_equivalent_runes
+    }
+
+    pub fn with_suppress_basic_runes(mut self, enabled: bool) -> Self {
+        self.diagnostic_rune_projection(enabled);
+        self
+    }
+
+    /// Select a controller's candidate projection for a mixed-policy diagnostic.
+    /// Neither payment, game state, journal nor the native ballot is changed.
+    pub fn diagnostic_rune_projection(&mut self, enabled: bool) {
+        self.suppress_basic_runes = enabled;
+        for slot in self.slots.iter_mut().flatten() {
+            slot.suppress_basic_runes = enabled;
+        }
+    }
+
+    pub fn suppress_basic_runes(&self) -> bool {
+        self.suppress_basic_runes
     }
 
     /// Search default only. Native step and replay still consume one request.
@@ -547,12 +569,15 @@ impl EnvPool {
                 let OpeningProgress::Mulligan { actor, .. } = o.advance() else {
                     return Err("stale opening".into());
                 };
-                Ok(Decision::Opening(super::world::opening::encode_opening_with_inventory(
-                    o,
-                    pack,
-                    Self::opponent_for(catalog, visibility, &slot.decks, actor),
-                    slot.use_deck_summary.then(|| &catalog[slot.decks[usize::from(actor.index())]]),
-                )?))
+                Ok(Decision::Opening(
+                    super::world::opening::encode_opening_with_inventory(
+                        o,
+                        pack,
+                        Self::opponent_for(catalog, visibility, &slot.decks, actor),
+                        slot.use_deck_summary
+                            .then(|| &catalog[slot.decks[usize::from(actor.index())]]),
+                    )?,
+                ))
             }
             State::Main(s, r) => {
                 let codec = encode_request(
@@ -563,11 +588,11 @@ impl EnvPool {
                     Self::opponent_for(catalog, visibility, &slot.decks, r.actor),
                     slot.history.for_viewer(r.actor),
                 )?;
-                Ok(Decision::Main(if fold_runes {
-                    codec.fold_equivalent_runes(pack)
-                } else {
-                    codec
-                }))
+                Ok(Decision::Main(codec.for_policy(
+                    pack,
+                    fold_runes,
+                    slot.suppress_basic_runes,
+                )?))
             }
             State::Finished(_) => Err("finished slot has no ballot".into()),
             State::Errored(msg) => Err(format!("errored slot has no ballot: {msg}")),
@@ -1196,6 +1221,7 @@ impl EnvPool {
         first: Option<SeatId>,
         personas: [usize; 2],
         use_deck_summary: bool,
+        suppress_basic_runes: bool,
     ) -> Result<Slot, String> {
         let spec = |n| {
             catalog
@@ -1209,6 +1235,7 @@ impl EnvPool {
             .map_err(|e| e.to_string())?;
         Ok(Slot {
             use_deck_summary,
+            suppress_basic_runes,
             first: opening.first(),
             decks: [a, b],
             seed,
@@ -1234,8 +1261,20 @@ impl EnvPool {
         }
         let (pack, catalog, rules) = (self.pack, &self.catalog, &self.rules);
         let summary = self.use_deck_summary;
+        let suppress = self.suppress_basic_runes;
         let build = |&(a, b, seed): &(usize, usize, u64)| {
-            Self::build_slot(pack, catalog, rules, [a, b], seed, first, [0, 0], summary).map(Some)
+            Self::build_slot(
+                pack,
+                catalog,
+                rules,
+                [a, b],
+                seed,
+                first,
+                [0, 0],
+                summary,
+                suppress,
+            )
+            .map(Some)
         };
         let next = if games.len() >= 8 {
             games.par_iter().map(build).collect::<Result<Vec<_>, _>>()?
@@ -1559,11 +1598,22 @@ impl EnvPool {
         }
         let (pack, catalog, rules) = (self.pack, &self.catalog, &self.rules);
         let summary = self.use_deck_summary;
+        let suppress = self.suppress_basic_runes;
         let build = |(idx, &(slot_id, a, b, seed)): (usize, &(usize, usize, usize, u64))| {
             let pair = slot_personas.map_or([0, 0], |ps| [ps[idx].0, ps[idx].1]);
             Ok((
                 slot_id,
-                Self::build_slot(pack, catalog, rules, [a, b], seed, first, pair, summary)?,
+                Self::build_slot(
+                    pack,
+                    catalog,
+                    rules,
+                    [a, b],
+                    seed,
+                    first,
+                    pair,
+                    summary,
+                    suppress,
+                )?,
             ))
         };
         let built: Vec<(usize, Slot)> = if games.len() >= 8 {
@@ -1606,6 +1656,7 @@ impl EnvPool {
             .then(|| slot.decks.map(|i| &self.catalog[i]));
         Ok(SearchRoot {
             fold_equivalent_runes: self.fold_equivalent_runes,
+            suppress_basic_runes: slot.suppress_basic_runes,
             session,
             request: *request,
             history: &slot.history,
@@ -1645,6 +1696,20 @@ impl EnvPool {
         slot: &mut Slot,
         path: &[Symbol],
     ) -> Result<(), String> {
+        // History itself stays unfiltered for human and legacy replays.
+        if slot.suppress_basic_runes
+            && matches!(
+                path.first(),
+                Some(Symbol::Verb(
+                    crate::v4::Verb::ResourceTap | crate::v4::Verb::ResourceRecycle
+                ))
+            )
+            && Self::decision_for(pack, catalog, visibility, false, slot)?
+                .decode(path)
+                .is_none()
+        {
+            return Err("resource action excluded by the current policy ballot".into());
+        }
         let prev = std::mem::replace(&mut slot.state, State::Errored("in-flight".into()));
         let next_state = match prev {
             State::Mulligan(mut opening, rules) => {

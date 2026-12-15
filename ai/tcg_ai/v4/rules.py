@@ -14,7 +14,8 @@ class Feat4Rules:
     Attributes:
         fold_equivalent_runes: 环境和搜索是否同时折叠严格等价的符文。
         skip_forced: 树内对精确唯一的后继请求跳过网络，照常提交原生动作。
-        payment_version: 自动报价版本，0 为 Legacy，1 为 Overlap。
+        payment_version: 自动报价版本，0 为 Legacy，1 为 Overlap，2 为 Auto。
+        suppress_basic_runes: 仅从 AI 普通优先权候选中去掉独立符文操作，V2 默认开启。
 
     Raises:
         ValueError: 值类型错误或未知支付版本。
@@ -23,12 +24,17 @@ class Feat4Rules:
     fold_equivalent_runes: bool = False
     skip_forced: bool = False
     payment_version: int = 0
+    suppress_basic_runes: bool | None = None
 
     def __post_init__(self) -> None:
         if type(self.fold_equivalent_runes) is not bool or type(self.skip_forced) is not bool:
             raise ValueError("fold_equivalent_runes and skip_forced must be boolean")
-        if type(self.payment_version) is not int or self.payment_version not in (0, 1):
-            raise ValueError("payment_version must be 0 (Legacy) or 1 (Overlap)")
+        if type(self.payment_version) is not int or self.payment_version not in (0, 1, 2):
+            raise ValueError("payment_version must be 0 (Legacy), 1 (Overlap) or 2 (Auto)")
+        if self.suppress_basic_runes is None:
+            object.__setattr__(self, "suppress_basic_runes", self.payment_version == 2)
+        elif type(self.suppress_basic_runes) is not bool:
+            raise ValueError("suppress_basic_runes must be boolean")
 
     @classmethod
     def from_args(cls, args: argparse.Namespace) -> Feat4Rules:
@@ -44,6 +50,7 @@ class Feat4Rules:
             getattr(args, "fold_equivalent_runes", False),
             getattr(args, "skip_forced", False),
             getattr(args, "payment_version", 0),
+            getattr(args, "suppress_basic_runes", None),
         )
 
     def pool_kwargs(self) -> dict[str, bool | int]:
@@ -57,6 +64,8 @@ class Feat4Rules:
             result["payment_version"] = self.payment_version
         if self.skip_forced:
             result["skip_forced"] = True
+        if self.payment_version == 2 or self.suppress_basic_runes:
+            result["suppress_basic_runes"] = bool(self.suppress_basic_runes)
         return result
 
     def search_options(self) -> dict[str, bool]:
@@ -76,6 +85,7 @@ class Feat4Rules:
         return {
             "fold_equivalent_runes": self.fold_equivalent_runes,
             "payment_version": self.payment_version,
+            "suppress_basic_runes": bool(self.suppress_basic_runes),
             **self.search_options(),
         }
 
@@ -95,11 +105,20 @@ class Feat4Rules:
         if "action_rules" not in record:
             return cls()
         values = record["action_rules"]
-        if not isinstance(values, dict) or values.keys() != cls().metadata().keys():
+        if not isinstance(values, dict):
+            raise ValueError("invalid action_rules in replay")
+        if "suppress_basic_runes" not in values and values.get("payment_version") in (0, 1):
+            values = {**values, "suppress_basic_runes": False}
+        if values.keys() != cls().metadata().keys() or type(values["suppress_basic_runes"]) is not bool:
             raise ValueError("invalid action_rules in replay")
         if values["unified_fold"] is not values["fold_equivalent_runes"]:
             raise ValueError("inconsistent unified_fold in replay")
-        return cls(values["fold_equivalent_runes"], values["skip_forced"], values["payment_version"])
+        return cls(
+            values["fold_equivalent_runes"],
+            values["skip_forced"],
+            values["payment_version"],
+            values["suppress_basic_runes"],
+        )
 
     def check_pool(self, pool: Any) -> None:
         """在首次提交前核验环境
@@ -111,7 +130,10 @@ class Feat4Rules:
             ValueError: 支付、候选或搜索配置与回放记录不符。
         """
         active = Feat4Rules(
-            pool.fold_equivalent_runes, getattr(pool, "skip_forced", False), getattr(pool, "payment_version", 0)
+            pool.fold_equivalent_runes,
+            getattr(pool, "skip_forced", False),
+            getattr(pool, "payment_version", 0),
+            getattr(pool, "suppress_basic_runes", False),
         )
         if active != self:
             raise ValueError(f"replay action_rules mismatch: expected {self}, got {active}")
@@ -132,7 +154,15 @@ def add_rule_arguments(cli: argparse.ArgumentParser, *, search: bool = True) -> 
     )
     if search:
         cli.add_argument("--skip-forced", action="store_true", help="树内唯一后继按原生请求提交并跳过网络")
-    cli.add_argument("--payment-version", type=int, choices=(0, 1), default=0, help="自动支付版本，0 Legacy，1 Overlap")
+    cli.add_argument(
+        "--payment-version", type=int, choices=(0, 1, 2), default=0, help="自动支付版本，0 Legacy，1 Overlap，2 Auto"
+    )
+    cli.add_argument(
+        "--suppress-basic-runes",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="AI 过滤普通独立横置和回收，V2 默认开启",
+    )
 
 
 def replay_native(pool: Any, record: dict[str, Any]) -> int | None:

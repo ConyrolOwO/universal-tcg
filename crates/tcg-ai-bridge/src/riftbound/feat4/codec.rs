@@ -603,9 +603,54 @@ impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
         }
     }
 
+    /// Project the native ballot before deriving prefixes, forced moves or search edges.
+    /// Keep the original native indices and the complete public observation. Verbs
+    /// alone cannot identify the action (e.g. 0x260 and trigger costs also tap).
+    pub(super) fn for_policy(
+        mut self,
+        pack: &crate::riftbound::pack_store::LoadedPack,
+        fold: bool,
+        suppress: bool,
+    ) -> Result<Self, String> {
+        if suppress && matches!(self.request.phase, Phase::Priority(P::Choice { .. })) {
+            let Grammar::Options {
+                by_native,
+                by_sequence,
+                ..
+            } = &mut self.grammar
+            else {
+                return Err("priority choice is not an option ballot".into());
+            };
+            let view = self
+                .session
+                .observe(self.request.actor)
+                .ok_or("missing actor")?;
+            let cs = view.candidates().ok_or("missing priority ballot")?;
+            for (i, c) in cs.iter().enumerate() {
+                if matches!(c.kind, 0x100 | 0x101)
+                    && let Some(path) = by_native[i].take()
+                {
+                    by_sequence.remove(&path);
+                }
+            }
+            if by_sequence.is_empty() {
+                return Err("basic rune projection emptied a priority ballot".into());
+            }
+            return Ok(self);
+        }
+        Ok(if fold {
+            self.fold_equivalent_runes(pack)
+        } else {
+            self
+        })
+    }
+
     /// Collapse strictly equivalent public basic rune exhaust/recycle options to their
     /// canonically first representative without altering world tokens or feat4 ABI.
-    pub fn fold_equivalent_runes(mut self, pack: &crate::riftbound::pack_store::LoadedPack) -> Self {
+    pub fn fold_equivalent_runes(
+        mut self,
+        pack: &crate::riftbound::pack_store::LoadedPack,
+    ) -> Self {
         let Grammar::Options {
             by_sequence,
             by_native,

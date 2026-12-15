@@ -42,9 +42,9 @@ def test_g0_arena_rules_and_recording(ext, pack_path, decks_dir, monkeypatch):
     with pytest.raises(ValueError, match="inconsistent unified_fold"):
         Feat4Rules.from_replay({"action_rules": {**rules.metadata(), "unified_fold": False}})
     with pytest.raises(ValueError, match="payment_version"):
-        ext.Feat4EnvPool(pack_path, decks_dir, 1, payment_version=2)
+        ext.Feat4EnvPool(pack_path, decks_dir, 1, payment_version=3)
     with pytest.raises(ValueError, match="payment_version"):
-        Feat4Rules.from_replay({"action_rules": {**rules.metadata(), "payment_version": 2}})
+        Feat4Rules.from_replay({"action_rules": {**rules.metadata(), "payment_version": 3}})
 
 
 def test_g0_budapest_6001(ext, pack_path, decks_dir):

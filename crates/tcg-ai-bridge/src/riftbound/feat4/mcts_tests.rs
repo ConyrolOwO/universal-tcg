@@ -362,6 +362,7 @@ fn quiescence_follows_real_priority_and_preserves_forced_denominator() {
     let (session, pack, request) = super::super::fixtures::search_chain();
     let root = || RiftPosition {
         fold_equivalent_runes: false,
+        suppress_basic_runes: false,
         session: session.clone(),
         request,
         history: PublicHistory::default(),

@@ -129,7 +129,7 @@ impl LockedPool<'_> {
 #[pymethods]
 impl Feat4EnvPool {
     #[new]
-    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false))]
+    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false,suppress_basic_runes=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pack_path: &str,
@@ -141,11 +141,17 @@ impl Feat4EnvPool {
         payment_version: u8,
         skip_forced: bool,
         use_deck_summary: bool,
+        suppress_basic_runes: Option<bool>,
     ) -> PyResult<Self> {
         let payment_version = match payment_version {
             0 => PaymentVersion::Legacy,
             1 => PaymentVersion::Overlap,
-            _ => return Err(invalid("payment_version must be 0 (Legacy) or 1 (Overlap)")),
+            2 => PaymentVersion::Auto,
+            _ => {
+                return Err(invalid(
+                    "payment_version must be 0 (Legacy), 1 (Overlap) or 2 (Auto)",
+                ));
+            }
         };
         let visibility = if known_to_viewer {
             OppDecklistVisibility::KnownToViewer
@@ -164,6 +170,9 @@ impl Feat4EnvPool {
                 .map_err(invalid)?
                 .with_privileged(enable_privileged)
                 .with_skip_forced(skip_forced)
+                .with_suppress_basic_runes(
+                    suppress_basic_runes.unwrap_or(payment_version == PaymentVersion::Auto),
+                )
                 .with_deck_summary(use_deck_summary)
                 .with_fold_equivalent_runes(fold_equivalent_runes),
             ),
@@ -184,6 +193,10 @@ impl Feat4EnvPool {
     #[getter]
     fn payment_version(&self) -> PyResult<u8> {
         Ok(self.lock()?.core.payment_version() as u8)
+    }
+    #[getter]
+    fn suppress_basic_runes(&self) -> PyResult<bool> {
+        Ok(self.lock()?.core.suppress_basic_runes())
     }
     #[getter]
     fn num_envs(&self) -> PyResult<usize> {
@@ -251,6 +264,11 @@ impl Feat4EnvPool {
                 .reset_slots(&games, first_seat, slot_personas.as_deref())
                 .map_err(invalid)
         })
+    }
+    /// Paired evaluation only. Switch the controller view without mutating game rules.
+    fn diagnostic_rune_projection(&self, enabled: bool) -> PyResult<()> {
+        self.lock()?.core.diagnostic_rune_projection(enabled);
+        Ok(())
     }
     fn diagnostic_worlds(&self, source: usize, seeds: Vec<u64>) -> PyResult<()> {
         self.lock()?

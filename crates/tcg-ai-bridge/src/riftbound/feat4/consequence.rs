@@ -293,11 +293,11 @@ impl EnvPool {
         if battlefield.is_some() && site.is_none() {
             return Err("battlefield must be a visible battlefield token".into());
         }
-        let codec = if root.fold_equivalent_runes {
-            codec.fold_equivalent_runes(self.pack)
-        } else {
-            codec
-        };
+        let codec = codec.for_policy(
+            self.pack,
+            root.fold_equivalent_runes,
+            root.suppress_basic_runes,
+        )?;
         let mut action = codec.decode(path).ok_or("invalid scoped feat4 action")?;
         let mut session = initial.clone();
         let mut req = root.request;
@@ -364,6 +364,11 @@ impl EnvPool {
                 root.first,
                 deck(req.actor),
                 HistoryView::default(),
+            )?
+            .for_policy(
+                self.pack,
+                root.fold_equivalent_runes,
+                root.suppress_basic_runes,
             )?;
             if let Some(pass) = follow.decode(&[Symbol::Verb(Verb::Pass), Symbol::Verb(Verb::Stop)])
             {

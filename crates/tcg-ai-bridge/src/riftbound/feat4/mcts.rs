@@ -29,6 +29,7 @@ type Session = RiftboundSession<'static, Xoshiro256PlusPlus>;
 
 pub struct RiftPosition {
     fold_equivalent_runes: bool,
+    suppress_basic_runes: bool,
     session: Session,
     request: SessionRequest,
     history: PublicHistory,
@@ -56,11 +57,11 @@ impl RiftPosition {
             self.deck(),
             self.history.for_viewer(self.request.actor),
         )?;
-        Ok(if self.fold_equivalent_runes {
-            codec.fold_equivalent_runes(self.pack)
-        } else {
-            codec
-        })
+        codec.for_policy(
+            self.pack,
+            self.fold_equivalent_runes,
+            self.suppress_basic_runes,
+        )
     }
 }
 impl Position for RiftPosition {
@@ -255,6 +256,7 @@ impl Position for RiftPosition {
             SessionProgress::Finished { winner } => Ok(Successor::Winner(winner.index())),
             SessionProgress::Choice(request) => Ok(Successor::Play(Self {
                 fold_equivalent_runes: self.fold_equivalent_runes,
+                suppress_basic_runes: self.suppress_basic_runes,
                 session,
                 request,
                 history,
@@ -364,6 +366,7 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
         let history = root.history.for_search(&session, root.request.actor);
         positions.push(RiftPosition {
             fold_equivalent_runes: input.budget.unified_fold && root.fold_equivalent_runes,
+            suppress_basic_runes: root.suppress_basic_runes,
             session,
             request: root.request,
             history,

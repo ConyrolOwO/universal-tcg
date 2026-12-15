@@ -170,6 +170,7 @@ impl EnvPool {
         };
         self.slots[0] = Some(Slot {
             use_deck_summary: self.use_deck_summary,
+            suppress_basic_runes: self.suppress_basic_runes,
             state: State::Main(s, r),
             history: PublicHistory::from_opening(),
             first: a,
