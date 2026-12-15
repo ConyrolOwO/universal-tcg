@@ -6,8 +6,8 @@ use crate::{
         feat4::{
             Symbol,
             env::{
-                EnvPool, FoldedStepOutput, PackedPaths, ResilientStepOutput, SearchRoot, WirePath,
-                from_wire, to_wire,
+                EnvPool, FoldedStepOutput, PackedPaths, ResilientStepOutput, RestrictedForks,
+                SearchRoot, WirePath, from_wire, to_wire,
             },
         },
         pack_store::LoadedDeck,
@@ -265,6 +265,39 @@ impl Feat4EnvPool {
                 .map_err(invalid)
         })
     }
+    /// Public, native window tags in caller order. No hidden data is returned.
+    fn restricted_windows(&self, slot_ids: Vec<usize>) -> PyResult<Vec<&'static str>> {
+        self.lock()?
+            .core
+            .restricted_windows(&slot_ids)
+            .map_err(invalid)
+    }
+
+    /// Return a closed pool ordered by root/world/copy, row offsets, world hashes,
+    /// and one optional fallback reason per root. Rejected roots have zero rows.
+    fn restricted_forks(
+        &self,
+        py: Python<'_>,
+        slot_ids: Vec<usize>,
+        seeds: Vec<u64>,
+        copies: Vec<usize>,
+    ) -> PyResult<RestrictedForks<Self>> {
+        let (core, offsets, fingerprints, errors) = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .restricted_forks(&slot_ids, &seeds, &copies)
+                .map_err(invalid)
+        })?;
+        Ok((
+            Self {
+                core: Mutex::new(core),
+            },
+            offsets,
+            fingerprints,
+            errors,
+        ))
+    }
+
     /// Paired evaluation only. Switch the controller view without mutating game rules.
     fn diagnostic_rune_projection(&self, enabled: bool) -> PyResult<()> {
         self.lock()?.core.diagnostic_rune_projection(enabled);

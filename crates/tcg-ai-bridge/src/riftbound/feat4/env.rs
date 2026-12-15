@@ -30,6 +30,8 @@ use tcg_riftbound::{
 pub(crate) mod consequence;
 #[path = "g1_cases.rs"]
 mod g1_cases;
+#[path = "restricted.rs"]
+mod restricted;
 
 type Rng = Xoshiro256PlusPlus;
 type Session = RiftboundSession<'static, Rng>;
@@ -148,6 +150,7 @@ struct Slot {
     personas: [usize; 2],
 }
 
+pub type RestrictedForks<T> = (T, Vec<usize>, Vec<String>, Vec<Option<String>>);
 pub type ResilientStepOutput = (Vec<Option<u8>>, Vec<Option<String>>);
 pub type FoldedStepOutput = (Vec<Option<u8>>, Vec<Option<String>>, Vec<u32>);
 
