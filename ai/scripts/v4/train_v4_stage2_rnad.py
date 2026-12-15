@@ -900,6 +900,17 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--log-ratio-clip", type=float, default=5.0, help="R-NaD 对数概率比对称截断上限（0 表示关闭）")
     cli.add_argument("--vtrace-value-clip", type=float, default=1.5, help="特权 V-trace 目标价值截断上限（0 表示关闭）")
     cli.add_argument("--adv-clip", type=float, default=2.0, help="vtrace_pg 策略优势对称截断上限（0 表示关闭）")
+    cli.add_argument(
+        "--neg-prob-floor",
+        type=float,
+        default=0.01,
+        help="vtrace_pg 负优势逐步平滑概率下界，防止极低概率动作被无限压低导致 logit 饱和（0 表示关闭）",
+    )
+    cli.add_argument(
+        "--policy-card-id-dropout",
+        action="store_true",
+        help="是否在 Phase 2 保留 card_id_dropout（默认关闭以与采集及 Phase 1 分布一致）",
+    )
     cli.add_argument("--entropy-coef", type=float, default=0.0, help="逐步策略熵正则系数，防止低熵塌缩与 Logit 膨胀")
     cli.add_argument("--bc-kl-wean-frac", type=float, default=0.05)
     cli.add_argument("--bc-kl-weight", type=float, default=0.05)
@@ -1041,6 +1052,8 @@ def parse_args() -> argparse.Namespace:
         )
     ):
         cli.error("R-NaD guardrail, entropy and reg-sync gate arguments must be nonnegative and finite")
+    if not math.isfinite(args.neg_prob_floor) or not 0.0 <= args.neg_prob_floor < 1.0:
+        cli.error("neg-prob-floor must be finite and in [0, 1)")
     if not 0.0 <= args.exploiter_update_ratio <= 0.5:
         cli.error("exploiter-update-ratio must be in [0, 0.5]")
     if (
@@ -1333,7 +1346,9 @@ def main() -> None:
                 f"online_ap={online_ap_pool is not None} "
                 f"exp_freeze={args.exploiter_freeze_target} exp_start={args.exploiter_start_update} "
                 f"guards=(lr_clip={args.log_ratio_clip},v_clip={args.vtrace_value_clip},"
-                f"adv_clip={args.adv_clip},ent={args.entropy_coef},z={args.z_loss_weight},l2={args.logit_l2_weight}) "
+                f"adv_clip={args.adv_clip},neg_floor={args.neg_prob_floor},"
+                f"p2_drop={args.policy_card_id_dropout},ent={args.entropy_coef},"
+                f"z={args.z_loss_weight},l2={args.logit_l2_weight}) "
                 f"reg_gate=(kl<={args.reg_sync_max_kl},z<={args.reg_sync_max_z_loss}) "
                 f"archive_ckpt={args.archive_checkpoint_interval} "
                 f"start={start_update} target={args.total_updates}",
@@ -1418,6 +1433,8 @@ def main() -> None:
                     log_ratio_clip=args.log_ratio_clip,
                     vtrace_value_clip=args.vtrace_value_clip,
                     adv_clip=args.adv_clip,
+                    neg_prob_floor=args.neg_prob_floor,
+                    policy_card_id_dropout=args.policy_card_id_dropout,
                     entropy_coef=args.entropy_coef,
                     z_weight=args.z_loss_weight,
                     logit_l2_weight=args.logit_l2_weight,
@@ -1604,6 +1621,8 @@ def main() -> None:
                 log_ratio_clip=args.log_ratio_clip,
                 vtrace_value_clip=args.vtrace_value_clip,
                 adv_clip=args.adv_clip,
+                neg_prob_floor=args.neg_prob_floor,
+                policy_card_id_dropout=args.policy_card_id_dropout,
                 entropy_coef=args.entropy_coef,
                 z_weight=args.z_loss_weight,
                 logit_l2_weight=args.logit_l2_weight,

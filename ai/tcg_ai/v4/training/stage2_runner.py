@@ -491,6 +491,8 @@ def run_chunked_rnad_update(
     log_ratio_clip: float = 5.0,
     vtrace_value_clip: float = 1.5,
     adv_clip: float = 2.0,
+    neg_prob_floor: float = 0.01,
+    policy_card_id_dropout: bool = False,
     entropy_coef: float = 0.0,
     z_weight: float = 1e-4,
     logit_l2_weight: float = 1e-4,
@@ -524,6 +526,8 @@ def run_chunked_rnad_update(
         log_ratio_clip: R-NaD 对数概率比对称截断上限，为零时关闭截断。
         vtrace_value_clip: 特权 V-trace 目标价值对称截断上限，为零时关闭截断。
         adv_clip: `vtrace_pg` 策略优势对称截断上限，为零时关闭截断。
+        neg_prob_floor: `vtrace_pg` 负优势逐步平滑概率下界，防止极低概率动作无限压低 logit 饱和；为零时关闭。
+        policy_card_id_dropout: Phase 2 是否保留 `TokenEmbedder` 的 `card_id_dropout`（默认关闭）。
         entropy_coef: 逐步策略熵奖励系数，防止低熵塌缩与 Logit 膨胀。
         pub_value_weight: 公开价值损失系数，为零时跳过此项。
         pub_value_smoothing: 将公开胜率标签向 0.5 平滑的比例。
@@ -560,6 +564,8 @@ def run_chunked_rnad_update(
         or vtrace_value_clip < 0.0
         or not math.isfinite(adv_clip)
         or adv_clip < 0.0
+        or not math.isfinite(neg_prob_floor)
+        or not 0.0 <= neg_prob_floor < 1.0
         or not math.isfinite(entropy_coef)
         or entropy_coef < 0.0
     ):
@@ -733,6 +739,10 @@ def run_chunked_rnad_update(
             rho_w = log_rho.clamp(-10.0, 10.0).exp().clamp(max=1.0)
             kl_to_reg = float((rho_w * (torch.expm1(-d_val) + d_val)).mean().clamp_min(0.0).item())
             vtrace_clip = float((log_rho > math.log(rho_bar) + 1e-6).float().mean().item())
+            # advantages 已乘截断后的 rho。固定同一批下一步价值，反推单步因截断丢失的绝对优势质量。
+            kept = advantages[active_mask_t].double().abs()
+            lost = kept * (log_rho - math.log(rho_bar)).clamp(0, 50).expm1()
+            vtrace_mass_lost = float((lost.sum() / (kept + lost).sum().clamp_min(1e-12)).item())
             log_ratio_clip_rate = (
                 float((raw_log_ratio[active_mask_t].abs() > log_ratio_clip + 1e-6).float().mean().item())
                 if log_ratio_clip > 0.0
@@ -740,6 +750,7 @@ def run_chunked_rnad_update(
             )
         else:
             ess, kl_to_reg, vtrace_clip, log_ratio_clip_rate = 0.0, 0.0, 0.0, 0.0
+            vtrace_mass_lost = 0.0
         if timing is not None:
             timing.stop("learner_phase1_model")
 
@@ -748,6 +759,10 @@ def run_chunked_rnad_update(
         timing.start()
     model.train()
     critic.train()
+    if not policy_card_id_dropout:
+        # 采集与 Phase 1 均在 eval() 下禁用 card_id_dropout；Phase 2 同步关闭卡表子模块 dropout，
+        # 防止丢卡 ID 引发 p2 - p1 ≈ -50 的离分布尖峰，同时不改 model.config 以保持 feat4 权重 ABI。
+        model.encoder.tokens.eval()
     params = [*model.parameters(), *critic.parameters()]
     optimizer.zero_grad(set_to_none=True)
     if all_pass_optimizer is not None:
@@ -817,7 +832,20 @@ def run_chunked_rnad_update(
                     gates = gate.sum()
                 else:
                     adv_pg = adv_flat.clamp(-adv_clip, adv_clip) if adv_clip > 0.0 else adv_flat
-                    loss_pol_chunk = -(scores.log_pi * adv_pg * act_flat.float()).sum() / total_active
+                    if neg_prob_floor > 0.0:
+                        # 负优势逐步平滑概率下界 log((1 - eps) * p_t + eps)：中高概率区近无偏，
+                        # 当 p_t << eps 时梯度随 p_t 平滑衰减至 0，消除 -log_pi * adv 无下界饱和 logit。
+                        log_keep = math.log(1.0 - neg_prob_floor)
+                        log_floor = math.log(neg_prob_floor)
+                        floored_step = torch.logaddexp(
+                            scores.log_p_t + log_keep,
+                            scores.log_p_t.new_full(scores.log_p_t.shape, log_floor),
+                        )
+                        floored_log_pi = floored_step.masked_fill(~a_batch.valid, 0.0).sum(-1)
+                        eff_log_pi = torch.where(adv_pg < 0.0, floored_log_pi, scores.log_pi)
+                    else:
+                        eff_log_pi = scores.log_pi
+                    loss_pol_chunk = -(eff_log_pi * adv_pg * act_flat.float()).sum() / total_active
                     gates = act_flat.sum()
 
                 z_terms = logits_f.masked_fill(~legal, -torch.inf).logsumexp(-1).square()
@@ -959,6 +987,7 @@ def run_chunked_rnad_update(
         "kl_to_reg": kl_to_reg,
         "ess": ess,
         "vtrace_clip_rate": vtrace_clip,
+        "vtrace_adv_mass_lost": vtrace_mass_lost,
         "log_ratio_clip_rate": log_ratio_clip_rate,
         "neurd_gate_rate": acc_gate / total_active,
         "pre_clip_grad_norm": grad_norm,
