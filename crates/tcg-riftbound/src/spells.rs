@@ -2053,13 +2053,14 @@ impl<'p> Spells<'p> {
                     self.quote_budget_group(context, priority, &eval, choice.targets, &cost)?
                 } else {
                     self.legends
-                        .quote_box(
+                        .quote_box_for(
                             context.rune_rules,
                             world,
                             context.pools,
                             actor,
                             &cost,
                             SpendContext::from_priority(SpendPurpose::Spell, priority),
+                            Some(source),
                         )
                         .ok_or(SpellError::Unaffordable)?
                 };

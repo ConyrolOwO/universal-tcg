@@ -2,6 +2,8 @@
 
 use std::{collections::BTreeMap, fmt};
 
+mod auto;
+
 use tcg_core::{
     CardDefId, EntityRef, SeatId, WorldState, ZoneId,
     observation::ActionSpec,
@@ -232,6 +234,8 @@ pub enum PaymentVersion {
     Legacy = 0,
     /// Minimize lost readiness for the legacy power plan, without changing its order.
     Overlap = 1,
+    /// Preserve useful colours and take the energy of every recycled ready rune.
+    Auto = 2,
 }
 
 #[derive(Clone)]
@@ -244,6 +248,7 @@ pub struct RuneRules {
     resource_timing: u16,
     domains: BTreeMap<CardDefId, RuneDomain>,
     payment_version: PaymentVersion,
+    hints: Option<std::sync::Arc<auto::Hints>>,
 }
 
 #[derive(Clone, Copy)]
@@ -260,6 +265,21 @@ impl RuneRules {
 
     pub const fn payment_version(&self) -> PaymentVersion {
         self.payment_version
+    }
+
+    pub(crate) fn configured(
+        mut self,
+        pack: &ArchivedGamePack,
+        zones: Zones,
+        version: PaymentVersion,
+    ) -> Self {
+        self.payment_version = version;
+        if version == PaymentVersion::Auto {
+            self.hints = Some(std::sync::Arc::new(auto::Hints::read(
+                pack, zones, self.power,
+            )));
+        }
+        self
     }
 
     pub fn read(pack: &PackView<'_>, zones: Zones) -> Result<Self, ResourceError> {
@@ -322,6 +342,7 @@ impl RuneRules {
             resource_timing,
             domains,
             payment_version: PaymentVersion::Legacy,
+            hints: None,
         })
     }
 
@@ -468,6 +489,17 @@ impl RuneRules {
         actor: SeatId,
         cost: &BoxCost,
     ) -> Option<CostBundle> {
+        self.quote_box_for(world, pools, actor, cost, None)
+    }
+
+    pub(crate) fn quote_box_for(
+        &self,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        cost: &BoxCost,
+        source: Option<EntityRef>,
+    ) -> Option<CostBundle> {
         if actor.index() >= world.seat_count() {
             return None;
         }
@@ -494,11 +526,17 @@ impl RuneRules {
             spend: Vec::new(),
         };
         let (printed, domains) = cost.power.printed();
-        if printed != 0 {
-            power_plan.one_of(printed, domains)?;
-        }
-        if cost.power.rainbow() != 0 {
-            power_plan.one_of(cost.power.rainbow(), &RuneDomain::ALL)?;
+        if self.payment_version == PaymentVersion::Auto {
+            if printed != 0 || cost.power.rainbow() != 0 {
+                power_plan.automatic(world, source, cost)?;
+            }
+        } else {
+            if printed != 0 {
+                power_plan.one_of(printed, domains)?;
+            }
+            if cost.power.rainbow() != 0 {
+                power_plan.one_of(cost.power.rainbow(), &RuneDomain::ALL)?;
+            }
         }
         let PowerPlan { recycle, spend, .. } = power_plan;
         if self.payment_version == PaymentVersion::Overlap
@@ -506,6 +544,8 @@ impl RuneRules {
             && !recycle.is_empty()
         {
             overlap_exhaustions(&available, &recycle, &mut exhausted);
+        } else if self.payment_version == PaymentVersion::Auto && !recycle.is_empty() {
+            exhausted = auto::taps(&available, &recycle, missing as usize);
         }
         let mut stage: Vec<_> = exhausted
             .iter()

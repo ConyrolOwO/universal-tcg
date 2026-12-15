@@ -1455,6 +1455,10 @@ impl OrderedCost<'_, '_> {
                 tax -= taking;
             }
         }
+        if tax != 0 && self.runes.payment_version() == crate::resources::PaymentVersion::Auto {
+            result = self.runes.auto_flex(self.world, actor, &reserved, tax)?;
+            tax = 0;
+        }
         let zone = self.spells.zones.owned(actor, SeatZone::Runes)?;
         let is_reserved = |source, kind: RuneActionKind| {
             reserved.iter().any(|entry| matches!(entry,

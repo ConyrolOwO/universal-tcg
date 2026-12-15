@@ -275,7 +275,7 @@ impl<'p> BattlefieldEffects<'p> {
         let legend_recall_runes = (!legend_recall.is_empty())
             .then(|| {
                 crate::resources::RuneRules::read_archived(pack, zones)
-                    .map(|rules| std::sync::Arc::new(rules.with_payment_version(version)))
+                    .map(|rules| std::sync::Arc::new(rules.configured(pack, zones, version)))
             })
             .transpose()
             .map_err(|_| BattlefieldEffectError::InvalidReplacement("legend recall payment"))?;

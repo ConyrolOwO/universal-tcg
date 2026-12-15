@@ -54,6 +54,24 @@ fn v5_overlap_maximizes_ready_survivors_for_fixed_recycle() {
                         .filter(|r| !recycle.contains(r) && !taps.contains(r))
                         .count();
                     assert_eq!(survivors, live.len() - energy.max(recycled_ready));
+                    let auto = auto::taps(&available, &recycle, energy);
+                    assert_eq!(auto.len(), energy.max(recycled_ready));
+                    assert!(
+                        auto.iter()
+                            .enumerate()
+                            .all(|(i, r)| live.contains(r) && !auto[..i].contains(r))
+                    );
+                    assert!(
+                        live.iter()
+                            .filter(|r| recycle.contains(r))
+                            .all(|r| auto.contains(r))
+                    );
+                    let float = auto.len() - energy;
+                    let ready = live
+                        .iter()
+                        .filter(|r| !auto.contains(r) && !recycle.contains(r))
+                        .count();
+                    assert_eq!(float + ready, live.len() - energy);
                 }
             }
         }
@@ -66,12 +84,16 @@ fn v5_overlap_maximizes_ready_survivors_for_fixed_recycle() {
 fn v5_overlap_trigger_fee_keeps_recycle_order_and_payment_receipt() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    for version in [PaymentVersion::Legacy, PaymentVersion::Overlap] {
+    for version in [
+        PaymentVersion::Legacy,
+        PaymentVersion::Overlap,
+        PaymentVersion::Auto,
+    ] {
         for reversed in [false, true] {
             let mut fixture = Fixture::new(pack.body);
             assert_eq!(fixture.runes.payment_version(), PaymentVersion::Legacy);
             fixture.runes = fixture.runes.with_payment_version(version);
-            let overlap = version == PaymentVersion::Overlap;
+            let overlap = version != PaymentVersion::Legacy;
             let source = fixture.add("sprite-fountain", A, fixture.a_unrelated);
             for slug in ["body-rune", "body-rune", "calm-rune", "mind-rune"] {
                 fixture.add_rune(slug, A, true);
@@ -116,6 +138,111 @@ fn v5_overlap_trigger_fee_keeps_recycle_order_and_payment_receipt() {
                 .collect::<Vec<_>>();
             assert_eq!(productions(&paid), expected);
         }
+    }
+}
+
+#[test]
+#[ignore = "requires the real V136 Constructed archive in TCG_RIFTBOUND_RESOURCE_PACK"]
+fn v5_auto_floating_energy_and_coloured_reservation_are_atomic() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut f = Fixture::new(pack.body);
+    f.runes = f.runes.with_payment_version(PaymentVersion::Auto);
+    let source = f.add("sprite-fountain", A, f.a_unrelated);
+    for slug in [
+        "calm-rune",
+        "mind-rune",
+        "mind-rune",
+        "mind-rune",
+        "body-rune",
+    ] {
+        f.add_rune(slug, A, true);
+    }
+    let mut pools = ResourcePools::default();
+    pools.set(A, f.runes.energy(), 1).unwrap();
+    pools.set(A, f.runes.power(RuneDomain::Body), 1).unwrap();
+    let cost = BoxCost {
+        energy: 1,
+        power: PowerRequirement::Adjusted {
+            printed: 1,
+            domains: vec![RuneDomain::Calm],
+            rainbow: 3,
+            deflect_credit: 0,
+        },
+    };
+    let quote = f.runes.quote_box(&f.world, &pools, A, &cost).unwrap();
+    let mut preview = f.world.clone();
+    let balance = f
+        .runes
+        .stage_trigger_cost(&mut preview, &pools, A, source, &quote)
+        .unwrap();
+    let receipt = f
+        .runes
+        .pay_trigger_cost(&mut f.world, &mut pools, A, source, &quote)
+        .unwrap();
+    assert_eq!(balance, pools);
+    assert_eq!(pools.amount(A, f.runes.energy()), Some(3));
+    assert_eq!(pools.amount(A, f.runes.power(RuneDomain::Body)), Some(0));
+    assert_eq!(f.positions(A), (vec![5, 6], vec![2, 3, 4]));
+    assert_eq!(productions(&receipt).len(), 6);
+    assert!(f.runes.quote_box(&f.world, &pools, A, &cost).is_none());
+}
+
+#[test]
+#[ignore = "requires the real V136 Constructed archive in TCG_RIFTBOUND_RESOURCE_PACK"]
+fn v5_auto_preserves_mind_for_progress_day_unless_it_is_the_source() {
+    use tcg_core::random::Xoshiro256PlusPlus;
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    assert_eq!(pack.header.snapshot_id, SNAPSHOT);
+    let deck = crate::setup::tests::deck();
+    let rng = Xoshiro256PlusPlus::from_seed(17);
+    let opening = crate::setup::Opening::new(&pack, [&deck, &deck], Some(A), rng).unwrap();
+    let zones = opening.zones();
+    let mut world = WorldState::new(2).unwrap();
+    for id in 0..opening.world().zone_count() {
+        world
+            .add_zone(opening.world().zone(ZoneId(id)).unwrap())
+            .unwrap();
+    }
+    let mut f = Fixture {
+        pack: pack.body,
+        world,
+        runes: RuneRules::read(&pack, zones).unwrap().configured(
+            pack.body,
+            zones,
+            PaymentVersion::Auto,
+        ),
+        a_hand: zones.owned(A, SeatZone::Hand).unwrap(),
+        a_chain: zones.owned(A, SeatZone::Chain).unwrap(),
+        a_unrelated: zones.owned(A, SeatZone::Base).unwrap(),
+        b_unrelated: zones.owned(B, SeatZone::Base).unwrap(),
+    };
+    let day = f.add("progress-day", A, f.a_hand);
+    let next = printed_box(pack.body, definition(pack.body, "progress-day")).unwrap();
+    f.add_rune("mind-rune", A, true);
+    f.add_rune("body-rune", A, true);
+    let mut pools = ResourcePools::default();
+    pools.set(A, f.runes.energy(), 4).unwrap();
+    let mut power = PowerRequirement::None;
+    power.adjust_rainbow(1, 0);
+    let fee = BoxCost { energy: 0, power };
+    // Without a follow-up hint the first rune (Mind) wins the tie.
+    for source in [Some(day), None] {
+        let quote = f
+            .runes
+            .quote_box_for(&f.world, &pools, A, &fee, source)
+            .unwrap();
+        let mut preview = f.world.clone();
+        let left = f
+            .runes
+            .stage_trigger_cost(&mut preview, &pools, A, day, &quote)
+            .unwrap();
+        assert_eq!(
+            f.runes.quote_box(&preview, &left, A, &next).is_some(),
+            source.is_none()
+        );
     }
 }
 

@@ -14,11 +14,11 @@ mod damage_choice;
 mod damage_rules;
 mod death_watch;
 mod deck_inspection;
+mod deck_summary;
 mod delayed_triggers;
 #[cfg(test)]
 mod deploy_gear_tests;
 mod deployment_cost;
-mod deck_summary;
 mod determinize;
 pub(crate) mod dynamic_battlefield;
 mod equipment;
@@ -1110,7 +1110,7 @@ impl<'p> DuelRules<'p> {
                 .and_then(|action| 1u128.checked_shl(action))
                 .unwrap_or_default(),
             movement: Movement::from_archive(pack.body, zones)?,
-            runes: RuneRules::read(pack, zones)?.with_payment_version(version),
+            runes: RuneRules::read(pack, zones)?.configured(pack.body, zones, version),
             spells: Spells::from_pack(pack.body, zones)?,
             deployment: Deployments::from_pack(pack.body, zones)?,
             combat: CombatApplication::from_archive(pack.body, zones)?,

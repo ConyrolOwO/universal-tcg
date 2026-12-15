@@ -1507,8 +1507,15 @@ impl<'p> Deployments<'p> {
                 |battlefield| context.board.has_played_permanent_at(actor, battlefield),
             )?;
             let ordinary = |pools| {
-                self.legends
-                    .quote_box(context.runes, world, pools, actor, &price, scope)
+                self.legends.quote_box_for(
+                    context.runes,
+                    world,
+                    pools,
+                    actor,
+                    &price,
+                    scope,
+                    Some(source),
+                )
             };
             let scratch;
             let preview = match (preview_scoped, quote.listing()) {

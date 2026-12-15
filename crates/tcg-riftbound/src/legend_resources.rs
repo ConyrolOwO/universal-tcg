@@ -480,6 +480,20 @@ impl<'p> LegendResources<'p> {
         cost: &BoxCost,
         context: SpendContext,
     ) -> Option<CostBundle> {
+        self.quote_box_for(runes, world, pools, actor, cost, context, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn quote_box_for(
+        &self,
+        runes: &RuneRules,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        cost: &BoxCost,
+        context: SpendContext,
+        source: Option<EntityRef>,
+    ) -> Option<CostBundle> {
         let mut remaining = cost.clone();
         let mut restricted_energy = None;
         let mut restricted_power = None;
@@ -504,7 +518,7 @@ impl<'p> LegendResources<'p> {
                 remaining.power.reduce(spent);
             }
         }
-        let mut quote = runes.quote_box(world, pools, actor, &remaining)?;
+        let mut quote = runes.quote_box_for(world, pools, actor, &remaining, source)?;
         let stage = &mut quote.stages[0];
         let spend = |(resource, amount)| Payment::Spend {
             payer: actor,

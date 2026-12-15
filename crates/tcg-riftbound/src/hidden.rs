@@ -474,7 +474,7 @@ impl<'p> HiddenCards<'p> {
         }
         let mut costs = context
             .runes
-            .quote_box(
+            .quote_box_for(
                 world,
                 context.pools,
                 actor,
@@ -485,6 +485,7 @@ impl<'p> HiddenCards<'p> {
                         domains: domains.to_vec(),
                     },
                 },
+                Some(source),
             )
             .ok_or(HideError::Unaffordable)?;
         // Preserve the actor's existing face alias as a privately tracked
