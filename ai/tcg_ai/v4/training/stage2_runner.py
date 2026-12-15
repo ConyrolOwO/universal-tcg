@@ -32,10 +32,12 @@ from tcg_ai.v4.training.chain_supervision import (
 )
 from tcg_ai.v4.training.distributed import sync_distributed_grads
 from tcg_ai.v4.training.losses import _private_tokens, _public_loss
+from tcg_ai.v4.training.online_consequence import ConsequenceSample, consequence_loss
 from tcg_ai.v4.training.reservoir import ValueSample
 from tcg_ai.v4.training.shards import TOKEN_TABLES, FrameRecord, frame_tables, shared_frame_tables
 
 if TYPE_CHECKING:
+    from tcg_ai.v4.training.g1 import ConsequenceHead
     from tcg_ai.v4.training.stage2_compile import Stage2Compiler
     from tcg_ai.v4.training.stage2_timing import Stage2Timing
 
@@ -539,6 +541,11 @@ def run_chunked_rnad_update(
     all_pass_optimizer: torch.optim.Optimizer | None = None,
     all_pass_samples: list[AllPassSample] | None = None,
     all_pass_weight: float = 0.0,
+    consequence_head: ConsequenceHead | None = None,
+    consequence_optimizer: torch.optim.Optimizer | None = None,
+    consequence_samples: list[ConsequenceSample] | None = None,
+    consequence_weight: float = 0.0,
+    consequence_shared_scale: float = 1.0,
     provably_lost_pub_weight: float = 0.5,
     fork_samples: list[ForkRankingSample] | None = None,
     fork_rank_weight: float = 0.0,
@@ -561,6 +568,11 @@ def run_chunked_rnad_update(
         update: 从 1 起计的更新步号，续训时延续旧步号。
         stage2_compiler: 主策略 Phase 2 的可选编译器。
         timing: 可选的本步分段墙钟记录器。
+        consequence_head: 只在训练期间挂载的确定性后果预测头。
+        consequence_optimizer: 仅更新后果预测头的独立优化器。
+        consequence_samples: 所有进程确认就绪后抽取的公开动作与掩码标签。
+        consequence_weight: 四项后果损失均值的权重，零时保持关闭。
+        consequence_shared_scale: 后果损失回传到公开主干的梯度比例。
 
     Returns:
         已脱离计算图与 GPU 的标量训练指标字典。
@@ -583,6 +595,10 @@ def run_chunked_rnad_update(
         raise ValueError("invalid public value weight or smoothing")
     if pub_value_interval < 1 or update < 1:
         raise ValueError("public value interval and update must be positive")
+    if not math.isfinite(consequence_weight) or consequence_weight < 0:
+        raise ValueError("consequence_weight must be finite and nonnegative")
+    if consequence_samples and consequence_weight and (consequence_head is None or consequence_optimizer is None):
+        raise ValueError("consequence supervision requires a head and its optimizer")
     if (
         not math.isfinite(log_ratio_clip)
         or log_ratio_clip < 0.0
@@ -793,6 +809,8 @@ def run_chunked_rnad_update(
     optimizer.zero_grad(set_to_none=True)
     if all_pass_optimizer is not None:
         all_pass_optimizer.zero_grad(set_to_none=True)
+    if consequence_optimizer is not None:
+        consequence_optimizer.zero_grad(set_to_none=True)
 
     total_active = max(int(active_mask.sum()), 1)
     total_valid = max(int(rollout.valid_mask.sum()), 1)
@@ -946,6 +964,24 @@ def run_chunked_rnad_update(
         )
         (all_pass_weight * ap_loss).backward()
 
+    f_loss = zero
+    ran_consequence = not critic_warmup and bool(consequence_samples) and consequence_weight > 0.0
+    if ran_consequence:
+        assert consequence_head is not None and consequence_samples is not None
+        if timing is not None:
+            timing.stop("learner_phase2_fwd_bwd")
+            timing.start()
+        # 此处行为概率与 V-trace 目标已经固定，F 只向共享的公开主干和独立辅助头反传。
+        consequence_head.train()
+        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+            f_loss = consequence_loss(
+                model, consequence_head, consequence_samples, shared_scale=consequence_shared_scale
+            )
+        (consequence_weight * f_loss).backward()
+        if timing is not None:
+            timing.stop("learner_consequence")
+            timing.start()
+
     fk_stats = {"loss_fork_rank": 0.0, "fork_rank_acc": 0.0}
     if not critic_warmup and fork_samples and fork_rank_weight > 0.0:
         fk_loss, fk_stats = compute_fork_ranking_loss(
@@ -961,7 +997,15 @@ def run_chunked_rnad_update(
         timing.start()
     sync_distributed_grads(params)
     grad_norm = float(torch.nn.utils.clip_grad_norm_(params, grad_clip, error_if_nonfinite=True))
+    if ran_consequence:
+        assert consequence_head is not None
+        f_params = [p for p in consequence_head.parameters() if p.requires_grad]
+        sync_distributed_grads(f_params)
+        torch.nn.utils.clip_grad_norm_(f_params, grad_clip, error_if_nonfinite=True)
     optimizer.step()
+    if ran_consequence:
+        assert consequence_optimizer is not None
+        consequence_optimizer.step()
     if ran_all_pass and all_pass_head is not None and all_pass_optimizer is not None:
         aux_params = [p for p in all_pass_head.parameters() if p.requires_grad]
         sync_distributed_grads(aux_params)
@@ -982,6 +1026,7 @@ def run_chunked_rnad_update(
         loss_pub_val = acc_pub_vt + loss_pub_res
     mean_entropy = acc_entropy / max(total_steps_valid, 1.0)
     ent_bonus = entropy_coef * mean_entropy if (not critic_warmup and active_mask.any()) else 0.0
+    loss_consequence = float(f_loss.detach()) if ran_consequence else 0.0
     total_loss = (
         acc_policy
         + acc_priv
@@ -994,6 +1039,7 @@ def run_chunked_rnad_update(
         + all_pass_weight
         * (ap_stats["loss_all_pass_aux"] + provably_lost_pub_weight * ap_stats["loss_all_pass_pub_lost"])
         + fork_rank_weight * fk_stats["loss_fork_rank"]
+        + consequence_weight * loss_consequence
     )
     return {
         "loss_total": total_loss,
@@ -1003,6 +1049,7 @@ def run_chunked_rnad_update(
         "loss_v_pub_vtrace": acc_pub_vt,
         "loss_v_pub_reservoir": loss_pub_res,
         "loss_all_pass_aux": ap_stats["loss_all_pass_aux"],
+        **({"loss_consequence_aux": loss_consequence} if consequence_head is not None else {}),
         "loss_all_pass_pub_lost": ap_stats["loss_all_pass_pub_lost"],
         "loss_fork_rank": fk_stats["loss_fork_rank"],
         "fork_rank_acc": fk_stats["fork_rank_acc"],

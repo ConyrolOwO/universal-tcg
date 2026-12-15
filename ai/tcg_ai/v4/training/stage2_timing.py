@@ -54,6 +54,8 @@ class Stage2Timing:
             phase: 本次测量所属的阶段名。
         """
         self._sync()
+        if phase in ("rollout_consequence", "learner_consequence"):
+            self._seconds.setdefault(phase, 0.0)
         self._seconds[phase] += perf_counter() - self._start
 
     def metrics(self) -> dict[str, float]:
