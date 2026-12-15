@@ -542,6 +542,33 @@ fn v136_temporal_breach_uses_the_targets_new_location_and_owners_base_rules() {
 
 #[test]
 #[ignore = "requires the signed V136 instructed-play pack"]
+fn v136_banished_tokens_are_retired_once_and_never_replayed() {
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    for (definition, copied) in [
+        ("riftbound:sprite", false),
+        ("riftbound:sprite", true),
+        ("riftbound:buhru-captain", true),
+    ] {
+        let mut duel = setup(&pack);
+        let site = duel.zones().fields[0];
+        let target = place(&mut duel, definition, A, site);
+        if copied {
+            duel.facts.mark_copied_token(target);
+            duel.rebuild_observers(None).unwrap();
+        }
+        let parent = cast(&mut duel, "riftbound:temporal-breach", Some(target));
+        begin(&mut duel, parent);
+        cleanup(&mut duel, parent);
+        duel.finish_chain_cleanup(parent).unwrap();
+        assert!(duel.world().bind_entity(target.entity).is_none());
+        assert!(!duel.facts.is_copied_token(target));
+        assert!(duel.instructed_units.staged_source().is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires the signed V136 instructed-play pack"]
 fn v136_hall_target_survives_the_staged_temporal_breach_replay() {
     use crate::triggers::target_ballot::TriggerTargetResponse;
 

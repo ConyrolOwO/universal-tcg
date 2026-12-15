@@ -489,12 +489,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .zones()
             .owned(player, SeatZone::Banish)
             .ok_or(VmError::InvalidChoice)?;
+        // return_to_owners retires copied tokens on board exit and clears the
+        // copy marker. Only real cards and printed tokens arrive in banish.
+        let copied_token = self.facts.is_copied_token(target);
         self.return_to_owners(
             origin.actor,
             &[target],
             self.rules.instructed_units.banish_zone,
         )?;
         self.observe_showdown_move(site, banish)?;
+        if copied_token {
+            return Ok(());
+        }
         let source = self
             .world()
             .bind_entity(target.entity)
