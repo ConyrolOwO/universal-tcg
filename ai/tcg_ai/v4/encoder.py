@@ -196,6 +196,8 @@ class V4Encoder(nn.Module):
         if not self.tokens.config.use_deck_summary or batch.own_pool is None:
             raise ValueError("deck summaries require use_deck_summary and own_pool")
         own, other = batch.own_pool, batch.opp_pool
+        if self.tokens.config.own_deck_only:
+            other = other[:0]
         b = batch.valid.size(0)
         index = torch.cat((2 * own[:, 0], 2 * other[:, 0] + 1))
         pool = torch.cat((own[:, 1:], other[:, 1:]))

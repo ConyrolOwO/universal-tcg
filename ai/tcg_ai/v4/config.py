@@ -30,6 +30,7 @@ class V4ModelConfig:
         num_keywords: 关键词位数。
         player_dialect_dim: 玩家方言特征数。
         use_deck_summary: 把可见构筑的剩余副本加权汇总到两个玩家节点。
+        own_deck_only: 开启摘要时仅向己方玩家节点注入，不改变其余公开输入。
     """
 
     d_model: int = 256
@@ -50,8 +51,11 @@ class V4ModelConfig:
     num_keywords: int = 64
     player_dialect_dim: int = 15
     use_deck_summary: bool = False
+    own_deck_only: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.own_deck_only) is not bool or (self.own_deck_only and not self.use_deck_summary):
+            raise ValueError("own_deck_only requires use_deck_summary")
         if min(self.nhead, self.d_model, self.d_ff, self.encoder_layers, self.decoder_layers, self.max_ord_bucket) < 1:
             raise ValueError("V4 模型各维度必须为正")
         if self.d_model % self.nhead or not isfinite(self.soft_logit_cap) or self.soft_logit_cap <= 0:

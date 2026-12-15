@@ -23,6 +23,8 @@ _GATE = "encoder.deck_gate"
 
 def _config_json(model: V4Model, *, legacy: bool = False) -> str:
     config = asdict(model.config)
+    if legacy or not config["own_deck_only"]:
+        del config["own_deck_only"]
     if legacy or not config["use_deck_summary"]:
         del config["use_deck_summary"]
     return json.dumps(config, sort_keys=True, separators=(",", ":"))

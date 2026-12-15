@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import torch
+from safetensors import safe_open
 
 from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
@@ -67,7 +68,31 @@ def parser(description: str) -> argparse.ArgumentParser:
     return cli
 
 
-def setup(args, *, privileged=False):
+def inference_config(path: Path) -> V4ModelConfig:
+    """从公开快照预读网络配置，供环境分配构筑侧表
+
+    Args:
+        path: 仍需用严格加载器校验的 feat4 推理文件。
+
+    Returns:
+        与快照匹配的网络配置。旧快照不启用构筑输入。
+
+    Raises:
+        ValueError: 非 feat4 文件、构筑开关非法或门控与元数据不符。
+    """
+    with safe_open(path, framework="pt") as archive:
+        meta = archive.metadata() or {}
+        if meta.get("feat_abi_version") != "feat4" or "model_config_json" not in meta:
+            raise ValueError("expected a feat4 inference snapshot")
+        raw = json.loads(meta["model_config_json"])
+        enabled = raw.get("use_deck_summary", False)
+        if type(enabled) is not bool or enabled != ("encoder.deck_gate" in archive.keys()):
+            raise ValueError("inconsistent deck summary metadata and gate")
+    raw["buckets"] = tuple(raw["buckets"])
+    return V4ModelConfig(**raw)
+
+
+def setup(args, *, privileged=False, model_config=None):
     """初始化单槽公开牌表赛事环境，只有训练入口显式开启特权导出"""
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
@@ -79,6 +104,7 @@ def setup(args, *, privileged=False):
         1,
         known_to_viewer=True,
         enable_privileged=privileged,
+        **({"use_deck_summary": True} if model_config and model_config.use_deck_summary else {}),
         **Feat4Rules.from_args(args).pool_kwargs(),
     )
     return ext, pool
@@ -92,10 +118,10 @@ def _aligned_table(pool, args):
     return table, {"card_ids_sha256": compute_card_ids_sha256(ids), "embedding_sha256": digest}
 
 
-def build_model(pool, args):
-    """返回 Tiny 模型及与实际有序卡包和向量绑定的两项摘要"""
+def build_model(pool, args, *, model_config=None):
+    """构造指定架构的公开模型及卡表、向量摘要，默认沿用 Tiny"""
     table, metadata = _aligned_table(pool, args)
-    return V4Model(V4ModelConfig.tiny(), table).to(args.device), metadata
+    return V4Model(model_config or V4ModelConfig.tiny(), table).to(args.device), metadata
 
 
 def build_belief_model(pool, args):

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+from safetensors import safe_open
 from safetensors.torch import load_file
 from torch import Tensor
 from torch.nn import functional as F
@@ -20,6 +21,7 @@ from tcg_ai.embeddings import CardFeatureTable
 from tcg_ai.v4 import FEAT4_ABI_VERSION, FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.v4.actions import ActionBatch
 from tcg_ai.v4.batch import WorldBatch, _prepare_batch
+from tcg_ai.v4.checkpoint import _config_json
 from tcg_ai.v4.decoder import vtrace_ratio
 from tcg_ai.v4.training.aux_heads import AllPassAuxHead
 from tcg_ai.v4.training.chain_supervision import (
@@ -377,6 +379,7 @@ class CompiledSnapshotCache:
         gpu_cache_size: 设备上保留的执行器数，按需分配。
         dtype: 推理执行器精度，缺省保留模型的默认精度。
         pin_memory: CUDA 未命中时是否使用页锁定暂存和流内异步传输。
+        metadata: 使用构筑摘要时需要与主训一致的卡表和嵌入摘要。
 
     Raises:
         ValueError: 设备缓存容量非正或精度不受支持。
@@ -393,6 +396,7 @@ class CompiledSnapshotCache:
         gpu_cache_size: int = 4,
         dtype: torch.dtype | None = None,
         pin_memory: bool = True,
+        metadata: dict[str, str] | None = None,
     ) -> None:
         if gpu_cache_size < 1:
             raise ValueError("gpu_cache_size must be positive")
@@ -410,6 +414,28 @@ class CompiledSnapshotCache:
         self._gpu_runners: OrderedDict[str, V4Model] = OrderedDict()
         self._initial_runner: V4Model | None = self._new_runner()
         self._param_shapes = {key: param.shape for key, param in self._initial_runner.named_parameters()}
+        if config.use_deck_summary:
+            self._deck_config = _config_json(self._initial_runner)
+            self._legacy_config = _config_json(self._initial_runner, legacy=True)
+            self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
+
+    def _read_snapshot(self, path: str | Path) -> dict[str, Tensor]:
+        if not self._config.use_deck_summary:
+            return load_file(str(path), device="cpu")
+        with safe_open(str(path), framework="pt", device="cpu") as src:
+            meta = src.metadata() or {}
+            if any(meta.get(k) != v for k, v in self._metadata.items()):
+                raise ValueError("snapshot ABI or assets mismatch")
+            config = meta.get("model_config_json")
+            if config not in (self._legacy_config, self._deck_config):
+                raise ValueError("snapshot model config mismatch")
+            state = {key: src.get_tensor(key) for key in src.keys()}
+        if config == self._legacy_config:
+            if "encoder.deck_gate" in state:
+                raise ValueError("legacy snapshot contains unexpected deck gate")
+            # 旧快照在复用已有的热槽时也必须把上一位对手的非零门值清掉。
+            state["encoder.deck_gate"] = torch.zeros(())
+        return state
 
     def _new_runner(self) -> V4Model:
         # 缓存何时扩容不应改变训练后续抽样或 dropout 的 CPU 随机数序列。
@@ -441,7 +467,7 @@ class CompiledSnapshotCache:
 
         state = self._cpu_states.get(snapshot_id)
         if state is None:
-            state = load_file(str(checkpoint_path), device="cpu")
+            state = self._read_snapshot(checkpoint_path)
             # named_parameters 与推理快照一样去重了共享动词权重。
             if state.keys() != self._param_shapes.keys():
                 raise ValueError(f"snapshot {snapshot_id!r} parameter keys mismatch")

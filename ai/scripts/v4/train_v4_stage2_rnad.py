@@ -427,7 +427,7 @@ def _select_group_actions(
 
 def _extract_single_slot_obs(obs: dict[str, Any], index: int) -> dict[str, Any]:
     """从多帧观察字典抽取单帧观察（仅在罕见 forced 回退路径调用）"""
-    from tcg_ai.v4.training.shards import FRAME_TABLES, TOKEN_TABLES
+    from tcg_ai.v4.training.shards import TOKEN_TABLES, frame_tables
 
     f_row = obs["frames"][index].copy()
     t0, t_len = int(f_row[3]), int(f_row[4])
@@ -457,7 +457,7 @@ def _extract_single_slot_obs(obs: dict[str, Any], index: int) -> dict[str, Any]:
         "pages": p_slice,
         "page_keys": pk_slice,
     }
-    for name in FRAME_TABLES:
+    for name in frame_tables(obs):
         arr = obs[name]
         sub = arr[arr[:, 0] == index].copy() if len(arr) else arr[:0].copy()
         if len(sub):
