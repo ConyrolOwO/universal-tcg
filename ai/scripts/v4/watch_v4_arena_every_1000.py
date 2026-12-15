@@ -17,12 +17,23 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
+
 _SNAP_RE = re.compile(r"^rnad_u(\d+)\.inference\.safetensors$")
 
 
 def _pick_eval_gpu(allowed_gpus: list[int], min_free_mib: float) -> int | None:
+    if not allowed_gpus or any(i < 0 for i in allowed_gpus):
+        raise ValueError("expected a nonempty pool of nonnegative GPU indices")
     out = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
+        [
+            "nvidia-smi",
+            "--id=" + ",".join(map(str, allowed_gpus)),
+            "--query-gpu=index,memory.free",
+            "--format=csv,noheader,nounits",
+        ],
         text=True,
     )
     free_map: dict[int, float] = {}
@@ -30,7 +41,7 @@ def _pick_eval_gpu(allowed_gpus: list[int], min_free_mib: float) -> int | None:
         parts = [p.strip() for p in line.split(",")]
         if len(parts) >= 2:
             free_map[int(parts[0])] = float(parts[1])
-    candidates = [(free_map.get(idx, 0.0), idx) for idx in allowed_gpus if free_map.get(idx, 0.0) >= min_free_mib]
+    candidates = [(free_map[idx], idx) for idx in allowed_gpus if idx in free_map and free_map[idx] >= min_free_mib]
     if not candidates:
         return None
     candidates.sort(reverse=True)
@@ -48,6 +59,7 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--every", type=int, default=1000, help="评测快照步数间隔")
     cli.add_argument("--num-pairs", type=int, default=200, help="镜像对数（200 对 = 400 局）")
     cli.add_argument("--num-envs", type=int, default=72)
+    add_rule_arguments(cli, search=False)
     cli.add_argument("--gpu-pool", default="1,2,3", help="允许使用的 GPU 编号池")
     cli.add_argument("--min-free-mib", type=float, default=3500.0)
     cli.add_argument("--poll-seconds", type=float, default=20.0)
@@ -56,7 +68,14 @@ def parse_args() -> argparse.Namespace:
     return cli.parse_args()
 
 
-def _pending_snapshots(snaps_dir: Path, evals_dir: Path, every: int) -> list[tuple[int, Path]]:
+def _read_result(path: Path, rules: Feat4Rules) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if Feat4Rules.from_replay(data) != rules:
+        raise ValueError(f"arena action_rules mismatch: {path}")
+    return data
+
+
+def _pending_snapshots(snaps_dir: Path, evals_dir: Path, every: int, rules: Feat4Rules) -> list[tuple[int, Path]]:
     items: list[tuple[int, Path]] = []
     if not snaps_dir.is_dir():
         return items
@@ -68,7 +87,10 @@ def _pending_snapshots(snaps_dir: Path, evals_dir: Path, every: int) -> list[tup
         if step == 0 or step % every != 0:
             continue
         out_json = evals_dir / f"arena_400_u{step:06d}.json"
-        if not out_json.exists():
+        if out_json.exists():
+            # 文件名只含步号。换支付或候选配置重启时，不能把旧规则的结果视为已完成。
+            _read_result(out_json, rules)
+        else:
             items.append((step, path))
     items.sort(key=lambda pair: pair[0])
     return items
@@ -77,6 +99,7 @@ def _pending_snapshots(snaps_dir: Path, evals_dir: Path, every: int) -> list[tup
 def main() -> None:
     """持续监听新快照并执行 400 局双教师镜像评测"""
     args = parse_args()
+    rules = Feat4Rules.from_args(args)
     snaps_dir = args.stage2_dir / "snapshots"
     evals_dir = args.stage2_dir / "evals"
     evals_dir.mkdir(parents=True, exist_ok=True)
@@ -90,7 +113,7 @@ def main() -> None:
     )
 
     while True:
-        pending = _pending_snapshots(snaps_dir, evals_dir, args.every)
+        pending = _pending_snapshots(snaps_dir, evals_dir, args.every, rules)
         for step, snap_path in pending:
             out_json = evals_dir / f"arena_400_u{step:06d}.json"
             env = os.environ.copy()
@@ -119,6 +142,12 @@ def main() -> None:
             ]
             if args.embeddings is not None:
                 cmd.extend(["--embeddings", str(args.embeddings)])
+            if args.fold_equivalent_runes:
+                cmd.append("--fold-equivalent-runes")
+            if args.payment_version:
+                cmd.extend(["--payment-version", str(args.payment_version)])
+            if args.suppress_basic_runes is not None:
+                cmd.append("--suppress-basic-runes" if args.suppress_basic_runes else "--no-suppress-basic-runes")
             if args.device == "cuda":
                 gpu = _pick_eval_gpu(allowed, args.min_free_mib)
                 while gpu is None:
@@ -127,6 +156,7 @@ def main() -> None:
                     )
                     time.sleep(15.0)
                     gpu = _pick_eval_gpu(allowed, args.min_free_mib)
+                env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
                 env["CUDA_VISIBLE_DEVICES"] = str(gpu)
                 cmd.extend(["--device", "cuda", "--bf16"])
             else:
@@ -134,7 +164,7 @@ def main() -> None:
 
             print(f"[V4-Watcher] Evaluating u{step:06d} ({snap_path.name})...", flush=True)
             subprocess.run(cmd, env=env, check=True)
-            data = json.loads(out_json.read_text(encoding="utf-8"))
+            data = _read_result(out_json, rules)
             res = data["results"]
             summary_row = {
                 "update": step,
@@ -148,6 +178,10 @@ def main() -> None:
                 "errors": res["tactical"]["error_games"] + res["legacy_tactical"]["error_games"],
                 "elapsed_s": round(res["tactical"]["elapsed_seconds"] + res["legacy_tactical"]["elapsed_seconds"], 2),
             }
+            if data.get("use_deck_summary") or rules != Feat4Rules():
+                summary_row.update(use_deck_summary=data.get("use_deck_summary", False), action_rules=rules.metadata())
+            if data.get("use_deck_summary"):
+                summary_row["own_deck_only"] = data.get("own_deck_only", False)
             with jsonl_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(summary_row, ensure_ascii=False) + "\n")
             print(
@@ -159,7 +193,9 @@ def main() -> None:
 
         if args.once:
             break
-        if (args.stage2_dir / "summary.json").is_file() and not _pending_snapshots(snaps_dir, evals_dir, args.every):
+        if (args.stage2_dir / "summary.json").is_file() and not _pending_snapshots(
+            snaps_dir, evals_dir, args.every, rules
+        ):
             print("[V4-Watcher] Stage 2 summary.json detected and all milestones evaluated; exiting.", flush=True)
             break
         time.sleep(args.poll_seconds)

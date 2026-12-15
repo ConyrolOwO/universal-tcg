@@ -17,13 +17,22 @@ from tcg_ai.v4 import adapt_batch, enumerate_actions, evaluate_mcts_wave
 from tcg_ai.v4.checkpoint import load_v4_belief_safetensors, load_v4_inference_safetensors
 from tcg_ai.v4.inference import sample_belief_worlds
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
-from tcg_ai.v4.training.runtime import DEFAULT_OUT, ROOT, build_belief_model, build_model, parser, report, setup
+from tcg_ai.v4.training.runtime import (
+    DEFAULT_OUT,
+    ROOT,
+    build_belief_model,
+    build_model,
+    inference_config,
+    parser,
+    report,
+    setup,
+)
 
 
 @torch.inference_mode()
 def _policy(pool, obs, model, device):
     paths, offsets, masks = enumerate_actions(pool, obs)
-    world = model(adapt_batch(obs, device=device))
+    world = model(adapt_batch(obs, device=device, config=model.config))
     logp = model.decoder.score_sequences(world, paths, offsets, masks).log_pi
     # 随机按完整策略采样，避免未训练的确定性策略反复选择同一可逆操作。
     i = int(torch.multinomial(logp.exp(), 1).item())
@@ -218,10 +227,11 @@ def main():
         args.stable_beam = True
     if args.out_dir is None:
         args.out_dir = ROOT / "target/feat43-review/arena" if args.belief_checkpoint else DEFAULT_OUT
-    ext, pool = setup(args)
-    rules = Feat4Rules.from_args(args)
-    model, metadata = build_model(pool, args)
     checkpoint = args.checkpoint or args.out_dir / "bc.safetensors"
+    cfg = inference_config(checkpoint)
+    ext, pool = setup(args, model_config=cfg)
+    rules = Feat4Rules.from_args(args)
+    model, metadata = build_model(pool, args, model_config=cfg)
     load_v4_inference_safetensors(checkpoint, model, **metadata)
     belief_net = None
     if args.belief_checkpoint is not None:
@@ -260,6 +270,7 @@ def main():
         options=options,
         worlds=worlds,
         checkpoint=str(checkpoint),
+        **({"use_deck_summary": True, "own_deck_only": cfg.own_deck_only} if cfg.use_deck_summary else {}),
         belief_checkpoint=str(args.belief_checkpoint) if args.belief_checkpoint is not None else None,
     )
 

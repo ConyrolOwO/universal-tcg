@@ -14,6 +14,7 @@ import math
 import sys
 import time
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +28,7 @@ from tcg_ai.v4 import V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.v4.checkpoint import load_v4_inference_safetensors, load_v4_inference_safetensors_compat
 from tcg_ai.v4.decoder import beam_search
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
-from tcg_ai.v4.training.runtime import ROOT, bridge
+from tcg_ai.v4.training.runtime import ROOT, bridge, inference_config
 
 
 def _wilson_lb_95(wins: int, total: int) -> float:
@@ -371,7 +372,12 @@ def main() -> None:
 
     ext = bridge(training=False)
     rules = Feat4Rules.from_args(args)
-    pool = ext.Feat4EnvPool(str(args.pack), str(args.decks), args.num_envs, known_to_viewer=True, **rules.pool_kwargs())
+    cfg = inference_config(args.weights)
+    pool_kwargs = rules.pool_kwargs()
+    if cfg.use_deck_summary:
+        pool_kwargs["use_deck_summary"] = True
+    pool = ext.Feat4EnvPool(str(args.pack), str(args.decks), args.num_envs, known_to_viewer=True, **pool_kwargs)
+    rules.check_pool(pool)
     card_ids = list(pool.card_ids)
     table = load_aligned_card_features(
         card_ids, args.embeddings, struct_features=pool.card_struct_features(), fallback_emb_dim=1024
@@ -381,7 +387,10 @@ def main() -> None:
         table.embedding_sha256 or hashlib.sha256(table.frozen_embeddings.contiguous().numpy()).hexdigest()
     )
 
-    model = V4Model(_build_config(args.tier), table).to(device)
+    model_config = replace(
+        _build_config(args.tier), use_deck_summary=cfg.use_deck_summary, own_deck_only=cfg.own_deck_only
+    )
+    model = V4Model(model_config, table).to(device)
     compat_stats = None
     if args.compat_load:
         model, compat_stats = load_v4_inference_safetensors_compat(args.weights, model, target_card_ids=card_ids)
@@ -425,6 +434,8 @@ def main() -> None:
 
     payload = results[opponents[0]] if len(opponents) == 1 else {"weights": str(args.weights), "results": results}
     payload["action_rules"] = rules.metadata()
+    if cfg.use_deck_summary:
+        payload.update(use_deck_summary=True, own_deck_only=cfg.own_deck_only)
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
