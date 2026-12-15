@@ -1,5 +1,6 @@
 # Rust
 /target/
+/crates/tcg-ai-bridge/target-l1/
 **/*.rs.bk
 
 # Python / AI
