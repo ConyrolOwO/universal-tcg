@@ -2,6 +2,7 @@
 
 import math
 import sys
+from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -14,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/v4"))
 
 import v5_g0_config as g0
 import v5_payment as payment
+import v5_relay_pairs as pairs
+import v5_relay_v3 as crossplay
 
 from tcg_ai.v4 import V4ModelConfig
 from tcg_ai.v4.diagnostics.chain_frames import split_paths
@@ -268,3 +271,71 @@ def test_relay_migrates_gate_moments_and_consequence(monkeypatch, tmp_path):
     before["optimizer"]["state"][0]["exp_avg"] = torch.zeros(4)
     with pytest.raises(ValueError, match="moment shape"):
         prepare_relay(before, args, cfg, Feat4Rules.from_args(args), {}, main, exp)
+
+
+def test_independent_fork_evidence_is_reproducible():
+    """标签同时绑定首招、独立世界、公开根与逐局结果"""
+    stats = dict(seed=100, games=1, screen=6, screen_min=2, confirm=32)
+    row = dict(
+        accepted=True,
+        seed=100,
+        actor=0,
+        root_sha256="root",
+        arms=[_path(5), _path(1)],
+        own_chain=False,
+        kind="response",
+        preferred=0,
+        category="hostile_save",
+    )
+    for k, start in (("screen", 1), ("confirm", 10)):
+        seeds = list(range(start, start + stats[k]))
+        outcomes = [[dict(winner=w, steps=1, error=None) for _ in seeds] for w in (0, 1)]
+        hashes = [
+            pairs.arm_digest("root", seeds, p, pairs.TACTICAL, r) for p, r in zip(row["arms"], outcomes, strict=True)
+        ]
+        row[k] = dict(seeds=seeds, results=outcomes, checksums=hashes, **pairs._difference(outcomes, 0))
+    pairs._audit(row, stats)
+    with pytest.raises(ValueError, match="reversed"):
+        pairs._audit({**row, "preferred": 1}, stats)
+    with pytest.raises(ValueError, match="digest"):
+        pairs._audit({**row, "root_sha256": "other"}, stats)
+    row["confirm"]["seeds"][0] = 1
+    with pytest.raises(ValueError, match="duplicate"):
+        pairs._audit(row, stats)
+
+
+def test_crossplay_projection_checks_native_identity_and_restores_ballot(monkeypatch):
+    class Pool:
+        enabled = False
+        mismatch = False
+
+        def diagnostic_rune_projection(self, enabled):
+            self.enabled = enabled
+
+        def decode(self, slot, path):
+            return ("option", [slot + int(self.mismatch and self.enabled)])
+
+    pool, tally, calls = Pool(), Counter(), []
+
+    def pick(pool, net, slots, mode, device, stats):
+        calls.append((mode, pool.enabled))
+        return {slot: [[0, 1]] for slot in slots}
+
+    def choose(mode="learned_open", step=True, suppress=True):
+        return crossplay._select(pool, None, [3], mode, None, tally, step=step, suppress=suppress)
+
+    monkeypatch.setattr(crossplay, "_choose_v4", pick)
+    choose("strict")
+    choose(step=False, suppress=False)
+    choose(suppress=False)
+    assert choose() == {3: [[0, 1]]}
+    assert calls == [("strict", False), ("learned_open", False), ("step", False), ("step", True)]
+    assert not pool.enabled and tally["verified_projection"] == 1
+    pool.mismatch = True
+    with pytest.raises(ValueError, match="native identity"):
+        choose()
+    assert not pool.enabled
+    monkeypatch.setattr(crossplay, "_choose_v4", lambda *args: {})
+    with pytest.raises(ValueError, match="incomplete"):
+        choose()
+    assert not pool.enabled and tally["verified_projection"] == 1

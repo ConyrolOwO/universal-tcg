@@ -121,7 +121,7 @@ def _choose_v4(pool, model, slots, mode, device, tally):
     return out
 
 
-def _games(ext, net4, svc, schedule, base, mode, device):
+def _games(ext, net4, svc, schedule, base, mode, device, *, choose_v4=_choose_v4):
     n = len(schedule)
     pool4 = world_pool(ext, n)
     pool3 = ext.RiftboundEnvPool(
@@ -163,11 +163,11 @@ def _games(ext, net4, svc, schedule, base, mode, device):
         if step < 2:
             if mode == "learned_open":
                 chosen = dict(pool4.tactical_actions_for_slots(s3)) if s3 else {}
-                chosen.update(_choose_v4(pool4, net4, s4, "strict", device, tally))
+                chosen.update(choose_v4(pool4, net4, s4, "strict", device, tally))
             else:
                 chosen = dict(pool4.tactical_actions_for_slots(slots))
         else:
-            chosen = _choose_v4(pool4, net4, s4, mode, device, tally)
+            chosen = choose_v4(pool4, net4, s4, mode, device, tally)
             if s3:
                 batch3 = PublicObsBatch.from_bridge_dict(pool3.observe_public_slots(s3), device=device)
                 acts, _, _ = svc.select_batch_actions(batch3, greedy=True, pool=pool3, slot_ids=s3)
