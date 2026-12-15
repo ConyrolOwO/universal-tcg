@@ -940,9 +940,9 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--epsilon-chain", type=float, default=0.15)
     cli.add_argument(
         "--proposal-mode",
-        choices=("uniform", "hierarchical"),
+        choices=("uniform", "hierarchical", "response"),
         default="uniform",
-        help="链窗口探索提议分布：uniform 为叶均匀，hierarchical 为按动作家族先均匀再族内均匀",
+        help="uniform 叶均匀，hierarchical 家族均匀，response 仅在有 Pass 时按主动响应家族探索",
     )
     add_rule_arguments(cli, search=False)
     cli.add_argument("--chain-supervision-dir", type=Path, help="V4.5 全 Pass 清栈结算与配对分叉监督目录")

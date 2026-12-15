@@ -1,10 +1,12 @@
 """V5 三阶段在线实验的支付投影、链响应及完整断点回归。"""
 
+import math
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/v4"))
 
@@ -13,6 +15,42 @@ import v5_payment as payment
 
 from tcg_ai.v4.diagnostics.chain_frames import split_paths
 from tcg_ai.v4.rules import Feat4Rules, replay_native
+from tcg_ai.v4.training.exploration import ChainDiagnostics, non_pass_proposal_logq, sample_chain_action
+
+
+def _path(verb, subject=5, option=1):
+    stop = [0, 0, 0, 0]
+    if verb == 1:
+        return [[0, 1, 0, 0], stop]
+    return [[0, verb, 0, 0], [1, subject, 0, 7], [2, option, 0, 0], stop]
+
+
+def test_response_policy_only_explores_real_families():
+    """无让过、无主动或纯资源请求不加噪声，完整动作概率保留真实混合分布。"""
+    paths = [_path(1), _path(18), _path(19), _path(5, 3), _path(5, 3, 2), _path(15, 4)]
+    for group in (paths[:1], paths[:3], paths[1:], [_path(1), _path(3), _path(4)]):
+        pi = torch.full((len(group),), 1 / len(group), dtype=torch.float64)
+        choice = sample_chain_action(pi.log(), group, is_chain_window=True, epsilon_chain=0.1, proposal_mode="response")
+        assert not choice.eligible and choice.ratio == pytest.approx(1.0)
+    supported, logq = non_pass_proposal_logq(paths, proposal_mode="response")
+    assert supported == [False, False, False, True, True, True]
+    q = np.exp(logq)
+    np.testing.assert_allclose(q, [0, 0, 0, 0.25, 0.25, 0.5])
+    pi = torch.tensor([0.59, 0.1, 0.1, 0.1, 0.105, 0.005], dtype=torch.float64)
+    rng = torch.Generator().manual_seed(4231)
+    d = ChainDiagnostics()
+    for _ in range(300):
+        choice = sample_chain_action(
+            pi.log(), paths, is_chain_window=True, epsilon_chain=0.1, proposal_mode="response", generator=rng
+        )
+        d.record(choice)
+        expected = 0.9 * pi[choice.index].item() + 0.1 * q[choice.index]
+        assert math.exp(choice.behavior_logp) == pytest.approx(expected, abs=1e-12)
+        assert choice.ratio == pytest.approx(pi[choice.index].item() / expected)
+        assert choice.rare == (choice.index == 5)
+    assert d.response_windows == 300 and d.rare > 0 and d.rare_weight < d.rare
+    plain = sample_chain_action(pi.log(), paths, is_chain_window=False, epsilon_chain=0.1, proposal_mode="response")
+    assert not plain.eligible and plain.ratio == 1.0
 
 
 def test_payment_projection_metadata():
