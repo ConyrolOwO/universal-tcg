@@ -107,11 +107,7 @@ pub(super) fn compile_pack_files(
 ) -> Result<CompiledPack, CompileError> {
     let dict = parse_schema_dict(&fs::read_to_string(dictionary)?)
         .map_err(|error| CompileError::Invalid(format!("{}: {error}", dictionary.display())))?;
-    let mut paths = BTreeSet::new();
-    for input in inputs {
-        collect_sources(input, &mut paths)?;
-    }
-    let sources = paths
+    let sources = source_paths(inputs)?
         .into_iter()
         .map(|path| {
             let ir = parse_card_behavior(&fs::read_to_string(&path)?)
@@ -120,6 +116,15 @@ pub(super) fn compile_pack_files(
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
     compile_pack(db, snapshot_id, dict, sources)
+}
+
+/// 按与打包相同的顺序收集、去重 YAML 源文件，跳过目录中的符号链接。
+pub fn source_paths(inputs: &[&Path]) -> Result<BTreeSet<PathBuf>, CompileError> {
+    let mut paths = BTreeSet::new();
+    for input in inputs {
+        collect_sources(input, &mut paths)?;
+    }
+    Ok(paths)
 }
 
 fn collect_sources(path: &Path, output: &mut BTreeSet<PathBuf>) -> Result<(), CompileError> {

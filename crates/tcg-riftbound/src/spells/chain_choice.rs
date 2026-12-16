@@ -31,6 +31,7 @@ pub struct ChainSpellBallot {
     stage: ChainSpellStage,
     paid_repeat: bool,
     preceding: Option<EntityRef>,
+    prior_units: Vec<EntityRef>,
     chosen: Vec<ChainTargetChoice>,
     candidates: Vec<ChainTargetChoice>,
     actions: Vec<ActionSpec>,
@@ -68,6 +69,7 @@ impl ChainSpellBallot {
                 stage: ChainSpellStage::PrecedingTarget,
                 paid_repeat: false,
                 preceding: None,
+                prior_units: Vec::new(),
                 chosen: Vec::new(),
                 candidates: Vec::new(),
                 actions: details
@@ -101,6 +103,7 @@ impl ChainSpellBallot {
                 stage: ChainSpellStage::Repeat,
                 paid_repeat: false,
                 preceding: None,
+                prior_units: Vec::new(),
                 chosen: Vec::new(),
                 candidates: Vec::new(),
                 actions,
@@ -149,6 +152,7 @@ impl ChainSpellBallot {
             stage: ChainSpellStage::Target { execution },
             paid_repeat,
             preceding,
+            prior_units: Vec::new(),
             chosen,
             candidates,
             actions,
@@ -457,7 +461,7 @@ impl<'p> Spells<'p> {
         let action = ballot.bind(context.world, cache, index)?;
         let option = ballot.option;
         let selected = self.select_spell(context, priority, option.actor, option.source)?;
-        let PreviewStep::Chain(mut details) = self
+        let PreviewStep::Chain(details) = self
             .preview_selected(context, priority, option.actor, option.source, &selected)?
             .step
         else {
@@ -483,23 +487,23 @@ impl<'p> Spells<'p> {
         } else {
             ballot.preceding
         };
-        if let Some(unit) = preceding {
-            details.candidates = details
+        if ballot.stage == ChainSpellStage::PrecedingTarget {
+            let candidates = details
                 .preceding
                 .into_iter()
-                .find_map(|(candidate, choices)| (candidate == unit).then_some(choices))
+                .find_map(|(unit, choices)| (Some(unit) == preceding).then_some(choices))
                 .ok_or(SpellError::StaleDeclaration)?;
-        }
-        if ballot.stage == ChainSpellStage::PrecedingTarget {
-            return Ok(ChainSpellProgress::Choose(ChainSpellBallot::targets(
+            let mut pending = ChainSpellBallot::targets(
                 next,
                 option,
                 ballot.window,
                 false,
                 preceding,
-                Vec::new(),
-                details.candidates,
-            )));
+                ballot.chosen.clone(),
+                candidates,
+            );
+            pending.prior_units = ballot.prior_units.clone();
+            return Ok(ChainSpellProgress::Choose(pending));
         }
         let mut chosen = ballot.chosen.clone();
         chosen.push(
@@ -508,21 +512,34 @@ impl<'p> Spells<'p> {
                 .get(usize::from(index))
                 .ok_or(SpellError::WrongTargetShape)?,
         );
-        if chosen.iter().any(|choice| {
-            !details
-                .candidates
-                .iter()
-                .any(|(current, _)| current == choice)
+        let mut units = ballot.prior_units.clone();
+        units.extend(preceding);
+        if chosen.iter().enumerate().any(|(i, choice)| {
+            let candidates = units.get(i).map_or(Some(&details.candidates), |unit| {
+                details
+                    .preceding
+                    .iter()
+                    .find_map(|(candidate, choices)| (candidate == unit).then_some(choices))
+            });
+            candidates.is_none_or(|options| !options.iter().any(|(current, _)| current == choice))
         }) {
             return Err(SpellError::StaleDeclaration);
         }
         let executions = 1 + u16::from(ballot.paid_repeat);
-        if chosen.len() < usize::from(executions) {
+        if chosen.len()
+            < usize::from(executions) + usize::from(context.board.paid_base_repeats(option.source))
+        {
+            if preceding.is_some() {
+                let mut pending = ChainSpellBallot::initial(next, option, ballot.window, details);
+                pending.chosen = chosen;
+                pending.prior_units = units;
+                return Ok(ChainSpellProgress::Choose(pending));
+            }
             return Ok(ChainSpellProgress::Choose(ChainSpellBallot::targets(
                 next,
                 option,
                 ballot.window,
-                true,
+                ballot.paid_repeat,
                 preceding,
                 chosen,
                 details.candidates,
@@ -564,7 +581,7 @@ impl<'p> Spells<'p> {
             .find(|entry| entry.id.get() == chosen[0].item())
             .map(|entry| entry.id)
             .ok_or(SpellError::StaleDeclaration)?;
-        let targets: Vec<_> = preceding.into_iter().map(|unit| vec![unit]).collect();
+        let targets: Vec<_> = units.first().map(|&unit| vec![unit]).into_iter().collect();
         let mut plan = self.prepare_selected(
             context,
             priority,
@@ -578,6 +595,12 @@ impl<'p> Spells<'p> {
             selected,
         )?;
         plan.extra_chain_targets = chosen.into_iter().skip(1).collect();
+        for unit in units.into_iter().skip(1) {
+            plan.request.targets.push(TargetSelection {
+                spec: plan.request.targets[0].spec,
+                objects: vec![unit],
+            });
+        }
         self.commit_cast(context, priority, &plan, executions)
             .map(ChainSpellProgress::Committed)
     }

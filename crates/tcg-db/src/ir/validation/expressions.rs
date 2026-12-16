@@ -85,9 +85,10 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
     };
 
     match expr {
-        FilterExpr::Any {} | FilterExpr::MovedThisTurn {} | FilterExpr::Orientation { .. } => {
-            Ok(())
-        }
+        FilterExpr::Any {}
+        | FilterExpr::IsToken {}
+        | FilterExpr::MovedThisTurn {}
+        | FilterExpr::Orientation { .. } => Ok(()),
         FilterExpr::Entity { entity }
         | FilterExpr::SameAllocation { entity }
         | FilterExpr::SameDefinition { entity }

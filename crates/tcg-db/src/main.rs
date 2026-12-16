@@ -13,7 +13,7 @@ use tcg_db::{
         validation::{parse_schema_dict, validate_card_ir},
     },
     migration::migrate_catalog,
-    pack_compiler::{build_pack, write_pack},
+    pack_compiler::{build_pack, source_paths, write_pack},
     reference_decks::build_reference_decks,
     releases::publish_release,
     rule_blobs::migrate_rule_blobs,
@@ -32,7 +32,7 @@ const USAGE: &str = "用法:
   tcg-db build-snapshots <catalog.sqlite3> <new-catalog.sqlite3> <rule_blobs> <manifest.json>...
   tcg-db build-reference-decks <catalog.sqlite3> <new-catalog.sqlite3> <deck.json|directory>...
   tcg-db export-ir-schema <schema.json>
-  tcg-db validate-ir <schema-dict.yaml> <card.yaml>...
+  tcg-db validate-ir <schema-dict.yaml> <card.yaml|directory>...
   tcg-db build-pack <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output.tcgpak> [card.yaml|directory]...
   tcg-db inspect-pack <frozen.tcgpak>
   tcg-db publish-release <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <pack-directory> <compiler-git-commit> <ruleset-git-commit> [card.yaml|directory]...
@@ -67,22 +67,34 @@ fn main() -> ExitCode {
             }
         }
         [command, dictionary, cards @ ..] if command == "validate-ir" && !cards.is_empty() => {
-            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-                let dict = parse_schema_dict(&fs::read_to_string(dictionary)?)?;
-                for card in cards {
-                    let path = Path::new(card);
-                    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-                        let ir = parse_card_behavior(&fs::read_to_string(path)?)?;
-                        validate_card_ir(&dict, &ir)?;
-                        Ok(())
-                    })();
-                    result.map_err(|error| format!("{}: {error}", path.display()))?;
+            let result = (|| -> Result<usize, Box<dyn std::error::Error>> {
+                let mut dict = parse_schema_dict(&fs::read_to_string(dictionary)?)?;
+                let inputs: Vec<_> = cards.iter().map(Path::new).collect();
+                let paths = source_paths(&inputs)?;
+                if paths.is_empty() {
+                    return Err("no YAML sources found".into());
                 }
-                Ok(())
+                let mut sources = Vec::with_capacity(paths.len());
+                for path in paths {
+                    let ir = parse_card_behavior(&fs::read_to_string(&path)?)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    sources.push((path, ir));
+                }
+                // In directory mode a catalog-free dictionary resolves references
+                // against the complete input set, never against arbitrary names.
+                if dict.cards.is_empty() && inputs.iter().any(|path| path.is_dir()) {
+                    dict.cards
+                        .extend(sources.iter().map(|(_, ir)| ir.card.clone()));
+                }
+                for (path, ir) in &sources {
+                    validate_card_ir(&dict, ir)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                }
+                Ok(sources.len())
             })();
             match result {
-                Ok(()) => {
-                    println!("已通过 {} 份牌效的静态语义校验", cards.len());
+                Ok(count) => {
+                    println!("已通过 {count} 份牌效的静态语义校验");
                     ExitCode::SUCCESS
                 }
                 Err(error) => {

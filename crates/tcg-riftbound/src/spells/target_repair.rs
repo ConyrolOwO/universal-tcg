@@ -68,7 +68,11 @@ impl<'p> Spells<'p> {
             return Err(SpellError::StaleDeclaration);
         };
         let announced = spec
-            .resolution_targets(&item.paid.receipt, &item.paid.targets)?
+            .resolution_targets_with_extra(
+                &item.paid.receipt,
+                &item.paid.targets,
+                item.base_repeats,
+            )?
             .nth(usize::from(repair.execution))
             .ok_or(SpellError::StaleDeclaration)?;
         let policy = SpellPolicy {

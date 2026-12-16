@@ -6,7 +6,7 @@ use tcg_ir::play_spec::{RepeatCostRef, TargetSpecRef};
 use crate::resources::RuneDomain;
 
 use super::ordered_strikes::{ORDERED_DEFLECT_COMPONENT, OrderedCost};
-use super::target_payment::{lowest_group_tax, payable_group};
+use super::target_payment::lowest_group_tax;
 use super::*;
 
 pub const SPELL_REPEAT_PAY_ACTION: u16 = 0x221;
@@ -66,6 +66,7 @@ pub struct SpellRepeatBallot {
     option: SpellOption,
     window: Window,
     quote: RepeatQuote,
+    pub(crate) granted: bool,
     options: Vec<RepeatDecision>,
     actions: Vec<ActionSpec>,
 }
@@ -101,9 +102,32 @@ impl SpellRepeatBallot {
             option,
             window,
             quote,
+            granted: false,
             options,
             actions,
         }
+    }
+
+    pub(crate) fn granted(
+        request: NonZeroU32,
+        option: SpellOption,
+        window: Window,
+        printed: BoxCost,
+        payable: bool,
+    ) -> Self {
+        let mut ballot = Self::new(
+            request,
+            option,
+            window,
+            RepeatQuote {
+                energy: printed.energy,
+                power: printed.power.total(),
+                domain: None,
+                payable,
+            },
+        );
+        ballot.granted = true;
+        ballot
     }
 
     pub const fn request(&self) -> NonZeroU32 {
@@ -130,7 +154,7 @@ impl SpellRepeatBallot {
         }
     }
 
-    fn bind(
+    pub(crate) fn bind(
         &self,
         world: &WorldState,
         cache: &ObservationCache,
@@ -182,17 +206,26 @@ pub enum SpellRepeatStep {
     Pay(SpellRepeatTargets),
 }
 
-/// The paid route has two ordered groups. Both must be chosen before payment.
+#[derive(Clone, Copy)]
+struct Repetition {
+    fee: Option<RepeatQuote>,
+    concealed: Option<ConcealedRecord>,
+}
+
+/// One ordered target group per execution, all chosen before payment.
 #[derive(Clone)]
 pub struct SpellRepeatTargets {
     ballot: SpellTargetBallot,
-    quote: RepeatQuote,
-    first: Option<Vec<EntityRef>>,
+    repeat: Repetition,
+    groups: Vec<Vec<EntityRef>>,
 }
 
 impl SpellRepeatTargets {
-    pub(crate) fn first_targets(&self) -> &[EntityRef] {
-        self.first.as_deref().unwrap_or_default()
+    pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
+        self.groups.iter().flatten().copied()
+    }
+    pub(crate) fn budget(&self) -> Option<SpellTargetBudget> {
+        self.ballot.budget()
     }
 
     pub const fn request(&self) -> NonZeroU32 {
@@ -218,12 +251,13 @@ pub enum SpellRepeatProgress {
 }
 
 /// The enclosing resolver may inspect the paid Repeat declaration and keep the
-/// two execution groups separate. Preparing it does not mutate game state.
+/// execution groups separate. Preparing it does not mutate game state.
+#[derive(Clone)]
 pub struct PreparedRepeatedSpell {
     option: SpellOption,
     window: Window,
-    quote: RepeatQuote,
-    groups: [Vec<EntityRef>; 2],
+    repeat: Repetition,
+    groups: Vec<Vec<EntityRef>>,
 }
 
 impl PreparedRepeatedSpell {
@@ -231,23 +265,83 @@ impl PreparedRepeatedSpell {
         self.option
     }
 
-    pub const fn fee(&self) -> RepeatDecision {
-        RepeatDecision::Pay {
-            energy: self.quote.energy,
-            power: self.quote.power,
-        }
+    pub fn fee(&self) -> RepeatDecision {
+        self.repeat
+            .fee
+            .map_or(RepeatDecision::Skip, |fee| RepeatDecision::Pay {
+                energy: fee.energy,
+                power: fee.power,
+            })
     }
 
-    pub const fn power_domain(&self) -> Option<RuneDomain> {
-        self.quote.domain
+    pub fn power_domain(&self) -> Option<RuneDomain> {
+        self.repeat.fee.and_then(|fee| fee.domain)
     }
 
-    pub fn groups(&self) -> &[Vec<EntityRef>; 2] {
+    pub fn groups(&self) -> &[Vec<EntityRef>] {
         &self.groups
     }
 }
 
 impl<'p> Spells<'p> {
+    pub(super) fn include_base_repeats(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        source: EntityRef,
+        card: CardDefId,
+        mut cost: BoxCost,
+    ) -> Result<BoxCost, SpellError> {
+        let copies = u32::from(context.board.paid_base_repeats(source));
+        if copies == 0 {
+            return Ok(cost);
+        }
+        let printed = self.printed_cost(card)?;
+        let add = |base: u32, fee: u32| {
+            fee.checked_mul(copies)
+                .and_then(|total| base.checked_add(total))
+                .ok_or(SpellError::Unaffordable)
+        };
+        cost.energy = add(cost.energy, printed.energy)?;
+        let (power, domains) = printed.power.printed();
+        if power > 0 {
+            let extra = power.checked_mul(copies).ok_or(SpellError::Unaffordable)?;
+            let (existing, current) = cost.power.printed();
+            if existing == 0 || current == domains {
+                let total = existing
+                    .checked_add(extra)
+                    .ok_or(SpellError::Unaffordable)?;
+                cost.power = cost.power.with_printed(total, domains.to_vec());
+            } else if current == RuneDomain::ALL {
+                let rainbow = cost
+                    .power
+                    .rainbow()
+                    .checked_add(existing)
+                    .ok_or(SpellError::Unaffordable)?;
+                cost.power = PowerRequirement::Adjusted {
+                    printed: extra,
+                    domains: domains.to_vec(),
+                    rainbow,
+                    deflect_credit: cost.power.deflect_credit(),
+                };
+            } else if domains == RuneDomain::ALL {
+                let rainbow = cost
+                    .power
+                    .rainbow()
+                    .checked_add(extra)
+                    .ok_or(SpellError::Unaffordable)?;
+                cost.power = PowerRequirement::Adjusted {
+                    printed: existing,
+                    domains: current.to_vec(),
+                    rainbow,
+                    deflect_credit: cost.power.deflect_credit(),
+                };
+            } else {
+                return Err(SpellError::NeedsRule(SpellGapReason::PaymentChoice));
+            }
+        }
+        Ok(cost)
+    }
+
     /// Bind the optional Repeat fee and construct the first separate target group.
     /// The caller supplies the next request ID when publishing it.
     pub fn declare_repeat(
@@ -268,15 +362,38 @@ impl<'p> Spells<'p> {
             ballot.quote,
         )?;
         let fee = matches!(decision, RepeatDecision::Pay { .. }).then_some(ballot.quote);
-        let group = self.repeat_target_group(context, priority, ballot.option, fee, None)?;
+        let repeat = Repetition {
+            fee,
+            concealed: None,
+        };
+        let group = self.repeat_target_group(context, priority, ballot.option, repeat, &[])?;
         let targets = SpellTargetBallot::new(target_request, ballot.option, ballot.window, group);
-        Ok(match decision {
-            RepeatDecision::Skip => SpellRepeatStep::Skip(targets),
-            RepeatDecision::Pay { .. } => SpellRepeatStep::Pay(SpellRepeatTargets {
-                ballot: targets,
-                quote: ballot.quote,
-                first: None,
-            }),
+        if fee.is_none() && context.board.paid_base_repeats(ballot.option.source) == 0 {
+            return Ok(SpellRepeatStep::Skip(targets));
+        }
+        Ok(SpellRepeatStep::Pay(SpellRepeatTargets {
+            ballot: targets,
+            repeat,
+            groups: Vec::new(),
+        }))
+    }
+
+    pub(crate) fn begin_granted_targets(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        ballot: &SpellTargetBallot,
+        concealed: Option<ConcealedRecord>,
+    ) -> Result<SpellRepeatTargets, SpellError> {
+        let repeat = Repetition {
+            fee: None,
+            concealed,
+        };
+        let group = self.repeat_target_group(context, priority, ballot.option, repeat, &[])?;
+        Ok(SpellRepeatTargets {
+            ballot: SpellTargetBallot::new(ballot.request, ballot.option, ballot.window, group),
+            repeat,
+            groups: Vec::new(),
         })
     }
 
@@ -293,49 +410,61 @@ impl<'p> Spells<'p> {
         let option = pending.ballot.option;
         let window = pending.ballot.window;
         let indices = response.options;
-        let targets =
+        let mut targets =
             pending
                 .ballot
                 .bind(context.world, cache, cache.observe_view().viewer, response)?;
-        self.revalidate_repeat(context, priority, window, option, pending.quote)?;
-        let group = self.repeat_target_group(
-            context,
-            priority,
-            option,
-            Some(pending.quote),
-            pending.first.as_deref(),
-        )?;
+        if window != priority.window() {
+            return Err(SpellError::StaleDeclaration);
+        }
+        if let Some(fee) = pending.repeat.fee {
+            self.revalidate_repeat(context, priority, window, option, fee)?;
+        }
+        let group =
+            self.repeat_target_group(context, priority, option, pending.repeat, &pending.groups)?;
         self.recheck_group(context, option, &group, &targets)?;
         if group.deflect_cap != pending.ballot.deflect_cap
+            || group.deflect_waivers != pending.ballot.deflect_waivers
+            || group.requires_waiver != pending.ballot.requires_waiver
+            || group.budget != pending.ballot.budget
+            || group.payable_pairs != pending.ballot.payable_pairs
             || targets.iter().zip(indices).any(|(&target, &index)| {
                 group.deflect(target) != pending.ballot.actions[usize::from(index)].cost_ref
+                    || group.weight(target) != pending.ballot.actions[usize::from(index)].aux
             })
         {
             return Err(SpellError::StaleDeclaration);
         }
-        if let Some(first) = &pending.first {
+        let mut groups = pending.groups.clone();
+        if group.budget.is_some() {
+            targets.sort_by_key(|target| {
+                group
+                    .candidates
+                    .iter()
+                    .position(|candidate| candidate == target)
+            });
+        }
+        groups.push(targets);
+        let executions = 1
+            + usize::from(context.board.paid_base_repeats(option.source))
+            + usize::from(pending.repeat.fee.is_some());
+        if groups.len() == executions {
             return Ok(SpellRepeatProgress::Ready(PreparedRepeatedSpell {
                 option,
                 window,
-                quote: pending.quote,
-                groups: [first.clone(), targets],
+                repeat: pending.repeat,
+                groups,
             }));
         }
-        let group = self.repeat_target_group(
-            context,
-            priority,
-            option,
-            Some(pending.quote),
-            Some(&targets),
-        )?;
+        let group = self.repeat_target_group(context, priority, option, pending.repeat, &groups)?;
         Ok(SpellRepeatProgress::Targets(SpellRepeatTargets {
             ballot: SpellTargetBallot::new(next_request, option, window, group),
-            quote: pending.quote,
-            first: Some(targets),
+            repeat: pending.repeat,
+            groups,
         }))
     }
 
-    /// Quote the whole paid declaration after both groups have been bound.
+    /// Quote the whole paid declaration after all groups have been bound.
     pub fn quote_paid_repeat(
         &self,
         context: &mut SpellContext<'_, impl SpellState>,
@@ -352,7 +481,7 @@ impl<'p> Spells<'p> {
         )?)
     }
 
-    /// Pay once and queue the original physical spell with both executions.
+    /// Pay once and queue the original physical spell with all executions.
     pub fn cast_repeated(
         &self,
         context: &mut SpellContext<'_, impl SpellState>,
@@ -360,7 +489,12 @@ impl<'p> Spells<'p> {
         repeated: &PreparedRepeatedSpell,
     ) -> Result<ChainId, SpellError> {
         let plan = self.prepare_paid_repeat(context, priority, repeated)?;
-        self.commit_cast(context, priority, &plan, 2)
+        self.commit_cast(
+            context,
+            priority,
+            &plan,
+            1 + u16::from(repeated.repeat.fee.is_some()),
+        )
     }
 
     fn prepare_paid_repeat(
@@ -370,26 +504,26 @@ impl<'p> Spells<'p> {
         repeated: &PreparedRepeatedSpell,
     ) -> Result<SpellPlan<'p>, SpellError> {
         let option = repeated.option;
-        self.revalidate_repeat(context, priority, repeated.window, option, repeated.quote)?;
-        let [first, second] = &repeated.groups;
-        let first_group =
-            self.repeat_target_group(context, priority, option, Some(repeated.quote), None)?;
-        self.recheck_group(context, option, &first_group, first)?;
-        let second_group =
-            self.repeat_target_group(context, priority, option, Some(repeated.quote), Some(first))?;
-        self.recheck_group(context, option, &second_group, second)?;
-        let mut plan = self.prepare(
-            context,
-            priority,
-            SpellChoice {
-                actor: option.actor,
-                source: option.source,
-                targets: &repeated.groups[..1],
-                chain_target: None,
-            },
-        )?;
-        let selected = self.select_spell(context, priority, option.actor, option.source)?;
+        let repeat = repeated.repeat;
+        if let Some(fee) = repeat.fee {
+            self.revalidate_repeat(context, priority, repeated.window, option, fee)?;
+        }
+        let expected = 1
+            + usize::from(context.board.paid_base_repeats(option.source))
+            + usize::from(repeat.fee.is_some());
+        if repeated.groups.len() != expected || repeated.window != priority.window() {
+            return Err(SpellError::StaleDeclaration);
+        }
+        for (i, group) in repeated.groups.iter().enumerate() {
+            let eligible =
+                self.repeat_target_group(context, priority, option, repeat, &repeated.groups[..i])?;
+            self.recheck_group(context, option, &eligible, group)?;
+        }
+        let selected = self.repeat_source(context, priority, option, repeat)?;
         let spec = &selected.spec;
+        let [target] = &spec.targets[..] else {
+            return Err(SpellError::WrongTargetShape);
+        };
         let view = context.board.expressions(context.world);
         let empty = Bindings::new();
         let targets = TargetBindings::new();
@@ -403,50 +537,72 @@ impl<'p> Spells<'p> {
             actor: option.actor,
             source: option.source,
         };
-        let base = self.box_cost(context, &eval, spec.card, selected.cost_override())?;
-        let combined = repeated.quote.combined(&base)?;
-        let funding = self.deflect_quote(context, priority, option.actor, &combined);
-        let total_tax = first
-            .iter()
-            .map(|&target| u32::from(first_group.deflect(target)))
-            .sum::<u32>()
-            + second
-                .iter()
-                .map(|&target| u32::from(second_group.deflect(target)))
-                .sum::<u32>();
+        let base = self.repeat_base_price(context, &eval, &selected)?;
+        let combined = repeat
+            .fee
+            .map_or(Ok(base.clone()), |fee| fee.combined(&base))?;
+        let targeted = self.targeted_costs(
+            context,
+            &view,
+            (option.actor, priority.active(), option.source),
+            &combined,
+        )?;
+        let chosen: Vec<_> = repeated.groups.iter().flatten().copied().collect();
+        let mask = self.rebate_mask(&view, option.actor, &targeted, chosen.iter().copied());
+        let funding = self.deflect_quote(context, priority, option.actor, targeted.price(mask));
+        let total_tax = self.group_tax(context, &eval, target, &chosen)?;
         let mut costs = funding
             .plan(context.pools, total_tax)
             .ok_or(SpellError::Unaffordable)?;
-        // Attribute printed and Repeat spending before attaching the Deflect component.
-        let deflect = (total_tax != 0).then(|| costs.stages.pop()).flatten();
-        let [repeat] = &plan.spec.repeat_costs[..] else {
-            return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
-        };
-        mark_repeat_payment(
-            &mut costs,
-            repeat.id.index,
-            repeated.quote,
-            context.rune_rules,
-            &self.legends,
-        )?;
-        if let Some(deflect) = deflect {
-            debug_assert!(matches!(
-                deflect.as_slice(),
-                [Payment::Component {
-                    id: ORDERED_DEFLECT_COMPONENT,
-                    ..
-                }]
-            ));
-            costs.stages.push(deflect);
+        if let Some(fee) = repeat.fee {
+            let [printed] = &spec.repeat_costs[..] else {
+                return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
+            };
+            let deflect = costs
+                .stages
+                .last()
+                .is_some_and(|stage| {
+                    matches!(
+                        stage.as_slice(),
+                        [Payment::Component {
+                            id: ORDERED_DEFLECT_COMPONENT,
+                            ..
+                        }]
+                    )
+                })
+                .then(|| costs.stages.pop())
+                .flatten();
+            mark_repeat_payment(
+                &mut costs,
+                printed.id.index,
+                fee,
+                context.rune_rules,
+                &self.legends,
+            )?;
+            if let Some(deflect) = deflect {
+                costs.stages.push(deflect);
+            }
         }
-        plan.request.costs = costs;
-        let [target] = &plan.spec.targets[..] else {
-            return Err(SpellError::WrongTargetShape);
-        };
-        plan.request.targets.push(TargetSelection {
-            spec: target.into(),
-            objects: repeated.groups[1].clone(),
-        });
+        let target_spec = tcg_core::play::TargetSpec::from(target);
+        drop(view);
+        let mut plan = self.prepare_selected(
+            context,
+            priority,
+            SpellChoice {
+                actor: option.actor,
+                source: option.source,
+                targets: &repeated.groups[..1],
+                chain_target: None,
+            },
+            object_cost::AdditionalChoice::ChainCosts(costs),
+            selected,
+        )?;
+        for group in repeated.groups.iter().skip(1) {
+            plan.request.targets.push(TargetSelection {
+                spec: target_spec,
+                objects: group.clone(),
+            });
+        }
         Ok(plan)
     }
 
@@ -472,15 +628,71 @@ impl<'p> Spells<'p> {
         }
     }
 
-    pub(super) fn repeat_target_group(
+    fn repeat_source(
         &self,
         context: &SpellContext<'_, impl SpellState>,
         priority: &Priority<impl SpellChainItem>,
         option: SpellOption,
-        fee: Option<RepeatQuote>,
-        first: Option<&[EntityRef]>,
+        repeat: Repetition,
+    ) -> Result<SelectedSpell<'p>, SpellError> {
+        match repeat.concealed {
+            Some(record) => self.select_concealed(context, priority, record),
+            None => self.select_spell(context, priority, option.actor, option.source),
+        }
+    }
+
+    fn repeat_base_price(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        selected: &SelectedSpell<'p>,
+    ) -> Result<BoxCost, SpellError> {
+        if context
+            .board
+            .buff_election(eval.actor, eval.source)
+            .flatten()
+            .is_some()
+        {
+            return self.include_base_repeats(
+                context,
+                eval.source,
+                selected.spec.card,
+                BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::None,
+                },
+            );
+        }
+        self.box_cost(context, eval, selected.spec.card, selected.cost_override())
+    }
+
+    pub(super) fn skipped_repeat_group(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        option: SpellOption,
     ) -> Result<SpellTargetGroup, SpellError> {
-        let default = self.select_spell(context, priority, option.actor, option.source)?;
+        self.repeat_target_group(
+            context,
+            priority,
+            option,
+            Repetition {
+                fee: None,
+                concealed: None,
+            },
+            &[],
+        )
+    }
+
+    fn repeat_target_group(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        option: SpellOption,
+        repeat: Repetition,
+        declared: &[Vec<EntityRef>],
+    ) -> Result<SpellTargetGroup, SpellError> {
+        let default = self.repeat_source(context, priority, option, repeat)?;
         let [target] = &default.spec.targets[..] else {
             return Err(SpellError::WrongTargetShape);
         };
@@ -497,22 +709,67 @@ impl<'p> Spells<'p> {
             actor: option.actor,
             source: option.source,
         };
-        let cost = self.box_cost(context, &eval, default.spec.card, default.cost_override())?;
-        let candidates =
-            self.taxed_targets(context, &eval, target, self.fixed_trash(&eval, target))?;
-        let reserve = match first {
-            Some(group) => self.group_tax(context, &eval, target, group)?,
-            None if fee.is_some() => lowest_group_tax(&candidates, target.count[0])?,
-            None => 0,
+        let base = self.repeat_base_price(context, &eval, &default)?;
+        let cost = repeat
+            .fee
+            .map_or(Ok(base.clone()), |fee| fee.combined(&base))?;
+        let zone = option
+            .origin
+            .locked_target_zone(&default.spec)
+            .or_else(|| self.fixed_trash(&eval, target));
+        let remaining = (usize::from(context.board.paid_base_repeats(option.source))
+            + usize::from(repeat.fee.is_some()))
+        .checked_sub(declared.len())
+        .ok_or(SpellError::StaleDeclaration)?;
+        let Some(budget) = target.stat_budget else {
+            let preview = self.preview_target_group(
+                context,
+                priority,
+                &eval,
+                option,
+                target,
+                target_payment::TargetPayment {
+                    cost: &cost,
+                    locked: zone,
+                    declared,
+                    remaining,
+                },
+            )?;
+            let PreviewStep::Target(group) = preview.step else {
+                return Err(SpellError::StaleDeclaration);
+            };
+            return Ok(group);
         };
-        let cost = match fee {
-            Some(fee) => fee.combined(&cost)?,
-            None => cost,
-        };
+        let candidates = self.taxed_targets(context, &eval, target, zone)?;
+        let chosen: Vec<_> = declared.iter().flatten().copied().collect();
+        let waives =
+            |object: EntityRef| context.board.waives_ordered_deflect(context.world, object);
+        let waived = chosen.iter().copied().any(waives);
+        let waivers: Vec<_> = candidates
+            .iter()
+            .map(|&(object, _)| object)
+            .filter(|&object| waives(object))
+            .collect();
+        let reserved = self.group_tax(context, &eval, target, &chosen)?;
         let funding = self.deflect_quote(context, priority, option.actor, &cost);
-        Ok(payable_group(candidates, target.count, |tax| {
-            funding.plan(context.pools, reserve + tax).is_some()
-        }))
+        let free = waived || (remaining > 0 && !waivers.is_empty());
+        let affordable = |tax| {
+            funding
+                .plan(context.pools, if free { 0 } else { reserved + tax })
+                .is_some()
+        };
+        let needs_waiver = !affordable(0);
+        if needs_waiver && waivers.is_empty() {
+            return Err(SpellError::Unaffordable);
+        }
+        stat_budget::budget_group(
+            eval.host,
+            budget,
+            candidates,
+            waivers,
+            u16::from(needs_waiver),
+            affordable,
+        )
     }
 
     pub(super) fn repeat_minimum_tax(
@@ -597,7 +854,7 @@ impl<'p> Spells<'p> {
             base: &combined,
             ..*funding
         }
-        .plan(pools, minimum_tax * 2)
+        .plan(pools, minimum_tax)
         .is_some();
         Ok(quote)
     }

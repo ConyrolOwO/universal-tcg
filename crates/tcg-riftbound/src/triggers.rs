@@ -551,11 +551,7 @@ impl<'p> Triggers<'p> {
         before: UnitBeforeCombatEvent,
         active: SeatId,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
-        let view = SnapshotView {
-            host,
-            data: &event.lki,
-            subject_traits: Some((before.lki.entity, before.traits)),
-        };
+        let view = SnapshotView::for_event(host, event, Some(before));
         let additional = if self.death_events[0] == Some(event.kind) {
             self.additional_deathknells(&view, before.lki.entity)?
         } else {
@@ -1412,13 +1408,25 @@ fn condition_matches(
         .unwrap_or(true))
 }
 
-struct SnapshotView<'a, H> {
+pub(crate) struct SnapshotView<'a, H> {
     host: &'a H,
     data: &'a [LkiSnapshot],
     subject_traits: Option<(EntityRef, u128)>,
 }
 
-impl<H> SnapshotView<'_, H> {
+impl<'a, H> SnapshotView<'a, H> {
+    pub(crate) fn for_event(
+        host: &'a H,
+        event: &'a Event<Committed<'_>>,
+        casualty: Option<UnitBeforeCombatEvent>,
+    ) -> Self {
+        Self {
+            host,
+            data: &event.lki,
+            subject_traits: casualty.map(|before| (before.lki.entity, before.traits)),
+        }
+    }
+
     fn get(&self, entity: EntityRef) -> Option<&LkiSnapshot> {
         self.data.iter().find(|snapshot| snapshot.entity == entity)
     }
@@ -1533,6 +1541,14 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
         self.host.opponent(player)
     }
 
+    fn active_player(&self) -> Option<SeatId> {
+        self.host.active_player()
+    }
+
+    fn moved_this_turn(&self, entity: EntityRef) -> Option<bool> {
+        self.host.moved_this_turn(entity)
+    }
+
     fn derived_stat(&self, entity: EntityRef, stat: u32) -> Option<i32> {
         self.get(entity)
             .and_then(|prior| prior.derived?.stats.get(stat as usize).copied())
@@ -1571,6 +1587,10 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
         self.get(entity)
             .and_then(|prior| Some(prior.derived?.types & (1u128.checked_shl(card_type)?) != 0))
             .or_else(|| self.host.has_card_type(entity, card_type))
+    }
+
+    fn is_token(&self, entity: EntityRef) -> Option<bool> {
+        self.host.is_token(entity)
     }
 
     fn has_trait(&self, entity: EntityRef, trait_id: u32) -> Option<bool> {

@@ -85,6 +85,8 @@ pub struct TimedPlayDestination {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExtraPlayDestination {
+    /// The zone where the acting player currently holds the attacking role.
+    ActorAttacking { zone_kind: String },
     UncontrolledWithout {
         zone_kind: String,
         card_type: String,

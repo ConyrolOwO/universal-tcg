@@ -14,7 +14,7 @@ use tcg_ir::{
 use super::*;
 use crate::{
     resources::printed_box,
-    spells::{PreparedSpell, SpellTargetResponse},
+    spells::{PreparedRepeatedSpell, PreparedSpell, SpellTargetResponse},
 };
 
 pub const CHOOSE_SHOW_OFF: u16 = 0x289;
@@ -113,6 +113,12 @@ impl Selection {
 }
 
 #[derive(Clone)]
+pub(super) enum DisclosureSpell {
+    Single(PreparedSpell),
+    Repeated(PreparedRepeatedSpell),
+}
+
+#[derive(Clone)]
 pub(super) enum ShowOffBallot {
     Donor {
         selection: Selection,
@@ -121,7 +127,8 @@ pub(super) enum ShowOffBallot {
     Target(SpellTargetBallot),
     Secondary {
         selection: Selection,
-        spell: PreparedSpell,
+        spell: DisclosureSpell,
+        completed: Vec<Vec<EntityRef>>,
     },
 }
 
@@ -150,7 +157,10 @@ impl ShowOffBallot {
         match self {
             Self::Donor { play, .. } => play.source().map(|(_, source)| source),
             Self::Target(ballot) => Some(ballot.option().source),
-            Self::Secondary { spell, .. } => Some(spell.option().source),
+            Self::Secondary { spell, .. } => Some(match spell {
+                DisclosureSpell::Single(spell) => spell.option().source,
+                DisclosureSpell::Repeated(spell) => spell.option().source,
+            }),
         }
     }
 
@@ -173,11 +183,19 @@ impl ShowOffBallot {
     }
 
     pub(super) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
-        let targets = match self {
-            Self::Secondary { spell, .. } => spell.choice().targets,
-            Self::Donor { .. } | Self::Target(_) => &[],
+        let (targets, secondary) = match self {
+            Self::Secondary {
+                spell, completed, ..
+            } => {
+                let primary = match spell {
+                    DisclosureSpell::Single(spell) => spell.choice().targets,
+                    DisclosureSpell::Repeated(spell) => spell.groups(),
+                };
+                (primary, completed.as_slice())
+            }
+            Self::Donor { .. } | Self::Target(_) => (&[][..], &[][..]),
         };
-        targets.iter().flatten().copied()
+        targets.iter().chain(secondary).flatten().copied()
     }
 
     pub(super) fn prompt(&self) -> (NonZeroU32, SeatId, ShowOffStep) {
@@ -208,7 +226,7 @@ struct Disclosure {
     source: EntityRef,
     donor: EntityRef,
     power: u32,
-    secondary: Vec<EntityRef>,
+    secondary: Vec<Vec<EntityRef>>,
 }
 
 #[derive(Clone, Default)]
@@ -568,18 +586,45 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     .disclosure_rule(spell.option().source)?
                     .and_then(|rule| rule.secondary)
                     .ok_or(BallotError::StaleRequest)?;
-                self.offer_show_off_secondary(spell, rule)
+                if let Some(selection) = self.secondary_selection(actor, rule)? {
+                    self.publish_show_off(ShowOffBallot::Secondary {
+                        selection,
+                        spell: DisclosureSpell::Single(spell),
+                        completed: Vec::new(),
+                    })
+                } else {
+                    self.cast_prepared_spell(&spell)
+                        .map(PrioritySubmission::Spell)
+                }
             }
-            ShowOffBallot::Secondary { selection, spell } => {
+            ShowOffBallot::Secondary {
+                mut selection,
+                spell,
+                mut completed,
+            } => {
                 let targets = selection.bind(self.world(), window, cache, actor, response)?;
+                completed.push(targets.into_iter().flatten().collect());
+                if let DisclosureSpell::Repeated(repeated) = &spell
+                    && completed.len() < repeated.groups().len()
+                {
+                    selection.request = self.next_priority_request()?;
+                    return self.publish_show_off(ShowOffBallot::Secondary {
+                        selection,
+                        spell,
+                        completed,
+                    });
+                }
                 let draft = self
                     .show_off
                     .draft
                     .as_mut()
                     .ok_or(BallotError::StaleRequest)?;
-                draft.secondary = targets.into_iter().flatten().collect();
-                self.cast_prepared_spell(&spell)
-                    .map(PrioritySubmission::Spell)
+                draft.secondary = completed;
+                match spell {
+                    DisclosureSpell::Single(spell) => self.cast_prepared_spell(&spell),
+                    DisclosureSpell::Repeated(spell) => self.cast_repeated_spell(&spell),
+                }
+                .map(PrioritySubmission::Spell)
             }
         }
     }
@@ -605,11 +650,34 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         Ok(PrioritySubmission::SpellTarget(request))
     }
 
-    fn offer_show_off_secondary(
+    pub(super) fn finish_repeated_targets(
         &mut self,
-        spell: PreparedSpell,
+        spell: PreparedRepeatedSpell,
+    ) -> Result<SpellRepeatSubmission> {
+        let option = spell.option();
+        if self.show_off.selected_donor(option.source).is_some()
+            && let Some(rule) = self
+                .disclosure_rule(option.source)?
+                .and_then(|rule| rule.secondary)
+            && let Some(selection) = self.secondary_selection(option.actor, rule)?
+        {
+            let request = selection.request;
+            self.publish_show_off(ShowOffBallot::Secondary {
+                selection,
+                spell: DisclosureSpell::Repeated(spell),
+                completed: Vec::new(),
+            })?;
+            return Ok(SpellRepeatSubmission::ShowOff(request));
+        }
+        self.cast_repeated_spell(&spell)
+            .map(SpellRepeatSubmission::Spell)
+    }
+
+    fn secondary_selection(
+        &self,
+        actor: SeatId,
         rule: DisclosureSecondaryRef<'_>,
-    ) -> Result<PrioritySubmission> {
+    ) -> Result<Option<Selection>> {
         let actions: Vec<_> = (0..self.world().zone_count())
             .map(ZoneId)
             .filter(|&zone| self.view().zone_kind(zone) == Some(rule.zone.id))
@@ -626,12 +694,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             })
             .collect();
         if actions.is_empty() {
-            return self
-                .cast_prepared_spell(&spell)
-                .map(PrioritySubmission::Spell);
+            return Ok(None);
         }
         let selection = Selection {
-            actor: spell.option().actor,
+            actor,
             request: self.next_priority_request()?,
             window: self.turn.priority().window(),
             schema: ChoiceSchema::Set {
@@ -642,7 +708,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             },
             actions,
         };
-        self.publish_show_off(ShowOffBallot::Secondary { selection, spell })
+        Ok(Some(selection))
     }
 
     pub(super) fn complete_show_off_deployment(
@@ -679,9 +745,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         else {
             return Err(invalid());
         };
+        // Index by the active execution even if an earlier group fizzled.
+        let index = self
+            .repeat_execution
+            .map_or(0, |execution| usize::from(execution.next - 1));
         let targets: Vec<_> = receipt
             .secondary
-            .iter()
+            .get(index)
+            .into_iter()
+            .flatten()
             .copied()
             .filter(|&target| {
                 self.entity_zone(target)

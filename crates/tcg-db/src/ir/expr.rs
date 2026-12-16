@@ -108,6 +108,8 @@ pub enum FilterExpr {
     Any {},
     /// Match an object that performed a Move in the current turn.
     MovedThisTurn {},
+    /// Token identity is retained when an object copies a printed card.
+    IsToken {},
     Entity {
         entity: EntityExpr,
     },

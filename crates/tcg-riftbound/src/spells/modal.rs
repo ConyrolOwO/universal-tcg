@@ -162,6 +162,8 @@ impl PreparedModalSpell {
 pub(super) struct ModalOptions {
     fees: Vec<ModalFee>,
     modes: Vec<ModeOptions>,
+    waivers: Vec<EntityRef>,
+    base_repeats: usize,
 }
 
 struct ModeOptions {
@@ -192,6 +194,19 @@ impl ModeOptions {
 }
 
 impl ModalOptions {
+    fn waived(&self, selected: &[ModePick]) -> bool {
+        selected
+            .iter()
+            .filter_map(|pick| pick.target)
+            .any(|target| self.waivers.contains(&target))
+    }
+
+    fn has_waiver(&self, mode: &ModeOptions) -> bool {
+        mode.targets
+            .iter()
+            .any(|(target, _)| self.waivers.contains(target))
+    }
+
     fn fees(&self, selected: &[u16]) -> Result<Vec<ModalFee>, SpellError> {
         selected
             .iter()
@@ -267,22 +282,50 @@ impl ModalOptions {
                     .map(|tax| total + u32::from(tax))
             })
             .ok_or(SpellError::StaleDeclaration)?;
-        let remaining = ballot.fee_indices.len() + 1 - ballot.selected.len();
+        let waived = self.waived(&ballot.selected);
+        let original = ballot.fee_indices.len() + 1;
+        let remaining = original + self.base_repeats - ballot.selected.len();
         if remaining == 0 {
-            return if affordable(committed) {
+            return if affordable(if waived { 0 } else { committed }) {
                 Ok(())
             } else {
                 Err(SpellError::Unaffordable)
             };
         }
-        let can_select = |index, tax| {
-            self.minimum_remaining_tax(&ballot.selected, Some(index), remaining - 1)
-                .is_some_and(|rest| affordable(committed + u32::from(tax) + rest))
+        // Each additional execution can repeat a previously chosen mode.
+        let distinct = original.saturating_sub(ballot.selected.len() + 1);
+        let extra = remaining - 1 - distinct;
+        let cheapest = self
+            .modes
+            .iter()
+            .filter_map(ModeOptions::minimum_tax)
+            .min()
+            .unwrap_or_default();
+        let can_select = |index, tax, waives: bool| {
+            let later_waiver = remaining > 1
+                && !self.waivers.is_empty()
+                && (extra > 0
+                    || self.modes.iter().enumerate().any(|(i, mode)| {
+                        i != usize::from(index)
+                            && !ballot
+                                .selected
+                                .iter()
+                                .any(|pick| usize::from(pick.index) == i)
+                            && self.has_waiver(mode)
+                    }));
+            self.minimum_remaining_tax(&ballot.selected, Some(index), distinct)
+                .is_some_and(|rest| {
+                    affordable(if waived || waives || later_waiver {
+                        0
+                    } else {
+                        committed + u32::from(tax) + rest + extra as u32 * u32::from(cheapest)
+                    })
+                })
         };
         if let Some(index) = ballot.target_mode {
             ballot.stage = SpellModalStage::Target;
             for &(object, tax) in &self.modes[usize::from(index)].targets {
-                if can_select(index, tax) {
+                if can_select(index, tax, self.waivers.contains(&object)) {
                     ballot.actions.push(ActionSpec {
                         kind: SPELL_MODE_TARGET_ACTION,
                         subject: Some(object),
@@ -296,8 +339,11 @@ impl ModalOptions {
             ballot.stage = SpellModalStage::Mode;
             for (index, mode) in self.modes.iter().enumerate() {
                 let index = index as u16;
-                if !ballot.selected.iter().any(|pick| pick.index == index)
-                    && mode.minimum_tax().is_some_and(|tax| can_select(index, tax))
+                if (ballot.selected.len() >= original
+                    || !ballot.selected.iter().any(|pick| pick.index == index))
+                    && mode
+                        .minimum_tax()
+                        .is_some_and(|tax| can_select(index, tax, self.has_waiver(mode)))
                 {
                     ballot.actions.push(ActionSpec {
                         kind: SPELL_MODE_ACTION,
@@ -339,6 +385,7 @@ impl<'p> Spells<'p> {
             .iter()
             .map(|fee| ModalFee::read(self, eval, fee))
             .collect::<Result<_, _>>()?;
+        let mut waivers = Vec::new();
         let modes = modes
             .options
             .iter()
@@ -356,7 +403,10 @@ impl<'p> Spells<'p> {
                     {
                         let world = &*context.world;
                         for object in self.matching_targets(world, eval, rule, None)? {
-                            let (tax, _) = self.target_deflect(context, eval, object)?;
+                            let (tax, waives) = self.target_deflect(context, eval, object)?;
+                            if waives {
+                                waivers.push(object);
+                            }
                             targets.push((object, tax));
                         }
                         if targets.len() > usize::from(u16::MAX) {
@@ -373,7 +423,12 @@ impl<'p> Spells<'p> {
                 })
             })
             .collect::<Result<_, _>>()?;
-        Ok(ModalOptions { fees, modes })
+        Ok(ModalOptions {
+            fees,
+            modes,
+            waivers,
+            base_repeats: usize::from(context.board.paid_base_repeats(eval.source)),
+        })
     }
 
     pub(super) fn preview_modal(
@@ -392,7 +447,13 @@ impl<'p> Spells<'p> {
         let funding = self.modal_funding(context, priority, option.actor, cost);
         let payment =
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                quote_modal_cost(&funding, pools, &[], min).is_ok()
+                quote_modal_cost(
+                    &funding,
+                    pools,
+                    &[],
+                    min * (1 + options.base_repeats as u32),
+                )
+                .is_ok()
             })?;
         let mut fees = Vec::new();
         for (index, fee) in options.fees.iter().enumerate() {
@@ -568,6 +629,9 @@ impl<'p> Spells<'p> {
                     announced.insert(rule.bind.index, vec![target]);
                 }
             }
+            if options.waived(&ballot.selected) {
+                tax = 0;
+            }
             let costs = quote_modal_cost(funding, context.pools, &fees, tax)?;
             Ok(SpellPlan {
                 timing: selected.timing,
@@ -576,6 +640,7 @@ impl<'p> Spells<'p> {
                 declared_player: None,
                 zone_first: None,
                 declared_zone: None,
+                extra_zones: Vec::new(),
                 extra_chain_targets: Vec::new(),
                 origin: selected.origin,
                 reveal: None,
@@ -601,7 +666,12 @@ impl<'p> Spells<'p> {
                 spec,
             })
         })?;
-        self.commit_cast(context, priority, &plan, ballot.selected.len() as u16)
+        self.commit_cast(
+            context,
+            priority,
+            &plan,
+            ballot.fee_indices.len() as u16 + 1,
+        )
     }
 
     pub(super) fn prepare_modal_execution(
@@ -627,7 +697,16 @@ impl<'p> Spells<'p> {
                     .ok_or(SpellError::ExecutionIndex(index))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let selected = spec.resolution_modes(&item.paid.receipt, &mode_ids)?;
+        let original = mode_ids
+            .len()
+            .checked_sub(usize::from(item.base_repeats))
+            .ok_or(SpellError::WrongTargetShape)?;
+        let mut selected = spec.resolution_modes(&item.paid.receipt, &mode_ids[..original])?;
+        selected.extend(
+            item.paid.modes[original..]
+                .iter()
+                .map(|&index| &modes[usize::from(index)]),
+        );
         let mode = selected[usize::from(index)];
         let mut targets = TargetBindings::new();
         if let [rule] = mode.targets.as_slice() {

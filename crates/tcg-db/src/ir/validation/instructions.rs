@@ -269,6 +269,10 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_player(ctx, scope, player)?;
             check_int(ctx, scope, count)
         }
+        Intent::GrantNextPlayRepeatUntilTurnEnd { player, card_type } => {
+            check_player(ctx, scope, player)?;
+            ctx.require("card_type", card_type)
+        }
         Intent::InspectTop { player, zone } => {
             check_player(ctx, scope, player)?;
             check_zone(ctx, scope, zone)
@@ -398,6 +402,10 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_entity(ctx, scope, host)
         }
         Intent::Destroy { cards } => check_set(ctx, scope, cards),
+        Intent::DestroyBy { player, cards } => {
+            check_player(ctx, scope, player)?;
+            check_set(ctx, scope, cards)
+        }
         Intent::RegisterTurnReplacement { rule_ref, subject } => {
             if scope.replacement || !ctx.registered_replacements.contains(rule_ref.as_str()) {
                 return Err(invalid(format!(

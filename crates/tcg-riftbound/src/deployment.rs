@@ -73,6 +73,11 @@ pub trait DeploymentState {
 
     fn battlefield_controller(&self, world: &WorldState, zone: ZoneId) -> Option<SeatId>;
 
+    /// Only an actual combat assigns attacking roles. Quiet showdowns do not.
+    fn is_attacking(&self, _actor: SeatId, _site: ZoneId) -> bool {
+        false
+    }
+
     fn allows_unit_play(&self, _world: &WorldState, _actor: SeatId, _zone: ZoneId) -> bool {
         true
     }
@@ -1277,25 +1282,19 @@ impl<'p> Deployments<'p> {
         let controller = at_field
             .then(|| context.board.battlefield_controller(world, destination))
             .flatten();
+        let default_timing = in_main || unrestricted_reaction;
         let normal_destination = match kind {
             DeploymentKind::Unit => {
-                (in_main || unrestricted_reaction)
-                    && (at_base || (at_field && controller == Some(actor)))
+                default_timing && (at_base || (at_field && controller == Some(actor)))
             }
             DeploymentKind::Gear if deploy_gear => at_field,
             DeploymentKind::Gear => at_base,
         };
         let extra_destination = !normal_destination
             && at_field
-            && ((in_main
+            && ((default_timing
                 && extra.is_some_and(|grant| {
-                    extra_unit_destination(
-                        world,
-                        &context.board.expressions(world),
-                        choice,
-                        controller,
-                        grant,
-                    )
+                    extra_unit_destination(context, choice, controller, grant)
                 }))
                 || timed.is_some_and(|grant| {
                     timed_destination_with_presence(
@@ -1723,33 +1722,38 @@ fn printed_deploy(card: &ArchivedCardDef, keyword: u8) -> bool {
 }
 
 fn extra_unit_destination(
-    world: &WorldState,
-    view: &impl ExprHost,
+    context: &DeploymentContext<'_, impl DeploymentState>,
     choice: DeploymentChoice,
     controller: Option<SeatId>,
     grant: ExtraPlayDestinationRef<'_>,
 ) -> bool {
+    let world = &*context.world;
     if world
         .zone(choice.destination)
         .is_none_or(|zone| u32::from(zone.kind) != grant.zone_kind.id)
     {
         return false;
     }
-    let Some(occupied) = world.members(choice.destination).and_then(|members| {
+    let (card_type, require_presence) = match grant.rule {
+        ExtraDestinationRule::ActorAttacking => {
+            return context.board.is_attacking(choice.actor, choice.destination);
+        }
+        ExtraDestinationRule::UncontrolledWithout(kind) if controller.is_none() => (kind, false),
+        ExtraDestinationRule::OpponentWith(kind)
+            if controller.is_some_and(|seat| seat != choice.actor) =>
+        {
+            (kind, true)
+        }
+        _ => return false,
+    };
+    let view = context.board.expressions(world);
+    world.members(choice.destination).and_then(|members| {
         members.iter().try_fold(false, |occupied, &id| {
             let entity = world.bind_entity(id)?;
-            view.has_card_type(entity, grant.card_type.id)
+            view.has_card_type(entity, card_type.id)
                 .map(|matches| occupied || matches)
         })
-    }) else {
-        return false;
-    };
-    match grant.rule {
-        ExtraDestinationRule::UncontrolledWithout => controller.is_none() && !occupied,
-        ExtraDestinationRule::OpponentWith => {
-            controller.is_some_and(|seat| seat != choice.actor) && occupied
-        }
-    }
+    }) == Some(require_presence)
 }
 
 fn timed_destination_with_presence(

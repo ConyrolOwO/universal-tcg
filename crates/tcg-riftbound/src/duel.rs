@@ -614,6 +614,7 @@ pub enum PrioritySubmission {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpellRepeatSubmission {
     Target(NonZeroU32),
+    ShowOff(NonZeroU32),
     Spell(ChainId),
 }
 
@@ -1433,7 +1434,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if !self.turn_effects.death_watchers.is_empty() {
             captures.extend(self.capture_death_watchers(before.lki));
         }
-        self.append_trigger_captures(captures)
+        let count = self.append_trigger_captures(captures)?;
+        Ok(count + self.capture_delayed_with_snapshot(event, Some(before))?)
     }
 
     fn append_trigger_captures(&mut self, captures: Vec<CapturedTrigger>) -> Result<usize> {
@@ -2210,7 +2212,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .spell_target()
             .filter(|ballot| ballot.option().actor == seat);
         let spell_target = target_ballot.map(SpellTargetBallot::request);
-        let spell_target_budget = target_ballot.and_then(SpellTargetBallot::budget);
+        let spell_target_budget = target_ballot
+            .and_then(SpellTargetBallot::budget)
+            .or_else(|| {
+                self.spell_repeat_target()
+                    .filter(|r| r.option().actor == seat)
+                    .and_then(SpellRepeatTargets::budget)
+            });
         let spell_target_repair = self
             .spell_target_repair()
             .and_then(|ballot| ballot.visible(seat, cache, &self.entry.world));
@@ -2610,6 +2618,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.successful_draws = [0; 2];
         self.board_resolution.clear_turn_registrations();
         self.facts.expire_next_card_discounts();
+        self.facts.next_spell_repeats = [0; 2];
+        self.facts.repeat_election = None;
         self.facts.temporary_flow.clear();
         self.damage_effects.shields.clear();
         self.damage_effects.global.clear();
@@ -3866,7 +3876,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .last_payload_mut(id)
             .expect("new announcement exists")
         {
-            Item::Spell(spell) => spell.announcement_facts = announcement_facts,
+            Item::Spell(spell) => {
+                spell.announcement_facts = announcement_facts;
+                self.facts.next_spell_repeats[usize::from(actor.index())] = 0;
+                self.facts.repeat_election = None;
+            }
             Item::Deployment(deployment) => deployment.announcement_facts = announcement_facts,
             _ => unreachable!("only cards use the paid announcement path"),
         }
@@ -4081,6 +4095,9 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
     fn has_played_permanent_at(&self, actor: SeatId, source: EntityRef) -> bool {
         self.services.history.has_played_permanent_at(actor, source)
     }
+    fn is_attacking(&self, actor: SeatId, site: ZoneId) -> bool {
+        self.services.facts.is_attacking(actor, site)
+    }
     fn allows_unit_play(&self, world: &WorldState, actor: SeatId, zone: ZoneId) -> bool {
         !self
             .board
@@ -4150,6 +4167,7 @@ impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
         fn entity_event_this_turn(entity: EntityRef, event: u32) -> Option<bool>;
         fn has_player_history(player: SeatId, history: u32, excluding: EntityRef) -> Option<bool>;
         fn moved_this_turn(entity: EntityRef) -> Option<bool>;
+        fn is_token(entity: EntityRef) -> Option<bool>;
         fn has_card_type(entity: EntityRef, kind: u32) -> Option<bool>;
         fn has_trait(entity: EntityRef, kind: u32) -> Option<bool>;
         fn has_keyword(entity: EntityRef, kind: u32) -> Option<bool>;
@@ -4689,6 +4707,17 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                         ..applied(0, None)
                     },
                 })
+            }
+            VmIntent::GrantNextPlayRepeatUntilTurnEnd { player, card_type }
+                if pack_symbol(self.pack, "card_type", "spell") == Some(card_type) =>
+            {
+                let repeats = self
+                    .facts
+                    .next_spell_repeats
+                    .get_mut(usize::from(player.index()))
+                    .ok_or(BallotError::WrongSeat)?;
+                *repeats = repeats.checked_add(1).ok_or(MatchError::OrdinalOverflow)?;
+                Ok(applied(1, None))
             }
             VmIntent::AwardPoints { player, .. } => {
                 let prevented = *self

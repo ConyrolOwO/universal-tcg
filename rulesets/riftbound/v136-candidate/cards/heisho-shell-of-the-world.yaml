@@ -1,0 +1,10 @@
+card: riftbound:heisho-shell-of-the-world
+static_abilities:
+  - id: rules-ignore-deflect
+    active_zones: [battlefields]
+    filter:
+      kind: in_zone
+      zone: {kind: associated, entity: {kind: self}, relation: site}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: charge_deflect}}

@@ -12,6 +12,34 @@ struct Field {
     source: EntityRef,
 }
 
+// A later execution may satisfy the minimum target count using the same
+// object. Prefer a waiver over a zero-tax object, since it covers every group.
+fn reserve_targets(
+    context: &SpellContext<'_, impl SpellState>,
+    choices: &[(EntityRef, u16)],
+    count: usize,
+    required: bool,
+    eligible: impl Fn(EntityRef) -> bool,
+) -> Vec<(EntityRef, u16)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let waive = |card| context.board.waives_ordered_deflect(context.world, card);
+    let Some(best) = choices
+        .iter()
+        .copied()
+        .filter(|(card, _)| eligible(*card))
+        .min_by_key(|&(card, tax)| (!waive(card), tax))
+    else {
+        return Vec::new();
+    };
+    if required || waive(best.0) {
+        vec![best; count]
+    } else {
+        Vec::new()
+    }
+}
+
 pub(super) struct ZoneFirstPreview {
     fields: Vec<Field>,
     concealed: Option<ConcealedRecord>,
@@ -24,6 +52,7 @@ pub struct ZoneFirstBallot {
     window: Window,
     concealed: Option<ConcealedRecord>,
     stage: Stage,
+    earlier: Vec<(ZoneId, Vec<EntityRef>)>,
     actions: Vec<ActionSpec>,
 }
 
@@ -42,8 +71,7 @@ pub struct PreparedZoneFirst {
     option: SpellOption,
     window: Window,
     concealed: Option<ConcealedRecord>,
-    zone: ZoneId,
-    targets: Vec<EntityRef>,
+    groups: Vec<(ZoneId, Vec<EntityRef>)>,
 }
 
 impl PreparedZoneFirst {
@@ -75,6 +103,7 @@ impl ZoneFirstBallot {
             window,
             concealed: preview.concealed,
             stage: Stage::Zone(preview.fields),
+            earlier: Vec::new(),
             actions,
         }
     }
@@ -188,13 +217,29 @@ impl<'p> Spells<'p> {
             (option.actor, priority.active(), option.source),
             cost,
         )?;
+        let reserve = reserve_targets(
+            context,
+            &targets,
+            usize::from(context.board.paid_base_repeats(option.source)),
+            target.count[0] > 0,
+            |object| {
+                field_candidates
+                    .iter()
+                    .any(|field| rule.allows_target(eval.host, field.zone, object))
+            },
+        );
         let quote = |pools: &ResourcePools, target: Option<(EntityRef, u16)>| {
-            let (mask, tax) = target.map_or((0, 0), |(target, tax)| {
-                (
-                    self.rebate_mask(eval.host, option.actor, &prices, [target]),
-                    u32::from(tax),
-                )
-            });
+            let picks = target.into_iter().chain(reserve.iter().copied());
+            let mask =
+                self.rebate_mask(eval.host, option.actor, &prices, picks.clone().map(|p| p.0));
+            let waived = picks
+                .clone()
+                .any(|(object, _)| context.board.waives_ordered_deflect(context.world, object));
+            let tax = if waived {
+                0
+            } else {
+                picks.map(|(_, tax)| u32::from(tax)).sum()
+            };
             self.deflect_quote(context, priority, option.actor, prices.price(mask))
                 .plan(pools, tax)
                 .is_some()
@@ -277,12 +322,39 @@ impl<'p> Spells<'p> {
             ballot.validate_response(context.world, cache, priority.window(), actor, &response)?;
         let option = ballot.option;
         if let Stage::Target { zone, .. } = ballot.stage {
+            let mut groups = ballot.earlier.clone();
+            groups.push((zone, bound));
+            let count = usize::from(context.board.paid_base_repeats(option.source));
+            if groups.len() <= count {
+                let selected =
+                    self.select_zone_first_spell(context, priority, option, ballot.concealed)?;
+                let preview =
+                    self.preview_selected(context, priority, actor, option.source, &selected)?;
+                let PreviewStep::ZoneFirst(mut fields) = preview.step else {
+                    return Err(SpellError::StaleDeclaration);
+                };
+                let mut viable = Vec::new();
+                for field in fields.fields {
+                    let (actions, min) = self.zone_target_actions(
+                        context, priority, &selected, option, field, &groups,
+                    )?;
+                    if !actions.is_empty() || min == 0 {
+                        viable.push(field);
+                    }
+                }
+                if viable.is_empty() {
+                    return Err(SpellError::Unaffordable);
+                }
+                fields.fields = viable;
+                let mut ballot = ZoneFirstBallot::new(next, option, ballot.window, fields);
+                ballot.earlier = groups;
+                return Ok(ZoneFirstProgress::Target(Box::new(ballot)));
+            }
             return Ok(ZoneFirstProgress::Ready(PreparedZoneFirst {
                 option,
                 window: ballot.window,
                 concealed: ballot.concealed,
-                zone,
-                targets: bound,
+                groups,
             }));
         }
         let Stage::Zone(fields) = &ballot.stage else {
@@ -292,6 +364,41 @@ impl<'p> Spells<'p> {
             .get(usize::from(response.options[0]))
             .ok_or(SpellError::WrongTargetShape)?;
         let selected = self.select_zone_first_spell(context, priority, option, ballot.concealed)?;
+        let (actions, min) = self.zone_target_actions(
+            context,
+            priority,
+            &selected,
+            option,
+            *field,
+            &ballot.earlier,
+        )?;
+        if actions.is_empty() && min == 1 {
+            return Err(SpellError::Unaffordable);
+        }
+        Ok(ZoneFirstProgress::Target(Box::new(ZoneFirstBallot {
+            request: next,
+            option,
+            window: ballot.window,
+            concealed: ballot.concealed,
+            earlier: ballot.earlier.clone(),
+            stage: Stage::Target {
+                zone: field.zone,
+                min,
+            },
+            actions,
+        })))
+    }
+
+    fn zone_target_actions(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        selected: &SelectedSpell<'_>,
+        option: SpellOption,
+        field: Field,
+        earlier: &[(ZoneId, Vec<EntityRef>)],
+    ) -> Result<(Vec<ActionSpec>, u16), SpellError> {
+        let actor = option.actor;
         let view = context.board.expressions(context.world);
         let eval = EvalContext {
             pack: self.pack,
@@ -307,8 +414,8 @@ impl<'p> Spells<'p> {
             .spec
             .zone_first
             .ok_or(SpellError::WrongTargetShape)?;
-        if !self
-            .zone_options(context, &view, option, rule)
+        let fields = self.zone_options(context, &view, option, rule);
+        if !fields
             .iter()
             .any(|entry| entry.zone == field.zone && entry.source == field.source)
         {
@@ -317,39 +424,60 @@ impl<'p> Spells<'p> {
         let [target] = selected.spec.targets.as_slice() else {
             return Err(SpellError::WrongTargetShape);
         };
-        let actions: Vec<_> = self
-            .taxed_targets(context, &eval, target, None)?
-            .into_iter()
-            .filter(|&(object, _)| rule.allows_target(&view, field.zone, object))
-            .map(|(object, tax)| -> Result<Option<ActionSpec>, SpellError> {
-                Ok(self
-                    .zone_first_payment(context, priority, &eval, &selected, &[(object, tax)])?
-                    .is_some()
-                    .then_some(ActionSpec {
-                        kind: SPELL_TARGET_ACTION,
-                        subject: Some(object),
-                        cost_ref: tax,
-                        ..ActionSpec::default()
-                    }))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect();
-        if actions.is_empty() && target.count[0] == 1 {
-            return Err(SpellError::Unaffordable);
+        let mut quoted = Vec::new();
+        let choices = self.taxed_targets(context, &eval, target, None)?;
+        for object in earlier.iter().flat_map(|(_, targets)| targets) {
+            quoted.push(
+                choices
+                    .iter()
+                    .copied()
+                    .find(|(card, _)| card == object)
+                    .ok_or(SpellError::StaleDeclaration)?,
+            );
         }
-        Ok(ZoneFirstProgress::Target(Box::new(ZoneFirstBallot {
-            request: next,
-            option,
-            window: ballot.window,
-            concealed: ballot.concealed,
-            stage: Stage::Target {
-                zone: field.zone,
-                min: target.count[0],
+        let remaining = usize::from(context.board.paid_base_repeats(option.source))
+            .checked_sub(earlier.len())
+            .ok_or(SpellError::StaleDeclaration)?;
+        quoted.extend(reserve_targets(
+            context,
+            &choices,
+            remaining,
+            target.count[0] > 0,
+            |object| {
+                fields
+                    .iter()
+                    .any(|f| rule.allows_target(&view, f.zone, object))
             },
-            actions,
-        })))
+        ));
+        let min = if target.count[0] == 0
+            && self
+                .zone_first_payment(context, priority, &eval, selected, &quoted)?
+                .is_some()
+        {
+            0
+        } else {
+            1
+        };
+        let mut actions = Vec::new();
+        for (object, tax) in choices {
+            if !rule.allows_target(&view, field.zone, object) {
+                continue;
+            }
+            quoted.push((object, tax));
+            if self
+                .zone_first_payment(context, priority, &eval, selected, &quoted)?
+                .is_some()
+            {
+                actions.push(ActionSpec {
+                    kind: SPELL_TARGET_ACTION,
+                    subject: Some(object),
+                    cost_ref: tax,
+                    ..ActionSpec::default()
+                });
+            }
+            quoted.pop();
+        }
+        Ok((actions, min))
     }
 
     fn select_zone_first_spell(
@@ -396,7 +524,14 @@ impl<'p> Spells<'p> {
             &prices,
             targets.iter().map(|&(target, _)| target),
         );
-        let tax = targets.iter().map(|&(_, tax)| u32::from(tax)).sum();
+        let waived = targets
+            .iter()
+            .any(|&(object, _)| context.board.waives_ordered_deflect(context.world, object));
+        let tax = if waived {
+            0
+        } else {
+            targets.iter().map(|&(_, tax)| u32::from(tax)).sum()
+        };
         Ok(self
             .deflect_quote(context, priority, eval.actor, prices.price(mask))
             .plan(context.pools, tax))
@@ -414,22 +549,30 @@ impl<'p> Spells<'p> {
         }
         let selected =
             self.select_zone_first_spell(context, priority, option, prepared.concealed)?;
-        let (field, costs): (ZoneFirstChoice, CostBundle) = {
+        if prepared.groups.len() != 1 + usize::from(context.board.paid_base_repeats(option.source))
+        {
+            return Err(SpellError::StaleDeclaration);
+        }
+        let (fields, costs): (Vec<ZoneFirstChoice>, CostBundle) = {
             let view = context.board.expressions(context.world);
             let rule = selected
                 .spec
                 .zone_first
                 .ok_or(SpellError::WrongTargetShape)?;
-            if !self
-                .zone_options(context, &view, option, rule)
-                .iter()
-                .any(|field| field.zone == prepared.zone)
-                || prepared
-                    .targets
-                    .iter()
-                    .any(|&target| !rule.allows_target(&view, prepared.zone, target))
-            {
-                return Err(SpellError::StaleDeclaration);
+            let sites = self.zone_options(context, &view, option, rule);
+            let mut fields = Vec::new();
+            for (zone, targets) in &prepared.groups {
+                if !sites.iter().any(|field| field.zone == *zone)
+                    || targets
+                        .iter()
+                        .any(|&target| !rule.allows_target(&view, *zone, target))
+                {
+                    return Err(SpellError::StaleDeclaration);
+                }
+                fields.push(
+                    rule.bind_choice(&view, *zone)
+                        .ok_or(SpellError::StaleDeclaration)?,
+                );
             }
             let eval = EvalContext {
                 pack: self.pack,
@@ -446,8 +589,9 @@ impl<'p> Spells<'p> {
             };
             let choices = self.taxed_targets(context, &eval, target, None)?;
             let quoted: Vec<_> = prepared
-                .targets
+                .groups
                 .iter()
+                .flat_map(|(_, cards)| cards)
                 .map(|object| {
                     choices
                         .iter()
@@ -456,26 +600,31 @@ impl<'p> Spells<'p> {
                         .ok_or(SpellError::StaleDeclaration)
                 })
                 .collect::<Result<_, _>>()?;
-            let field = rule
-                .bind_choice(&view, prepared.zone)
-                .ok_or(SpellError::StaleDeclaration)?;
             let costs = self
                 .zone_first_payment(context, priority, &eval, &selected, &quoted)?
                 .ok_or(SpellError::Unaffordable)?;
-            (field, costs)
+            (fields, costs)
         };
-        let plan = self.prepare_selected(
+        let field = fields[0];
+        let mut plan = self.prepare_selected(
             context,
             priority,
             SpellChoice {
                 actor: option.actor,
                 source: option.source,
-                targets: std::slice::from_ref(&prepared.targets),
+                targets: std::slice::from_ref(&prepared.groups[0].1),
                 chain_target: None,
             },
             super::object_cost::AdditionalChoice::ZoneFirst { field, costs },
             selected,
         )?;
+        for (field, (_, group)) in fields.into_iter().zip(&prepared.groups).skip(1) {
+            plan.extra_zones.push(ExecutionZone::First(field));
+            plan.request.targets.push(TargetSelection {
+                spec: (&plan.spec.targets[0]).into(),
+                objects: group.clone(),
+            });
+        }
         self.commit_cast(context, priority, &plan, 1)
     }
 }

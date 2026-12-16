@@ -9,7 +9,7 @@ use tcg_pack::game_pack::{
 use super::*;
 use super::{
     repeat_choice::{RepeatQuote, mark_repeat_payment},
-    target_payment::TargetedCosts,
+    target_payment::{TargetPrice, TargetedCosts, completions},
 };
 use crate::{
     resources::{RuneActionKind, RuneDomain},
@@ -49,9 +49,16 @@ pub enum OrderedStrikeProgress {
 pub struct PreparedOrderedStrike {
     spell: SpellOption,
     window: Window,
+    earlier: Vec<StrikeExecution>,
     chosen: Vec<StrikePick>,
     concealed: Option<ConcealedRecord>,
     optional_fee: Option<OrderedFee>,
+    destination: Option<DeclaredZoneChoice>,
+}
+
+#[derive(Clone)]
+struct StrikeExecution {
+    chosen: Vec<StrikePick>,
     destination: Option<DeclaredZoneChoice>,
 }
 
@@ -66,6 +73,7 @@ pub struct OrderedStrikeBallot {
     request: NonZeroU32,
     spell: SpellOption,
     window: Window,
+    earlier: Vec<StrikeExecution>,
     chosen: Vec<StrikePick>,
     concealed: Option<Box<ConcealedRecord>>,
     optional_fee: Option<OrderedFee>,
@@ -80,8 +88,10 @@ pub struct OrderedStrikeBallot {
 
 impl OrderedStrikeBallot {
     pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
-        self.chosen
+        self.earlier
             .iter()
+            .flat_map(|execution| &execution.chosen)
+            .chain(&self.chosen)
             .filter(|pick| !pick.skipped)
             .map(|pick| pick.object)
     }
@@ -119,6 +129,7 @@ impl OrderedStrikeBallot {
             request,
             spell,
             window,
+            earlier: Vec::new(),
             chosen,
             concealed: None,
             optional_fee: None,
@@ -321,25 +332,72 @@ struct StrikePrices<'a> {
 }
 
 impl StrikePrices<'_> {
-    fn group_cost(
-        &self,
-        picks: &[StrikePick],
-        quote: &OrderedCost<'_, '_>,
-        pools: &ResourcePools,
-    ) -> Option<CostBundle> {
-        let tax = if picks.iter().any(|pick| pick.waives) {
-            0
-        } else {
-            picks.iter().map(|pick| u32::from(pick.deflect)).sum()
-        };
-        quote.plan_for_base(pools, self.price_for(picks), tax)
+    fn pick_price(&self, pick: StrikePick) -> TargetPrice {
+        TargetPrice {
+            mask: self.candidates.get(&pick.object).copied().unwrap_or(0),
+            tax: u32::from(pick.deflect),
+            waived: pick.waives,
+        }
     }
 
-    fn price_for(&self, picks: &[StrikePick]) -> &BoxCost {
-        let mask = picks.iter().fold(0, |mask, pick| {
-            mask | self.candidates.get(&pick.object).copied().unwrap_or(0)
-        });
-        self.rebates.price(mask)
+    fn combined(&self, picks: impl IntoIterator<Item = StrikePick>) -> TargetPrice {
+        picks
+            .into_iter()
+            .fold(TargetPrice::default(), |price, pick| {
+                price.combine(self.pick_price(pick))
+            })
+    }
+
+    /// A location discount and a Deflect waiver both apply to the whole play.
+    /// Preserve which ones can occur together in a legal future execution.
+    fn repeat_reserve(
+        &self,
+        roles: &StrikeRoles<'_>,
+        earlier: &[StrikeExecution],
+        later: usize,
+    ) -> Vec<TargetPrice> {
+        let prior = self.combined(
+            earlier
+                .iter()
+                .flat_map(|group| group.chosen.iter().copied()),
+        );
+        let mut options = Vec::new();
+        if later > 0 {
+            roles.find_price(&[], self, |price| {
+                options.push(price);
+                None
+            });
+        }
+        completions(prior, &options, later)
+    }
+
+    fn plan(
+        &self,
+        quote: &OrderedCost<'_, '_>,
+        pools: &ResourcePools,
+        price: TargetPrice,
+    ) -> Option<CostBundle> {
+        quote.plan_for_base(pools, self.rebates.price(price.mask), price.tax)
+    }
+
+    fn repeat_quote(
+        &self,
+        roles: &StrikeRoles<'_>,
+        chosen: &[StrikePick],
+        quote: &OrderedCost<'_, '_>,
+        pools: &ResourcePools,
+        earlier: &[StrikeExecution],
+        later: usize,
+    ) -> Option<CostBundle> {
+        if earlier.is_empty() && later == 0 {
+            return self.quote(roles, chosen, quote, pools);
+        }
+        let reserve = self.repeat_reserve(roles, earlier, later);
+        roles.find_price(chosen, self, |price| {
+            reserve
+                .iter()
+                .find_map(|other| self.plan(quote, pools, price.combine(*other)))
+        })
     }
 
     fn quote(
@@ -349,16 +407,46 @@ impl StrikePrices<'_> {
         quote: &OrderedCost<'_, '_>,
         pools: &ResourcePools,
     ) -> Option<CostBundle> {
-        roles.quote(
-            chosen,
-            &self.rebates,
-            |pick| self.candidates.get(&pick.object).copied().unwrap_or(0),
-            |base, tax| quote.plan_for_base(pools, base, tax),
-        )
+        roles.find_price(chosen, self, |price| self.plan(quote, pools, price))
     }
 }
 
 impl StrikeRoles<'_> {
+    /// A waiver may come from any legal remaining role, including a later
+    /// role in the final execution. Distinct pairs must still be completable.
+    fn can_waive(&self, chosen: &[StrikePick]) -> bool {
+        if chosen.iter().any(|pick| pick.waives) {
+            return true;
+        }
+        if self.distinct_pair {
+            let [first, second] = self.roles.as_slice() else {
+                return false;
+            };
+            let first = chosen
+                .first()
+                .map_or(first.candidates.as_slice(), std::slice::from_ref);
+            let second = chosen
+                .get(1)
+                .map_or(second.candidates.as_slice(), std::slice::from_ref);
+            return first.iter().any(|left| {
+                second
+                    .iter()
+                    .any(|right| (left.waives || right.waives) && self.distinct(left, right))
+            });
+        }
+        if let (Some(caps), [dealer, target]) = (&self.group_caps, chosen) {
+            return caps[&dealer.object] > 1
+                && self.roles[1]
+                    .candidates
+                    .iter()
+                    .any(|other| other.waives && other != target);
+        }
+        self.roles
+            .iter()
+            .skip(chosen.len())
+            .any(|role| role.candidates.iter().any(|pick| pick.waives))
+    }
+
     fn distinct(&self, left: &StrikePick, right: &StrikePick) -> bool {
         left.object.entity != right.object.entity
             && (!self.distinct_locations
@@ -436,26 +524,15 @@ impl StrikeRoles<'_> {
         Some(chosen.chain(remaining).sum())
     }
 
-    fn quote(
+    fn find_price(
         &self,
         chosen: &[StrikePick],
-        rebates: &TargetedCosts<'_>,
-        mask_for: impl Fn(StrikePick) -> usize,
-        quote: impl Fn(&BoxCost, u32) -> Option<CostBundle>,
+        prices: &StrikePrices<'_>,
+        mut quote: impl FnMut(TargetPrice) -> Option<CostBundle>,
     ) -> Option<CostBundle> {
         if let Some(caps) = &self.group_caps {
-            let quote_set = |picks: &[StrikePick]| {
-                let mask = picks
-                    .iter()
-                    .copied()
-                    .fold(0, |mask, pick| mask | mask_for(pick));
-                let tax = if picks.iter().any(|pick| pick.waives) {
-                    0
-                } else {
-                    picks.iter().map(|pick| u32::from(pick.deflect)).sum()
-                };
-                quote(rebates.price(mask), tax)
-            };
+            let mut quote_set =
+                |picks: &[StrikePick]| quote(prices.combined(picks.iter().copied()));
             return match chosen {
                 [] => self.roles[0].candidates.iter().find_map(|&dealer| {
                     self.roles[1]
@@ -483,10 +560,13 @@ impl StrikeRoles<'_> {
                 _ => quote_set(chosen),
             };
         }
-        if !rebates.is_active() {
-            return self
-                .minimum_tax(chosen)
-                .and_then(|tax| quote(rebates.price(0), tax));
+        if !prices.rebates.is_active() {
+            let tax = self.minimum_tax(chosen)?;
+            return quote(TargetPrice {
+                mask: 0,
+                tax,
+                waived: tax == 0 && self.can_waive(chosen),
+            });
         }
         if self.distinct_pair {
             let [first, second] = self.roles.as_slice() else {
@@ -501,14 +581,7 @@ impl StrikeRoles<'_> {
             return first.iter().find_map(|&left| {
                 second.iter().find_map(|&right| {
                     self.distinct(&left, &right)
-                        .then(|| {
-                            let tax = if left.waives || right.waives {
-                                0
-                            } else {
-                                u32::from(left.deflect) + u32::from(right.deflect)
-                            };
-                            quote(rebates.price(mask_for(left) | mask_for(right)), tax)
-                        })
+                        .then(|| quote(prices.combined([left, right])))
                         .flatten()
                 })
             });
@@ -516,7 +589,7 @@ impl StrikeRoles<'_> {
 
         // At most three battlefield bits. Keeping the least tax for each site
         // set and waiver state avoids enumerating arbitrary-length strikes.
-        let masks = rebates.count();
+        let masks = prices.rebates.count();
         let mut tax = [[u32::MAX; 2]; 8];
         tax[0][0] = 0;
         for (index, role) in self.roles.iter().enumerate() {
@@ -525,7 +598,7 @@ impl StrikeRoles<'_> {
                 .map_or(role.candidates.as_slice(), std::slice::from_ref);
             let mut next = [[u32::MAX; 2]; 8];
             for &pick in candidates {
-                let rebate = mask_for(pick);
+                let rebate = prices.pick_price(pick).mask;
                 let (unchanged, waived) = if pick.waives {
                     (1, 0)
                 } else {
@@ -543,9 +616,10 @@ impl StrikeRoles<'_> {
             .take(masks)
             .enumerate()
             .find_map(|(mask, [unwaived, waived])| {
-                let tax = if waived < u32::MAX { 0 } else { unwaived };
+                let waived = waived < u32::MAX;
+                let tax = if waived { 0 } else { unwaived };
                 (tax < u32::MAX)
-                    .then(|| quote(rebates.price(mask), tax))
+                    .then(|| quote(TargetPrice { mask, tax, waived }))
                     .flatten()
             })
     }
@@ -747,8 +821,11 @@ impl<'p> Spells<'p> {
                 spending,
                 base: &combined,
             };
+            let later = usize::from(context.board.paid_base_repeats(ballot.spell.source));
             match self.preview_payment(context, priority, actor, &combined, true, |pools| {
-                prices.quote(&roles, &[], &quote, pools).is_some()
+                prices
+                    .repeat_quote(&roles, &[], &quote, pools, &[], later)
+                    .is_some()
             }) {
                 Ok(payment) => {
                     let mut play = resource_choice::SpellResourcePlay::new(
@@ -826,13 +903,16 @@ impl<'p> Spells<'p> {
             base: &cost,
         };
         let prices = self.strike_prices(context, (priority.active(), spell), &roles, &cost)?;
+        let later = usize::from(context.board.paid_base_repeats(spell.source));
         let payment =
             self.preview_payment(context, priority, spell.actor, &cost, true, |pools| {
-                prices.quote(&roles, &[], &quote, pools).is_some()
+                prices
+                    .repeat_quote(&roles, &[], &quote, pools, &[], later)
+                    .is_some()
             })?;
         let targets = roles.step(&[], |chosen| {
             prices
-                .quote(&roles, chosen, &quote, context.pools)
+                .repeat_quote(&roles, chosen, &quote, context.pools, &[], later)
                 .is_some()
         });
         Ok((
@@ -868,14 +948,17 @@ impl<'p> Spells<'p> {
             return Err(SpellError::WrongTargetShape);
         }
         let prices = self.strike_prices(context, (priority.active(), option), &roles, cost)?;
+        let later = usize::from(context.board.paid_base_repeats(option.source));
         let payment =
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                prices.quote(&roles, &[], &quote, pools).is_some()
+                prices
+                    .repeat_quote(&roles, &[], &quote, pools, &[], later)
+                    .is_some()
             })?;
         let mut step = roles
             .step(&[], |prefix| {
                 prices
-                    .quote(&roles, prefix, &quote, context.pools)
+                    .repeat_quote(&roles, prefix, &quote, context.pools, &[], later)
                     .is_some()
             })
             .ok_or(SpellError::WrongTargetShape)?;
@@ -920,6 +1003,64 @@ impl<'p> Spells<'p> {
         response: OrderedStrikeGroupResponse<'_>,
         next_request: NonZeroU32,
     ) -> Result<OrderedStrikeProgress, SpellError> {
+        let step =
+            self.declare_strike_step(context, priority, ballot, cache, response, next_request)?;
+        let OrderedStrikeProgress::Ready(mut prepared) = step else {
+            return Ok(step);
+        };
+        prepared.earlier = ballot.earlier.clone();
+        let count = usize::from(context.board.paid_base_repeats(ballot.spell.source));
+        if prepared.earlier.len() == count {
+            return Ok(OrderedStrikeProgress::Ready(prepared));
+        }
+        let (roles, base, _) =
+            self.recheck_strikes(context, priority, ballot.spell, prepared.concealed)?;
+        let cost = if let Some(fee) = prepared.optional_fee {
+            fee.price.combined(&base)?
+        } else {
+            base
+        };
+        prepared.earlier.push(StrikeExecution {
+            chosen: prepared.chosen,
+            destination: prepared.destination,
+        });
+        let later = count
+            .checked_sub(prepared.earlier.len())
+            .ok_or(SpellError::StaleDeclaration)?;
+        let prices =
+            self.strike_prices(context, (priority.active(), ballot.spell), &roles, &cost)?;
+        let quote = self.deflect_quote(context, priority, ballot.spell.actor, &cost);
+        let step = roles
+            .step(&[], |prefix| {
+                prices
+                    .repeat_quote(
+                        &roles,
+                        prefix,
+                        &quote,
+                        context.pools,
+                        &prepared.earlier,
+                        later,
+                    )
+                    .is_some()
+            })
+            .ok_or(SpellError::WrongTargetShape)?;
+        let mut next =
+            OrderedStrikeBallot::new(next_request, ballot.spell, ballot.window, Vec::new(), step)
+                .with_concealed(prepared.concealed)
+                .with_optional_fee(prepared.optional_fee);
+        next.earlier = prepared.earlier;
+        Ok(OrderedStrikeProgress::Targets(next))
+    }
+
+    fn declare_strike_step(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        ballot: &OrderedStrikeBallot,
+        cache: &ObservationCache,
+        response: OrderedStrikeGroupResponse<'_>,
+        next_request: NonZeroU32,
+    ) -> Result<OrderedStrikeProgress, SpellError> {
         if ballot.window != priority.window() {
             return Err(SpellError::StaleDeclaration);
         }
@@ -927,6 +1068,7 @@ impl<'p> Spells<'p> {
             let destination = ballot.bind_destination(context.world, cache, response)?;
             return Ok(OrderedStrikeProgress::Ready(PreparedOrderedStrike {
                 spell: ballot.spell,
+                earlier: Vec::new(),
                 window: ballot.window,
                 chosen: ballot.chosen.clone(),
                 concealed: ballot.concealed.as_deref().copied(),
@@ -959,13 +1101,33 @@ impl<'p> Spells<'p> {
         };
         let prices =
             self.strike_prices(context, (priority.active(), ballot.spell), &roles, &cost)?;
+        let later = usize::from(context.board.paid_base_repeats(ballot.spell.source))
+            .checked_sub(ballot.earlier.len())
+            .ok_or(SpellError::StaleDeclaration)?;
         let payable = |prefix: &[StrikePick]| {
             prices
-                .quote(&roles, prefix, &quote, context.pools)
+                .repeat_quote(
+                    &roles,
+                    prefix,
+                    &quote,
+                    context.pools,
+                    &ballot.earlier,
+                    later,
+                )
                 .is_some()
         };
         let can_complete = if roles.group_caps.is_some() && chosen.len() >= 2 {
-            prices.group_cost(&chosen, &quote, context.pools).is_some()
+            // A submitted set is complete. Only a later execution may still
+            // supply a waiver or a discount.
+            let current = prices.combined(chosen.iter().copied());
+            prices
+                .repeat_reserve(&roles, &ballot.earlier, later)
+                .into_iter()
+                .any(|other| {
+                    prices
+                        .plan(&quote, context.pools, current.combine(other))
+                        .is_some()
+                })
         } else {
             payable(&chosen)
         };
@@ -1003,13 +1165,22 @@ impl<'p> Spells<'p> {
             ));
         }
         match roles.step(&chosen, payable) {
-            Some(step) => Ok(OrderedStrikeProgress::Targets(
-                OrderedStrikeBallot::new(next_request, ballot.spell, ballot.window, chosen, step)
-                    .with_concealed(ballot.concealed.as_deref().copied())
-                    .with_optional_fee(ballot.optional_fee),
-            )),
+            Some(step) => {
+                let mut next = OrderedStrikeBallot::new(
+                    next_request,
+                    ballot.spell,
+                    ballot.window,
+                    chosen,
+                    step,
+                )
+                .with_concealed(ballot.concealed.as_deref().copied())
+                .with_optional_fee(ballot.optional_fee);
+                next.earlier = ballot.earlier.clone();
+                Ok(OrderedStrikeProgress::Targets(next))
+            }
             None => Ok(OrderedStrikeProgress::Ready(PreparedOrderedStrike {
                 spell: ballot.spell,
+                earlier: Vec::new(),
                 window: ballot.window,
                 chosen,
                 concealed: ballot.concealed.as_deref().copied(),
@@ -1063,12 +1234,38 @@ impl<'p> Spells<'p> {
         } else {
             cost
         };
-        if declaration.chosen.len() < roles.roles.len()
-            || (roles.group_caps.is_none() && declaration.chosen.len() != roles.roles.len())
+        if declaration.earlier.len() != usize::from(context.board.paid_base_repeats(option.source))
         {
-            return Err(SpellError::WrongTargetShape);
+            return Err(SpellError::StaleDeclaration);
         }
-        roles.revalidate(&declaration.chosen)?;
+        let groups = declaration
+            .earlier
+            .iter()
+            .map(|g| (g.chosen.as_slice(), g.destination))
+            .chain([(declaration.chosen.as_slice(), declaration.destination)]);
+        for (chosen, destination) in groups.clone() {
+            if chosen.len() < roles.roles.len()
+                || (roles.group_caps.is_none() && chosen.len() != roles.roles.len())
+                || (roles.distinct_pair && !roles.distinct(&chosen[0], &chosen[1]))
+            {
+                return Err(SpellError::WrongTargetShape);
+            }
+            roles.revalidate(chosen)?;
+            if let Some(declared) = selected.spec.declared_zone.as_ref() {
+                let host = context.board.expressions(context.world);
+                let declared_targets = ordered_target_bindings(&selected.spec, chosen);
+                let zone = destination.ok_or(SpellError::WrongTargetShape)?;
+                if declared.choose(context.world, &host, &declared_targets, zone.destination())
+                    != Some(zone)
+                {
+                    return Err(SpellError::StaleDeclaration);
+                }
+            }
+        }
+        let all: Vec<_> = groups
+            .clone()
+            .flat_map(|(group, _)| group.iter().copied())
+            .collect();
         let quote = OrderedCost {
             spells: self,
             world: context.world,
@@ -1078,12 +1275,10 @@ impl<'p> Spells<'p> {
             spending: SpendContext::from_priority(SpendPurpose::Spell, priority),
         };
         let prices = self.strike_prices(context, (priority.active(), option), &roles, &cost)?;
-        let mut costs = if roles.group_caps.is_some() {
-            prices.group_cost(&declaration.chosen, &quote, context.pools)
-        } else {
-            prices.quote(&roles, &declaration.chosen, &quote, context.pools)
-        }
-        .ok_or(SpellError::Unaffordable)?;
+        let price = prices.combined(all.iter().copied());
+        let mut costs = prices
+            .plan(&quote, context.pools, price)
+            .ok_or(SpellError::Unaffordable)?;
         if let Some(fee) = declaration.optional_fee {
             // A target-based rebate can cover part or all of the elected Power cost.
             // Record the election even when the combined payment uses no Power for it.
@@ -1091,7 +1286,7 @@ impl<'p> Spells<'p> {
                 power: fee
                     .price
                     .power
-                    .min(prices.price_for(&declaration.chosen).power.printed().0),
+                    .min(prices.rebates.price(price.mask).power.printed().0),
                 ..fee.price
             };
             let has_deflect = costs.stages.last().is_some_and(|stage| {
@@ -1115,46 +1310,51 @@ impl<'p> Spells<'p> {
                 costs.stages.push(deflect);
             }
         }
-        if let Some(declared) = selected.spec.declared_zone.as_ref() {
-            let host = context.board.expressions(context.world);
-            let declared_targets = ordered_target_bindings(&selected.spec, &declaration.chosen);
-            let zone = declaration
-                .destination
-                .ok_or(SpellError::WrongTargetShape)?;
-            if declared.choose(context.world, &host, &declared_targets, zone.destination())
-                != Some(zone)
-            {
-                return Err(SpellError::StaleDeclaration);
-            }
-        }
-        let targets: Vec<_> = if roles.group_caps.is_some() {
-            vec![
-                vec![declaration.chosen[0].object],
-                declaration.chosen[1..]
+        let targets = |chosen: &[StrikePick]| -> Vec<Vec<EntityRef>> {
+            if roles.group_caps.is_some() {
+                vec![
+                    vec![chosen[0].object],
+                    chosen[1..].iter().map(|pick| pick.object).collect(),
+                ]
+            } else {
+                chosen
                     .iter()
-                    .map(|pick| pick.object)
-                    .collect(),
-            ]
-        } else {
-            declaration
-                .chosen
-                .iter()
-                .map(|pick| (!pick.skipped).then_some(pick.object).into_iter().collect())
-                .collect()
+                    .map(|pick| (!pick.skipped).then_some(pick.object).into_iter().collect())
+                    .collect()
+            }
         };
+        let mut groups = groups;
+        let (first, destination) = groups.next().ok_or(SpellError::WrongTargetShape)?;
         let mut plan = self.prepare_selected(
             context,
             priority,
             SpellChoice {
                 actor: option.actor,
                 source: option.source,
-                targets: &targets,
+                targets: &targets(first),
                 chain_target: None,
             },
             super::object_cost::AdditionalChoice::Ordered(costs),
             selected,
         )?;
-        plan.declared_zone = declaration.destination;
+        plan.declared_zone = destination;
+        for (group, destination) in groups {
+            if let Some(zone) = destination {
+                plan.extra_zones.push(ExecutionZone::Declared(zone));
+            }
+            plan.request
+                .targets
+                .extend(
+                    plan.spec
+                        .targets
+                        .iter()
+                        .zip(targets(group))
+                        .map(|(role, objects)| TargetSelection {
+                            spec: role.into(),
+                            objects,
+                        }),
+                );
+        }
         Ok(plan)
     }
 

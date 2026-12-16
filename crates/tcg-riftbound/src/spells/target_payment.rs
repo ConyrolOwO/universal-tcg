@@ -4,6 +4,60 @@ use super::*;
 use crate::spells::ordered_strikes::OrderedCost;
 use tcg_ir::play_spec::TargetSpecRef;
 
+pub(super) struct TargetPayment<'a> {
+    pub cost: &'a BoxCost,
+    pub locked: Option<ZoneId>,
+    pub declared: &'a [Vec<EntityRef>],
+    pub remaining: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TargetPrice {
+    pub(super) mask: usize,
+    pub(super) tax: u32,
+    pub(super) waived: bool,
+}
+
+impl TargetPrice {
+    pub(super) fn combine(self, other: Self) -> Self {
+        let waived = self.waived || other.waived;
+        Self {
+            mask: self.mask | other.mask,
+            tax: if waived {
+                0
+            } else {
+                self.tax.saturating_add(other.tax)
+            },
+            waived,
+        }
+    }
+}
+
+// Only the cheapest payment for each rebate mask and waiver state matters.
+// A repeat can choose the same target again, so do not enumerate target tuples
+// across executions.
+pub(super) fn completions(
+    prior: TargetPrice,
+    options: &[TargetPrice],
+    remaining: usize,
+) -> Vec<TargetPrice> {
+    let mut prices = vec![prior];
+    for _ in 0..remaining {
+        let mut next = std::collections::BTreeMap::new();
+        for price in &prices {
+            for &option in options {
+                let combined = price.combine(option);
+                let best = next
+                    .entry((combined.mask, combined.waived))
+                    .or_insert(combined);
+                best.tax = best.tax.min(combined.tax);
+            }
+        }
+        prices = next.into_values().collect();
+    }
+    prices
+}
+
 pub(super) struct TargetedCosts<'a> {
     base: &'a BoxCost,
     sites: Vec<ZoneId>,
@@ -130,7 +184,12 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         option: SpellOption,
         rule: &TargetSpecRef<'_>,
-        (cost, locked): (&BoxCost, Option<ZoneId>),
+        TargetPayment {
+            cost,
+            locked,
+            declared,
+            remaining,
+        }: TargetPayment<'_>,
     ) -> Result<SpellPreview, SpellError> {
         let trash = self.fixed_trash(eval, rule);
         let targets = self.taxed_targets(context, eval, rule, locked.or(trash))?;
@@ -140,68 +199,95 @@ impl<'p> Spells<'p> {
             (option.actor, priority.active(), option.source),
             cost,
         )?;
-        if rule.count == [2, 2] {
-            let mut pairs = Vec::new();
-            for (index, &(first, first_tax)) in targets.iter().enumerate() {
-                for (second_index, &(second, second_tax)) in
-                    targets.iter().enumerate().skip(index + 1)
-                {
-                    if eval.host.entity_zone(first) != eval.host.entity_zone(second) {
-                        continue;
+        let pair = rule.count == [2, 2];
+        let joint = targeted.is_active() || remaining > 0 || !declared.is_empty();
+        if pair || (rule.count[1] == 1 && joint) {
+            let price = |(object, tax): (EntityRef, u16)| TargetPrice {
+                mask: self.rebate_mask(eval.host, option.actor, &targeted, [object]),
+                tax: u32::from(tax),
+                waived: context.board.waives_ordered_deflect(context.world, object),
+            };
+            let prices: Vec<_> = targets.iter().copied().map(price).collect();
+            let mut options = Vec::new();
+            let mut indices = Vec::new();
+            for (i, &(first, _)) in targets.iter().enumerate() {
+                if pair {
+                    for (j, &(second, _)) in targets.iter().enumerate().skip(i + 1) {
+                        if eval.host.entity_zone(first) == eval.host.entity_zone(second) {
+                            options.push(prices[i].combine(prices[j]));
+                            indices.push((i, j));
+                        }
                     }
-                    let mask =
-                        self.rebate_mask(eval.host, option.actor, &targeted, [first, second]);
-                    pairs.push((
-                        index,
-                        second_index,
-                        u32::from(first_tax) + u32::from(second_tax),
-                        mask,
-                    ));
+                } else {
+                    options.push(prices[i]);
+                    indices.push((i, i));
                 }
             }
-            if pairs.is_empty() {
+            // Skipping an optional single target is also a possible completion.
+            // It has no index in the projected candidate list.
+            if rule.count[0] == 0 {
+                options.push(TargetPrice::default());
+            }
+            if options.is_empty() {
                 return Err(SpellError::WrongTargetShape);
             }
-            let payable = |pools: &ResourcePools, tax, mask| {
-                self.deflect_quote(context, priority, option.actor, targeted.price(mask))
-                    .plan(pools, tax)
-                    .is_some()
+            let prior =
+                declared
+                    .iter()
+                    .flatten()
+                    .try_fold(TargetPrice::default(), |sum, object| {
+                        let index = targets
+                            .iter()
+                            .position(|(card, _)| card == object)
+                            .ok_or(SpellError::StaleDeclaration)?;
+                        Ok::<_, SpellError>(sum.combine(prices[index]))
+                    })?;
+            let suffix = completions(prior, &options, remaining);
+            let payable = |pools: &ResourcePools, current: TargetPrice| {
+                suffix.iter().any(|later| {
+                    let total = later.combine(current);
+                    self.deflect_quote(context, priority, option.actor, targeted.price(total.mask))
+                        .plan(pools, total.tax)
+                        .is_some()
+                })
             };
             let payment =
                 self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                    pairs
-                        .iter()
-                        .any(|&(_, _, tax, mask)| payable(pools, tax, mask))
+                    options.iter().any(|&current| payable(pools, current))
                 })?;
             let mut offered = vec![false; targets.len()];
             let mut payable_pairs = Vec::new();
             if payment.can_continue() {
-                for &(first, second, tax, mask) in &pairs {
-                    if payable(context.pools, tax, mask) {
+                for ((first, second), current) in indices.into_iter().zip(options) {
+                    if payable(context.pools, current) {
                         offered[first] = true;
                         offered[second] = true;
                         payable_pairs.push((first, second));
                     }
                 }
             }
-            let mut indices = vec![0; targets.len()];
+            let mut mapping = vec![0; targets.len()];
             let mut candidates = Vec::new();
             for (index, (target, offered)) in targets.into_iter().zip(offered).enumerate() {
                 if offered {
-                    indices[index] = u16::try_from(candidates.len())
+                    mapping[index] = u16::try_from(candidates.len())
                         .map_err(|_| SpellError::WrongTargetShape)?;
                     candidates.push(target);
                 }
             }
-            let mut group = payable_group(candidates, rule.count, |tax| {
-                (0..targeted.count().max(1)).any(|mask| payable(context.pools, tax, mask))
-            });
-            group.payable_pairs = Some(
-                payable_pairs
-                    .into_iter()
-                    .map(|(first, second)| [indices[first], indices[second]])
-                    .collect(),
-            );
+            let mut count = rule.count;
+            if count[0] == 0 && !payable(context.pools, TargetPrice::default()) {
+                count[0] = 1;
+            }
+            let mut group = payable_group_with_waivers(candidates, count, Vec::new(), |_| true);
+            if pair {
+                group.payable_pairs = Some(
+                    payable_pairs
+                        .into_iter()
+                        .map(|(first, second)| [mapping[first], mapping[second]])
+                        .collect(),
+                );
+            }
             return Ok(SpellPreview {
                 option,
                 step: PreviewStep::Target(group),
@@ -209,41 +295,62 @@ impl<'p> Spells<'p> {
             });
         }
         let minimum = lowest_group_tax(&targets, rule.count[0])?;
-        if targeted.is_active() {
-            let quoted: Vec<_> = targets
+        let waivers = if rule.count[1] > 1 {
+            targets
                 .iter()
-                .map(|&(target, tax)| {
-                    let mask = self.rebate_mask(eval.host, option.actor, &targeted, [target]);
-                    (
-                        target,
-                        tax,
-                        self.deflect_quote(context, priority, option.actor, targeted.price(mask)),
-                    )
+                .filter_map(|&(target, _)| {
+                    context
+                        .board
+                        .waives_ordered_deflect(context.world, target)
+                        .then_some(target)
                 })
-                .collect();
-            let base = self.deflect_quote(context, priority, option.actor, cost);
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if rule.count[0] == 0 && rule.count[1] > 1 && joint {
+            // A target in any execution may discount the entire play. Reserve
+            // taxes already declared, and allow a later execution to earn the
+            // discount or waive them. The final quote uses only actual picks.
+            let chosen: Vec<_> = declared.iter().flatten().copied().collect();
+            let reserved = self.group_tax(context, eval, rule, &chosen)?;
+            let waived = chosen
+                .iter()
+                .any(|&object| context.board.waives_ordered_deflect(context.world, object))
+                || (remaining > 0 && !waivers.is_empty());
+            let available = self.rebate_mask(
+                eval.host,
+                option.actor,
+                &targeted,
+                chosen
+                    .iter()
+                    .copied()
+                    .chain(targets.iter().map(|&(object, _)| object)),
+            );
+            let funding =
+                self.deflect_quote(context, priority, option.actor, targeted.price(available));
+            let quote = |pools: &ResourcePools, tax: u32| {
+                funding
+                    .plan(
+                        pools,
+                        if waived {
+                            0
+                        } else {
+                            reserved.saturating_add(tax)
+                        },
+                    )
+                    .is_some()
+            };
             let payment =
                 self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                    (rule.count[0] == 0 && base.plan(pools, 0).is_some())
-                        || quoted
-                            .iter()
-                            .any(|(_, tax, quote)| quote.plan(pools, u32::from(*tax)).is_some())
+                    quote(pools, 0) || (!waivers.is_empty() && funding.plan(pools, 0).is_some())
                 })?;
-            let viable: Vec<_> = quoted
-                .into_iter()
-                .filter_map(|(target, tax, quote)| {
-                    (payment.can_continue() && quote.plan(context.pools, u32::from(tax)).is_some())
-                        .then_some((target, tax))
-                })
-                .collect();
-            let group = payable_group(viable, rule.count, |tax| {
-                tax == 0
-                    || rule.count[1] == 1
-                    || (0..targeted.count()).any(|mask| {
-                        self.deflect_quote(context, priority, option.actor, targeted.price(mask))
-                            .plan(context.pools, tax)
-                            .is_some()
-                    })
+            let mut count = rule.count;
+            if !quote(context.pools, 0) {
+                count[0] = 1;
+            }
+            let group = payable_group_with_waivers(targets, count, waivers, |tax| {
+                payment.can_continue() && quote(context.pools, tax)
             });
             return Ok(SpellPreview {
                 option,
@@ -256,7 +363,7 @@ impl<'p> Spells<'p> {
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
                 quote.plan(pools, minimum).is_some()
             })?;
-        let group = payable_group(targets, rule.count, |tax| {
+        let group = payable_group_with_waivers(targets, rule.count, waivers, |tax| {
             payment.can_continue() && quote.plan(context.pools, tax).is_some()
         });
         Ok(SpellPreview {
@@ -304,6 +411,8 @@ impl<'p> Spells<'p> {
             .map(|target| {
                 let tax = if from_trash {
                     0
+                } else if rule.stat_budget.is_some() {
+                    self.budget_target_deflect(context, eval, target)?
                 } else {
                     self.target_deflect(context, eval, target)?.0
                 };
@@ -319,11 +428,20 @@ impl<'p> Spells<'p> {
         rule: &TargetSpecRef<'_>,
         group: &[EntityRef],
     ) -> Result<u32, SpellError> {
-        if self.fixed_trash(eval, rule).is_some() {
+        if self.fixed_trash(eval, rule).is_some()
+            || group
+                .iter()
+                .any(|&target| context.board.waives_ordered_deflect(context.world, target))
+        {
             return Ok(0);
         }
         group.iter().try_fold(0, |total, &target| {
-            Ok(total + u32::from(self.target_deflect(context, eval, target)?.0))
+            let fee = if rule.stat_budget.is_some() {
+                self.budget_target_deflect(context, eval, target)?
+            } else {
+                self.target_deflect(context, eval, target)?.0
+            };
+            Ok(total + u32::from(fee))
         })
     }
 
@@ -357,15 +475,18 @@ pub(super) fn lowest_group_tax(targets: &[(EntityRef, u16)], min: u16) -> Result
     }
 }
 
-pub(super) fn payable_group(
+pub(super) fn payable_group_with_waivers(
     mut targets: Vec<(EntityRef, u16)>,
     [min, max]: [u16; 2],
+    deflect_waivers: Vec<EntityRef>,
     affordable: impl Fn(u32) -> bool,
 ) -> SpellTargetGroup {
     let base_payable = affordable(0);
-    targets.retain(|&(_, tax)| base_payable && (tax == 0 || affordable(u32::from(tax))));
+    targets.retain(|&(_, tax)| {
+        !deflect_waivers.is_empty() || (base_payable && (tax == 0 || affordable(u32::from(tax))))
+    });
     let max = max.min(u16::try_from(targets.len()).unwrap_or(u16::MAX));
-    let cap = if max > 1 {
+    let cap = if max > 1 || !deflect_waivers.is_empty() {
         let mut taxes = targets
             .iter()
             .map(|&(_, tax)| u32::from(tax))
@@ -379,6 +500,8 @@ pub(super) fn payable_group(
         schema: ChoiceSchema::Set { min, max },
         candidates: targets.iter().map(|&(target, _)| target).collect(),
         deflect: targets.into_iter().filter(|&(_, tax)| tax != 0).collect(),
+        deflect_waivers,
+        requires_waiver: !base_payable,
         weights: Vec::new(),
         budget: None,
         deflect_cap: cap,

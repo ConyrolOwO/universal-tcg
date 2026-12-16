@@ -24,6 +24,8 @@ use super::*;
 
 #[path = "performance/audit.rs"]
 mod audit;
+#[path = "performance/batch2_ood.rs"]
+mod batch2_ood;
 #[path = "performance/determinization.rs"]
 mod determinization;
 #[path = "performance/stress.rs"]

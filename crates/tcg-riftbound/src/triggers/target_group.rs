@@ -28,6 +28,7 @@ pub(crate) struct TriggerTargetGroup {
     bind: u32,
     schema: ChoiceSchema,
     actions: Vec<ActionSpec>,
+    waivers: Vec<EntityRef>,
     locations: Option<LocationChoices>,
 }
 
@@ -53,7 +54,7 @@ impl TriggerTargetGroup {
 
     pub(crate) fn offer(
         triggers: &Triggers<'_>,
-        context: &TriggerTargetContext<'_, impl ExprHost>,
+        context: &TriggerTargetContext<'_, crate::board_view::BoardView<'_, '_>>,
         request: TriggerTargetRequest,
         mut visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
         funds: &DeflectFunds<'_>,
@@ -86,20 +87,29 @@ impl TriggerTargetGroup {
             return Ok(None);
         };
         let mut actions = Vec::new();
+        let mut waivers = Vec::new();
         for &object in &offer.candidates {
             if !entity_visible_to(context.world, request.chooser, object, &mut visibility) {
                 continue;
             }
             let actor = capture.origin.actor;
             let cost = funds.amount(triggers, context.host, actor, object)?;
-            if cost > 0 && funds.quote(context.world, actor, cost).is_none() {
-                continue;
+            if context.host.waives_deflect(object) {
+                waivers.push(object);
             }
             actions.push(ActionSpec {
                 kind: TriggerActionKind::Target as u16,
                 subject: Some(object),
                 cost_ref: cost,
                 ..ActionSpec::default()
+            });
+        }
+        if waivers.is_empty() || target.count[1] < 2 {
+            actions.retain(|action| {
+                action.cost_ref == 0
+                    || funds
+                        .quote(context.world, capture.origin.actor, action.cost_ref)
+                        .is_some()
             });
         }
         let max = offer.count[1].min(u16::try_from(actions.len()).unwrap_or(u16::MAX));
@@ -115,6 +125,7 @@ impl TriggerTargetGroup {
             bind: offer.bind,
             schema: ChoiceSchema::Set { min: 0, max },
             actions,
+            waivers,
             locations,
         }))
     }
@@ -137,14 +148,34 @@ impl TriggerTargetGroup {
         self.actions.clear();
         self.schema = ChoiceSchema::Option;
         while let Some(zone) = choices.remaining.pop_front() {
+            let waived = choices
+                .selected
+                .iter()
+                .any(|card| self.waivers.contains(card));
+            let future_waiver = self.waivers.iter().any(|&card| {
+                context
+                    .host
+                    .entity_zone(card)
+                    .is_some_and(|site| choices.remaining.contains(&site))
+            });
+            let payable = |total| {
+                waived
+                    || future_waiver
+                    || total == 0
+                    || funds.quote(context.world, actor, total).is_some()
+            };
             for &object in &choices.offered {
                 if context.host.entity_zone(object) != Some(zone) {
                     continue;
                 }
-                let cost = funds.amount(triggers, context.host, actor, object)?;
-                if choices.paid_power.checked_add(cost).is_some_and(|total| {
-                    total == 0 || funds.quote(context.world, actor, total).is_some()
-                }) {
+                let cost = if waived {
+                    0
+                } else {
+                    funds.amount(triggers, context.host, actor, object)?
+                };
+                if self.waivers.contains(&object)
+                    || choices.paid_power.checked_add(cost).is_some_and(payable)
+                {
                     self.actions.push(ActionSpec {
                         kind: TriggerActionKind::Target as u16,
                         subject: Some(object),
@@ -155,11 +186,13 @@ impl TriggerTargetGroup {
                 }
             }
             if !self.actions.is_empty() {
-                self.actions.push(ActionSpec {
-                    kind: TriggerActionKind::Decline as u16,
-                    aux: u16::from(zone.0),
-                    ..ActionSpec::default()
-                });
+                if payable(choices.paid_power) {
+                    self.actions.push(ActionSpec {
+                        kind: TriggerActionKind::Decline as u16,
+                        aux: u16::from(zone.0),
+                        ..ActionSpec::default()
+                    });
+                }
                 return Ok(None);
             }
         }
@@ -212,10 +245,14 @@ impl TriggerTargetGroup {
                 .locations
                 .as_mut()
                 .ok_or(TriggerTargetError::Unsupported)?;
-            choices.paid_power = choices
-                .paid_power
-                .checked_add(action.cost_ref)
-                .ok_or(TriggerTargetError::InvalidOption)?;
+            choices.paid_power = if self.waivers.contains(&subject) {
+                0
+            } else {
+                choices
+                    .paid_power
+                    .checked_add(action.cost_ref)
+                    .ok_or(TriggerTargetError::InvalidOption)?
+            };
             choices.selected.push(subject);
         }
         Ok(())
@@ -266,7 +303,10 @@ impl TriggerTargetGroup {
                     .ok_or(TriggerTargetError::InvalidOption)?;
                 Ok(target)
             })
-            .collect::<Result<_, TriggerTargetError>>()?;
+            .collect::<Result<Vec<_>, TriggerTargetError>>()?;
+        if targets.iter().any(|target| self.waivers.contains(target)) {
+            cost = 0;
+        }
         Ok((
             Announcement {
                 accepted: true,

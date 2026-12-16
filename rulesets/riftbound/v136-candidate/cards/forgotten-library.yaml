@@ -1,0 +1,17 @@
+card: riftbound:forgotten-library
+effects:
+  - kind: triggered
+    id: rules-completed-spell
+    active_zones: [battlefields]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      completed_play:
+        card_type: spell
+        minimum_paid: [{resource: energy, minimum: 4}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: inspect_top
+          player: {kind: actor}
+          zone: {kind: owned, zone: deck, owner: {kind: actor}}

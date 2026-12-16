@@ -1,0 +1,46 @@
+card: riftbound:illaoi-prophet-of-the-great-kraken
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: &self {kind: entity, entity: {kind: self}}
+    body: &tentacle
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:tentacle
+          count: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-conquer
+    active_zones: [battlefield]
+    event: {event: conquer, subject: *self}
+    body: *tentacle
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event: {event: hold, subject: *self}
+    body: *tentacle
+static_abilities:
+  - id: rules-friendly-tokens
+    active_zones: [base, battlefield]
+    filter: *self
+    layer: self_stats
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: unit}
+                - {kind: is_token}
+                - {kind: controlled_by, player: {kind: actor}}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]

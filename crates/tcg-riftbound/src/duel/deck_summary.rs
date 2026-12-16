@@ -182,7 +182,7 @@ mod tests {
             }
         }
         let mut invalid = main.clone();
-        invalid.remove(&*main.keys().next().unwrap());
+        invalid.remove(main.keys().next().unwrap());
         assert!(d.track_main_copies([&invalid, &main]).is_err());
         d.track_main_copies([&main, &main]).unwrap();
         assert!(d.track_main_copies([&main, &main]).is_err());

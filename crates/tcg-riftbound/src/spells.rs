@@ -104,6 +104,11 @@ use crate::{
 pub trait SpellState {
     fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's;
 
+    /// Additional printed-price executions elected before declaring this card.
+    fn paid_base_repeats(&self, _source: EntityRef) -> u16 {
+        0
+    }
+
     fn may_play_spell(&self, _actor: SeatId) -> bool {
         true
     }
@@ -335,6 +340,8 @@ pub struct SpellTargetBallot {
     schema: ChoiceSchema,
     budget: Option<SpellTargetBudget>,
     deflect_cap: Option<u32>,
+    deflect_waivers: Vec<EntityRef>,
+    requires_waiver: bool,
     payable_pairs: Option<Vec<[u16; 2]>>,
     actions: Vec<ActionSpec>,
 }
@@ -393,6 +400,8 @@ impl SpellTargetBallot {
                     ..ActionSpec::default()
                 })
                 .collect(),
+            deflect_waivers: group.deflect_waivers,
+            requires_waiver: group.requires_waiver,
             payable_pairs: group.payable_pairs,
         }
     }
@@ -410,7 +419,13 @@ impl SpellTargetBallot {
     }
 
     pub const fn deflect_cap(&self) -> Option<u32> {
-        self.deflect_cap
+        // A more expensive prefix can still be completed by a waiving target.
+        // Only expose a linear cap when it applies to all legal selections.
+        if self.deflect_waivers.is_empty() {
+            self.deflect_cap
+        } else {
+            None
+        }
     }
 
     /// Exact jointly payable pairs in projected candidate order, when available.
@@ -471,7 +486,13 @@ impl SpellTargetBallot {
             .iter()
             .map(|&index| u32::from(self.actions[usize::from(index)].cost_ref))
             .sum::<u32>();
-        if self.deflect_cap.is_some_and(|cap| tax > cap) {
+        if (self.requires_waiver || self.deflect_cap.is_some_and(|cap| tax > cap))
+            && !response.options.iter().any(|&index| {
+                self.actions[usize::from(index)]
+                    .subject
+                    .is_some_and(|target| self.deflect_waivers.contains(&target))
+            })
+        {
             return Err(SpellError::Unaffordable);
         }
         response
@@ -512,7 +533,15 @@ pub struct CastSpell {
     chain_target: Option<ChainTargetChoice>,
     extra_chain_targets: Vec<ChainTargetChoice>,
     execution_count: u16,
+    base_repeats: u16,
+    extra_zones: Vec<ExecutionZone>,
     declared_objects: Vec<EntityRef>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExecutionZone {
+    First(tcg_ir::play_spec::declared_zone::ZoneFirstChoice),
+    Declared(tcg_ir::play_spec::declared_zone::DeclaredZoneChoice),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -530,6 +559,15 @@ impl SpellExit {
 }
 
 impl CastSpell {
+    fn execution_zone(&self, index: u16) -> Option<ExecutionZone> {
+        if index == 0 {
+            self.zone_first
+                .map(ExecutionZone::First)
+                .or_else(|| self.declared_zone.map(ExecutionZone::Declared))
+        } else {
+            self.extra_zones.get(usize::from(index - 1)).copied()
+        }
+    }
     pub(crate) fn preselected_zone(&self) -> Option<ZoneId> {
         self.zone_first
             .map(|zone| zone.destination())
@@ -971,9 +1009,7 @@ impl<'p> Spells<'p> {
         }
         let group = match preview.step {
             PreviewStep::Target(group) => group,
-            PreviewStep::Repeat(_) => {
-                self.repeat_target_group(context, priority, option, None, None)?
-            }
+            PreviewStep::Repeat(_) => self.skipped_repeat_group(context, priority, option)?,
             PreviewStep::Ready
             | PreviewStep::Chain(_)
             | PreviewStep::ZoneFirst(_)
@@ -987,6 +1023,8 @@ impl<'p> Spells<'p> {
         self.recheck_group(context, option, &group, &targets)?;
         if group.budget != ballot.budget
             || group.deflect_cap != ballot.deflect_cap
+            || group.deflect_waivers != ballot.deflect_waivers
+            || group.requires_waiver != ballot.requires_waiver
             || group.payable_pairs != ballot.payable_pairs
         {
             return Err(SpellError::StaleDeclaration);
@@ -1073,10 +1111,8 @@ impl<'p> Spells<'p> {
                 | CostOverrideRef::Alternative(_)
                 | CostOverrideRef::Discount(_)
                 | CostOverrideRef::Free,
-            ) if matches!(
-                target.count,
-                [0, 1] | [1, 1] | [0, 2] | [0, 3] | [0, u16::MAX]
-            ) || target_payment::is_same_zone_pair(spec, target) =>
+            ) if matches!(target.count, [0, 1..=u16::MAX] | [1, 1])
+                || target_payment::is_same_zone_pair(spec, target) =>
             {
                 Some(target)
             }
@@ -1104,10 +1140,15 @@ impl<'p> Spells<'p> {
             source,
         };
         let cost = if waived {
-            BoxCost {
-                energy: 0,
-                power: PowerRequirement::None,
-            }
+            self.include_base_repeats(
+                context,
+                source,
+                spec.card,
+                BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::None,
+                },
+            )?
         } else {
             self.box_cost(context, &eval, spec.card, cost_override)?
         };
@@ -1147,7 +1188,12 @@ impl<'p> Spells<'p> {
                 &eval,
                 option,
                 rule,
-                (&cost, locked),
+                target_payment::TargetPayment {
+                    cost: &cost,
+                    locked,
+                    declared: &[],
+                    remaining: usize::from(context.board.paid_base_repeats(source)),
+                },
             );
         }
         if let Some(budget) = stat_budget::ordinary_budget(spec) {
@@ -1161,7 +1207,10 @@ impl<'p> Spells<'p> {
         let power_decision = has_target || power_amount(&cost.power) > 0;
         let payment =
             self.preview_payment(context, priority, actor, &cost, power_decision, |pools| {
-                quote.plan(pools, minimum_tax).is_some()
+                let executions = 1 + u32::from(context.board.paid_base_repeats(source));
+                quote
+                    .plan(pools, minimum_tax.saturating_mul(executions))
+                    .is_some()
             })?;
         let step = match (&spec.repeat_costs[..], target) {
             ([], None) if selected.opponent => PreviewStep::Opponent(
@@ -1173,7 +1222,14 @@ impl<'p> Spells<'p> {
             },
             ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
             ([repeat], Some(rule)) if matches!(rule.count, [0, 3] | [1, 1]) => PreviewStep::Repeat(
-                self.repeat_fee(&quote, context.pools, &eval, repeat, minimum_tax)?,
+                self.repeat_fee(
+                    &quote,
+                    context.pools,
+                    &eval,
+                    repeat,
+                    minimum_tax
+                        .saturating_mul(2 + u32::from(context.board.paid_base_repeats(source))),
+                )?,
             ),
             _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
@@ -1200,6 +1256,8 @@ impl<'p> Spells<'p> {
         Ok(SpellTargetGroup {
             candidates,
             deflect: Vec::new(),
+            deflect_waivers: Vec::new(),
+            requires_waiver: false,
             weights: Vec::new(),
             budget: None,
             deflect_cap: None,
@@ -1504,6 +1562,10 @@ impl<'p> Spells<'p> {
             }
             priority.check_instructed_announcement(permission.parent, plan.request.actor)?;
         }
+        let base_repeats = context.board.paid_base_repeats(plan.request.source);
+        let execution_count = execution_count
+            .checked_add(base_repeats)
+            .ok_or(SpellError::WrongTargetShape)?;
         let policy = self.policy(context, plan);
         let mut paid = play::play(context.world, context.pools, &policy, &plan.request)?;
         if let Some(Some(donor)) = context
@@ -1542,6 +1604,8 @@ impl<'p> Spells<'p> {
             chain_target: plan.chain_target,
             extra_chain_targets: plan.extra_chain_targets.clone(),
             execution_count,
+            base_repeats,
+            extra_zones: plan.extra_zones.clone(),
         };
         // The insertion was checked during preparation with this exclusive borrow.
         if let Some(permission) = instruction {
@@ -1613,7 +1677,11 @@ impl<'p> Spells<'p> {
             return self.prepare_modal_execution(context, item, spec, index);
         }
         let targets = spec
-            .resolution_targets(&item.paid.receipt, &item.paid.targets)?
+            .resolution_targets_with_extra(
+                &item.paid.receipt,
+                &item.paid.targets,
+                item.base_repeats,
+            )?
             .nth(usize::from(index))
             .ok_or(SpellError::ExecutionIndex(index))?;
         let policy = SpellPolicy {
@@ -1626,7 +1694,10 @@ impl<'p> Spells<'p> {
             locked_target: item.origin.locked_target_zone(spec).or_else(|| {
                 spec.zone_first
                     .filter(|rule| rule.target_in_selected_zone)
-                    .and_then(|_| item.zone_first.map(|choice| choice.destination()))
+                    .and_then(|_| match item.execution_zone(index) {
+                        Some(ExecutionZone::First(choice)) => Some(choice.destination()),
+                        _ => None,
+                    })
             }),
             reveal: None,
         };
@@ -1738,7 +1809,7 @@ impl<'p> Spells<'p> {
                     host: &host,
                 },
             )?
-        } else if let Some(zone) = item.declared_zone {
+        } else if let Some(ExecutionZone::Declared(zone)) = item.execution_zone(chain_index) {
             Vm::new_with_declared_zone(
                 self.pack,
                 item.definition,
@@ -1747,7 +1818,7 @@ impl<'p> Spells<'p> {
                 targets,
                 zone,
             )?
-        } else if let Some(zone) = item.zone_first {
+        } else if let Some(ExecutionZone::First(zone)) = item.execution_zone(chain_index) {
             Vm::new_with_preselected_zone(
                 self.pack,
                 item.definition,
@@ -2040,10 +2111,15 @@ impl<'p> Spells<'p> {
                     {
                         return Err(SpellError::StaleDeclaration);
                     }
-                    BoxCost {
-                        energy: 0,
-                        power: PowerRequirement::None,
-                    }
+                    self.include_base_repeats(
+                        context,
+                        source,
+                        spec.card,
+                        BoxCost {
+                            energy: 0,
+                            power: PowerRequirement::None,
+                        },
+                    )?
                 } else {
                     self.box_cost(context, &eval, spec.card, cost_override)?
                 };
@@ -2108,6 +2184,7 @@ impl<'p> Spells<'p> {
             spec: selected.spec,
             zone_first,
             declared_zone: None,
+            extra_zones: Vec::new(),
             timing: selected.timing,
             timing_id: selected.timing_id,
             resolve_slot: selected.resolve_slot,
@@ -2344,7 +2421,7 @@ impl<'p> Spells<'p> {
             .board
             .apply_combat_spell_cost(context.world, eval.actor, eval.source, &mut cost)?;
         if matches!(cost_override, CostOverrideRef::Free) {
-            return Ok(cost);
+            return self.include_base_repeats(context, eval.source, card, cost);
         }
         context
             .board
@@ -2363,7 +2440,7 @@ impl<'p> Spells<'p> {
             }
             _ => return Err(SpellError::Unsupported(card)),
         }
-        Ok(cost)
+        self.include_base_repeats(context, eval.source, card, cost)
     }
 
     fn effect_slot(&self, card: CardDefId, slots: Range<u32>) -> Result<u32, SpellError> {
@@ -2503,6 +2580,8 @@ struct SpellTargetGroup {
     schema: ChoiceSchema,
     candidates: Vec<EntityRef>,
     deflect: Vec<(EntityRef, u16)>,
+    deflect_waivers: Vec<EntityRef>,
+    requires_waiver: bool,
     weights: Vec<(EntityRef, u16)>,
     budget: Option<SpellTargetBudget>,
     deflect_cap: Option<u32>,
@@ -2572,6 +2651,7 @@ fn signed_payment_sources(
 
 struct SpellPlan<'p> {
     spec: Arc<PlaySpecRef<'p>>,
+    extra_zones: Vec<ExecutionZone>,
     timing: Timing,
     timing_id: u16,
     resolve_slot: u32,
@@ -2651,13 +2731,17 @@ impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
             })
     }
 
-    fn modes_allow(&self, _: &WorldState, _: SeatId, _: EntityRef, modes: &[u16]) -> bool {
+    fn modes_allow(&self, _: &WorldState, _: SeatId, source: EntityRef, modes: &[u16]) -> bool {
         let Some(selection) = &self.spec.modes else {
             return modes.is_empty();
         };
-        !modes.is_empty()
+        let original = modes
+            .len()
+            .saturating_sub(usize::from(self.board.paid_base_repeats(source)));
+        original > 0
             && modes.iter().enumerate().all(|(index, mode)| {
-                usize::from(*mode) < selection.options.len() && !modes[..index].contains(mode)
+                usize::from(*mode) < selection.options.len()
+                    && (index >= original || !modes[..index].contains(mode))
             })
     }
 

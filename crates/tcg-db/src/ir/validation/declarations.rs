@@ -99,7 +99,8 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
                 "an extra destination requires a default play route",
             ));
         }
-        let (zone, card_type) = match destination {
+        let zone = match destination {
+            ExtraPlayDestination::ActorAttacking { zone_kind } => zone_kind,
             ExtraPlayDestination::UncontrolledWithout {
                 zone_kind,
                 card_type,
@@ -107,10 +108,12 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
             | ExtraPlayDestination::OpponentWith {
                 zone_kind,
                 card_type,
-            } => (zone_kind, card_type),
+            } => {
+                ctx.require("card_type", card_type)?;
+                zone_kind
+            }
         };
         ctx.require("zone", zone)?;
-        ctx.require("card_type", card_type)?;
     }
     if let Some(pair) = &play.ordered_pair
         && (!matches!(play.targets.as_slice(), [first, second]

@@ -1839,6 +1839,24 @@
     "ExtraPlayDestination": {
       "oneOf": [
         {
+          "description": "The zone where the acting player currently holds the attacking role.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "actor_attacking"
+            },
+            "zone_kind": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone_kind"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "card_type": {
@@ -1905,6 +1923,20 @@
             "kind": {
               "type": "string",
               "const": "moved_this_turn"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Token identity is retained when an object copies a printed card.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "is_token"
             }
           },
           "additionalProperties": false,
@@ -3878,6 +3910,28 @@
           ]
         },
         {
+          "description": "本回合下一次打出指定类型牌时，可额外支付其印刷费用，独立再执行一次。",
+          "type": "object",
+          "properties": {
+            "card_type": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "grant_next_play_repeat_until_turn_end"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "card_type"
+          ]
+        },
+        {
           "description": "私下查看玩家所属区域的顶牌，可保持原位或移至同一区域的底部。",
           "type": "object",
           "properties": {
@@ -4237,6 +4291,28 @@
           "additionalProperties": false,
           "required": [
             "kind",
+            "cards"
+          ]
+        },
+        {
+          "description": "指定实际执行消灭动作的玩家，保留原效果来源。",
+          "type": "object",
+          "properties": {
+            "cards": {
+              "$ref": "#/$defs/EntitySetExpr"
+            },
+            "kind": {
+              "type": "string",
+              "const": "destroy_by"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
             "cards"
           ]
         },

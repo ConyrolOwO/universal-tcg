@@ -509,10 +509,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         origin: Origin,
         intent: &VmIntent,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
-        if let VmIntent::Destroy { cards } = intent {
+        let destruction = match intent {
+            VmIntent::Destroy { cards } => Some((origin.actor, cards)),
+            VmIntent::DestroyBy { player, cards } => Some((*player, cards)),
+            _ => None,
+        };
+        if let Some((actor, cards)) = destruction {
             let next = self
                 .begin_deaths(DeathBatch::Destroy {
-                    actor: origin.actor,
+                    actor,
                     source: Some(origin.source),
                     cards,
                 })

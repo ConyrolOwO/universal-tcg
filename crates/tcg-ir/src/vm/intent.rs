@@ -178,6 +178,12 @@ pub enum VmIntent {
         player: SeatId,
         count: u32,
     },
+    /// The next matching play this turn may pay its printed cost again for
+    /// one additional, independently declared execution.
+    GrantNextPlayRepeatUntilTurnEnd {
+        player: SeatId,
+        card_type: u32,
+    },
     /// Privately inspect the player's top object. It may stay in place or move
     /// to the bottom of the same zone. An empty zone needs no choice.
     InspectTop {
@@ -270,6 +276,11 @@ pub enum VmIntent {
         host: EntityRef,
     },
     Destroy {
+        cards: Vec<EntityRef>,
+    },
+    /// The specified player performs this action on behalf of the original effect.
+    DestroyBy {
+        player: SeatId,
         cards: Vec<EntityRef>,
     },
     /// Commit after damage choices settle and before scanning the resulting
@@ -491,6 +502,12 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                         ))?,
                 }
             }
+            t if t == symbol_tag("grant_next_play_repeat_until_turn_end") => {
+                VmIntent::GrantNextPlayRepeatUntilTurnEnd {
+                    player: self.context.player(args.node_id("player")?)?,
+                    card_type: self.symbol(args, "card_type", "card_type")?,
+                }
+            }
             t if t == symbol_tag("inspect_top") => VmIntent::InspectTop {
                 player: self.context.player(args.node_id("player")?)?,
                 zone: self.context.zone(args.node_id("zone")?)?,
@@ -570,6 +587,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 zone_kind: self.symbol(args, "zone", "zone")?,
             },
             t if t == symbol_tag("destroy") => VmIntent::Destroy {
+                cards: self.context.set(args.node_id("cards")?)?,
+            },
+            t if t == symbol_tag("destroy_by") => VmIntent::DestroyBy {
+                player: self.context.player(args.node_id("player")?)?,
                 cards: self.context.set(args.node_id("cards")?)?,
             },
             t if t == symbol_tag("register_turn_replacement") => {

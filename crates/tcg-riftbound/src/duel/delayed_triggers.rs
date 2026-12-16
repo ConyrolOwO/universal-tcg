@@ -56,11 +56,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn capture_delayed_event(&mut self, event: &Event<Committed<'_>>) -> Result<usize> {
+        self.capture_delayed_with_snapshot(event, None)
+    }
+
+    pub(super) fn capture_delayed_with_snapshot(
+        &mut self,
+        event: &Event<Committed<'_>>,
+        casualty: Option<crate::combat_apply::UnitBeforeCombatEvent>,
+    ) -> Result<usize> {
         if self.reflexive_play.queue.delayed_len() == 0 {
             return Ok(0);
         }
         let mut queue = std::mem::take(&mut self.reflexive_play.queue);
-        let host = self.view();
+        // A departure has already advanced the object's incarnation. Compare the
+        // saved binding to the event snapshot, never to a later copy on the board.
+        let live = self.view();
+        let host = crate::triggers::SnapshotView::for_event(&live, event, casualty);
         let captured = queue.observe_with_captures(
             event,
             event.payload.subject.map(|subject| subject.object),

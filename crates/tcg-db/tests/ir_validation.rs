@@ -28,6 +28,86 @@ fn rejects(yaml: &str, message: &str) {
 }
 
 #[test]
+fn validate_directory_resolves_sibling_cards_without_accepting_unknown_references() {
+    use std::{fs, process::Command};
+
+    let temp = tempfile::tempdir().unwrap();
+    let schema = temp.path().join("schema.yaml");
+    let cards = temp.path().join("cards");
+    let nested = cards.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(&schema, DICT.replace("cards: [example:sample]", "")).unwrap();
+    fs::write(cards.join("README.md"), "not a program").unwrap();
+    let validate = || {
+        Command::new(env!("CARGO_BIN_EXE_tcg-db"))
+            .arg("validate-ir")
+            .arg(&schema)
+            .arg(&cards)
+            .output()
+            .unwrap()
+    };
+    assert!(!validate().status.success());
+    fs::write(
+        cards.join("producer.yaml"),
+        r#"card: example:sample
+effects:
+- kind: resolve
+  id: effect
+  body:
+  - op: emit_intent
+    intent:
+      kind: play_unit_tokens
+      player: {kind: actor}
+      token_card: example:token
+      count: {kind: constant, value: 1}
+"#,
+    )
+    .unwrap();
+    let missing = validate();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("example:token"));
+    fs::write(nested.join("token.yml"), "card: example:token\n").unwrap();
+    let valid = validate();
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    fs::write(&schema, DICT).unwrap();
+    assert!(!validate().status.success());
+}
+
+#[test]
+fn delegated_destruction_requires_a_player_and_an_entity_set() {
+    let valid = r#"card: example:sample
+effects:
+- kind: resolve
+  id: effect
+  body:
+  - op: bind
+    bind: chooser
+    value: {kind: player, value: {kind: opponent, player: {kind: actor}}}
+  - op: bind
+    bind: objects
+    value: {kind: entity_set, value: {kind: matching, filter: {kind: zone_kind, zone: board}}}
+  - op: emit_intent
+    intent:
+      kind: destroy_by
+      player: {kind: register, name: chooser}
+      cards: {kind: register, name: objects}
+"#;
+    check(valid).unwrap();
+    rejects(
+        &valid.replace("name: chooser", "name: objects"),
+        "expected Player",
+    );
+    rejects(
+        &valid.replace("name: objects", "name: chooser"),
+        "expected EntitySet",
+    );
+}
+
+#[test]
 fn declaration_only_filters_are_confined_to_target_conjuncts() {
     let valid = r#"card: example:sample
 play:

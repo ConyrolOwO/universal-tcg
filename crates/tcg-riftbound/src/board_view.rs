@@ -99,6 +99,7 @@ struct Printed<'p> {
     base: BaseProperties,
     stats: u16,
     traits: u128,
+    token: bool,
     keywords: KeywordBitset,
     domains: Vec<&'p str>,
 }
@@ -129,8 +130,17 @@ pub struct BoardFacts {
     pub(crate) buff_layers: BTreeMap<EntityRef, u64>,
     pub(crate) buff_election: Option<crate::spells::buff_payment::BuffElection>,
     next_card_discounts: [(u32, u32); 2],
+    pub(crate) next_spell_repeats: [u16; 2],
+    pub(crate) repeat_election: Option<RepeatElection>,
     pub(crate) instructed_spell: Option<crate::spells::InstructedSpellPermission>,
     pub(crate) temporary_flow: BTreeSet<(SeatId, EntityRef)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RepeatElection {
+    pub source: EntityRef,
+    pub offered: u16,
+    pub paid: u16,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -216,6 +226,10 @@ impl BoardFacts {
             self.combat_might_bonuses.clear();
         }
         self.combat_site = site;
+    }
+
+    pub(crate) fn is_attacking(&self, actor: SeatId, site: ZoneId) -> bool {
+        self.combat_site == Some((site, actor))
     }
 
     pub(crate) fn grant_combat_might(&mut self, target: EntityRef, amount: i32) {
@@ -598,6 +612,14 @@ struct SpellBoard<'a, 'p> {
 }
 
 impl SpellState for SpellBoard<'_, '_> {
+    fn paid_base_repeats(&self, source: EntityRef) -> u16 {
+        self.services
+            .facts
+            .repeat_election
+            .filter(|election| election.source == source)
+            .map_or(0, |election| election.paid)
+    }
+
     fn may_play_spell(&self, actor: SeatId) -> bool {
         self.services
             .facts
@@ -656,6 +678,10 @@ impl SpellState for SpellBoard<'_, '_> {
         self.model
             .view(world, services)
             .effective_deflect(target, keyword)
+    }
+
+    fn waives_ordered_deflect(&self, world: &WorldState, target: EntityRef) -> bool {
+        self.model.view(world, self.services).waives_deflect(target)
     }
 
     fn waives_source_deflect(&self, world: &WorldState, actor: SeatId, source: EntityRef) -> bool {
@@ -1020,7 +1046,26 @@ impl<'p> BoardView<'_, 'p> {
             .try_fold(0u32, |sum, (_, amount)| sum.checked_add(amount))
     }
 
+    /// A battlefield can waive the entire declaration's surcharge without
+    /// removing any keywords or changing subsequent declarations.
+    pub(crate) fn waives_deflect(&self, target: EntityRef) -> bool {
+        let Some(site) = self.entity_zone(target) else {
+            return false;
+        };
+        if self.model.catalog.battlefield_kind != self.zone_kind(site) {
+            return false;
+        }
+        self.site_card(site).is_some_and(|field| {
+            self.controller(target).is_some_and(|actor| {
+                self.restricts_action_on(actor, field, target, "charge_deflect")
+            })
+        })
+    }
+
     pub(crate) fn effective_deflect(&self, entity: EntityRef, keyword: u32) -> Option<u16> {
+        if self.waives_deflect(entity) {
+            return Some(0);
+        }
         let extra = u16::try_from(self.extra_keyword_amount(entity, keyword)?).ok()?;
         if extra == 0 {
             return None;
@@ -1216,7 +1261,7 @@ impl ExprHost for BoardView<'_, '_> {
         if self.model.catalog.combat.attacking == Some(counter) {
             let (location, controller) = (self.entity_zone(entity)?, self.controller(entity)?);
             return Some(i32::from(
-                self.services.facts.combat_site == Some((location, controller)),
+                self.services.facts.is_attacking(controller, location),
             ));
         }
         if self.model.catalog.combat.attacking_excess == Some(counter) {
@@ -1289,6 +1334,13 @@ impl ExprHost for BoardView<'_, '_> {
             return Some(route == card_type);
         }
         Some(self.model.derived(self.world, entity)?.types & (1 << card_type) != 0)
+    }
+
+    fn is_token(&self, entity: EntityRef) -> Option<bool> {
+        let printed = self
+            .model
+            .card(self.world.resolve_entity(entity)?.definition)?;
+        Some(printed.token || self.services.facts.is_copied_token(entity))
     }
 
     fn has_trait(&self, entity: EntityRef, trait_id: u32) -> Option<bool> {
@@ -1376,6 +1428,9 @@ impl<'p> Printed<'p> {
             base,
             stats,
             traits,
+            token: super_types
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case("token")),
             keywords,
             domains: list("domains")?,
         })

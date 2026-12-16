@@ -1,0 +1,7 @@
+card: riftbound:shen-kinkou
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}

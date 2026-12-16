@@ -299,6 +299,25 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         Ok(Some(HostStep::Complete(applied(1, Some(chain)))))
     }
 
+    pub(super) fn quote_staged_spell(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<Option<SpellOption>> {
+        if !self.facts.instructed_spell.is_some_and(|permission| {
+            permission.staged && permission.actor == actor && permission.source == source
+        }) {
+            return Ok(None);
+        }
+        match self.quote_scoped_spell(actor, source) {
+            Ok(quote) => Ok(Some(quote)),
+            Err(
+                SpellError::Unaffordable | SpellError::WrongTargetShape | SpellError::InvalidSource,
+            ) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(super) fn open_scoped_spell_after_cleanup(
         &mut self,
         parent: ChainId,
@@ -312,23 +331,17 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if self.instructed_spells.opened {
             return Ok(Some(Window::CleaningUp(parent)));
         }
-        let option = match self.quote_scoped_spell(permission.actor, permission.source) {
-            Ok(quote) => quote,
-            Err(
-                SpellError::Unaffordable | SpellError::WrongTargetShape | SpellError::InvalidSource,
-            ) => {
-                let trash = self
-                    .zones()
-                    .owned(permission.actor, SeatZone::Trash)
-                    .ok_or(VmError::InvalidChoice)?;
-                if self.is_live(permission.source) {
-                    move_scoped_spell(&mut self.entry.world, permission.source, trash)?;
-                }
-                self.facts.instructed_spell = None;
-                self.rebuild_observers(None)?;
-                return Ok(None);
+        let Some(option) = self.quote_staged_spell(permission.actor, permission.source)? else {
+            let trash = self
+                .zones()
+                .owned(permission.actor, SeatZone::Trash)
+                .ok_or(VmError::InvalidChoice)?;
+            if self.is_live(permission.source) {
+                move_scoped_spell(&mut self.entry.world, permission.source, trash)?;
             }
-            Err(error) => return Err(error.into()),
+            self.facts.instructed_spell = None;
+            self.rebuild_observers(None)?;
+            return Ok(None);
         };
         if self
             .offer_show_off(PriorityAction::Spell(option))?

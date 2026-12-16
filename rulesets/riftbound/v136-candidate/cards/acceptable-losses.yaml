@@ -1,0 +1,56 @@
+card: riftbound:acceptable-losses
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: branch
+    condition: {kind: is_active_player, player: {kind: actor}}
+    then:
+    - &caster
+      op: call_subroutine
+      name: lose-gear
+      args: [{kind: player, value: {kind: actor}}]
+    - &opponent
+      op: call_subroutine
+      name: lose-gear
+      args: [{kind: player, value: {kind: opponent, player: {kind: actor}}}]
+    else: [*opponent, *caster]
+subroutines:
+- id: lose-gear
+  parameters: [{name: chooser, register_type: player}]
+  return_type: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter: &gear
+            kind: all
+            filters:
+            - {kind: card_type, card_type: gear}
+            - {kind: controlled_by, player: &chooser {kind: input, name: chooser}}
+            - kind: any_of
+              filters:
+              - {kind: zone_kind, zone: base}
+              - {kind: zone_kind, zone: battlefield}
+      right: {kind: constant, value: 0}
+    then:
+    - op: select_cards
+      player: *chooser
+      filter: *gear
+      count: [1, 1]
+      visibility: public
+      bind: chosen
+    - op: emit_intent
+      intent: {kind: destroy_by, player: *chooser, cards: {kind: register, name: chosen}}
+    else: []

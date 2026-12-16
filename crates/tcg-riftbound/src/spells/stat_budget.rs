@@ -1,4 +1,4 @@
-//! Non-Repeat, nonnegative stat-budget declarations and resolution repairs.
+//! Nonnegative stat-budget declarations and resolution repairs.
 
 use tcg_ir::{
     play_spec::{StatBudgetRef, TargetSpecRef},
@@ -33,6 +33,51 @@ pub(super) fn ordinary_budget<'a, 'p>(
     (!budget.require_same_zone).then_some((target, budget))
 }
 
+pub(super) fn budget_group(
+    host: &impl ExprHost,
+    budget: StatBudgetRef<'_>,
+    mut targets: Vec<(EntityRef, u16)>,
+    waivers: Vec<EntityRef>,
+    min: u16,
+    affordable: impl Fn(u32) -> bool,
+) -> Result<SpellTargetGroup, SpellError> {
+    let mut weights = Vec::with_capacity(targets.len());
+    for &(target, _) in &targets {
+        let weight = budget
+            .weight(host, target)
+            .and_then(|weight| u16::try_from(weight.max(0)).ok())
+            .ok_or(SpellError::NeedsRule(SpellGapReason::Declaration))?;
+        weights.push((target, weight));
+    }
+    // The waiver and the otherwise unaffordable target must fit in the
+    // same execution's stat budget, even if other executions cost nothing.
+    if let Some(least) = weights
+        .iter()
+        .filter_map(|&(target, weight)| waivers.contains(&target).then_some(u32::from(weight)))
+        .min()
+    {
+        targets.retain(|&(target, tax)| {
+            affordable(u32::from(tax))
+                || waivers.contains(&target)
+                || weights.iter().any(|&(object, weight)| {
+                    object == target && least + u32::from(weight) <= budget.limit
+                })
+        });
+    }
+    let mut group =
+        target_payment::payable_group_with_waivers(targets, [min, u16::MAX], waivers, affordable);
+    group.weights = weights;
+    group.budget = Some(SpellTargetBudget {
+        max_total_stat: budget.limit,
+        max_total_deflect: group
+            .deflect_waivers
+            .is_empty()
+            .then_some(group.deflect_cap)
+            .flatten(),
+    });
+    Ok(group)
+}
+
 impl<'p> Spells<'p> {
     pub(super) fn preview_budget_group(
         &self,
@@ -43,50 +88,27 @@ impl<'p> Spells<'p> {
         (rule, budget): (&TargetSpecRef<'_>, StatBudgetRef<'_>),
         cost: &BoxCost,
     ) -> Result<SpellPreview, SpellError> {
-        let candidates = self.matching_targets(context.world, eval, rule, None)?;
+        let candidates = self.taxed_targets(context, eval, rule, None)?;
         let quote = self.deflect_quote(context, priority, option.actor, cost);
         let payment =
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
                 quote.plan(pools, 0).is_some()
             })?;
-        let mut legal = Vec::new();
-        let mut weights = Vec::new();
-        let mut deflect = Vec::new();
-        if payment.can_continue() {
-            for candidate in candidates {
-                let tax = self.budget_target_deflect(context, eval, candidate)?;
-                if quote.plan(context.pools, u32::from(tax)).is_none() {
-                    continue;
-                }
-                let weight = budget
-                    .weight(eval.host, candidate)
-                    .and_then(|weight| u16::try_from(weight.max(0)).ok())
-                    .ok_or(SpellError::NeedsRule(SpellGapReason::Declaration))?;
-                legal.push(candidate);
-                weights.push((candidate, weight));
-                if tax != 0 {
-                    deflect.push((candidate, tax));
-                }
-            }
-        }
-        let total = deflect.iter().map(|&(_, fee)| u32::from(fee)).sum();
-        let max_total_deflect =
-            target_payment::deflect_cap(total, |tax| quote.plan(context.pools, tax).is_some());
-        let max = u16::try_from(legal.len()).map_err(|_| SpellError::WrongTargetShape)?;
+        let waivers = candidates
+            .iter()
+            .filter_map(|&(object, _)| {
+                context
+                    .board
+                    .waives_ordered_deflect(context.world, object)
+                    .then_some(object)
+            })
+            .collect();
+        let group = budget_group(eval.host, budget, candidates, waivers, 0, |tax| {
+            payment.can_continue() && quote.plan(context.pools, tax).is_some()
+        })?;
         Ok(SpellPreview {
             option,
-            step: PreviewStep::Target(SpellTargetGroup {
-                schema: ChoiceSchema::Set { min: 0, max },
-                candidates: legal,
-                deflect,
-                weights,
-                deflect_cap: max_total_deflect,
-                payable_pairs: None,
-                budget: Some(SpellTargetBudget {
-                    max_total_stat: budget.limit,
-                    max_total_deflect,
-                }),
-            }),
+            step: PreviewStep::Target(group),
             payment,
         })
     }
@@ -102,18 +124,21 @@ impl<'p> Spells<'p> {
         let [targets] = picked else {
             return Err(SpellError::WrongTargetShape);
         };
+        let waived = targets
+            .iter()
+            .any(|&target| context.board.waives_ordered_deflect(context.world, target));
         let total = targets.iter().try_fold(0u32, |total, &target| {
             self.budget_target_deflect(context, eval, target)
                 .map(|tax| total + u32::from(tax))
         })?;
         self.deflect_quote(context, priority, eval.actor, cost)
-            .plan(context.pools, total)
+            .plan(context.pools, if waived { 0 } else { total })
             .ok_or(SpellError::Unaffordable)
     }
 
     // A conditional, signed static keyword can contribute a numeric tax even
     // when the archive correctly excludes it from the unconditional keyword mask.
-    fn budget_target_deflect(
+    pub(super) fn budget_target_deflect(
         &self,
         context: &SpellContext<'_, impl SpellState>,
         eval: &EvalContext<'_, '_, impl ExprHost>,

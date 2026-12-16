@@ -184,7 +184,7 @@ impl<R: RngSource + Clone> RiftboundSession<'_, R> {
             Prompt::SpellRepeatTarget { .. } => {
                 if let Some(ballot) = duel.spell_repeat_target() {
                     context.set_source(view, ballot.option().source);
-                    context.set_selection(view, ballot.first_targets().iter().copied());
+                    context.set_selection(view, ballot.selected_targets());
                 }
             }
             Prompt::OrderedStrike { .. } | Prompt::OptionalSpellCost { .. } => {

@@ -249,6 +249,11 @@ pub enum Intent {
         player: PlayerExpr,
         count: IntExpr,
     },
+    /// 本回合下一次打出指定类型牌时，可额外支付其印刷费用，独立再执行一次。
+    GrantNextPlayRepeatUntilTurnEnd {
+        player: PlayerExpr,
+        card_type: String,
+    },
     /// 私下查看玩家所属区域的顶牌，可保持原位或移至同一区域的底部。
     InspectTop {
         player: PlayerExpr,
@@ -333,6 +338,11 @@ pub enum Intent {
         host: EntityExpr,
     },
     Destroy {
+        cards: EntitySetExpr,
+    },
+    /// 指定实际执行消灭动作的玩家，保留原效果来源。
+    DestroyBy {
+        player: PlayerExpr,
         cards: EntitySetExpr,
     },
     /// Install this card's replacement for the original subject until turn end.

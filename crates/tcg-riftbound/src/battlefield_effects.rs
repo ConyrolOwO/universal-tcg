@@ -302,6 +302,7 @@ impl<'p> BattlefieldEffects<'p> {
                 | VmIntent::DealDamageBatch { .. }
                 | VmIntent::DealAllocatedDamage { .. }
                 | VmIntent::Destroy { .. }
+                | VmIntent::DestroyBy { .. }
                 | VmIntent::ReturnToOwner { .. }
         )
     }
@@ -446,6 +447,9 @@ impl<'p> BattlefieldEffects<'p> {
             ),
             VmIntent::Destroy { cards } => {
                 self.leave(state, undo, actor, cards, DepartureKind::Destroy, policy)
+            }
+            VmIntent::DestroyBy { player, cards } => {
+                self.leave(state, undo, *player, cards, DepartureKind::Destroy, policy)
             }
             VmIntent::ReturnToOwner { cards, zone_kind } if *zone_kind == self.hand => {
                 self.leave(state, undo, actor, cards, DepartureKind::Return, policy)

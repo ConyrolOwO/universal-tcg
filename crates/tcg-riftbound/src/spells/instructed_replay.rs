@@ -256,6 +256,8 @@ impl<'p> Spells<'p> {
             chain_target: None,
             extra_chain_targets: Vec::new(),
             execution_count: 1,
+            base_repeats: 0,
+            extra_zones: Vec::new(),
         })
     }
 

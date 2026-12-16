@@ -1,0 +1,65 @@
+card: riftbound:siphoning-strike
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+  - bind: target
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - {kind: zone_kind, zone: battlefield}
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: for_each
+    entities: {kind: target, bind: target}
+    bind: watched
+    body:
+    - op: register_delayed_trigger
+      event:
+        event: unit_dies
+        subject: {kind: entity, entity: &unit {kind: register, name: watched}}
+      duration: {kind: next_occurrences, count: 1, event: {event: turn_ended}}
+      body_ref: channel-on-death
+      capture_regs: [{kind: entity, value: *unit}]
+    - op: emit_intent
+      intent:
+        kind: deal_damage
+        target: {kind: entity, entity: *unit}
+        amount:
+          kind: if
+          condition:
+            kind: compare
+            comparison: {kind: greater_or_equal}
+            left:
+              kind: count
+              entities:
+                kind: zone_members
+                zone: &runes {kind: owned, zone: runes, owner: {kind: actor}}
+                filter:
+                  kind: all
+                  filters:
+                  - {kind: card_type, card_type: rune}
+                  - {kind: controlled_by, player: {kind: actor}}
+            right: {kind: constant, value: 7}
+          then: {kind: constant, value: 7}
+          else: {kind: constant, value: 4}
+subroutines:
+- id: channel-on-death
+  parameters: [{name: watched, register_type: entity}]
+  return_type: null
+  body:
+  - op: emit_intent
+    intent:
+      kind: move_prefix
+      player: {kind: actor}
+      from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+      to: *runes
+      count: {kind: constant, value: 1}
+      orientation: exhausted

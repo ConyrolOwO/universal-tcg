@@ -132,6 +132,11 @@ pub trait ExprHost {
         None
     }
 
+    /// Whether the object is a token, independent of its copied characteristics.
+    fn is_token(&self, _entity: EntityRef) -> Option<bool> {
+        None
+    }
+
     fn has_card_type(&self, _entity: EntityRef, _card_type: u32) -> Option<bool> {
         None
     }
@@ -821,6 +826,9 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 tag::MOVED_THIS_TURN => host
                     .moved_this_turn(entity)
                     .ok_or(EvalError::Unavailable("current-turn movement history")),
+                tag::IS_TOKEN => host
+                    .is_token(entity)
+                    .ok_or(EvalError::Unavailable("token identity")),
                 tag::CARD_TYPE => host
                     .has_card_type(entity, this.symbol(node, "card_type", "card_type")?)
                     .ok_or(EvalError::Unavailable("card type membership")),
@@ -1178,7 +1186,7 @@ mod tag {
         FIZZLED = "fizzled", HAS_OUTCOME_DESTINATION = "has_outcome_destination",
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",
         SAME_DEFINITION = "same_definition", SAME_PRINTED_NAME = "same_printed_name", PRINTED_LIST_CONTAINS = "printed_list_contains",
-        IN_SET = "in_set", IN_ZONE = "in_zone", MOVED_THIS_TURN = "moved_this_turn",
+        IN_SET = "in_set", IN_ZONE = "in_zone", MOVED_THIS_TURN = "moved_this_turn", IS_TOKEN = "is_token",
         CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
         CONTROLLED_BY = "controlled_by",
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",

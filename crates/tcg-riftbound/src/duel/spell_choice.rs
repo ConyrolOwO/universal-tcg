@@ -137,6 +137,44 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         {
             return Ok(result);
         }
+        let granted = self.facts.next_spell_repeats[usize::from(option.actor.index())];
+        let election = self
+            .facts
+            .repeat_election
+            .unwrap_or(crate::board_view::RepeatElection {
+                source: option.source,
+                offered: 0,
+                paid: 0,
+            });
+        if election.source != option.source {
+            return Err(SpellError::StaleDeclaration.into());
+        }
+        if election.offered < granted {
+            let definition = self
+                .world()
+                .resolve_entity(option.source)
+                .ok_or(SpellError::InvalidSource)?
+                .definition;
+            let printed = crate::resources::printed_box(self.pack, definition)?;
+            // Probe the same route and target legality as the real payment without spending anything.
+            let prior = self
+                .facts
+                .repeat_election
+                .replace(crate::board_view::RepeatElection {
+                    paid: election.paid + 1,
+                    ..election
+                });
+            let fresh = self.fresh_spell_option(option);
+            self.facts.repeat_election = prior;
+            let ballot = SpellRepeatBallot::granted(
+                self.next_priority_request()?,
+                option,
+                self.turn.priority().window(),
+                printed,
+                fresh?.is_some(),
+            );
+            return self.publish_spell_declaration(SpellDeclaration::Repeat(ballot));
+        }
         let record = self.signed_concealed_origin(option)?;
         let request = self.next_priority_request()?;
         let board = self.board.spells(BoardServices {
@@ -164,6 +202,20 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.publish_spell_declaration(declaration)
     }
 
+    fn fresh_spell_option(&mut self, option: SpellOption) -> Result<Option<SpellOption>> {
+        // An instructed spell is already on the chain, outside normal priority discovery.
+        if option.origin == SpellOrigin::InstructedTrash {
+            return self.quote_staged_spell(option.actor, option.source);
+        }
+        Ok(self
+            .discover_spells(option.actor)?
+            .options
+            .into_iter()
+            .find(|candidate| {
+                (candidate.source, candidate.origin) == (option.source, option.origin)
+            }))
+    }
+
     pub(super) fn publish_spell_declaration(
         &mut self,
         declaration: SpellDeclaration,
@@ -180,6 +232,33 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 let request = ballot.request();
                 self.publish_spell_resources(ballot)?;
                 Ok(PrioritySubmission::SpellResources(request))
+            }
+            SpellDeclaration::Target(ballot)
+                if self
+                    .facts
+                    .repeat_election
+                    .is_some_and(|e| e.source == ballot.option().source && e.paid > 0) =>
+            {
+                let record = self.signed_concealed_origin(ballot.option())?;
+                let board = self.board.spells(BoardServices {
+                    history: self.turn.history(),
+                    resources: None,
+                    facts: &self.facts,
+                });
+                let pending = self.rules.spells.begin_granted_targets(
+                    &SpellContext {
+                        world: &mut self.entry.world,
+                        pools: &mut self.resources,
+                        rune_rules: &self.rules.runes,
+                        board: &board,
+                    },
+                    self.turn.priority(),
+                    &ballot,
+                    record,
+                )?;
+                drop(board);
+                self.publish_repeat_target(pending)?;
+                Ok(PrioritySubmission::SpellTarget(ballot.request()))
             }
             SpellDeclaration::Target(ballot) => self.keep_show_off_target(ballot),
             SpellDeclaration::ObjectCost(ballot) => {
@@ -500,6 +579,38 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             resources: None,
             facts: &self.facts,
         });
+        if ballot.granted {
+            let pay = matches!(
+                ballot.bind(&self.entry.world, cache, response)?,
+                RepeatDecision::Pay { .. }
+            );
+            let option = ballot.option();
+            drop(board);
+            let prior = self.facts.repeat_election;
+            let mut election = prior.unwrap_or(crate::board_view::RepeatElection {
+                source: option.source,
+                offered: 0,
+                paid: 0,
+            });
+            if election.source != option.source
+                || election.offered >= self.facts.next_spell_repeats[usize::from(actor.index())]
+            {
+                return Err(SpellError::StaleDeclaration.into());
+            }
+            election.offered += 1;
+            election.paid += u16::from(pay);
+            self.facts.repeat_election = Some(election);
+            let result = (|| {
+                let fresh = self
+                    .fresh_spell_option(option)?
+                    .ok_or(SpellError::StaleDeclaration)?;
+                self.select_spell(fresh)
+            })();
+            if result.is_err() {
+                self.facts.repeat_election = prior;
+            }
+            return result;
+        }
         let next = self.rules.spells.declare_repeat(
             &SpellContext {
                 world: &mut self.entry.world,
@@ -564,13 +675,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 self.publish_repeat_target(pending)?;
                 Ok(SpellRepeatSubmission::Target(request))
             }
-            SpellRepeatProgress::Ready(prepared) => Ok(SpellRepeatSubmission::Spell(
-                self.cast_repeated_spell(&prepared)?,
-            )),
+            SpellRepeatProgress::Ready(prepared) => self.finish_repeated_targets(prepared),
         }
     }
 
-    fn cast_repeated_spell(&mut self, repeated: &PreparedRepeatedSpell) -> Result<ChainId> {
+    pub(super) fn cast_repeated_spell(
+        &mut self,
+        repeated: &PreparedRepeatedSpell,
+    ) -> Result<ChainId> {
         let actor = repeated.option().actor;
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
@@ -592,6 +704,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         drop(board);
         self.record_announced(actor, id, ordinal)?;
         self.invalidate_priority_ballot();
+        if matches!(repeated.option().origin, SpellOrigin::Concealed { .. }) {
+            self.hidden.prune_moved(&self.entry.world);
+            self.rebuild_observers(None)?;
+        }
         Ok(id)
     }
 

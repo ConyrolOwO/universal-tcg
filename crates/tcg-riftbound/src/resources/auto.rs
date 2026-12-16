@@ -285,51 +285,6 @@ impl PowerPlan<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tcg_core::EntityId;
-
-    #[test]
-    fn preserve_a_payable_followup_then_break_ties_by_exhaustion_count_and_order() {
-        let rune = |i, domain, ready| LiveRune {
-            source: EntityRef {
-                entity: EntityId(i),
-                incarnation: Default::default(),
-            },
-            domain,
-            ready,
-        };
-        let blue = RuneDomain::Mind;
-        let green = RuneDomain::Calm;
-        let mut live = [
-            rune(0, green, false),
-            rune(1, blue, false),
-            rune(2, blue, false),
-        ];
-        let pick = |runes: &[LiveRune], used: &[EntityRef], needs: &[Need]| {
-            select(runes, &RuneDomain::ALL, used, needs, [0; N], 0)
-                .unwrap()
-                .source
-        };
-        assert_eq!(pick(&live, &[], &[]), live[1].source);
-        // Re-evaluate the number of survivors on each rainbow payment.
-        assert_eq!(pick(&live, &[live[1].source], &[]), live[0].source);
-        assert_eq!(
-            pick(&live, &[], &[Need::new(&[blue], 2, 0).unwrap()]),
-            live[0].source
-        );
-        assert_eq!(
-            pick(&live, &[], &[Need::new(&[blue], 3, 0).unwrap()]),
-            live[1].source
-        );
-        live[1].ready = true;
-        live[2].ready = true;
-        assert_eq!(pick(&live, &[], &[]), live[0].source);
-        assert!(select(&live, &[RuneDomain::Body], &[], &[], [0; N], 0).is_none());
-    }
-}
-
 impl RuneRules {
     /// Extra modal/target Power is recorded in a separate payment component.
     /// Never reuse a paid rune or tap one already tapped by the base component.
@@ -388,5 +343,50 @@ impl RuneRules {
             });
         }
         Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tcg_core::EntityId;
+
+    #[test]
+    fn preserve_a_payable_followup_then_break_ties_by_exhaustion_count_and_order() {
+        let rune = |i, domain, ready| LiveRune {
+            source: EntityRef {
+                entity: EntityId(i),
+                incarnation: Default::default(),
+            },
+            domain,
+            ready,
+        };
+        let blue = RuneDomain::Mind;
+        let green = RuneDomain::Calm;
+        let mut live = [
+            rune(0, green, false),
+            rune(1, blue, false),
+            rune(2, blue, false),
+        ];
+        let pick = |runes: &[LiveRune], used: &[EntityRef], needs: &[Need]| {
+            select(runes, &RuneDomain::ALL, used, needs, [0; N], 0)
+                .unwrap()
+                .source
+        };
+        assert_eq!(pick(&live, &[], &[]), live[1].source);
+        // Re-evaluate the number of survivors on each rainbow payment.
+        assert_eq!(pick(&live, &[live[1].source], &[]), live[0].source);
+        assert_eq!(
+            pick(&live, &[], &[Need::new(&[blue], 2, 0).unwrap()]),
+            live[0].source
+        );
+        assert_eq!(
+            pick(&live, &[], &[Need::new(&[blue], 3, 0).unwrap()]),
+            live[1].source
+        );
+        live[1].ready = true;
+        live[2].ready = true;
+        assert_eq!(pick(&live, &[], &[]), live[0].source);
+        assert!(select(&live, &[RuneDomain::Body], &[], &[], [0; N], 0).is_none());
     }
 }

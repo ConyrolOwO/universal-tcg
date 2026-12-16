@@ -163,16 +163,16 @@ pub struct TimedPlayDestinationRef<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExtraDestinationRule {
-    UncontrolledWithout,
-    OpponentWith,
+pub enum ExtraDestinationRule<'a> {
+    ActorAttacking,
+    UncontrolledWithout(SymbolRef<'a>),
+    OpponentWith(SymbolRef<'a>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExtraPlayDestinationRef<'a> {
-    pub rule: ExtraDestinationRule,
+    pub rule: ExtraDestinationRule<'a>,
     pub zone_kind: SymbolRef<'a>,
-    pub card_type: SymbolRef<'a>,
 }
 
 impl fmt::Debug for PlaySpecRef<'_> {
@@ -214,7 +214,19 @@ impl<'a> PlaySpecRef<'a> {
         receipt: &PaymentReceipt,
         announced: &'p [TargetSelection],
     ) -> Result<impl ExactSizeIterator<Item = &'p [TargetSelection]> + use<'p>, PlaySpecError> {
-        let count = self.repeat_costs.iter().try_fold(1_u16, |count, cost| {
+        self.resolution_targets_with_extra(receipt, announced, 0)
+    }
+
+    /// Include separately paid executions granted by the host without changing
+    /// the archived card's own limits or the target shape checks.
+    pub fn resolution_targets_with_extra<'p>(
+        &self,
+        receipt: &PaymentReceipt,
+        announced: &'p [TargetSelection],
+        extra: u16,
+    ) -> Result<impl ExactSizeIterator<Item = &'p [TargetSelection]> + use<'p>, PlaySpecError> {
+        let initial = add_resolutions(1, extra, 1)?;
+        let count = self.repeat_costs.iter().try_fold(initial, |count, cost| {
             let paid = receipt.component_count(cost.id.index);
             if paid > usize::from(cost.max_repetitions) {
                 return Err(invalid("repeat_costs.paid_count"));
@@ -1062,20 +1074,28 @@ impl<'a> Reader<'a> {
         self,
         value: &ArchivedCellValue,
     ) -> Result<ExtraPlayDestinationRef<'a>, PlaySpecError> {
-        let fields = self
-            .node(value, "extra_destination")?
-            .shape(&["zone_kind", "card_type"])?;
+        let fields = self.node(value, "extra_destination")?;
+        let card_type = || {
+            fields
+                .shape(&["zone_kind", "card_type"])?
+                .symbol("card_type", "card_type")
+        };
         let rule = match fields.tag {
-            tag if tag == symbol_tag("uncontrolled_without") => {
-                ExtraDestinationRule::UncontrolledWithout
+            tag if tag == symbol_tag("actor_attacking") => {
+                fields.shape(&["zone_kind"])?;
+                ExtraDestinationRule::ActorAttacking
             }
-            tag if tag == symbol_tag("opponent_with") => ExtraDestinationRule::OpponentWith,
+            tag if tag == symbol_tag("uncontrolled_without") => {
+                ExtraDestinationRule::UncontrolledWithout(card_type()?)
+            }
+            tag if tag == symbol_tag("opponent_with") => {
+                ExtraDestinationRule::OpponentWith(card_type()?)
+            }
             _ => return Err(invalid("extra_destination")),
         };
         Ok(ExtraPlayDestinationRef {
             rule,
             zone_kind: fields.symbol("zone_kind", "zone")?,
-            card_type: fields.symbol("card_type", "card_type")?,
         })
     }
 
