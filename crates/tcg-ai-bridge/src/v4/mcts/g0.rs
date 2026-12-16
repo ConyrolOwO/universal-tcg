@@ -337,7 +337,7 @@ impl<P: Position> Tree<P> {
             }
             let mut pool: Vec<_> = reps.into_values().collect();
             pool.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let offset = if g.salt % 3 == 0 {
+            let offset = if g.salt.is_multiple_of(3) {
                 0
             } else {
                 (g.salt + t.effort) % pool.len()
@@ -457,7 +457,7 @@ impl<P: Position> Tree<P> {
         !self.g0.path.is_empty() || self.g0.first.is_some()
     }
     pub(super) fn stage_parameter(&self) -> Option<P::Action> {
-        if !self.g0.trial || self.g0.salt % 3 == 0 {
+        if !self.g0.trial || self.g0.salt.is_multiple_of(3) {
             return None;
         }
         let node = &self.nodes[self.cursor];
