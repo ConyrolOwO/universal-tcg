@@ -1,0 +1,188 @@
+{
+  "deck_id": "qingdao-ro-03-fiora",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "菲奥娜 · 青岛区域公开赛第 3 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:grand-duelist",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:fiora-victorious",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:riposte",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:pit-rookie",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:sea-monkey",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:kinkou-initiate",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:first-mate",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:skystrike-squadron",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rift-herald",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:harnessed-dragon",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:punch-first",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hidden-blade",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:call-to-glory",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:poppy-paragon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rengar-trophy-hunter",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:mordekaiser-dominating",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:pillaged-armory",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:portable-portal",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:shepherd-s-heirloom",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:body-rune",
+          "count": 6
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:valley-of-idols",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:monastery-of-hirana",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sunken-temple",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:repulse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-strength",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:salvage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:onslaught",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ashe-focused",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:shady-spectacles",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:dockside-lock-up",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/qingdao-ro-03-fiora.json",
+      "source_url": "https://hexgate.cn/tournaments/350/decks/42249",
+      "event": "第五赛季区域公开赛 青岛站 (Regional Open)",
+      "event_date": "2026-12-05",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "qingdao-regional-open",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "1240",
+        "event_url": "https://hexgate.cn/tournaments/350",
+        "placement": "3",
+        "player": "JHM· 豆浆",
+        "legend_en": "Grand Duelist",
+        "legend_cn": "菲奥娜",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

@@ -1,0 +1,181 @@
+{
+  "deck_id": "lasvegas-rc-03-reksai",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "雷克塞 · 拉斯维加斯区域冠军赛第 3 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:void-burrower",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:rek-sai-breacher",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:carrion-dredger",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:inferna",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:lingering-animus",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:mischievous-marai",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:bilgewater-tracker",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:faithful-manufactor",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hunting-dog",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:noxus-hopeful",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:undertitan",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:blood-rush",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:cleave",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:cull-the-weak",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:falling-star",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hidden-blade",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:salvage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:imperial-decree",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:concert-poster",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 7
+        },
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 5
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:forbidding-waste",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hunters-circle",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-candlelit-sanctum",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:against-the-odds",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:long-sword",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:salvage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:smite",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:pyke-dockside-butcher",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:imperial-decree",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 2
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/lasvegas-rc-03-reksai.json",
+      "source_url": "https://riftwatch.gg/decks/rc-las-vegas-2026-dss-ddragon999/",
+      "event": "Las Vegas Regional Championship (NA RC)",
+      "event_date": "2026-12-11",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "las-vegas-rc-2026-12-11",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "373",
+        "event_url": "https://riftwatch.gg/tournaments/las-vegas-regional-championship-2026-12-11/",
+        "placement": "3",
+        "player": "DSS Ddragon999",
+        "legend_en": "Void Burrower",
+        "legend_cn": "雷克塞",
+        "source_platform": "riftwatch",
+        "chosen_champion_split_from_main": "false",
+        "original_main_size": "39",
+        "record": "11-3-0"
+      }
+    }
+  }
+}

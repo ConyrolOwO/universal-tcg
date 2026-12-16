@@ -1,0 +1,177 @@
+{
+  "deck_id": "baltimore-10k-01-kaisa",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "卡莎 · 巴尔的摩 $10K 大赛第 1 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:daughter-of-the-void",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kai-sa-survivor",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:icathian-rain",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:plundering-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bilgewater-tracker",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:lecturing-yordle",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:noxus-hopeful",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:jeweled-colossus",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:thousand-tailed-watcher",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:the-empyrean",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:stupefy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hextech-ray",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:temporal-breach",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:falling-star",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:brittle-steel",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:smoke-screen",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:get-excited",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:sky-splitter",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:time-warp",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:mind-rune",
+          "count": 5
+        },
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 7
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:heisho-shell-of-the-world",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rockfall-path",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:void-gate",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:pickpocket",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:noxus-saboteur",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:jeweled-colossus",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:decree-of-insight",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:brittle-steel",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:unchecked-power",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/baltimore-10k-01-kaisa.json",
+      "source_url": "https://hexgate.cn/tournaments/361/decks/44641",
+      "event": "Pro-Play Summit: Baltimore $10,000 Cash Tournament",
+      "event_date": "2026-12-12",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "baltimore-10k",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "64",
+        "event_url": "https://hexgate.cn/tournaments/361",
+        "placement": "1",
+        "player": "Peter Kirk",
+        "legend_en": "Daughter of the Void",
+        "legend_cn": "卡莎",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40",
+        "record": "8-0-2"
+      }
+    }
+  }
+}

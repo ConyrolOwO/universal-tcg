@@ -1,0 +1,164 @@
+{
+  "deck_id": "guangzhou-1212-07-reksai",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "雷克塞 · 广州城市挑战赛 12.12第 7 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:void-burrower",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:rek-sai-breacher",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:inferna",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:trifarian-captain",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:gem-jammer",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:carrion-dredger",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:shimmering-swimmer",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:faithful-manufactor",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bilgewater-tracker",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hunting-dog",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:noxus-hopeful",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:undertitan",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:falling-star",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:cull-the-weak",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rengar-pouncing",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:concert-poster",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:long-sword",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 5
+        },
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 7
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:vilemaw-s-lair",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-candlelit-sanctum",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:forbidding-waste",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:decree-of-rage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-unity",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:salvage",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:imperial-decree",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ashe-focused",
+          "count": 2
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/guangzhou-1212-07-reksai.json",
+      "source_url": "https://hexgate.cn/tournaments/360/decks/44541",
+      "event": "广州城市挑战赛 12.12",
+      "event_date": "2026-12-12",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "guangzhou-city-1212",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "106",
+        "event_url": "https://hexgate.cn/tournaments/360",
+        "placement": "7",
+        "player": "阿琳",
+        "legend_en": "Void Burrower",
+        "legend_cn": "雷克塞",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

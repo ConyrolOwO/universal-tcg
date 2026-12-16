@@ -1,0 +1,169 @@
+{
+  "deck_id": "budapest-lunar-01-rengar",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "雷恩加尔 · 布达佩斯 Lunar Revel 挑战赛第 1 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:pridestalker",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:rengar-trophy-hunter",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:thrill-of-the-hunt",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:inferna",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:pit-rookie",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:irresistible-faefolk",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:kinkou-initiate",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:first-mate",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:grim-apothecary",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:noxus-hopeful",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:elnuk-herd",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:punch-first",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:sabotage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:nidalee-cat-form",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:kai-sa-survivor",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:body-rune",
+          "count": 8
+        },
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 4
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:seat-of-power",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sunken-temple",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hunters-circle",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:stalwart-goatherd",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:repulse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-strength",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:unyielding-spirit",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sabotage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/budapest-lunar-01-rengar.json",
+      "source_url": "https://hexgate.cn/tournaments/349/decks/42168",
+      "event": "Budapest Showdown - Lunar Revel Challenge",
+      "event_date": "2026-11-29",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "budapest-lunar-revel",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "81",
+        "event_url": "https://hexgate.cn/tournaments/349",
+        "placement": "1",
+        "player": "JSTR Fase",
+        "legend_en": "Pridestalker",
+        "legend_cn": "雷恩加尔",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40",
+        "record": "7-0-0"
+      }
+    }
+  }
+}

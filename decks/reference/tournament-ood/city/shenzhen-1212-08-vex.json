@@ -1,0 +1,204 @@
+{
+  "deck_id": "shenzhen-1212-08-vex",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "薇古丝 · 深圳城市挑战赛 12.12第 8 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:gloomist",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:steel-paws",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:tornado-warrior",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:kharox",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:astral-heron",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:meditation",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:battle-preparations",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rebuke",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:evelynn-entrancing",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:sona-harmonious",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:pack-of-wonders",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-good-stuff",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:boots-of-swiftness",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hunting-blind",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 7
+        },
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 5
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:trifarian-war-camp",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:bandle-scouts-academy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:forbidding-waste",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:tomb-raider-barbara",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vilemaw",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:emperor-s-divide",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:back-off",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:irelia-fervent",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/shenzhen-1212-08-vex.json",
+      "source_url": "https://hexgate.cn/tournaments/358/decks/44347",
+      "event": "深圳城市挑战赛 12.12",
+      "event_date": "2026-12-12",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "shenzhen-city-1212",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "128",
+        "event_url": "https://hexgate.cn/tournaments/358",
+        "placement": "8",
+        "player": "Oscar.zzz",
+        "legend_en": "Gloomist",
+        "legend_cn": "薇古丝",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

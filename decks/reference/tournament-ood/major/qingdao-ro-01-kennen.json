@@ -1,0 +1,176 @@
+{
+  "deck_id": "qingdao-ro-01-kennen",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "凯南 · 青岛区域公开赛第 1 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:heart-of-the-tempest",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kennen-storm-of-shuriken",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:lightning-rush",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:trifarian-captain",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:traveling-merchant",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tornado-warrior",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:cemetery-attendant",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:tail-cloaked-matriarch",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:seal-of-discord",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:edge-of-night",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:boots-of-swiftness",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 9
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:trifarian-war-camp",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:minefield",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:hunting-dog",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-unity",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rebuke",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/qingdao-ro-01-kennen.json",
+      "source_url": "https://hexgate.cn/tournaments/350/decks/42247",
+      "event": "第五赛季区域公开赛 青岛站 (Regional Open)",
+      "event_date": "2026-12-05",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "qingdao-regional-open",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "1240",
+        "event_url": "https://hexgate.cn/tournaments/350",
+        "placement": "1",
+        "player": "沈阳哇谷.山青知",
+        "legend_en": "Heart of the Tempest",
+        "legend_cn": "凯南",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

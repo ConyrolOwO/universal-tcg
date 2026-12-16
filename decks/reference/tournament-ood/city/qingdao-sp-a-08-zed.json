@@ -1,0 +1,208 @@
+{
+  "deck_id": "qingdao-sp-a-08-zed",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "劫 · 青岛城市赛特别场A第 8 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:master-of-shadows",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:zed-from-the-shadows",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:death-mark",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:gust-monk",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:pouty-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:noxus-saboteur",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:stargazer",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:blood-rush",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:cleave",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hard-bargain",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:falling-star",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:brittle-steel",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:up-from-the-deep",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:perfect-execution",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:illaoi-prophet-of-the-great-kraken",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 6
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:trifarian-war-camp",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:shadow-temple",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:minefield",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:noxus-saboteur",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:stargazer",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hard-bargain",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:kha-zix-mutating-horror",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/qingdao-sp-a-08-zed.json",
+      "source_url": "https://hexgate.cn/tournaments/352/decks/43719",
+      "event": "青岛区域公开赛 城市赛特别场A",
+      "event_date": "2026-12-06",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "qingdao-city-special-a",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "121",
+        "event_url": "https://hexgate.cn/tournaments/352",
+        "placement": "8",
+        "player": "纸传.王富贵",
+        "legend_en": "Master of Shadows",
+        "legend_cn": "劫",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

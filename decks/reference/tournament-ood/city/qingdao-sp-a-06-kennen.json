@@ -1,0 +1,200 @@
+{
+  "deck_id": "qingdao-sp-a-06-kennen",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "凯南 · 青岛城市赛特别场A第 6 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:heart-of-the-tempest",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kennen-storm-of-shuriken",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:lightning-rush",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:trifarian-captain",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:traveling-merchant",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:tornado-warrior",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:tail-cloaked-matriarch",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:baron-nashor",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hard-bargain",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:deathgrip",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:the-harrowing",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ezreal-prodigy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:seal-of-discord",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:edge-of-night",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 12
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:veiled-temple",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:minefield",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:angler-beast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:kharox",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rebuke",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ezreal-prodigy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/qingdao-sp-a-06-kennen.json",
+      "source_url": "https://hexgate.cn/tournaments/352/decks/43717",
+      "event": "青岛区域公开赛 城市赛特别场A",
+      "event_date": "2026-12-06",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "qingdao-city-special-a",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "121",
+        "event_url": "https://hexgate.cn/tournaments/352",
+        "placement": "6",
+        "player": "Teddy",
+        "legend_en": "Heart of the Tempest",
+        "legend_cn": "凯南",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

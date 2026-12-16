@@ -1,0 +1,193 @@
+{
+  "deck_id": "baltimore-10k-04-irelia",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "艾瑞莉娅 · 巴尔的摩 $10K 大赛第 4 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:blade-dancer",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:irelia-fervent",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:defiant-dance",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:lonely-poro",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hunker-down",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:battle-preparations",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:find-your-center",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:evelynn-entrancing",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:draven-audacious",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:guardian-angel",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:edge-of-night",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:the-good-stuff",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:boots-of-swiftness",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 6
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:targon-s-peak",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandoned-hall",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sunken-temple",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:adaptatron",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:crumbling-sands",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rebuke",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:akali-silent",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:heart-of-dark-ice",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/baltimore-10k-04-irelia.json",
+      "source_url": "https://hexgate.cn/tournaments/361/decks/44644",
+      "event": "Pro-Play Summit: Baltimore $10,000 Cash Tournament",
+      "event_date": "2026-12-12",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "baltimore-10k",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "64",
+        "event_url": "https://hexgate.cn/tournaments/361",
+        "placement": "4",
+        "player": "Eddie",
+        "legend_en": "Blade Dancer",
+        "legend_cn": "艾瑞莉娅",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40",
+        "record": "5-2-1"
+      }
+    }
+  }
+}

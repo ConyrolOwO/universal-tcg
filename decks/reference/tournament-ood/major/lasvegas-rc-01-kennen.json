@@ -1,0 +1,173 @@
+{
+  "deck_id": "lasvegas-rc-01-kennen",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "凯南 · 拉斯维加斯区域冠军赛第 1 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:heart-of-the-tempest",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kennen-keeper-of-balance",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:carrion-dredger",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:traveling-merchant",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hunting-dog",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:illaoi-prophet-of-the-great-kraken",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:soulgorger",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:baron-nashor",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:lightning-rush",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rebuke",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:up-from-the-deep",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:the-harrowing",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:edge-of-night",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 12
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:minefield",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ruined-monastery",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ezreal-prodigy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:kha-zix-mutating-horror",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:soulgorger",
+          "count": 2
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/lasvegas-rc-01-kennen.json",
+      "source_url": "https://riftwatch.gg/decks/rc-las-vegas-2026-asc-a-turtle/",
+      "event": "Las Vegas Regional Championship (NA RC)",
+      "event_date": "2026-12-11",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "las-vegas-rc-2026-12-11",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "373",
+        "event_url": "https://riftwatch.gg/tournaments/las-vegas-regional-championship-2026-12-11/",
+        "placement": "1",
+        "player": "ASC A Turtle",
+        "legend_en": "Heart of the Tempest",
+        "legend_cn": "凯南",
+        "source_platform": "riftwatch",
+        "chosen_champion_split_from_main": "false",
+        "original_main_size": "39",
+        "record": "12-1-2"
+      }
+    }
+  }
+}

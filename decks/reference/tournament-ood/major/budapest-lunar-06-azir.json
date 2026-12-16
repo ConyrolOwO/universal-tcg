@@ -1,0 +1,165 @@
+{
+  "deck_id": "budapest-lunar-06-azir",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "阿兹尔 · 布达佩斯 Lunar Revel 挑战赛第 6 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:emperor-of-the-sands",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:azir-sovereign",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:arise",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:battle-preparations",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:deathgrip",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hidden-blade",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:guards",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:back-off",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:eye-of-the-herald",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:doran-s-shield",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:soul-sword",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hand-hammer",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:brutalizer",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:b-f-sword",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 6
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:hall-of-legends",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:trifarian-war-camp",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:seat-of-power",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:charm",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:decree-of-unity",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:salvage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/budapest-lunar-06-azir.json",
+      "source_url": "https://hexgate.cn/tournaments/349/decks/42173",
+      "event": "Budapest Showdown - Lunar Revel Challenge",
+      "event_date": "2026-11-29",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "budapest-lunar-revel",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "81",
+        "event_url": "https://hexgate.cn/tournaments/349",
+        "placement": "6",
+        "player": "UC NaGa",
+        "legend_en": "Emperor of the Sands",
+        "legend_cn": "阿兹尔",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40",
+        "record": "5-2-0"
+      }
+    }
+  }
+}

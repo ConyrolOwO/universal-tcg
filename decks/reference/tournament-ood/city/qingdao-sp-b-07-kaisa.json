@@ -1,0 +1,216 @@
+{
+  "deck_id": "qingdao-sp-b-07-kaisa",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "卡莎 · 青岛城市赛特别场B第 7 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:daughter-of-the-void",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kai-sa-survivor",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:forecaster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:plundering-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ravenbloom-student",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:bilgewater-tracker",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:noxus-saboteur",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:piltovan-guidebot",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:noxus-hopeful",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:thousand-tailed-watcher",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:the-empyrean",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:patched-porobot",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:stupefy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:mesmerize",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:retreat",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hextech-ray",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:cleave",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:bellows-breath",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:temporal-breach",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:falling-star",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:singularity",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:progress-day",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sky-splitter",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:time-warp",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rek-sai-breacher",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hwei-brooding-painter",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:mind-rune",
+          "count": 5
+        },
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 7
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:ruined-monastery",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rockfall-path",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:void-gate",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:lecturing-yordle",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:cleave",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:brittle-steel",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:crescent-strike",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:perfect-execution",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:thermo-beam",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:mel-newly-awakened",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:kai-sa-rebel",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ekko-revolutionary",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/qingdao-sp-b-07-kaisa.json",
+      "source_url": "https://hexgate.cn/tournaments/353/decks/43839",
+      "event": "青岛区域公开赛 城市赛特别场B",
+      "event_date": "2026-12-06",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "qingdao-city-special-b",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "124",
+        "event_url": "https://hexgate.cn/tournaments/353",
+        "placement": "7",
+        "player": "北京泽萱-冲击电钻",
+        "legend_en": "Daughter of the Void",
+        "legend_cn": "卡莎",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

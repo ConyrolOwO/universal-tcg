@@ -1,0 +1,176 @@
+{
+  "deck_id": "shenzhen-1212-03-mordekaiser",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "莫德凯撒 · 深圳城市挑战赛 12.12第 3 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:iron-revenant",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:mordekaiser-dominating",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:realm-of-death",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:soaring-scout",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:gem-jammer",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:honest-broker",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bilgewater-tracker",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ferrous-forerunner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rift-herald",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:harnessed-dragon",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:falling-star",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hidden-blade",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:perfect-execution",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:kennen-keeper-of-balance",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:kai-sa-survivor",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:jhin-murderous-artist",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rengar-unseen",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:mordekaiser-dominating",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:long-sword",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 6
+        },
+        {
+          "card_id": "riftbound:fury-rune",
+          "count": 6
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:ruined-monastery",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:minefield",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:noxus-saboteur",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:sacrifice",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:salvage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ki-barrier",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:divine-judgment",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:the-ruination",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/shenzhen-1212-03-mordekaiser.json",
+      "source_url": "https://hexgate.cn/tournaments/358/decks/44342",
+      "event": "深圳城市挑战赛 12.12",
+      "event_date": "2026-12-12",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "shenzhen-city-1212",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "128",
+        "event_url": "https://hexgate.cn/tournaments/358",
+        "placement": "3",
+        "player": "幽鬼先生不做梦",
+        "legend_en": "Iron Revenant",
+        "legend_cn": "莫德凯撒",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

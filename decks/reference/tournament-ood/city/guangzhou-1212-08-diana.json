@@ -1,0 +1,192 @@
+{
+  "deck_id": "guangzhou-1212-08-diana",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "黛安娜 · 广州城市挑战赛 12.12第 8 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:scorn-of-the-moon",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:diana-lunari",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:moonfall",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:ravenbloom-student",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-empyrean",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:patched-porobot",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:stupefy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:acceptable-losses",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:retreat",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:hard-bargain",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:flash",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hwei-brooding-painter",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 7
+        },
+        {
+          "card_id": "riftbound:mind-rune",
+          "count": 5
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:targon-s-peak",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandoned-hall",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sandswept-tomb",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:acceptable-losses",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-insight",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:eclipse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:up-from-the-deep",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-cheerless",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/guangzhou-1212-08-diana.json",
+      "source_url": "https://hexgate.cn/tournaments/360/decks/44542",
+      "event": "广州城市挑战赛 12.12",
+      "event_date": "2026-12-12",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "guangzhou-city-1212",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "106",
+        "event_url": "https://hexgate.cn/tournaments/360",
+        "placement": "8",
+        "player": "游月",
+        "legend_en": "Scorn of the Moon",
+        "legend_cn": "黛安娜",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

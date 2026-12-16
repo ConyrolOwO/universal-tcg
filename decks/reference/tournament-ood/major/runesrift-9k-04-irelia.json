@@ -1,0 +1,200 @@
+{
+  "deck_id": "runesrift-9k-04-irelia",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "艾瑞莉娅 · Runes & Rift $9K 周年赛第 4 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:blade-dancer",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:irelia-fervent",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:lonely-poro",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:irelia-fervent",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:charm",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:defiant-dance",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:battle-preparations",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:flash",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:guardian-angel",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:boots-of-swiftness",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:edge-of-night",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-good-stuff",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 5
+        },
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 7
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:abandoned-hall",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sunken-temple",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:targon-s-peak",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:defy",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:pyke-returned",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:adaptatron",
+          "count": 2
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/runesrift-9k-04-irelia.json",
+      "source_url": "https://riftwatch.gg/decks/runes-rift-9k-anniversary-tournament-2026-11-28-4/",
+      "event": "Runes & Rift $9K Anniversary Tournament",
+      "event_date": "2026-11-28",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "runes-rift-9k-2026-11-28",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "171",
+        "event_url": "https://riftwatch.gg/tournaments/runes-rift-9k-anniversary-tournament-2026-11-28/",
+        "placement": "4",
+        "player": "Papelito",
+        "legend_en": "Blade Dancer",
+        "legend_cn": "艾瑞莉娅",
+        "source_platform": "riftwatch",
+        "chosen_champion_split_from_main": "false",
+        "original_main_size": "39"
+      }
+    }
+  }
+}

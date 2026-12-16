@@ -1,0 +1,192 @@
+{
+  "deck_id": "guangzhou-1212-03-kennen",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "凯南 · 广州城市挑战赛 12.12第 3 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:heart-of-the-tempest",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kennen-storm-of-shuriken",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:lightning-rush",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:traveling-merchant",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:carrion-dredger",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:hunting-dog",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:tail-cloaked-matriarch",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:maddened-marauder",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:soulgorger",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:baron-nashor",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:flash",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-harrowing",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ezreal-prodigy",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:seal-of-discord",
+          "count": 3
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 10
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:ruined-monastery",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:minefield",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:angler-beast",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:existential-dread",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:switcheroo",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:downwell",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 2
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/guangzhou-1212-03-kennen.json",
+      "source_url": "https://hexgate.cn/tournaments/360/decks/44537",
+      "event": "广州城市挑战赛 12.12",
+      "event_date": "2026-12-12",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "guangzhou-city-1212",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "106",
+        "event_url": "https://hexgate.cn/tournaments/360",
+        "placement": "3",
+        "player": "ARBD-加州旅馆",
+        "legend_en": "Heart of the Tempest",
+        "legend_cn": "凯南",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

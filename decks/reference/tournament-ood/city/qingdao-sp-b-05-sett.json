@@ -1,0 +1,180 @@
+{
+  "deck_id": "qingdao-sp-b-05-sett",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "瑟提 · 青岛城市赛特别场B第 5 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:the-boss",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:sett-kingpin",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:showstopper",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:trifarian-captain",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:pit-rookie",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:irresistible-faefolk",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:first-mate",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:punch-first",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:sabotage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:call-to-glory",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:kayle-justified",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:lucian-merciless",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:nidalee-cat-form",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fiora-victorious",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rengar-trophy-hunter",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:pillaged-armory",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:shepherd-s-heirloom",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:arena-bar",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 5
+        },
+        {
+          "card_id": "riftbound:body-rune",
+          "count": 7
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:valley-of-idols",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:packed-amphitheater",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sunken-temple",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:stalwart-goatherd",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ruin-runner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:repulse",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:unyielding-spirit",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:lucian-merciless",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/qingdao-sp-b-05-sett.json",
+      "source_url": "https://hexgate.cn/tournaments/353/decks/43837",
+      "event": "青岛区域公开赛 城市赛特别场B",
+      "event_date": "2026-12-06",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "qingdao-city-special-b",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "124",
+        "event_url": "https://hexgate.cn/tournaments/353",
+        "placement": "5",
+        "player": "fsw ·潮玩派·七星君 7️⃣",
+        "legend_en": "The Boss",
+        "legend_cn": "瑟提",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

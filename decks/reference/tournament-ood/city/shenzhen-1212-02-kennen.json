@@ -1,0 +1,200 @@
+{
+  "deck_id": "shenzhen-1212-02-kennen",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "凯南 · 深圳城市挑战赛 12.12第 2 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:heart-of-the-tempest",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:kennen-keeper-of-balance",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:lightning-rush",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:soaring-scout",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tideturner",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bedeviling-stranger",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:meticulous-restorationist",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:escaped-grayback",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:reckless-innovator",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:fae-porter",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:maddened-marauder",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:soulgorger",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:rift-herald",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:baron-nashor",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:sacrifice",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:gust",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:deathgrip",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hidden-blade",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:fizz-trickster",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:mordekaiser-dominating",
+          "count": 2
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:order-rune",
+          "count": 5
+        },
+        {
+          "card_id": "riftbound:chaos-rune",
+          "count": 7
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:treasure-hoard",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ruined-monastery",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:zaun-warrens",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:decree-of-unity",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:an-offer-you-can-t-refuse",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:abandon",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ride-the-wind",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:star-crossed",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-ruination",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vex-apathetic",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ashe-focused",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:vi-peacekeeper",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/shenzhen-1212-02-kennen.json",
+      "source_url": "https://hexgate.cn/tournaments/358/decks/44341",
+      "event": "深圳城市挑战赛 12.12",
+      "event_date": "2026-12-12",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "shenzhen-city-1212",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "128",
+        "event_url": "https://hexgate.cn/tournaments/358",
+        "placement": "2",
+        "player": "血战浆糊丶",
+        "legend_en": "Heart of the Tempest",
+        "legend_cn": "凯南",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

@@ -1,0 +1,188 @@
+{
+  "deck_id": "qingdao-sp-c-04-master-yi",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "易大师 · 青岛城市赛特别场C第 4 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:wuju-bladesman-starter",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:master-yi-tempered",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:alpha-strike",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:lonely-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:pit-rookie",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:first-mate",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tomb-raider-barbara",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ruin-runner",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:whiteflame-protector",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:punch-first",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:en-garde",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:sabotage",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:charm",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:thwonk",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:rampage",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:onslaught",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:rengar-trophy-hunter",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:invigorating-bloom",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:body-rune",
+          "count": 7
+        },
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 5
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:grove-of-the-god-willow",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:seat-of-power",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sunken-temple",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:stalwart-goatherd",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:tomb-raider-barbara",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:ruin-runner",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:decree-of-strength",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:unyielding-spirit",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:graves-blasting-through",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/city/qingdao-sp-c-04-master-yi.json",
+      "source_url": "https://hexgate.cn/tournaments/354/decks/43960",
+      "event": "青岛区域公开赛 城市赛特别场C",
+      "event_date": "2026-12-06",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "city"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "city",
+        "event_key": "qingdao-city-special-c",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "104",
+        "event_url": "https://hexgate.cn/tournaments/354",
+        "placement": "4",
+        "player": "极巨-船长",
+        "legend_en": "Wuju Bladesman, Starter",
+        "legend_cn": "易大师",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40"
+      }
+    }
+  }
+}

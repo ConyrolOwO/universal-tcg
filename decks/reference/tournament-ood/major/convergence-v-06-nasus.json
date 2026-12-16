@@ -1,0 +1,185 @@
+{
+  "deck_id": "convergence-v-06-nasus",
+  "deck": {
+    "game_id": "riftbound",
+    "name": "内瑟斯 · Convergence V 线上公开赛第 6 名",
+    "target_format": "standard",
+    "sections": {
+      "legend": [
+        {
+          "card_id": "riftbound:curator-of-the-sands",
+          "count": 1
+        }
+      ],
+      "chosen_champion": [
+        {
+          "card_id": "riftbound:nasus-ascended",
+          "count": 1
+        }
+      ],
+      "main": [
+        {
+          "card_id": "riftbound:siphoning-strike",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:steel-paws",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:lonely-poro",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:scuttle-crab",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:tomb-raider-barbara",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:thousand-tailed-watcher",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:whiteflame-protector",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:the-empyrean",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:retreat",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:life-from-stone",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:defy",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:bellows-breath",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:temporal-breach",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:not-so-fast",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:discipline",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:find-your-center",
+          "count": 3
+        },
+        {
+          "card_id": "riftbound:back-off",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:time-warp",
+          "count": 1
+        }
+      ],
+      "runes": [
+        {
+          "card_id": "riftbound:mind-rune",
+          "count": 7
+        },
+        {
+          "card_id": "riftbound:calm-rune",
+          "count": 5
+        }
+      ],
+      "battlefields": [
+        {
+          "card_id": "riftbound:rockfall-path",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:forgotten-monument",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:sigil-of-the-storm",
+          "count": 1
+        }
+      ],
+      "sideboard": [
+        {
+          "card_id": "riftbound:decree-of-focus",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:twilight-shroud",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:decree-of-insight",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:hush",
+          "count": 2
+        },
+        {
+          "card_id": "riftbound:turn-to-dust",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:unchecked-power",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:supernova",
+          "count": 1
+        },
+        {
+          "card_id": "riftbound:time-warp",
+          "count": 1
+        }
+      ]
+    },
+    "metadata": {
+      "origin_kind": "tournament_ood",
+      "source_ref": "decks/reference/tournament-ood/major/convergence-v-06-nasus.json",
+      "source_url": "https://hexgate.cn/tournaments/351/decks/43489",
+      "event": "Convergence V (Online Open)",
+      "event_date": "2026-12-06",
+      "tags": [
+        "tournament_ood",
+        "riftbound",
+        "ood",
+        "s5-postban",
+        "major"
+      ],
+      "attributes": {
+        "pool": "ood_eval",
+        "tier": "major",
+        "event_key": "convergence-v",
+        "ban_effective": "2026-11-23",
+        "ban_source_url": "https://playriftbound.com/en-us/news/announcements/radiance-ban-list-updates-effective-november-23-2026/",
+        "event_players": "269",
+        "event_url": "https://hexgate.cn/tournaments/351",
+        "placement": "6",
+        "player": "The Slumper Dumper",
+        "legend_en": "Curator of the Sands",
+        "legend_cn": "内瑟斯",
+        "source_platform": "hexgate",
+        "chosen_champion_split_from_main": "true",
+        "original_main_size": "40",
+        "record": "6-2-0"
+      }
+    }
+  }
+}
