@@ -1,0 +1,67 @@
+card: riftbound:guards
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: locked_zone
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      # Each execution stages its tokens on the chain before they enter play.
+      - op: bind
+        bind: before
+        value:
+          kind: entity_set
+          value:
+            kind: zone_members
+            zone: &chain {kind: owned, zone: chain, owner: {kind: actor}}
+            filter: {kind: any}
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:sand-soldier
+          count: {kind: constant, value: 1}
+          destination: {kind: locked_zone_or_choose_legal}
+      - op: emit_reflexive_trigger
+        body_ref: ready-soldiers
+        capture_regs:
+          - kind: entity_set
+            value:
+              kind: zone_members
+              zone: *chain
+              filter:
+                kind: not
+                filter: {kind: in_set, entities: {kind: register, name: before}}
+        after_source_exit:
+          zone: trash
+          optional: true
+          optional_fee: {resource: power_order, amount: 1}
+subroutines:
+  - id: ready-soldiers
+    parameters: [{name: soldiers, register_type: entity_set}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets:
+            kind: filtered
+            entities: {kind: input, name: soldiers}
+            filter: {kind: any}
+          orientation: ready

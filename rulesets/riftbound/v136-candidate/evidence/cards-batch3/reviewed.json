@@ -1,0 +1,118 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "baseline_commit": "7b9e034",
+  "baseline_pack_sha256": "a84bf5392630f0559f217c875c1b9621e0bd1eabec6282acf1f606911c012988",
+  "pack_sha256": "263f407a14ce0c5b8c624f66d915a415a4706f6fac3f2ae4cf8cd7e1e37943e0",
+  "schema_sha256": "e8b64c4c1e0a330825c322671a10afaddfff0e871892b62d1f3cee2a49f8b5eb",
+  "baseline_exported_cards": 681,
+  "exported_cards": 685,
+  "baseline_exported_slots": 709,
+  "exported_slots": 713,
+  "exported_dialect_ops": 37,
+  "dialect_op_budget": 40,
+  "claims": [
+    {
+      "card": "riftbound:arise",
+      "gameplay_sha256": "3035a683a1cd5a5be852fcdebdb7f3f32a5b36b5729b2225557c235b38f7cf35",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "a85349904acb74fd39a870cb48509c826e99f14dd3044213d4277b028b13494e",
+          "program_sha256": "94b9522d517740eff6e5fa59f3dc5f138376b8832def535027ec91e1eaedd57f"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules",
+          "ast_sha256": "9cb66a4921f8c9bf46019a49b670b03ae2a8af81f159a114370a704d0be5205f"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "73e4aaeea685a6ffd5508c40aac187869cbea55bc02ba6fedcfed179079fa15a"
+        },
+        {
+          "slot": "subroutine:ready-soldiers",
+          "ast_sha256": "cf2ca69517fee7bf30de9844e32c8c9f642ee723a800cf57d5b57e13441d1676"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:azir-sovereign",
+      "gameplay_sha256": "1ce871237002e3c848f8dcb4b0bc4697d93454ee6a05bf60bab06a8941aa22d1",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "c5a6eec4daed71e8f65edfa2dddf12e3d40b15d626d05d77e285aceca0401df7",
+          "program_sha256": "c6e902ba7c04fbb07e28c076d8498d1c42e1edbcb448122c32299bab77d3a95d"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-attack",
+          "ast_sha256": "24f9f27281b2f44c240b0a277e9bf9e11cfe4bf5d511dc78ebea44c624712eea"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "cb60d7a99a23bc4beeac9ef62c4298146c615687bc0af8eec94b719a94deb7ad"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:emperor-of-the-sands",
+      "gameplay_sha256": "9d50cf9902a894f5cc1c247e7bf6daa625c54c560df835e41a03c32e33af63cb",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "be94cc604af9f4c4950ae86d70ef712237bc8693d2f540ffc507065a38e8b15e",
+          "program_sha256": "e0ca61e4895b11a11c83b11e3feb08c4173bad4cc9d65ee04e4865c7bea096e4"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-summon",
+          "ast_sha256": "ebfe83a5460d4b9660e7e5b72e9877b7c47995cb43f55a1ce2ff8c594b685711"
+        },
+        {
+          "slot": "effect:rules-weaponmaster",
+          "ast_sha256": "a32469978d1c3badf80a85d4d4afcda866825177f53bc7821a62b657817dd306"
+        },
+        {
+          "slot": "static:rules-soldiers",
+          "ast_sha256": "0761f8da87d6c8785acf3445e1ef0c9fe23b7366d2be56d059cc635288e083d4"
+        }
+      ],
+      "dialect_ops": [
+        "resolve_weaponmaster"
+      ]
+    },
+    {
+      "card": "riftbound:guards",
+      "gameplay_sha256": "274db278c4f16d927bab129ff76e138a5d9f9d8d2a3afd094ce1fceca3e83aec",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "d902a4d3c41f2806b932c2c52aa927e66603f537fea96900d85d56068743c110",
+          "program_sha256": "9a7a2f2af21112e20f7abe8b8881049904b47be63eb1fd29ef69a14307aa4a4d"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules",
+          "ast_sha256": "28c5aa559a0d9ddc20ef75eb36c49c7139bf3079e119b91b2ad2c045e05b613f"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "787d78cbbe9a160e45e445dfcfc50d9f5b50f7c8bbfb80ff39b536e350f45b81"
+        },
+        {
+          "slot": "subroutine:ready-soldiers",
+          "ast_sha256": "ec16f041bf93f2a857759e3555fb60e5a6ed1a31fef39a1ce869a5f551115c90"
+        }
+      ],
+      "dialect_ops": []
+    }
+  ]
+}

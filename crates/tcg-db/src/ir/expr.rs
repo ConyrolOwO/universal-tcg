@@ -110,6 +110,10 @@ pub enum FilterExpr {
     MovedThisTurn {},
     /// Token identity is retained when an object copies a printed card.
     IsToken {},
+    /// 按当前卡牌定义的目录标识匹配，包含复制该定义的实体。
+    CardIdentity {
+        card: String,
+    },
     Entity {
         entity: EntityExpr,
     },

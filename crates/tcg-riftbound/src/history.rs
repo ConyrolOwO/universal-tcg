@@ -26,8 +26,8 @@ pub struct MovedUnitCandidate {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TurnHistory {
-    counts: [[i32; 7]; SeatId::MAX_SEATS as usize],
-    metrics: [Option<u32>; 7],
+    counts: [[i32; METRIC_COUNT]; SeatId::MAX_SEATS as usize],
+    metrics: [Option<u32>; METRIC_COUNT],
     started_metric: Option<u32>,
     victory_gap_metric: Option<u32>,
     turns_started: [u32; 2],
@@ -107,6 +107,8 @@ const OPPOSING_UNITS_TO_TRASH: usize = 3;
 const HOLD_POINTS: usize = 4;
 const FINALIZED_NON_TOKEN_SPELLS: usize = 5;
 const FINALIZED_NON_TOKEN_GEARS: usize = 6;
+const PLAYED_EQUIPMENT: usize = 7;
+const METRIC_COUNT: usize = PLAYED_EQUIPMENT + 1;
 
 impl TurnHistory {
     pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
@@ -130,7 +132,7 @@ impl TurnHistory {
             (_, None) => return Err(HistoryError::MissingSymbol("another_card_played_this_turn")),
         };
         Ok(Self {
-            counts: [[0; 7]; SeatId::MAX_SEATS as usize],
+            counts: [[0; METRIC_COUNT]; SeatId::MAX_SEATS as usize],
             metrics: [
                 Some(symbol("metric", "turn_played_card_type_entries")?),
                 Some(symbol("metric", "turn_conquered_battlefields")?),
@@ -139,6 +141,7 @@ impl TurnHistory {
                 pack_symbol(pack, "metric", "turn_hold_points"),
                 pack_symbol(pack, "metric", "turn_finalized_non_token_spells"),
                 pack_symbol(pack, "metric", "turn_finalized_non_token_gears"),
+                pack_symbol(pack, "metric", "turn_played_equipment"),
             ],
             started_metric: pack_symbol(pack, "metric", "turns_started"),
             victory_gap_metric: pack_symbol(pack, "metric", "nearest_opponent_victory_gap"),
@@ -182,7 +185,7 @@ impl TurnHistory {
 
     /// Reset the shared turn window when the game begins its next turn.
     pub fn start_turn(&mut self) {
-        self.counts.fill([0; 7]);
+        self.counts.fill([0; METRIC_COUNT]);
         self.physical_plays.fill(PhysicalPlays::None);
         self.permanent_sites.clear();
         self.moved_units.clear();
@@ -276,6 +279,14 @@ impl TurnHistory {
 
         let counts = &mut self.counts[actor];
         let mut facts = PlayFacts::default();
+        // Equip and Attach do not produce a play receipt. The tag is what
+        // identifies an Equipment, even when its Equip ability is inactive.
+        if self.metrics[PLAYED_EQUIPMENT].is_some()
+            && crate::board_view::printed_list(pack, card, "tags")
+                .is_some_and(|tags| tags.contains(&"Equipment"))
+        {
+            counts[PLAYED_EQUIPMENT] = counts[PLAYED_EQUIPMENT].saturating_add(1);
+        }
         if matches!(played.kind, CompletedPlayKind::Card { .. }) {
             let entries = i32::from(unit) + i32::from(gear) + i32::from(spell);
             counts[PLAYED_TYPE_ENTRIES] = counts[PLAYED_TYPE_ENTRIES].saturating_add(entries);

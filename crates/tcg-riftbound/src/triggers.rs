@@ -93,7 +93,7 @@ pub struct CapturedTrigger {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CaptureBody {
     Archived,
-    Reflexive,
+    Reflexive { optional_fee: Option<(u32, u32)> },
     Hunt(crate::scoring::HuntTrigger),
 }
 
@@ -123,12 +123,14 @@ impl CapturedTrigger {
             last_known: None,
             optional: ready.optional,
             usage: None,
-            payment_required: false,
+            payment_required: ready.optional_fee.is_some(),
             ordinal: 1,
             total: 1,
             placement_event: None,
             completed_zone_lock: None,
-            body: CaptureBody::Reflexive,
+            body: CaptureBody::Reflexive {
+                optional_fee: ready.optional_fee,
+            },
         }
     }
 
@@ -161,7 +163,14 @@ impl CapturedTrigger {
     }
 
     pub(crate) fn is_reflexive(&self) -> bool {
-        matches!(self.body, CaptureBody::Reflexive)
+        matches!(self.body, CaptureBody::Reflexive { .. })
+    }
+
+    pub(crate) fn reflexive_fee(&self) -> Option<(u32, u32)> {
+        match self.body {
+            CaptureBody::Reflexive { optional_fee } => optional_fee,
+            _ => None,
+        }
     }
 
     pub(crate) fn has_declaration(&self) -> bool {
@@ -908,7 +917,6 @@ impl<'p> Triggers<'p> {
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
         if !captured.has_declaration() {
             if !announcement.targets.is_empty()
-                || announcement.payment.is_some()
                 || player_target.is_some()
                 || declared_field.is_some()
             {
@@ -917,10 +925,15 @@ impl<'p> Triggers<'p> {
             if !announcement.accepted && !captured.optional {
                 return Err(TriggerError::Mandatory);
             }
+            if announcement.payment.is_some()
+                != (announcement.accepted && captured.reflexive_fee().is_some())
+            {
+                return Err(TriggerError::PaymentReceipt);
+            }
             return Ok(announcement.accepted.then_some(PreparedTrigger {
                 capture: captured,
                 targets: announcement.targets,
-                payment: None,
+                payment: announcement.payment,
                 player_target: None,
                 declared_field: None,
                 locked_locations: Vec::new(),

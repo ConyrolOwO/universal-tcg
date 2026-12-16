@@ -195,6 +195,7 @@ fn session_places_either_alpha_strike_reflexive_capture_first() {
                 body_slot,
                 captures: Vec::new(),
                 optional: false,
+                optional_fee: None,
             },
         ));
     }

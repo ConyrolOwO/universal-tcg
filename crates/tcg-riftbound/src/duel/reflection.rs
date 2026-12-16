@@ -377,6 +377,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     body_slot: expiry.slot,
                     captures: Vec::new(),
                     optional: false,
+                    optional_fee: None,
                 },
             ));
         }

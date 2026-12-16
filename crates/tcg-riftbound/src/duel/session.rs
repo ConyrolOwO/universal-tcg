@@ -756,13 +756,13 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             .has_declaration()
             .then(|| self.duel.rules.triggers.declaration(capture))
             .transpose()?;
-        let chosen = if spec.is_none() {
+        let chosen = if spec.is_none() && !capture.payment_required {
             self.duel.open_trigger_targets(actor, index)?
         } else if spec.is_some_and(|spec| spec.player_target.is_some()) {
             self.duel.open_opponent_trigger(actor, index)?
         } else if spec.is_some_and(|spec| spec.zone_target.is_some()) {
             self.duel.open_zone_trigger(actor, index)?
-        } else if capture.payment_required && !capture.is_reflexive() {
+        } else if capture.payment_required {
             self.duel.open_trigger_fee(actor, index)?
         } else if self.duel.is_token_producer(capture)?
             || spec.is_some_and(|spec| !spec.targets.is_empty())

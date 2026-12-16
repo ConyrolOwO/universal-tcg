@@ -12,6 +12,12 @@ mod batch2_sites;
 mod batch2_spells;
 #[path = "batch2_units.rs"]
 mod batch2_units;
+#[path = "batch3_azir.rs"]
+mod batch3_azir;
+#[path = "batch3_emperor.rs"]
+mod batch3_emperor;
+#[path = "batch3_spells.rs"]
+mod batch3_spells;
 #[path = "battlefield_exchange_tests.rs"]
 mod battlefield_exchange_tests;
 #[path = "cards_batch1_cost_recall_tests.rs"]
@@ -149,7 +155,9 @@ fn submit_pass(duel: &mut Duel<'_, Xoshiro256PlusPlus>, seat: SeatId) -> Window 
     window
 }
 
-fn batch2_archive() -> tcg_pack::game_pack::PackBytes {
+use candidate_archive as batch2_archive;
+
+fn candidate_archive() -> tcg_pack::game_pack::PackBytes {
     let path = std::env::var_os("TCG_RIFTBOUND_V136_PACK").expect("V136 candidate pack path");
     let bytes = fs::read(path).expect("read the V136 candidate pack");
     let mut pack = tcg_pack::game_pack::PackBytes::with_capacity(bytes.len());

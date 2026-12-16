@@ -147,6 +147,7 @@ pub enum TriggerSchedule {
     ReflexiveAfterSourceExit {
         zone_kind: u32,
         optional: bool,
+        optional_fee: Option<(u32, u32)>,
     },
     Delayed {
         event: DeclarationRef,
@@ -1233,9 +1234,29 @@ impl<'p> Vm<'p> {
                                 ));
                             }
                             let config = Fields::node(program, cell_node(config)?)?;
+                            let optional = config.bool("optional")?;
+                            let optional_fee =
+                                if let Some(index) = config.optional_node("optional_fee")? {
+                                    let fee = Fields::node(program, index)?;
+                                    let resource =
+                                        symbol_id(self.pack, fee.value("resource")?, "resource")?;
+                                    let amount = u32::try_from(integer(fee.value("amount")?)?)
+                                        .map_err(|_| {
+                                            VmError::Malformed("invalid reflexive resource amount")
+                                        })?;
+                                    if !optional || amount == 0 {
+                                        return Err(VmError::Malformed(
+                                            "invalid optional reflexive fee",
+                                        ));
+                                    }
+                                    Some((resource, amount))
+                                } else {
+                                    None
+                                };
                             TriggerSchedule::ReflexiveAfterSourceExit {
                                 zone_kind: symbol_id(self.pack, config.value("zone")?, "zone")?,
-                                optional: config.bool("optional")?,
+                                optional,
+                                optional_fee,
                             }
                         }
                     }

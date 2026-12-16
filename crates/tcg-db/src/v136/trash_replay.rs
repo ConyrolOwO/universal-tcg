@@ -137,6 +137,7 @@ fn kill_and_capture(cap: i32) -> Instruction {
                     after_source_exit: Some(ReflexiveSourceExit {
                         zone: "trash".into(),
                         optional: true,
+                        optional_fee: None,
                     }),
                 }],
                 otherwise: Vec::new(),

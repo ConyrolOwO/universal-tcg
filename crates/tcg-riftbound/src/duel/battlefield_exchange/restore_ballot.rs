@@ -102,7 +102,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(op) = self.rules.battlefield_exchange_op else {
             return Ok(());
         };
-        if !is_exchange_trigger(op, self.rules.triggers.declaration(&prepared.capture)?)? {
+        if !prepared.capture.has_declaration()
+            || !is_exchange_trigger(op, self.rules.triggers.declaration(&prepared.capture)?)?
+        {
             return Ok(());
         }
         let ChoiceKind::Entity {

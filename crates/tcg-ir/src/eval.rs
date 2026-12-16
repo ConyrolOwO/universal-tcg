@@ -829,6 +829,13 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 tag::IS_TOKEN => host
                     .is_token(entity)
                     .ok_or(EvalError::Unavailable("token identity")),
+                tag::CARD_IDENTITY => {
+                    let expected = this.symbol(node, "card", "card")?;
+                    let actual = host
+                        .card_definition(entity)
+                        .ok_or(EvalError::Unavailable("card definition"))?;
+                    Ok(actual.0 == expected)
+                }
                 tag::CARD_TYPE => host
                     .has_card_type(entity, this.symbol(node, "card_type", "card_type")?)
                     .ok_or(EvalError::Unavailable("card type membership")),
@@ -1187,7 +1194,7 @@ mod tag {
         HAS_OUTCOME_LKI = "has_outcome_lki", ENTITY = "entity", SAME_ALLOCATION = "same_allocation",
         SAME_DEFINITION = "same_definition", SAME_PRINTED_NAME = "same_printed_name", PRINTED_LIST_CONTAINS = "printed_list_contains",
         IN_SET = "in_set", IN_ZONE = "in_zone", MOVED_THIS_TURN = "moved_this_turn", IS_TOKEN = "is_token",
-        CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
+        CARD_IDENTITY = "card_identity", CARD_TYPE = "card_type", TRAIT = "trait", KEYWORD = "keyword", ORIENTATION = "orientation",
         CONTROLLED_BY = "controlled_by",
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",
         AT_DECLARATION = "at_declaration",

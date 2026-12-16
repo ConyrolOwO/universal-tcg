@@ -469,6 +469,16 @@ pub struct ReflexiveSourceExit {
     pub zone: String,
     #[serde(default)]
     pub optional: bool,
+    /// 可选反身触发在加入连锁时由控制者支付的资源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional_fee: Option<ReflexiveFee>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReflexiveFee {
+    pub resource: String,
+    pub amount: u32,
 }
 
 /// 牌效源码的结算指令。控制流使用嵌套的类型化作用域。

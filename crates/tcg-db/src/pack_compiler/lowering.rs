@@ -334,6 +334,7 @@ fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> 
         "trait_id" | "trait_name" => Some("trait"),
         "card_type" | "card_types" | "source_card_type" | "actor_object_type" => Some("card_type"),
         "token_card" => Some("card"),
+        "card" if variant == Some("card_identity") => Some("card"),
         "keyword" => Some("keyword"),
         "timing" => Some("timing"),
         "event" => Some("event"),

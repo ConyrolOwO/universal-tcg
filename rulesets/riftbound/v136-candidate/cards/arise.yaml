@@ -1,0 +1,73 @@
+card: riftbound:arise
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      # Each execution stages its tokens on the chain before they enter play.
+      - op: bind
+        bind: before
+        value:
+          kind: entity_set
+          value:
+            kind: zone_members
+            zone: &chain {kind: owned, zone: chain, owner: {kind: actor}}
+            filter: {kind: any}
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:sand-soldier
+          count:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - kind: any_of
+                    filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+                  - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+      - op: emit_reflexive_trigger
+        body_ref: ready-soldiers
+        capture_regs:
+          - kind: entity_set
+            value:
+              kind: zone_members
+              zone: *chain
+              filter:
+                kind: not
+                filter: {kind: in_set, entities: {kind: register, name: before}}
+        after_source_exit: {zone: trash}
+subroutines:
+  - id: ready-soldiers
+    parameters: [{name: soldiers, register_type: entity_set}]
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter: &new {kind: in_set, entities: {kind: input, name: soldiers}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            filter: *new
+            count: [0, 2]
+            visibility: public
+            bind: chosen
+          - op: emit_intent
+            intent:
+              kind: set_group_orientation
+              targets: {kind: register, name: chosen}
+              orientation: ready

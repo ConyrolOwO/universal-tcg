@@ -252,6 +252,7 @@ fn reflexive_capture(
             body_slot: 0,
             captures: Vec::new(),
             optional,
+            optional_fee: None,
         },
     )
 }

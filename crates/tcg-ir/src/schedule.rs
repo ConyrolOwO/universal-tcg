@@ -15,6 +15,8 @@ pub struct ReadyTrigger {
     pub body_slot: u32,
     pub captures: Vec<VmValue>,
     pub optional: bool,
+    /// Resource symbol and amount quoted when the player accepts the trigger.
+    pub optional_fee: Option<(u32, u32)>,
 }
 
 /// A move across the parent play's resolution boundary, after it commits.
@@ -54,18 +56,21 @@ impl TriggerQueue {
             body_slot: request.body_slot,
             captures: request.captures,
             optional: false,
+            optional_fee: None,
         };
         match request.schedule {
             TriggerSchedule::Reflexive => self.ready.push_back(invocation),
             TriggerSchedule::ReflexiveAfterSourceExit {
                 zone_kind,
                 optional,
+                optional_fee,
             } => {
                 if invocation.origin.chain_item.is_some() {
                     self.waiting_for_exit.push(ExitTrigger {
                         zone_kind,
                         invocation: ReadyTrigger {
                             optional,
+                            optional_fee,
                             ..invocation
                         },
                     });
@@ -133,6 +138,7 @@ impl TriggerQueue {
                 body_slot: trigger.invocation.body_slot,
                 captures: std::mem::take(&mut trigger.invocation.captures),
                 optional: trigger.invocation.optional,
+                optional_fee: trigger.invocation.optional_fee,
             });
             false
         });
@@ -237,6 +243,7 @@ impl TriggerQueue {
                             body_slot: trigger.invocation.body_slot,
                             captures: std::mem::take(&mut trigger.invocation.captures),
                             optional: trigger.invocation.optional,
+                            optional_fee: trigger.invocation.optional_fee,
                         },
                         ready,
                     );
@@ -326,6 +333,7 @@ mod tests {
         let deferred = TriggerSchedule::ReflexiveAfterSourceExit {
             zone_kind: 2,
             optional: true,
+            optional_fee: Some((4, 1)),
         };
         let mut queue = TriggerQueue::default();
         let mut invocation = request(20, deferred);
@@ -374,6 +382,7 @@ mod tests {
         let ready = queue.pop_ready().unwrap();
         assert_eq!(ready.origin.source, current);
         assert!(ready.optional);
+        assert_eq!(ready.optional_fee, Some((4, 1)));
         assert_eq!(queue.finish_source_play(&world, parent, Some(exit)), 0);
 
         queue.register(invocation.clone());

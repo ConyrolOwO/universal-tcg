@@ -8,6 +8,7 @@ ir_abi_version: 1
 dialect_abi_version: 1
 cards: [example:sample]
 zones: [board, hand]
+resources: [mana]
 events: [entered]
 intents: [destroy]
 stats: {strength: {payload_pointer: /strength}}
@@ -75,6 +76,47 @@ effects:
     );
     fs::write(&schema, DICT).unwrap();
     assert!(!validate().status.success());
+}
+
+#[test]
+fn reflexive_fees_and_card_filters_use_declared_symbols() {
+    let valid = r#"card: example:sample
+effects:
+- kind: resolve
+  id: effect
+  body:
+  - op: emit_reflexive_trigger
+    body_ref: follow-up
+    after_source_exit:
+      zone: hand
+      optional: true
+      optional_fee: {resource: mana, amount: 1}
+    capture_regs:
+    - kind: entity_set
+      value:
+        kind: matching
+        filter: {kind: card_identity, card: example:sample}
+subroutines:
+- id: follow-up
+  parameters: [{name: created, register_type: entity_set}]
+  body:
+  - op: emit_intent
+    intent: {kind: destroy, cards: {kind: input, name: created}}
+"#;
+    check(valid).unwrap();
+    rejects(
+        &valid.replace("mana", "unknown_resource"),
+        "unknown_resource",
+    );
+    rejects(&valid.replace("amount: 1", "amount: 0"), "positive amount");
+    rejects(
+        &valid.replace("optional: true", "optional: false"),
+        "optional trigger",
+    );
+    rejects(
+        &valid.replace("card: example:sample}", "card: example:other}"),
+        "example:other",
+    );
 }
 
 #[test]

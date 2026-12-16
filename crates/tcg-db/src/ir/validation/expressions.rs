@@ -107,6 +107,7 @@ pub(super) fn check_filter(ctx: &Context<'_>, scope: &Scope, expr: &FilterExpr) 
         FilterExpr::InSet { entities } => check_set(ctx, scope, entities),
         FilterExpr::InZone { zone } => check_zone(ctx, scope, zone),
         FilterExpr::ZoneKind { zone } => ctx.require("zone", zone),
+        FilterExpr::CardIdentity { card } => ctx.require("card", card),
         FilterExpr::CardType { card_type } => ctx.require("card_type", card_type),
         FilterExpr::Trait { trait_name } => ctx.require("trait", trait_name),
         FilterExpr::Keyword { keyword } => ctx.require("keyword", keyword),

@@ -60,11 +60,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 "reflexive source has no paid spell".into(),
             ));
         };
-        let TriggerSchedule::ReflexiveAfterSourceExit {
-            zone_kind,
-            optional: true,
-        } = request.schedule
-        else {
+        let TriggerSchedule::ReflexiveAfterSourceExit { zone_kind, .. } = request.schedule else {
             return Err(VmError::HostUnsupported(
                 tcg_pack::game_pack::Opcode::EmitReflexiveTrigger,
             ));
@@ -77,7 +73,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             || request.origin.actor != *controller
             || trash_kind != Some(zone_kind)
             || !matches!(declaration.slot().kind, ArchivedSlotKind::Subroutine)
-            || !request.captures.is_empty()
         {
             return Err(VmError::HostFailure(
                 "invalid reflexive source-exit request".into(),

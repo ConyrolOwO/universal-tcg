@@ -365,6 +365,7 @@ pub(crate) struct BoardCatalog<'p> {
     self_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     local_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     site_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    legend_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     local_keyword_zones: BTreeSet<u32>,
     optional_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     combat_spell_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -426,6 +427,7 @@ impl<'p> BoardCatalog<'p> {
         let mut self_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut local_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut site_keywords = BTreeMap::<_, Vec<_>>::new();
+        let mut legend_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut local_keyword_zones = BTreeSet::new();
         let battlefield_kind = crate::pack_symbol(pack, "zone", "battlefield");
         let site_relation = crate::pack_symbol(pack, "relation", "site");
@@ -466,6 +468,13 @@ impl<'p> BoardCatalog<'p> {
                                 local_keyword_zones.extend(battlefield_kind);
                                 &mut site_keywords
                             }
+                            None if matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend") =>
+                            {
+                                local_keyword_zones
+                                    .extend(crate::pack_symbol(pack, "zone", "base"));
+                                local_keyword_zones.extend(battlefield_kind);
+                                &mut legend_keywords
+                            }
                             _ => continue,
                         },
                         "combat_spell_cost" => &mut combat_spell_cost_rules,
@@ -502,6 +511,7 @@ impl<'p> BoardCatalog<'p> {
             self_keywords,
             local_keywords,
             site_keywords,
+            legend_keywords,
             local_keyword_zones,
             optional_cost_rules,
             combat_spell_cost_rules,
@@ -1017,7 +1027,18 @@ impl<'p> BoardView<'_, 'p> {
             } else {
                 None
             };
-        let sources = local.chain(battlefield.map(|site| (site, &catalog.site_keywords)));
+        let legend = catalog
+            .legend_kind
+            .filter(|_| !catalog.legend_keywords.is_empty())
+            .and_then(|kind| self.zone(kind, Some(controller)))
+            .and_then(|zone| self.world.members(zone))
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| self.world.bind_entity(id))
+            .map(|source| (source, &catalog.legend_keywords));
+        let sources = local
+            .chain(battlefield.map(|site| (site, &catalog.site_keywords)))
+            .chain(legend);
         for (source, rules) in sources {
             let Some(declarations) = rules.get(&lower.card_definition(source)?) else {
                 continue;

@@ -171,6 +171,14 @@ fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruc
         } => {
             if let Some(exit) = after_source_exit {
                 ctx.require("zone", &exit.zone)?;
+                if let Some(fee) = &exit.optional_fee {
+                    if !exit.optional || fee.amount == 0 {
+                        return Err(invalid(
+                            "a reflexive fee requires an optional trigger and a positive amount",
+                        ));
+                    }
+                    ctx.require("resource", &fee.resource)?;
+                }
             }
             check_subroutine_args(ctx, scope, body_ref, capture_regs, false)?;
             Ok(())

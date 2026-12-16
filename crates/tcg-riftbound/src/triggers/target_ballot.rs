@@ -176,7 +176,7 @@ impl TriggerTargetBallot {
     ) -> Result<Option<Self>, TriggerTargetError> {
         let capture = pending_capture(context.placement, request)?.clone();
         let (combined_move, announce_before_targets) = if !capture.has_declaration() {
-            if !capture.optional {
+            if !capture.optional || capture.payment_required {
                 return Err(TriggerTargetError::Unsupported);
             }
             (false, true)

@@ -1945,6 +1945,24 @@
           ]
         },
         {
+          "description": "按当前卡牌定义的目录标识匹配，包含复制该定义的实体。",
+          "type": "object",
+          "properties": {
+            "card": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "card_identity"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "card"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "entity": {
@@ -6249,12 +6267,41 @@
         "minimum"
       ]
     },
+    "ReflexiveFee": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "resource": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "amount"
+      ]
+    },
     "ReflexiveSourceExit": {
       "type": "object",
       "properties": {
         "optional": {
           "type": "boolean",
           "default": false
+        },
+        "optional_fee": {
+          "description": "可选反身触发在加入连锁时由控制者支付的资源。",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReflexiveFee"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "zone": {
           "type": "string"

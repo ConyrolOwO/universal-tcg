@@ -1,0 +1,76 @@
+card: riftbound:emperor-of-the-sands
+static_abilities:
+  - id: rules-soldiers
+    active_zones: [legend]
+    filter: &soldiers
+      kind: all
+      filters:
+        - {kind: card_identity, card: "riftbound:sand-soldier"}
+        - {kind: controlled_by, player: {kind: controller, entity: {kind: self}}}
+        - &board
+          kind: any_of
+          filters:
+            - {kind: zone_kind, zone: base}
+            - {kind: zone_kind, zone: battlefield}
+    layer: keywords
+    modifiers:
+      - {kind: add_keyword, keyword: Weaponmaster}
+effects:
+  - kind: triggered
+    id: rules-weaponmaster
+    active_zones: [legend]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: *soldiers
+      completed_play: {card_type: unit}
+    capture: subject_as_source
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: keyword, keyword: Weaponmaster}
+    optional: true
+    targets:
+      - bind: equipment
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - *board
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+    body:
+      - op: dialect_op
+        op_id: resolve_weaponmaster
+        imm_args: [{kind: text, value: equipment}]
+  - kind: activated
+    id: rules-summon
+    active_zones: [legend]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left: {kind: player_metric, player: {kind: actor}, metric: turn_played_equipment}
+      right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:sand-soldier
+          count: {kind: constant, value: 1}
+          destination:
+            kind: fixed
+            zone: {kind: owned, zone: base, owner: {kind: actor}}

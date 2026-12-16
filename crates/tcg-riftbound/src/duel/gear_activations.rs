@@ -844,6 +844,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }
                     let domains = resources
                         .iter()
+                        // The rune payment planner already considers stored Wild
+                        // for every domain. Some signed prices list it explicitly.
+                        .filter(|resource| resource.id != u32::from(self.rules.runes.wild().0))
                         .map(|resource| {
                             RuneDomain::ALL.into_iter().find(|domain| {
                                 resource.id == u32::from(self.rules.runes.power(*domain).0)

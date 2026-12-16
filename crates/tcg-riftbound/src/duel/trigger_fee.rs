@@ -160,9 +160,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(None);
         };
         let payable = self.can_fund_trigger_fee(&capture, &fee)?
-            && self.has_minimum_trigger_targets(&capture)?;
+            && (!capture.has_declaration() || self.has_minimum_trigger_targets(&capture)?);
         if fee.price.energy == 0
             && fee.price.power == PowerRequirement::None
+            && capture.has_declaration()
             && self
                 .rules
                 .triggers
@@ -287,7 +288,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<TriggerTargetSubmission> {
         let capture = &self.pending_triggers[index];
         let chooser = capture.chooser;
-        if accept && !self.rules.triggers.declaration(capture)?.targets.is_empty() {
+        if accept
+            && capture.has_declaration()
+            && !self.rules.triggers.declaration(capture)?.targets.is_empty()
+        {
             if matches!(self.rules.triggers.declaration(capture)?.targets.as_slice(),
                 [target] if target.count == [1, 1] && target.group_constraint.is_none())
             {
@@ -728,8 +732,37 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn resource_trigger_fee(&self, capture: &CapturedTrigger) -> Result<Option<TriggerFee>> {
-        if !capture.optional || !capture.payment_required || capture.is_reflexive() {
+        if !capture.optional || !capture.payment_required {
             return Ok(None);
+        }
+        if let Some((resource, amount)) = capture.reflexive_fee() {
+            let runes = &self.rules.runes;
+            let price = if resource == u32::from(runes.energy().0) {
+                BoxCost {
+                    energy: amount,
+                    power: PowerRequirement::None,
+                }
+            } else {
+                let Some(domain) = RuneDomain::ALL
+                    .into_iter()
+                    .find(|&domain| resource == u32::from(runes.power(domain).0))
+                else {
+                    return Ok(None);
+                };
+                BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::OneOf {
+                        amount,
+                        domains: vec![domain],
+                    },
+                }
+            };
+            return Ok(Some(TriggerFee {
+                price,
+                exhaust_source: false,
+                available: true,
+                objects: None,
+            }));
         }
         let spec = self.rules.triggers.declaration(capture)?;
         let supported_targets = match spec.targets.as_slice() {

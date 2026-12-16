@@ -868,6 +868,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             Some(entry.destination),
         )?;
         self.turn.priority_mut().finish_resolution(id)?;
+        // A spell can capture the exact objects it just staged on the chain.
+        // Rebind only their first entry, never a later incarnation after removal.
+        for capture in &mut self.pending_triggers {
+            if !capture.is_reflexive() || capture.origin.chain_item != Some(token.producer.get()) {
+                continue;
+            }
+            for value in &mut capture.captures {
+                if let tcg_ir::vm::VmValue::EntitySet(objects) = value {
+                    for object in objects.iter_mut().filter(|object| **object == token.object) {
+                        *object = entry.object;
+                    }
+                }
+            }
+        }
         self.observe_showdown_move(entry.from, entry.destination)?;
         if entry.kind == DeploymentKind::Unit {
             self.queue_move_contest(entry.actor, entry.destination);

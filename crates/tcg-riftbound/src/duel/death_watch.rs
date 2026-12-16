@@ -103,6 +103,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         body_slot: watch.body,
                         captures: Vec::new(),
                         optional: false,
+                        optional_fee: None,
                     },
                 );
                 captured.last_known = Some(Box::new(before));

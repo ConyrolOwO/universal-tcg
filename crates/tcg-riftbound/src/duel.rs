@@ -2004,7 +2004,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             if let Some(index) = reflexive {
                 let capture = &self.pending_triggers[index];
                 let chooser = capture.chooser;
-                if capture.optional {
+                if capture.payment_required {
+                    if let Some(prompt) = self.open_trigger_fee(chooser, index)? {
+                        return Ok(prompt);
+                    }
+                } else if capture.optional {
                     if let Some(prompt) = self.open_trigger_targets(chooser, index)? {
                         return Ok(prompt);
                     }
@@ -2019,6 +2023,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                         },
                     )?;
                     self.finish_targeted_trigger(chain)?;
+                    // Placing this trigger can make another player's reflexive
+                    // ability the next sole choice. Dispatch it before looking
+                    // up declarations on the remaining ordinary triggers.
+                    continue;
                 }
             }
             if self.turn.priority().window() == Window::PlacingTriggers {
