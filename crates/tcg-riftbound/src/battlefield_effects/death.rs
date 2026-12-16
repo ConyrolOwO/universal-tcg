@@ -19,10 +19,13 @@ const HOURGLASS: &str = "riftbound:zhonya-s-hourglass";
 const ATTACHED_RECALL: &str = "rules-attached-recall";
 const SMITE: &str = "riftbound:smite";
 const REGISTERED_RECALL: &str = "turn-heal-exhaust-recall";
-const LEGEND_RECALL: &str = "rules-legend-paid-recall";
+pub(super) const LEGEND_RECALL: &str = "rules-legend-paid-recall";
 const LEGEND_RECALL_OPERATION: &str = "replace_death_with_paid_legend_recall";
 
-pub(super) fn legend_recall_slots(pack: &ArchivedGamePack) -> BTreeMap<CardDefId, u32> {
+pub(super) fn replacement_slots(
+    pack: &ArchivedGamePack,
+    binding: &str,
+) -> BTreeMap<CardDefId, u32> {
     pack.cards
         .iter()
         .enumerate()
@@ -37,7 +40,7 @@ pub(super) fn legend_recall_slots(pack: &ArchivedGamePack) -> BTreeMap<CardDefId
                             .binding
                             .as_ref()
                             .and_then(|id| pack.strings.get(id.to_native() as usize))
-                            .is_some_and(|id| id.as_str() == LEGEND_RECALL)
+                            .is_some_and(|id| id.as_str() == binding)
                 })
                 .map(|slot| (CardDefId(definition as u32), slot))
         })
@@ -75,6 +78,8 @@ pub enum ReplacementKind {
     LegendRecall,
     DeclineLegendRecall,
     RegisteredRecall,
+    SacrificeRecall,
+    DeclineSacrificeRecall,
 }
 
 impl ReplacementKind {
@@ -87,7 +92,10 @@ impl ReplacementKind {
     }
 
     fn is_election(self) -> bool {
-        matches!(self, Self::OrderLegendRecall | Self::DeclineLegendRecall)
+        matches!(
+            self,
+            Self::OrderLegendRecall | Self::DeclineLegendRecall | Self::DeclineSacrificeRecall
+        )
     }
 }
 
@@ -104,13 +112,37 @@ pub struct DeathChoice {
     pub target: EntityRef,
     pub source: EntityRef,
     pub source_card: CardDefId,
-    source_controller: SeatId,
-    registration: Option<TurnReplacement>,
+    pub sacrifice: Option<EntityRef>,
+    pub(super) source_controller: SeatId,
+    pub(super) registration: Option<TurnReplacement>,
 }
 
 impl DeathChoice {
     pub(crate) const fn replacement_controller(self) -> SeatId {
         self.source_controller
+    }
+
+    fn blocks(&self, next: &Self) -> bool {
+        if self.target == next.target {
+            return match self.kind {
+                ReplacementKind::OrderLegendRecall => false,
+                ReplacementKind::DeclineLegendRecall => {
+                    self.source == next.source && next.kind == ReplacementKind::LegendRecall
+                }
+                ReplacementKind::DeclineSacrificeRecall => {
+                    next.kind == ReplacementKind::SacrificeRecall
+                }
+                _ => true,
+            };
+        }
+        // A prior kill or banish removes a potential payment. A prior recall
+        // leaves that unit on the board for a later substitution in this wave.
+        self.sacrifice == Some(next.target)
+            || next.sacrifice.is_some_and(|ally| {
+                self.sacrifice == Some(ally)
+                    || (self.kind == ReplacementKind::Banish && self.target == ally)
+            })
+            || (self.kind.reserves_source() && self.source == next.source)
     }
 }
 
@@ -165,7 +197,7 @@ pub enum DeathProgress {
     Applied(DeathReceipt),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppliedDeathReplacement {
     pub choice: DeathChoice,
     pub before: UnitBeforeCombatEvent,
@@ -174,6 +206,8 @@ pub struct AppliedDeathReplacement {
     /// Hourglass rule order after DeathReplaced is Gear death, exhaustion
     /// when orientation changes, and recall when the Unit changes zones.
     pub gear_death: Option<BoardDeparture>,
+    /// A replacement cost is its own kill event with separate last-known state.
+    pub(crate) sacrifice: Option<Box<BoardEffectReceipt>>,
     pub exhausted: bool,
 }
 
@@ -429,6 +463,7 @@ impl BattlefieldEffects<'_> {
                     recall.sort_by_key(|option| registration_order(option.source));
                 }
                 available.extend(recall);
+                self.sacrifice_recall_choices(state, draft, subject, &mut available)?;
                 if let Some(choice) =
                     self.legend_recall_choice(state, target, controller, subject)?
                 {
@@ -502,6 +537,7 @@ impl BattlefieldEffects<'_> {
                     target,
                     source,
                     source_card: card,
+                    sacrifice: None,
                     source_controller: controller,
                     registration: None,
                 }));
@@ -585,6 +621,7 @@ impl BattlefieldEffects<'_> {
                     target,
                     source,
                     source_card: rule.card,
+                    sacrifice: None,
                     source_controller: controller,
                     registration: None,
                 });
@@ -641,6 +678,7 @@ impl BattlefieldEffects<'_> {
                     target,
                     source: entry.origin.source,
                     source_card: registration.card,
+                    sacrifice: None,
                     source_controller: entry.origin.actor,
                     registration: Some(entry),
                 });
@@ -716,6 +754,7 @@ impl BattlefieldEffects<'_> {
                 pending.drafts.retain(|draft| {
                     !replacements.iter().any(|replacement| {
                         replacement.choice.target == draft.before.lki.entity
+                            || replacement.choice.sacrifice == Some(draft.before.lki.entity)
                             || replacement.gear_death.is_some_and(|gear| {
                                 gear.draft.before.lki.entity == draft.before.lki.entity
                             })
@@ -730,6 +769,7 @@ impl BattlefieldEffects<'_> {
                 })
             })?;
         if !receipt.original.departures.is_empty() || !receipt.replacements.is_empty() {
+            record_sacrifice_recalls(state, &receipt.replacements);
             state.facts.retain_live(state.world);
         }
         Ok(receipt)
@@ -775,6 +815,17 @@ impl BattlefieldEffects<'_> {
                 .before;
             let replaced = if let Some(gear) = gear {
                 self.consume_recall_gear(state, undo, choice, before, gear)?
+            } else if let Some(ally) = choice.sacrifice {
+                let payment = self.departure(
+                    choice.source_controller,
+                    DepartureKind::Destroy,
+                    PermanentKind::Unit,
+                    self.board.snapshot(state, ally)?,
+                )?;
+                let receipt = self.exit_batch(state, undo, vec![payment], policy)?;
+                let mut saved = self.heal_exhaust_recall(state, undo, choice, before, None)?;
+                saved.sacrifice = Some(Box::new(receipt));
+                saved
             } else if choice.kind == ReplacementKind::LegendRecall {
                 let rules = self
                     .legend_recall_runes
@@ -890,6 +941,7 @@ impl BattlefieldEffects<'_> {
             destination,
             arrived: Some(arrived),
             gear_death,
+            sacrifice: None,
             exhausted,
         })
     }
@@ -934,6 +986,7 @@ impl BattlefieldEffects<'_> {
             destination,
             arrived: (!token).then_some(arrived),
             gear_death: None,
+            sacrifice: None,
             exhausted: false,
         })
     }
@@ -1050,25 +1103,30 @@ fn next_options(
             .iter()
             .copied()
             .filter(|option| !option.kind.is_election())
-            .filter(|option| {
-                !chosen.iter().any(|locked| {
-                    (locked.target == option.target
-                        && (!locked.kind.is_election()
-                            || (locked.kind == ReplacementKind::DeclineLegendRecall
-                                && locked.source == option.source
-                                && option.kind == ReplacementKind::LegendRecall)))
-                        || (locked.kind.reserves_source() && locked.source == option.source)
-                })
-            });
+            .filter(|option| !chosen.iter().any(|locked| locked.blocks(option)));
         for option in available {
-            if let Some((_, group)) = by_seat
+            let group = if let Some((_, group)) = by_seat
                 .iter_mut()
                 .find(|(controller, _)| *controller == seat)
             {
-                group.push(option);
+                group
             } else {
-                by_seat.push((seat, vec![option]));
+                by_seat.push((seat, Vec::new()));
+                &mut by_seat.last_mut().unwrap().1
+            };
+            if option.sacrifice.is_some()
+                && !group.iter().any(|other| {
+                    other.kind == ReplacementKind::DeclineSacrificeRecall
+                        && other.target == option.target
+                })
+            {
+                group.push(DeathChoice {
+                    kind: ReplacementKind::DeclineSacrificeRecall,
+                    sacrifice: None,
+                    ..option
+                });
             }
+            group.push(option);
         }
     }
     let index = by_seat

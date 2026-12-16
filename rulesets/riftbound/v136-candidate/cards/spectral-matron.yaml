@@ -1,0 +1,17 @@
+card: riftbound:spectral-matron
+effects:
+  - kind: triggered
+    id: rules
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: dialect_op
+        op_id: offer_instructed_unit
+        imm_args:
+          - {kind: zone, id: trash}
+          - {kind: text, value: normal}
+          - {kind: text, value: optional_free}
+          - {kind: int, value: 3}
+          - {kind: int, value: 1}

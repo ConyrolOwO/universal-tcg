@@ -5,7 +5,7 @@ use tcg_ir::play_spec::{CostOverrideRef, TimingRef, completed_play::ReceiptPlace
 use tcg_pack::ArchivedSlotStatus;
 
 use crate::{
-    deployment::{AnnouncedDeployment, DeploymentKind, Deployments},
+    deployment::{AnnouncedDeployment, DeploymentAcceleration, DeploymentKind, Deployments},
     has_type,
     priority::{ChainId, PriorityError},
 };
@@ -61,12 +61,18 @@ pub struct HiddenPermanentChoice {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HiddenPermanentOption {
     pub choice: HiddenPermanentChoice,
+    pub acceleration: DeploymentAcceleration,
     pub energy: u32,
     pub power: u32,
 }
 
 pub type HiddenUnitChoice = HiddenPermanentChoice;
 pub type HiddenUnitOption = HiddenPermanentOption;
+
+pub(crate) enum RevealRoute<'a> {
+    Ordinary(DeploymentKind),
+    Accelerated(&'a RuneRules, play::CostBundle),
+}
 
 pub struct HiddenUnitWindow<'a> {
     pub turn: u32,
@@ -154,6 +160,7 @@ impl HiddenCards<'_> {
                     .ok()?;
                 Some(HiddenUnitOption {
                     choice,
+                    acceleration: DeploymentAcceleration::Declined,
                     energy: 0,
                     power: 0,
                 })
@@ -169,7 +176,14 @@ impl HiddenCards<'_> {
         window: &HiddenUnitWindow<'_>,
         choice: HiddenUnitChoice,
     ) -> Result<RevealedUnit, RevealUnitError> {
-        self.announce_permanent(world, pools, priority, window, choice, DeploymentKind::Unit)
+        self.announce_permanent(
+            world,
+            pools,
+            priority,
+            window,
+            choice,
+            RevealRoute::Ordinary(DeploymentKind::Unit),
+        )
     }
 
     pub(crate) fn announce_permanent<T: From<AnnouncedDeployment>>(
@@ -179,7 +193,7 @@ impl HiddenCards<'_> {
         priority: &mut Priority<T>,
         window: &HiddenUnitWindow<'_>,
         choice: HiddenPermanentChoice,
-        kind: DeploymentKind,
+        route: RevealRoute<'_>,
     ) -> Result<RevealedPermanent, RevealUnitError> {
         priority
             .check_announcement(choice.actor, Timing::Reaction)
@@ -196,22 +210,26 @@ impl HiddenCards<'_> {
         {
             return Err(RevealUnitError::Ineligible);
         }
+        let (kind, runes, mut costs) = match route {
+            RevealRoute::Ordinary(kind) => (kind, None, play::CostBundle::default()),
+            RevealRoute::Accelerated(runes, costs) => (DeploymentKind::Unit, Some(runes), costs),
+        };
         let (definition, grant) = self.permanent_grant(world, window, choice, record, kind)?;
+        costs.stages.push(vec![reveal_payment(record)]);
         let request = PlayRequest {
             actor: choice.actor,
             source: choice.source,
             grant,
             modes: Vec::new(),
             targets: Vec::new(),
-            costs: play::CostBundle {
-                stages: vec![vec![reveal_payment(record)]],
-            },
+            costs,
         };
         let paid = play::play(
             world,
             pools,
             &RevealPayment {
                 record,
+                runes,
                 timing: request.grant.timing,
             },
             &request,
@@ -227,6 +245,7 @@ impl HiddenCards<'_> {
                 turn_player: priority.active(),
             },
             kind,
+            runes.is_some(),
         );
         let chain = priority
             .announce_immediate(choice.actor, Timing::Reaction, item.into())
@@ -334,12 +353,25 @@ impl HiddenCards<'_> {
     }
 }
 
-struct RevealPayment {
+struct RevealPayment<'a> {
+    runes: Option<&'a RuneRules>,
     record: ConcealedRecord,
     timing: u16,
 }
 
-impl PlayPolicy for RevealPayment {
+impl PlayPolicy for RevealPayment<'_> {
+    fn produce(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        ability: u16,
+        source: EntityRef,
+    ) -> Result<(), PlayError> {
+        self.runes
+            .and_then(|runes| runes.produce(context, actor, ability, source))
+            .unwrap_or(Err(PlayError::UnsupportedPayment(ability)))
+    }
+
     fn timing_allows(
         &self,
         world: &WorldState,

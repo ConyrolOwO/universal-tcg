@@ -423,7 +423,7 @@ impl Spells<'_> {
         let relevant = activations.iter().any(|activation| match activation.scope {
             SpendingScope::Spell | SpendingScope::Board => power_decision,
             SpendingScope::Showdown => cost.energy > 0,
-            SpendingScope::Gear => false,
+            SpendingScope::Gear | SpendingScope::UnitOrGear => false,
         });
         let payable = can_quote(context.pools);
         if !payable {

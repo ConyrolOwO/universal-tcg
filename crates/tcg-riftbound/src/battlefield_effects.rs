@@ -24,11 +24,14 @@ use crate::{
 
 #[path = "battlefield_effects/death.rs"]
 mod death;
+#[path = "battlefield_effects/sacrifice_recall.rs"]
+mod sacrifice_recall;
 pub use death::{
     AppliedDeathReplacement, DeathBatch, DeathChoice, DeathProgress, DeathReceipt, DeathTurn,
     PendingDeaths, ReplacementKind,
 };
 pub(crate) use death::{CombatReplacementProgress, CombatReplacements};
+pub(crate) use sacrifice_recall::record_sacrifice_recalls;
 
 #[cfg(test)]
 #[path = "battlefield_effects/tests.rs"]
@@ -251,6 +254,7 @@ pub struct BattlefieldEffects<'p> {
     unit_dies: EventKind,
     gear_dies: Option<EventKind>,
     legend_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
+    sacrifice_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
     legend_recall_runes: Option<std::sync::Arc<crate::resources::RuneRules>>,
 }
 
@@ -271,7 +275,7 @@ impl<'p> BattlefieldEffects<'p> {
             pack_symbol(pack, namespace, name).ok_or(BattlefieldEffectError::MissingSymbol(name))
         };
         let event = |id| u16::try_from(id).ok().map(EventKind);
-        let legend_recall = death::legend_recall_slots(pack);
+        let legend_recall = death::replacement_slots(pack, death::LEGEND_RECALL);
         let legend_recall_runes = (!legend_recall.is_empty())
             .then(|| {
                 crate::resources::RuneRules::read_archived(pack, zones)
@@ -291,6 +295,7 @@ impl<'p> BattlefieldEffects<'p> {
                 .ok_or(BattlefieldEffectError::MissingSymbol("unit_dies"))?,
             gear_dies: pack_symbol(pack, "event", "gear_dies").and_then(event),
             legend_recall: legend_recall.into(),
+            sacrifice_recall: death::replacement_slots(pack, sacrifice_recall::RULE).into(),
             legend_recall_runes,
         })
     }

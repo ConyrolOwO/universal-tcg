@@ -282,7 +282,7 @@ impl PriorityAction {
                 }) | match option.origin {
                     SpellOrigin::Hand => 0,
                     SpellOrigin::Trash => SPELL_FLOW,
-                    SpellOrigin::InstructedTrash => 0,
+                    SpellOrigin::InstructedTrash | SpellOrigin::InstructedBanish => 0,
                     SpellOrigin::Concealed { .. } => SPELL_CONCEALED,
                 },
                 aux: match option.origin {
@@ -312,7 +312,7 @@ impl PriorityAction {
                 kind: PriorityActionKind::PlayUnit as u16,
                 subject: Some(option.choice.source),
                 aux: u16::from(option.choice.destination.0),
-                flags: REVEALED_UNIT,
+                flags: REVEALED_UNIT | option.acceleration as u16,
                 ..ActionSpec::default()
             },
             Self::RevealGear(option) => ActionSpec {

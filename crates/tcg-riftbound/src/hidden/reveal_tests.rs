@@ -285,6 +285,7 @@ fn v136_hidden_units_reveal_to_the_chain_then_enter_the_original_site() {
                 .is_empty()
         );
         let option = HiddenUnitOption {
+            acceleration: crate::deployment::DeploymentAcceleration::Declined,
             choice: HiddenUnitChoice {
                 actor: A,
                 source: original,

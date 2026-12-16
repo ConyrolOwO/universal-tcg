@@ -91,6 +91,9 @@ impl DeploymentResourceBallot {
         let subject = candidate
             .subject
             .and_then(|handle| cache.resolve_handle(world, handle));
+        let target = candidate
+            .target
+            .and_then(|handle| cache.resolve_handle(world, handle));
         let current = view
             .cards
             .first()
@@ -100,6 +103,8 @@ impl DeploymentResourceBallot {
             || candidate.aux != action.aux
             || subject != action.subject
             || candidate.subject.is_some() != action.subject.is_some()
+            || target != action.target
+            || candidate.target.is_some() != action.target.is_some()
         {
             return Err(BallotError::StaleProjection);
         }
@@ -225,13 +230,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         choice: DeploymentChoice,
         acceleration: Option<DeploymentAcceleration>,
     ) -> Result<PrioritySubmission> {
-        // An Accelerate declaration cannot also have an object cost. Quoting
-        // it on that route would discard the selected Accelerate rebate.
-        if !choice.accelerate
-            && let Some(request) = self.offer_deployment_object(choice)?
-        {
-            return Ok(PrioritySubmission::DeploymentObject(request));
-        }
         if let Some(request) = self.prepare_deployment_resources(choice, acceleration)? {
             return Ok(PrioritySubmission::DeploymentResources(request));
         }
@@ -358,6 +356,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         choice: DeploymentChoice,
         acceleration: Option<DeploymentAcceleration>,
     ) -> Result<PrioritySubmission> {
+        // Offer only object payments affordable with the resources now held.
+        // A unit killed to pay this price cannot fund its own deployment (357).
+        if !choice.accelerate
+            && let Some(request) = self.offer_deployment_object(choice)?
+        {
+            return Ok(PrioritySubmission::DeploymentObject(request));
+        }
         if let Some(pending) = self.quote_deployment_payment(choice, acceleration)? {
             let request = self.next_priority_request()?;
             self.rebuild_observers(None)?;

@@ -1,0 +1,31 @@
+card: riftbound:imperial-decree
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: register_delayed_trigger
+        event: {event: unit_damaged}
+        duration: {kind: until_end_of_turn}
+        body_ref: kill-damaged
+        capture_event_subject: true
+subroutines:
+  - id: kill-damaged
+    parameters: [{name: damaged, register_type: entity}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: destroy
+          cards:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: entity, entity: {kind: input, name: damaged}}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]

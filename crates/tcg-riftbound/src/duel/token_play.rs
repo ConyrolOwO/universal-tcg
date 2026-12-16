@@ -2,11 +2,16 @@
 
 use std::{collections::VecDeque, fmt};
 
-use tcg_core::{EntityState, KeywordBitset, observation::ActionSpec};
+use tcg_core::{EntityState, KeywordBitset, observation::ActionSpec, play::CostBundle};
 use tcg_ir::vm::VmTokenDestination;
 
 use super::*;
-use crate::{board_view::printed_list, deployment::DeploymentKind, setup::READY, turn::EXHAUSTED};
+use crate::{
+    board_view::printed_list,
+    deployment::{DeploymentAcceleration, DeploymentKind},
+    setup::READY,
+    turn::EXHAUSTED,
+};
 
 #[cfg(test)]
 #[path = "token_play_tests.rs"]
@@ -270,6 +275,7 @@ pub(super) struct TokenPlacementContext<'a> {
     pub zones: Zones,
     pub fields: &'a [BattlefieldControl],
     pub window: Window,
+    pub accelerations: &'a [(DeploymentAcceleration, CostBundle)],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -278,7 +284,7 @@ pub struct TokenDestinationResponse {
     pub option: u16,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct TokenDestinationBallot {
     request: NonZeroU32,
     window: Window,
@@ -435,23 +441,43 @@ impl TokenPlays {
         request: NonZeroU32,
         permits_field: impl FnMut(SeatId, ZoneId) -> bool,
     ) -> std::result::Result<Option<TokenDestinationBallot>, TokenPlayError> {
-        let Some((token, destinations)) = self.available_destinations(&context, permits_field)?
-        else {
+        let Some(ballot) = self.destination_ballot(&context, request, permits_field)? else {
             return Ok(None);
         };
-        if let [destination] = destinations.as_slice() {
+        if let [destination] = ballot.destinations.as_slice() {
             self.bind_destination(Some(*destination));
             return Ok(None);
         }
-        let actions = destinations
-            .iter()
-            .map(|destination| ActionSpec {
-                kind: TOKEN_DESTINATION_ACTION,
-                subject: Some(token.object),
-                aux: u16::from(destination.0),
-                ..ActionSpec::default()
-            })
-            .collect();
+        Ok(Some(ballot))
+    }
+
+    // Keep the original decline rows in board order. Additional rows use the
+    // same acceleration flags as a normal unit deployment.
+    fn destination_ballot(
+        &self,
+        context: &TokenPlacementContext<'_>,
+        request: NonZeroU32,
+        permits_field: impl FnMut(SeatId, ZoneId) -> bool,
+    ) -> std::result::Result<Option<TokenDestinationBallot>, TokenPlayError> {
+        let Some((token, zones)) = self.available_destinations(context, permits_field)? else {
+            return Ok(None);
+        };
+        let mut actions = Vec::new();
+        let mut destinations = Vec::new();
+        for acceleration in std::iter::once(DeploymentAcceleration::Declined)
+            .chain(context.accelerations.iter().map(|&(mode, _)| mode))
+        {
+            for &destination in &zones {
+                destinations.push(destination);
+                actions.push(ActionSpec {
+                    kind: TOKEN_DESTINATION_ACTION,
+                    subject: Some(token.object),
+                    aux: u16::from(destination.0),
+                    flags: acceleration as u16,
+                    ..ActionSpec::default()
+                });
+            }
+        }
         Ok(Some(TokenDestinationBallot {
             token,
             destinations,
@@ -468,7 +494,7 @@ impl TokenPlays {
         cache: &ObservationCache,
         response: TokenDestinationResponse,
         permits_field: impl FnMut(SeatId, ZoneId) -> bool,
-    ) -> std::result::Result<(), TokenPlayError> {
+    ) -> std::result::Result<Option<CostBundle>, TokenPlayError> {
         let view = cache.observe_view();
         if view.viewer != ballot.actor() {
             return Err(TokenPlayError::WrongDestinationSeat);
@@ -477,35 +503,43 @@ impl TokenPlays {
         if response.request != ballot.request() || ballot.window != context.window {
             return Err(stale);
         }
-        let (token, destinations) = self
-            .available_destinations(&context, permits_field)?
+        let current = self
+            .destination_ballot(&context, response.request, permits_field)?
             .ok_or(stale)?;
-        if token != ballot.token || destinations != ballot.options_for(view.viewer) {
+        if current != *ballot {
             return Err(stale);
         }
         let index = usize::from(response.option);
-        let destination = destinations.get(index).copied().ok_or(stale)?;
+        let destination = ballot.destinations.get(index).copied().ok_or(stale)?;
+        let flags = ballot.actions[index].flags;
         let candidate = view
             .candidates
             .filter(|choices| {
                 view.choice_schema == Some(ChoiceSchema::Option)
-                    && choices.len() == destinations.len()
+                    && choices.len() == ballot.destinations.len()
             })
             .and_then(|choices| choices.get(index))
             .filter(|candidate| {
                 candidate.kind == TOKEN_DESTINATION_ACTION
                     && candidate.target.is_none()
                     && candidate.aux == u16::from(destination.0)
-                    && candidate.flags == 0
+                    && candidate.flags == flags
                     && candidate.cost_ref == 0
             })
             .and_then(|candidate| cache.resolve_handle(context.world, candidate.subject?))
             .ok_or(stale)?;
-        if candidate != token.object {
+        if candidate != ballot.token.object {
             return Err(stale);
         }
-        self.bind_destination(Some(destination));
-        Ok(())
+        let payment = context
+            .accelerations
+            .iter()
+            .find(|(mode, _)| *mode as u16 == flags)
+            .map(|(_, cost)| cost.clone());
+        let pending = self.pending.front_mut().ok_or(stale)?;
+        pending.destination = Some(destination);
+        pending.requested_ready |= payment.is_some();
+        Ok(payment)
     }
 
     fn available_destinations(
@@ -517,7 +551,7 @@ impl TokenPlays {
             .pending
             .front()
             .copied()
-            .filter(|next| next.destination.is_none())
+            .filter(|next| next.destination.is_none() || !context.accelerations.is_empty())
         else {
             return Ok(None);
         };
@@ -536,6 +570,9 @@ impl TokenPlays {
             chain,
         ) {
             return Err(TokenPlayError::StaleToken(token.object));
+        }
+        if let Some(fixed) = token.destination {
+            return Ok(Some((token, vec![fixed])));
         }
         let mut destinations = Vec::new();
         if token.kind == DeploymentKind::Unit {
@@ -723,7 +760,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     /// The current Chain item stays in cleanup while the token controller chooses.
     pub(super) fn open_token_destination(&mut self) -> Result<bool> {
-        if !self.token_plays.has_unplaced_front() {
+        let Some(token) = self.token_plays.pending.front() else {
+            return Ok(false);
+        };
+        let accelerations = self.token_accelerations(token);
+        if token.destination.is_some() && accelerations.is_empty() {
             return Ok(false);
         }
         let request = self.next_priority_request()?;
@@ -741,6 +782,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 zones: self.entry.zones,
                 fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
                 window: self.turn.priority().window(),
+                accelerations: &accelerations,
             },
             request,
             |actor, site| !view.restricts_site_action(actor, site, "play_unit"),
@@ -782,27 +824,66 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .then_some(field.site)
             })
             .collect::<Vec<_>>();
-        self.token_plays.choose_destination(
+        let token = ballot.token;
+        let accelerations = self.token_accelerations(&token);
+        self.turn
+            .priority()
+            .check_instructed_announcement(id, actor)?;
+        let payment = self.token_plays.choose_destination(
             TokenPlacementContext {
                 world: &self.entry.world,
                 zones: self.entry.zones,
                 fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
                 window,
+                accelerations: &accelerations,
             },
             ballot,
             cache,
             response,
             |_, site| permitted.contains(&site),
         )?;
-        let result = self
-            .promote_token_after_cleanup(id)
-            .and_then(|window| window.ok_or_else(|| TokenPlayError::DestinationChoice.into()));
+        let result = self.finalize_token_choice(id, token, payment);
         if result.is_ok() {
             self.invalidate_priority_ballot();
         } else {
-            self.token_plays.bind_destination(None);
+            *self
+                .token_plays
+                .pending
+                .front_mut()
+                .expect("failed admission keeps the token queued") = token;
         }
         result
+    }
+
+    fn token_accelerations(
+        &self,
+        token: &PendingToken,
+    ) -> Vec<(DeploymentAcceleration, CostBundle)> {
+        if token.kind != DeploymentKind::Unit {
+            return Vec::new();
+        }
+        self.grant_acceleration_costs(token.actor, token.object)
+    }
+
+    fn finalize_token_choice(
+        &mut self,
+        id: ChainId,
+        token: PendingToken,
+        payment: Option<CostBundle>,
+    ) -> Result<Window> {
+        // Chain admission has already been checked. Re-quote each child when
+        // it reaches the front because its siblings may have spent resources.
+        if let Some(costs) = payment {
+            self.rules.runes.pay_trigger_cost(
+                &mut self.entry.world,
+                &mut self.resources,
+                token.actor,
+                token.object,
+                &costs,
+            )?;
+        }
+        self.promote_token_after_cleanup(id)?
+            .ok_or_else(|| TokenPlayError::DestinationChoice.into())
     }
 
     pub(super) fn emit_signed_token_play(

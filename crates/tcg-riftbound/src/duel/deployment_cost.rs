@@ -1,21 +1,57 @@
-//! Match-owned object costs for a permanently locked placement.
+//! Match-owned costs for permanent plays.
 
 use crate::{
     battlefield_effects::DeathReceipt,
     deployment::{
-        DeploymentObjectBallot, DeploymentObjectResponse, PendingDeploymentDestroy,
-        PreparedDeploymentObject,
+        DeploymentAcceleration, DeploymentObjectBallot, DeploymentObjectResponse,
+        PendingDeploymentDestroy, PreparedDeploymentObject,
     },
 };
 
 use super::{board_resolution::PaidCardDestroy, *};
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    /// Hidden reveals and tokens bypass the printed cost of a normal unit play.
+    pub(super) fn grant_acceleration_costs(
+        &self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Vec<(DeploymentAcceleration, tcg_core::play::CostBundle)> {
+        use crate::legend_resources::{SpendContext, SpendPurpose};
+        let Some(definition) = self.card_definition(source) else {
+            return Vec::new();
+        };
+        let view = self.view();
+        if !pack_symbol(self.pack, "keyword", "Accelerate")
+            .is_some_and(|id| view.grants_play_keyword(actor, source, id))
+        {
+            return Vec::new();
+        }
+        let scope = SpendContext::from_priority(SpendPurpose::UnitPlay, self.turn.priority());
+        self.rules.deployment.granted_acceleration_costs(
+            definition,
+            view.optional_cost_rebates(actor),
+            &self.rules.runes,
+            |cost| {
+                self.rules.deployment.legend_resources().quote_box_for(
+                    &self.rules.runes,
+                    self.world(),
+                    &self.resources,
+                    actor,
+                    cost,
+                    scope,
+                    Some(source),
+                )
+            },
+        )
+    }
+
     pub(super) fn deployment_object(&self) -> Option<&DeploymentObjectBallot> {
         match &self.projected_choice {
             ProjectedChoice::DeploymentObject(ballot)
                 if ballot.window() == self.turn.priority().window()
-                    && self.pending_triggers.is_empty() =>
+                    && (self.pending_triggers.is_empty()
+                        || matches!(ballot.window(), Window::CleaningUp(_))) =>
             {
                 Some(ballot)
             }
@@ -62,7 +98,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         answer: DeploymentObjectResponse,
     ) -> Result<PrioritySubmission> {
-        self.require_no_pending_triggers()?;
+        if !matches!(self.turn.priority().window(), Window::CleaningUp(_)) {
+            self.require_no_pending_triggers()?;
+        }
         let ProjectedChoice::DeploymentObject(ballot) = &self.projected_choice else {
             return Err(BallotError::StaleRequest.into());
         };
@@ -97,7 +135,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let id = self.rules.deployment.announce_skipped_deployment_object(
                 &mut context,
                 priority,
-                ballot.choice(),
+                ballot,
             )?;
             self.record_announced(actor, id, ordinal)?;
             self.invalidate_priority_ballot();
@@ -114,7 +152,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.rules
                 .deployment
                 .commit_deployment_object(&mut context, priority, prepared)?;
-        self.begin_card_cost_death(PaidCardDestroy::Deployment(paid), pools_before)
+        self.begin_card_cost_death(PaidCardDestroy::Deployment(Box::new(paid)), pools_before)
     }
 
     fn pay_deployment_return(

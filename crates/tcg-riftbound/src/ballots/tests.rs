@@ -953,7 +953,8 @@ fn seed_340_scoped_fire_quote_keeps_the_gear_in_hand_until_payment() {
         fire,
         LegendResourceAction {
             source: fire.source,
-            scope: SpendingScope::Gear
+            scope: SpendingScope::Gear,
+            banish: None,
         }
     );
     let candidate = observer.observe_view().candidates.unwrap()[scope_index];

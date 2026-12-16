@@ -18,6 +18,22 @@ mod batch3_azir;
 mod batch3_emperor;
 #[path = "batch3_spells.rs"]
 mod batch3_spells;
+#[path = "batch4_burrow.rs"]
+mod batch4_burrow;
+#[path = "batch4_death.rs"]
+mod batch4_death;
+#[path = "batch4_decree.rs"]
+mod batch4_decree;
+#[path = "batch4_matron.rs"]
+mod batch4_matron;
+#[path = "batch4_mortality.rs"]
+mod batch4_mortality;
+#[path = "batch4_revealed_spell.rs"]
+mod batch4_revealed_spell;
+#[path = "batch4_revenant.rs"]
+mod batch4_revenant;
+#[path = "batch4_token.rs"]
+mod batch4_token;
 #[path = "battlefield_exchange_tests.rs"]
 mod battlefield_exchange_tests;
 #[path = "cards_batch1_cost_recall_tests.rs"]

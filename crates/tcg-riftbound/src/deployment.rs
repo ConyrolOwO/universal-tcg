@@ -92,6 +92,16 @@ pub trait DeploymentState {
         0
     }
 
+    fn grants_play_keyword(
+        &self,
+        _world: &WorldState,
+        _actor: SeatId,
+        _card: EntityRef,
+        _keyword: u32,
+    ) -> bool {
+        false
+    }
+
     /// Apply continuous adjustments to the combined price of the selected play.
     fn adjust_printed_box(
         &self,
@@ -240,6 +250,7 @@ impl AnnouncedDeployment {
         destination: ZoneId,
         placement: ReceiptPlacement,
         kind: DeploymentKind,
+        accelerated: bool,
     ) -> Self {
         Self {
             paid,
@@ -251,6 +262,7 @@ impl AnnouncedDeployment {
             optional_calm_paid: None,
             paid_object: None,
             orientation: match kind {
+                DeploymentKind::Unit if accelerated => READY,
                 DeploymentKind::Unit => EXHAUSTED,
                 DeploymentKind::Gear => READY,
             },
@@ -416,6 +428,7 @@ pub struct Deployments<'p> {
     main_timing: u16,
     reaction_timing: u16,
     deploy_keyword: u8,
+    accelerate_component: Option<u32>,
     profiles: Arc<[Option<DeploymentProfile<'p>>]>,
 }
 
@@ -478,6 +491,11 @@ impl<'p> Deployments<'p> {
             reaction_timing: u16::try_from(symbol("timing", "reaction")?)
                 .map_err(|_| DeploymentError::MissingSymbol("reaction"))?,
             deploy_keyword,
+            accelerate_component: pack
+                .strings
+                .iter()
+                .position(|s| s.as_str() == "accelerate")
+                .map(|i| i as u32),
             profiles,
         })
     }
@@ -490,6 +508,38 @@ impl<'p> Deployments<'p> {
         &self.legends
     }
 
+    /// Extra costs for a free unit play that does not use a printed box.
+    pub(crate) fn granted_acceleration_costs(
+        &self,
+        definition: CardDefId,
+        rebates: u32,
+        runes: &RuneRules,
+        quote: impl Fn(&BoxCost) -> Option<CostBundle>,
+    ) -> Vec<(DeploymentAcceleration, CostBundle)> {
+        let Some(card) = self.pack.cards.get(definition.0 as usize) else {
+            return Vec::new();
+        };
+        let showdown = self.legends.resource_id(SpendingScope::Showdown);
+        DeploymentAcceleration::choices(rebates)
+            .iter()
+            .filter_map(|&choice| {
+                let mut fee =
+                    DeploymentFee::granted_accelerate(self.pack, card, self.accelerate_component)
+                        .ok()?;
+                choice.adjust(rebates, &mut fee).ok()?;
+                let mut cost = BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::None,
+                };
+                fee.add_to(&mut cost).ok()?;
+                let mut bundle = quote(&cost)?;
+                fee.mark_payment(&mut bundle, runes.energy(), showdown)
+                    .ok()?;
+                Some((choice, bundle))
+            })
+            .collect()
+    }
+
     pub(crate) const fn play_card_type(&self, kind: DeploymentKind) -> u32 {
         match kind {
             DeploymentKind::Unit => self.unit_type,
@@ -499,6 +549,19 @@ impl<'p> Deployments<'p> {
 
     pub const fn local_play_costs(&self) -> &LocalPlayCosts<'p> {
         &self.local_play_costs
+    }
+
+    fn grants_accelerate(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> bool {
+        pack_symbol(self.pack, "keyword", "Accelerate").is_some_and(|keyword| {
+            context
+                .board
+                .grants_play_keyword(context.world, actor, source, keyword)
+        })
     }
 
     pub fn options<T>(
@@ -580,7 +643,9 @@ impl<'p> Deployments<'p> {
                 };
                 let can_accelerate = main
                     && profile.kind == DeploymentKind::Unit
-                    && spec.is_some_and(|spec| spec.entry_after_cost.is_some());
+                    && (spec.is_some_and(|spec| spec.entry_after_cost.is_some())
+                        || origin == SeatZone::Champion
+                            && self.grants_accelerate(context, actor, source));
                 for accelerate in [false, true]
                     .into_iter()
                     .take(1 + usize::from(can_accelerate))
@@ -713,9 +778,6 @@ impl<'p> Deployments<'p> {
             false,
             ScopedQuote::selected(true, acceleration),
         )?;
-        if plan.object_cost.is_some() {
-            return Err(DeploymentError::ObjectPaymentRequired);
-        }
         Ok(plan.scoped_payment.then_some(PendingDeploymentResources {
             choice,
             acceleration,
@@ -889,6 +951,16 @@ impl<'p> Deployments<'p> {
         if plan.object_cost.is_some() != paid_object.is_some() {
             return Err(DeploymentError::ObjectPaymentRequired);
         }
+        let parent = if let Some(route) = plan.instructed {
+            let Window::CleaningUp(parent) = priority.window() else {
+                return Err(DeploymentError::InvalidSource);
+            };
+            priority.check_instructed_announcement(parent, choice.actor)?;
+            plan.origin = route.instruction.source;
+            Some(parent)
+        } else {
+            None
+        };
         if paid_object.is_some() {
             plan.request.costs = CostBundle::default();
         }
@@ -917,6 +989,9 @@ impl<'p> Deployments<'p> {
             orientation: plan.orientation,
         };
         // Preparation checked the exact window, actor and remaining Chain ID.
+        if let Some(parent) = parent {
+            return Ok(priority.resolve_queued_after_cleanup(parent, choice.actor, item.into())?);
+        }
         Ok(priority.announce_immediate(choice.actor, plan.timing, item.into())?)
     }
 
@@ -996,21 +1071,6 @@ impl<'p> Deployments<'p> {
         })
     }
 
-    pub(crate) fn instructed_price<T>(
-        &self,
-        context: &DeploymentContext<'_, impl DeploymentState>,
-        priority: &Priority<T>,
-        choice: DeploymentChoice,
-    ) -> Result<Option<(u32, u32)>, DeploymentError> {
-        self.quote_instructed_unit(
-            context,
-            priority,
-            choice,
-            self.linked_instruction(choice.actor)?,
-            true,
-        )
-    }
-
     pub(crate) fn quote_instructed_unit<T>(
         &self,
         context: &DeploymentContext<'_, impl DeploymentState>,
@@ -1060,6 +1120,7 @@ impl<'p> Deployments<'p> {
                 DeploymentError::Unsupported(_)
                 | DeploymentError::InvalidDestination
                 | DeploymentError::InvalidSource
+                | DeploymentError::InvalidObjectPayment
                 | DeploymentError::UnavailableAccelerate
                 | DeploymentError::Unaffordable,
             ) => Ok(None),
@@ -1067,57 +1128,34 @@ impl<'p> Deployments<'p> {
         }
     }
 
-    pub(crate) fn pay_instructed_unit<T>(
+    pub(crate) fn commit_instructed_unit<T: From<AnnouncedDeployment>>(
         &self,
         context: &mut DeploymentContext<'_, impl DeploymentState>,
-        priority: &Priority<T>,
-        choice: DeploymentChoice,
-    ) -> Result<AnnouncedDeployment, DeploymentError> {
-        self.commit_instructed_unit(
-            context,
-            priority,
-            choice,
-            self.linked_instruction(choice.actor)?,
-            DeploymentAcceleration::Declined,
-        )
-    }
-
-    pub(crate) fn commit_instructed_unit<T>(
-        &self,
-        context: &mut DeploymentContext<'_, impl DeploymentState>,
-        priority: &Priority<T>,
+        priority: &mut Priority<T>,
         choice: DeploymentChoice,
         instruction: UnitPlayInstruction,
         acceleration: DeploymentAcceleration,
-    ) -> Result<AnnouncedDeployment, DeploymentError> {
-        let quote = ScopedQuote::Instructed {
+        request: std::num::NonZeroU32,
+    ) -> Result<InstructedCommit, DeploymentError> {
+        let route = StagedRoute {
             instruction,
-            staged: true,
             acceleration,
         };
-        let plan = self.prepare_scoped(context, priority, choice, false, quote)?;
-        let policy = DeploymentPayment {
-            runes: context.runes,
-            timing: plan.request.grant.timing,
-        };
-        let paid = play::play(context.world, context.pools, &policy, &plan.request)?;
-        Ok(AnnouncedDeployment {
-            paid,
-            announcement_facts: PlayFacts::default(),
-            definition: plan.definition,
-            kind: plan.kind,
-            destination: choice.destination,
-            placement: ReceiptPlacement {
-                origin: instruction.source,
-                turn_player: priority.active(),
-            },
-            optional_calm_paid: None,
-            paid_object: None,
-            orientation: plan.orientation,
-        })
+        let plan = self.prepare_scoped(context, priority, choice, false, route.quote())?;
+        if plan.object_cost.is_some() {
+            let ballot = self.object_ballot(plan, priority.window(), choice, request)?;
+            return Ok(InstructedCommit::Object(
+                ballot.ok_or(DeploymentError::InvalidObjectPayment)?,
+            ));
+        }
+        self.commit(context, priority, choice, plan, None)
+            .map(InstructedCommit::Paid)
     }
 
-    fn linked_instruction(&self, actor: SeatId) -> Result<UnitPlayInstruction, DeploymentError> {
+    pub(crate) fn linked_instruction(
+        &self,
+        actor: SeatId,
+    ) -> Result<UnitPlayInstruction, DeploymentError> {
         Ok(UnitPlayInstruction {
             source: self
                 .zones
@@ -1227,7 +1265,10 @@ impl<'p> Deployments<'p> {
             };
             let owner = world.zone(instruction.source).and_then(|zone| zone.owner);
             (
-                kind == DeploymentKind::Unit
+                (kind == DeploymentKind::Unit
+                    || [SeatZone::Deck, SeatZone::Banish]
+                        .into_iter()
+                        .any(|zone| self.zones.owned(actor, zone) == Some(instruction.source)))
                     && (!accelerate || staged)
                     && (!staged || matches!(priority.window(), Window::CleaningUp(_)))
                     && Some(origin) == intended_origin,
@@ -1383,9 +1424,9 @@ impl<'p> Deployments<'p> {
             let energy = u32::from(context.runes.energy().0);
             if spec.additional_cost.is_some() {
                 if kind != DeploymentKind::Unit
-                    || accelerate
+                    || accelerate && !instructed
                     || elect_optional
-                    || Some(origin) != self.zones.owned(actor, SeatZone::Hand)
+                    || !instructed && Some(origin) != self.zones.owned(actor, SeatZone::Hand)
                     || !spec.repeat_costs.is_empty()
                 {
                     return Err(DeploymentError::Unsupported(id));
@@ -1440,27 +1481,43 @@ impl<'p> Deployments<'p> {
             if let Some(mask) = spec.entry_orientation {
                 orientation = orientation_code(mask, id)?;
             }
-            if accelerate {
+            if accelerate && spec.entry_after_cost.is_some() {
                 if kind != DeploymentKind::Unit {
                     return Err(DeploymentError::UnavailableAccelerate);
                 }
-                let (entry_orientation, mut fee) = accelerate_cost(spec, &eval, context.runes)?;
-                if let Some(acceleration) = quote.acceleration() {
-                    let rebates = quote.listing().map_or_else(
-                        || context.board.optional_cost_rebates(world, actor),
-                        |quotes| quotes.rebates,
-                    );
-                    acceleration.adjust(rebates, &mut fee)?;
-                }
+                let (entry_orientation, fee) = accelerate_cost(spec, &eval, context.runes)?;
                 orientation = entry_orientation;
                 acceleration = Some(fee);
             }
         } else if !can_inherit_default {
             return Err(DeploymentError::Unsupported(id));
-        } else if accelerate {
-            return Err(DeploymentError::UnavailableAccelerate);
         }
-        if let Some(fee) = &acceleration {
+        if accelerate && acceleration.is_none() {
+            // A staged card has already left its origin for the chain.
+            let from = instruction.map_or(origin, |(rule, _)| rule.source);
+            if kind != DeploymentKind::Unit
+                || world.zone(from).is_none_or(|zone| {
+                    Some(u32::from(zone.kind)) == pack_symbol(self.pack, "zone", "hand")
+                })
+                || !self.grants_accelerate(context, actor, source)
+            {
+                return Err(DeploymentError::UnavailableAccelerate);
+            }
+            acceleration = Some(DeploymentFee::granted_accelerate(
+                self.pack,
+                archived,
+                self.accelerate_component,
+            )?);
+            orientation = READY;
+        }
+        if let Some(fee) = &mut acceleration {
+            if let Some(acceleration) = quote.acceleration() {
+                let rebates = quote.listing().map_or_else(
+                    || context.board.optional_cost_rebates(world, actor),
+                    |quotes| quotes.rebates,
+                );
+                acceleration.adjust(rebates, fee)?;
+            }
             fee.add_to(&mut cost)?;
         }
         context.board.adjust_next_card_box(world, actor, &mut cost);
@@ -1533,7 +1590,7 @@ impl<'p> Deployments<'p> {
         };
         let (cost, mut costs, scoped_payment, object_cost) =
             if let Some(objects) = board_object_cost {
-                let preview_scoped = !objects.is_optional() && quote.previews_resources();
+                let preview_scoped = quote.previews_resources();
                 self.quote_object_price(
                     context,
                     spec.expect("declared object cost"),
@@ -1566,6 +1623,10 @@ impl<'p> Deployments<'p> {
             .ok_or(DeploymentError::InvalidSource)?;
         let power = cost.power.total();
         Ok(DeploymentPlan {
+            instructed: instruction.map(|(instruction, _)| StagedRoute {
+                instruction,
+                acceleration: quote.acceleration().expect("instructed quote"),
+            }),
             request: PlayRequest {
                 actor,
                 source,
@@ -1613,13 +1674,15 @@ impl<'p> Deployments<'p> {
         if !needs_energy && !needs_power {
             return Ok(preview);
         }
-        for action in
+        let mut actions =
             self.legends
-                .options(context.world, priority, actor, context.board, Some(scope))?
-        {
+                .options(context.world, priority, actor, context.board, Some(scope))?;
+        // Multiple legal cards to banish still represent a single exhaust.
+        actions.dedup_by_key(|action| action.source);
+        for action in actions {
             let useful = match action.scope {
                 SpendingScope::Showdown => needs_energy,
-                SpendingScope::Gear | SpendingScope::Spell | SpendingScope::Board => needs_power,
+                _ => needs_power,
             };
             if useful && let Some(id) = self.legends.action_resource(context.world, action) {
                 let pools = preview.as_ref().unwrap_or(context.pools);
@@ -1699,6 +1762,7 @@ impl<'p> Deployments<'p> {
 
 #[derive(Clone)]
 struct DeploymentPlan {
+    instructed: Option<StagedRoute>,
     request: PlayRequest,
     origin: ZoneId,
     kind: DeploymentKind,
@@ -1777,10 +1841,7 @@ fn timed_destination_with_presence(
 }
 
 fn scoped_credit_needs(cost: &BoxCost) -> (bool, bool) {
-    (
-        cost.energy > 0,
-        matches!(cost.power, PowerRequirement::OneOf { amount, .. } if amount > 0),
-    )
+    (cost.energy > 0, cost.power.total() > 0)
 }
 
 /// Resource offers depend on the current board, payment purpose, and requested resource kinds.
@@ -1928,6 +1989,29 @@ impl DeploymentAcceleration {
     }
 }
 
+pub(crate) enum InstructedCommit {
+    Paid(ChainId),
+    Object(DeploymentObjectBallot),
+}
+
+/// Keep the granted box and optional fee locked through a second-stage
+/// object payment, even when a replacement effect suspends that payment.
+#[derive(Clone, Copy)]
+struct StagedRoute {
+    instruction: UnitPlayInstruction,
+    acceleration: DeploymentAcceleration,
+}
+
+impl StagedRoute {
+    fn quote(self) -> ScopedQuote<'static> {
+        ScopedQuote::Instructed {
+            instruction: self.instruction,
+            staged: true,
+            acceleration: self.acceleration,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct UnitPlayInstruction {
     pub source: ZoneId,
@@ -1953,7 +2037,7 @@ pub(crate) enum InstructedPayment {
 
 fn deployment_scope<T>(kind: DeploymentKind, priority: &Priority<T>) -> SpendContext {
     let purpose = match kind {
-        DeploymentKind::Unit => SpendPurpose::Other,
+        DeploymentKind::Unit => SpendPurpose::UnitPlay,
         DeploymentKind::Gear => SpendPurpose::GearPlay,
     };
     SpendContext::from_priority(purpose, priority)
@@ -2026,7 +2110,7 @@ impl OptionalCalm {
         DeploymentFee {
             id: self.component,
             energy: 0,
-            power: (self.remaining > 0).then_some((self.domain, self.remaining)),
+            power: (self.remaining > 0).then_some((Some(self.domain), self.remaining)),
         }
     }
 }
@@ -2083,7 +2167,8 @@ fn read_optional_unit_fee(
 struct DeploymentFee {
     id: u32,
     energy: u32,
-    power: Option<(RuneDomain, u32)>,
+    // A fee can be absent, domain-specific or Rainbow.
+    power: Option<(Option<RuneDomain>, u32)>,
 }
 
 fn accelerate_cost(
@@ -2138,17 +2223,40 @@ fn accelerate_cost(
                 .find(|&domain| resource.id == u32::from(runes.power(domain).0))
                 .ok_or_else(unavailable)?;
             let prior = match fee.power {
-                Some((known, _)) if known != domain => return Err(unavailable()),
+                Some((known, _)) if known != Some(domain) => return Err(unavailable()),
                 Some((_, prior)) => prior,
                 None => 0,
             };
-            fee.power = Some((domain, prior.checked_add(amount).ok_or_else(unavailable)?));
+            fee.power = Some((
+                Some(domain),
+                prior.checked_add(amount).ok_or_else(unavailable)?,
+            ));
         }
     }
     Ok((orientation_code(entry.orientation, spec.card)?, fee))
 }
 
 impl DeploymentFee {
+    fn granted_accelerate(
+        pack: &ArchivedGamePack,
+        card: &ArchivedCardDef,
+        component: Option<u32>,
+    ) -> Result<Self, DeploymentError> {
+        // The Accelerate symbol follows the unit's sole domain, or Rainbow
+        // for a domainless or multi-domain unit (Radiance FAQ).
+        let domain = match crate::resources::printed_domains(pack, card).as_deref() {
+            Some([label]) => RuneDomain::ALL
+                .into_iter()
+                .find(|domain| domain.name() == *label),
+            _ => None,
+        };
+        Ok(Self {
+            id: component.ok_or(DeploymentError::UnavailableAccelerate)?,
+            energy: 1,
+            power: Some((domain, 1)),
+        })
+    }
+
     fn add_to(&self, cost: &mut BoxCost) -> Result<(), DeploymentError> {
         let unavailable = || DeploymentError::UnavailableAccelerate;
         cost.energy = cost
@@ -2158,6 +2266,10 @@ impl DeploymentFee {
         if let Some((domain, extra)) = self.power
             && extra != 0
         {
+            let Some(domain) = domain else {
+                cost.power.adjust_rainbow(extra, 0);
+                return Ok(());
+            };
             match &mut cost.power {
                 PowerRequirement::None => {
                     cost.power = PowerRequirement::OneOf {
@@ -2179,6 +2291,10 @@ impl DeploymentFee {
         if let Some((domain, taken)) = &mut self.power
             && *taken != 0
         {
+            let Some(domain) = domain else {
+                *taken = (*taken).min(cost.power.rainbow());
+                return Ok(());
+            };
             match &cost.power {
                 PowerRequirement::None => *taken = 0,
                 PowerRequirement::OneOf { amount, domains } if domains.as_slice() == [*domain] => {

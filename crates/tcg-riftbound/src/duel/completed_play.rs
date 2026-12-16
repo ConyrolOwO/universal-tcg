@@ -86,6 +86,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let zones = self.zones();
         let origin = match spell.origin() {
             SpellOrigin::Hand => zones.owned(actor, SeatZone::Hand),
+            SpellOrigin::InstructedBanish => zones.owned(actor, SeatZone::Banish),
             SpellOrigin::Trash | SpellOrigin::InstructedTrash => {
                 zones.owned(actor, SeatZone::Trash)
             }

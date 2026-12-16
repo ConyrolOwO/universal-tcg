@@ -9,6 +9,7 @@ pub struct InstructedSpellPermission {
     pub(crate) parent: ChainId,
     pub(crate) actor: SeatId,
     pub(crate) source: EntityRef,
+    pub(crate) origin: SpellOrigin,
     pub(crate) exit: ZoneId,
     pub(crate) energy_reduction: u32,
     pub(crate) staged: bool,

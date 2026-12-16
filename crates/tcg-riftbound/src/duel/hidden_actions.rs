@@ -2,7 +2,7 @@ use tcg_core::concealed::ConcealedRecord;
 use tcg_ir::vm::Immediate;
 
 use crate::{
-    deployment::DeploymentKind,
+    deployment::{DeploymentAcceleration, DeploymentKind},
     hidden::{
         HiddenPermanentChoice, HiddenPermanentOption, HiddenSite, HiddenUnitChoice,
         HiddenUnitOption, HiddenUnitWindow, HideChoice, HideContext, HideOption, HideWindow,
@@ -190,6 +190,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let zone = match spell.origin() {
             crate::spells::SpellOrigin::Hand => self.zones().owned(origin.actor, SeatZone::Hand),
+            crate::spells::SpellOrigin::InstructedBanish => {
+                self.zones().owned(origin.actor, SeatZone::Banish)
+            }
             crate::spells::SpellOrigin::Trash | crate::spells::SpellOrigin::InstructedTrash => {
                 self.zones().owned(origin.actor, SeatZone::Trash)
             }
@@ -231,12 +234,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .view()
                     .restricts_site_action(actor, choice.destination, "play_unit")
         };
-        self.hidden.unit_options(
+        let mut options = self.hidden.unit_options(
             &self.entry.world,
             self.turn.priority(),
             &unit_window(self.turn.turn(), &sites[..self.field_count()], &allowed),
             actor,
-        )
+        );
+        for index in 0..options.len() {
+            let choice = options[index].choice;
+            for (acceleration, _) in self.grant_acceleration_costs(actor, choice.source) {
+                let [energy, power] = acceleration.rebated_price().unwrap_or([1, 1]);
+                options.push(HiddenUnitOption {
+                    choice,
+                    acceleration,
+                    energy,
+                    power,
+                });
+            }
+        }
+        options
     }
 
     pub(super) fn discover_revealed_gear(&self, actor: SeatId) -> Vec<HiddenPermanentOption> {
@@ -257,22 +273,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )
     }
 
-    pub(super) fn reveal_unit(&mut self, choice: HiddenUnitChoice) -> Result<RevealedUnit> {
-        self.reveal_permanent(choice, DeploymentKind::Unit)
+    pub(super) fn reveal_unit(&mut self, option: HiddenUnitOption) -> Result<RevealedUnit> {
+        self.reveal_permanent(option.choice, DeploymentKind::Unit, option.acceleration)
     }
 
     pub(super) fn reveal_gear(
         &mut self,
         choice: HiddenPermanentChoice,
     ) -> Result<RevealedPermanent> {
-        self.reveal_permanent(choice, DeploymentKind::Gear)
+        self.reveal_permanent(
+            choice,
+            DeploymentKind::Gear,
+            DeploymentAcceleration::Declined,
+        )
     }
 
     fn reveal_permanent(
         &mut self,
         choice: HiddenPermanentChoice,
         kind: DeploymentKind,
+        acceleration: DeploymentAcceleration,
     ) -> Result<RevealedPermanent> {
+        use crate::hidden::RevealRoute;
         self.require_no_pending_triggers()?;
         let sites = self.hidden_reveal_sites(choice.actor);
         let ordinal = self.next_ordinal(choice.actor)?;
@@ -282,13 +304,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .restricts_site_action(choice.actor, choice.destination, "play_unit");
         let allowed = |world: &WorldState, choice| !restricted && has_capacity(world, choice);
         let window = unit_window(self.turn.turn(), &sites[..self.field_count()], &allowed);
+        let route = if acceleration.elected() {
+            let (_, bundle) = self
+                .grant_acceleration_costs(choice.actor, choice.source)
+                .into_iter()
+                .find(|(option, _)| *option == acceleration)
+                .ok_or(DeploymentError::UnavailableAccelerate)?;
+            RevealRoute::Accelerated(&self.rules.runes, bundle)
+        } else {
+            RevealRoute::Ordinary(kind)
+        };
         let revealed = self.hidden.announce_permanent(
             &mut self.entry.world,
             &mut self.resources,
             self.turn.priority_mut(),
             &window,
             choice,
-            kind,
+            route,
         )?;
         self.record_announced(choice.actor, revealed.chain, ordinal)?;
         self.invalidate_priority_ballot();

@@ -17,6 +17,8 @@ use crate::{
     spells::SpellOrigin,
 };
 
+mod revealed;
+
 const OFFER_UNIT: &str = "offer_instructed_unit";
 const BANISH_AND_REPLAY: &str = "banish_and_replay_declared_unit";
 const OFFER_OPPONENT_UNIT: &str = "offer_opponent_trash_unit";
@@ -80,6 +82,7 @@ pub enum InstructedUnitStep {
 pub enum InstructedUnitSubmission {
     Effect(ChainProgress),
     ShowOff(NonZeroU32),
+    Object(NonZeroU32),
     Queued(ChainId),
 }
 
@@ -94,6 +97,7 @@ struct DirectedUnit {
 struct UnitSelection {
     rules: DirectedUnit,
     origin: Origin,
+    revealed: Vec<EntityRef>,
     actions: Vec<ActionSpec>,
     ballot: Option<(NonZeroU32, u64)>,
 }
@@ -105,10 +109,10 @@ struct StagedUnit {
     ballot: Option<(NonZeroU32, Vec<ActionSpec>)>,
 }
 
-struct InstructedDestination {
-    zone: ZoneId,
-    cost: ActionCost,
-    acceleration: DeploymentAcceleration,
+pub(super) struct InstructedDestination {
+    pub zone: ZoneId,
+    pub cost: ActionCost,
+    pub acceleration: DeploymentAcceleration,
 }
 
 #[derive(Clone, Default)]
@@ -201,6 +205,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Err(VmError::Malformed("instructed unit arguments").into());
         };
+        if Some(*zone) == pack_symbol(self.pack, "zone", "deck")
+            && self.instruction_word(*location)? == "normal"
+            && self.instruction_word(*payment)? == "banish_then_play"
+            && *power == -1
+        {
+            return self.offer_revealed_play(origin, parent, usize::try_from(*energy)?);
+        }
         let source_zone = match *zone {
             id if id == self.rules.instructed_units.hand => SeatZone::Hand,
             id if id == self.rules.instructed_units.trash => SeatZone::Trash,
@@ -211,10 +222,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             "base" => InstructedLocation::Base,
             _ => return Err(VmError::Malformed("instructed unit destination").into()),
         };
+        let optional = self.instruction_word(*payment)? == "optional_free";
         let (payment, declared_target) = match self.instruction_word(*payment)? {
             "printed" => (InstructedPayment::Printed, false),
             "waive_energy" => (InstructedPayment::WaiveEnergy, false),
-            "free" => (InstructedPayment::Free, false),
+            "free" | "optional_free" => (InstructedPayment::Free, false),
             "declared_free" => (InstructedPayment::Free, true),
             _ => return Err(VmError::Malformed("instructed unit payment").into()),
         };
@@ -255,7 +267,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             Ok(HostStep::Complete(()))
         } else {
-            self.offer_unit(origin, rules, *energy, *power, false)
+            self.offer_unit(origin, rules, *energy, *power, optional)
         }
     }
 
@@ -372,7 +384,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 });
             }
         }
+        self.offer_candidates(origin, rules, actions, optional, Vec::new())
+    }
+
+    fn offer_candidates(
+        &mut self,
+        origin: Origin,
+        rules: DirectedUnit,
+        mut actions: Vec<ActionSpec>,
+        optional: bool,
+        revealed: Vec<EntityRef>,
+    ) -> Result<HostStep<()>> {
         if actions.is_empty() {
+            if !revealed.is_empty() {
+                self.recycle_revealed(origin, revealed)?;
+            }
             return Ok(HostStep::Complete(()));
         }
         let candidates = actions.iter().filter_map(|action| action.subject).collect();
@@ -400,6 +426,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.instructed_units.selected = Some(UnitSelection {
             rules,
             origin,
+            revealed,
             actions,
             ballot: None,
         });
@@ -559,7 +586,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .iter()
                 .any(|action| action.kind == DECLINE_INSTRUCTED_UNIT)
         {
-            self.instructed_units.selected = None;
+            let selection = self
+                .instructed_units
+                .selected
+                .take()
+                .expect("validated selection");
+            if !selection.revealed.is_empty() {
+                self.recycle_revealed(origin, selection.revealed)
+                    .map_err(host_error)?;
+            }
             self.rebuild_observers(None).map_err(host_error)?;
             return Ok(HostStep::Complete(()));
         }
@@ -574,6 +609,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice);
         }
         let rules = selection.rules;
+        if !selection.revealed.is_empty() {
+            let revealed = selection.revealed.clone();
+            self.commit_revealed_play(origin, rules, *source, revealed)
+                .map_err(host_error)?;
+            self.instructed_units.selected = None;
+            self.rebuild_observers(None).map_err(host_error)?;
+            return Ok(HostStep::Complete(()));
+        }
         if self
             .instructed_destinations(rules, *source, false)
             .map_err(host_error)?
@@ -683,6 +726,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         staged: bool,
     ) -> Result<Vec<InstructedDestination>> {
         let actor = rule.player;
+        self.permanent_destinations(actor, source, rule.instruction, staged)
+    }
+
+    pub(super) fn permanent_destinations(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+        instruction: UnitPlayInstruction,
+        staged: bool,
+    ) -> Result<Vec<InstructedDestination>> {
         let zones = self.zones();
         let base = zones
             .owned(actor, SeatZone::Base)
@@ -717,7 +770,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 &context,
                 self.turn.priority(),
                 choice,
-                rule.instruction,
+                instruction,
                 staged,
             )? {
                 result.push(InstructedDestination {
@@ -742,7 +795,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             &context,
                             self.turn.priority(),
                             choice,
-                            rule.instruction,
+                            instruction,
                             acceleration,
                         )?
                     {
@@ -847,10 +900,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(InstructedUnitSubmission::ShowOff(request));
         }
         let submission = self.commit_instructed_unit_destination(destination, acceleration)?;
-        let PrioritySubmission::Deployment(id) = submission else {
-            return Err(BallotError::StaleRequest.into());
-        };
-        Ok(InstructedUnitSubmission::Queued(id))
+        match submission {
+            PrioritySubmission::Deployment(id) => Ok(InstructedUnitSubmission::Queued(id)),
+            PrioritySubmission::DeploymentObject(request) => {
+                Ok(InstructedUnitSubmission::Object(request))
+            }
+            _ => Err(BallotError::StaleRequest.into()),
+        }
     }
 
     pub(super) fn commit_instructed_unit_destination(
@@ -863,11 +919,34 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .staged
             .clone()
             .ok_or(BallotError::StaleRequest)?;
-        let actor = child.rules.player;
-        let source = child.source;
+        let submission = self.commit_instructed_permanent(
+            child.rules.parent,
+            DeploymentChoice {
+                actor: child.rules.player,
+                source: child.source,
+                destination,
+                accelerate: acceleration.elected(),
+            },
+            child.rules.instruction,
+            acceleration,
+        )?;
+        self.instructed_units.staged = None;
+        Ok(submission)
+    }
+
+    pub(super) fn commit_instructed_permanent(
+        &mut self,
+        parent: ChainId,
+        choice: DeploymentChoice,
+        instruction: UnitPlayInstruction,
+        acceleration: DeploymentAcceleration,
+    ) -> Result<PrioritySubmission> {
+        use crate::deployment::InstructedCommit;
+        let actor = choice.actor;
+        let request = self.next_priority_request()?;
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
-        priority.check_instructed_announcement(child.rules.parent, actor)?;
+        priority.check_instructed_announcement(parent, actor)?;
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
@@ -885,21 +964,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 board: &board,
             },
             priority,
-            DeploymentChoice {
-                actor,
-                source,
-                destination,
-                accelerate: acceleration.elected(),
-            },
-            child.rules.instruction,
+            choice,
+            instruction,
             acceleration,
+            request,
         )?;
-        let id = priority.resolve_queued_after_cleanup(
-            child.rules.parent,
-            actor,
-            Item::Deployment(item),
-        )?;
-        self.instructed_units.staged = None;
+        let id = match item {
+            InstructedCommit::Paid(id) => id,
+            InstructedCommit::Object(ballot) => {
+                self.rebuild_observers(Some(ballot.projection()))?;
+                self.projected_choice = ProjectedChoice::DeploymentObject(ballot);
+                self.priority_sequence = request.get();
+                return Ok(PrioritySubmission::DeploymentObject(request));
+            }
+        };
         self.record_announced(actor, id, ordinal)?;
         self.invalidate_priority_ballot();
         self.rebuild_observers(None)?;

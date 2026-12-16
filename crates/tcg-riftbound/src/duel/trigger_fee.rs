@@ -338,7 +338,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .filter(|action| match action.scope {
                 SpendingScope::Showdown => fee.price.energy > 0,
                 SpendingScope::Board => fee.price.power != PowerRequirement::None,
-                SpendingScope::Spell | SpendingScope::Gear => false,
+                SpendingScope::Spell | SpendingScope::Gear | SpendingScope::UnitOrGear => false,
             })
             .collect())
     }

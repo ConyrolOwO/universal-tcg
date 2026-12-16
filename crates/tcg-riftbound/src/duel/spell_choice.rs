@@ -204,7 +204,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     fn fresh_spell_option(&mut self, option: SpellOption) -> Result<Option<SpellOption>> {
         // An instructed spell is already on the chain, outside normal priority discovery.
-        if option.origin == SpellOrigin::InstructedTrash {
+        if option.origin.instructed() {
             return self.quote_staged_spell(option.actor, option.source);
         }
         Ok(self

@@ -10,7 +10,7 @@ use tcg_ir::{
 };
 
 use super::*;
-use crate::spells::{InstructedSpellPermission, SpellError, SpellOption};
+use crate::spells::{InstructedSpellPermission, SpellError, SpellOption, SpellOrigin};
 
 pub const SELECT_INSTRUCTED_SPELL: u16 = 0x292;
 const SELECT_SPELL: ResumePayload = ResumePayload([b'F'; 64]);
@@ -139,6 +139,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let permission = InstructedSpellPermission {
             parent,
             actor,
+            origin: SpellOrigin::InstructedTrash,
             source: request.origin.source,
             exit: deck,
             energy_reduction,
@@ -150,24 +151,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 source,
                 ..permission
             };
-            self.facts.instructed_spell = Some(candidate);
-            let quote = self.quote_scoped_spell(actor, source);
-            self.facts.instructed_spell = None;
-            match quote {
-                Ok(option) => actions.push(ActionSpec {
+            if let Some(option) = self.preview_scoped_spell(candidate)? {
+                actions.push(ActionSpec {
                     kind: SELECT_INSTRUCTED_SPELL,
                     subject: Some(source),
                     cost_ref: u16::try_from(option.power)?,
                     ..ActionSpec::default()
-                }),
-                Err(
-                    SpellError::Unsupported(_)
-                    | SpellError::InvalidSource
-                    | SpellError::Unaffordable
-                    | SpellError::WrongTargetShape
-                    | SpellError::NeedsRule(_),
-                ) => {}
-                Err(error) => return Err(error.into()),
+                });
             }
         }
         if actions.is_empty() {
@@ -190,6 +180,87 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             request: ballot,
             payload: SELECT_SPELL,
         })
+    }
+
+    fn preview_scoped_spell(
+        &mut self,
+        permission: InstructedSpellPermission,
+    ) -> Result<Option<SpellOption>> {
+        if self.facts.instructed_spell.is_some() {
+            return Err(VmError::InvalidChoice.into());
+        }
+        self.facts.instructed_spell = Some(permission);
+        let quote = self.quote_scoped_spell(permission.actor, permission.source);
+        self.facts.instructed_spell = None;
+        match quote {
+            Ok(option) => Ok(Some(option)),
+            Err(
+                SpellError::Unsupported(_)
+                | SpellError::InvalidSource
+                | SpellError::Unaffordable
+                | SpellError::WrongTargetShape
+                | SpellError::NeedsRule(_),
+            ) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn revealed_spell_permission(
+        &self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<InstructedSpellPermission> {
+        let Window::Resolving(parent) = self.turn.priority().window() else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        Ok(InstructedSpellPermission {
+            parent,
+            actor,
+            source,
+            origin: SpellOrigin::InstructedBanish,
+            exit: self
+                .zones()
+                .owned(actor, SeatZone::Trash)
+                .ok_or(VmError::InvalidChoice)?,
+            energy_reduction: 0,
+            staged: false,
+        })
+    }
+
+    pub(super) fn can_play_revealed_spell(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<bool> {
+        let permission = self.revealed_spell_permission(actor, source)?;
+        Ok(self.preview_scoped_spell(permission)?.is_some())
+    }
+
+    pub(super) fn stage_revealed_spell(
+        &mut self,
+        parent: ChainId,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<()> {
+        let permission = self.revealed_spell_permission(actor, source)?;
+        if permission.parent != parent
+            || self.facts.instructed_spell.is_some()
+            || !self.is_live(source)
+            || self.entity_zone(source) != self.zones().owned(actor, SeatZone::Banish)
+        {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let chain = self
+            .zones()
+            .owned(actor, SeatZone::Chain)
+            .ok_or(VmError::InvalidChoice)?;
+        let source = move_scoped_spell(&mut self.entry.world, source, chain)?;
+        self.facts.instructed_spell = Some(InstructedSpellPermission {
+            source,
+            staged: true,
+            ..permission
+        });
+        self.rebuild_observers(None)
     }
 
     fn quote_scoped_spell(

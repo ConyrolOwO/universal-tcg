@@ -59,6 +59,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.capture_delayed_with_snapshot(event, None)
     }
 
+    /// Use actual marks after prevention. No changes to lethal thresholds or
+    /// assignment rules. A delayed ability retains its original controller.
+    pub(super) fn capture_unit_damage(
+        &mut self,
+        before: crate::combat_apply::UnitBeforeCombatEvent,
+        placed: u32,
+    ) -> Result<()> {
+        if placed > 0
+            && self.reflexive_play.queue.delayed_len() != 0
+            && let Some(kind) = self.event_kind("unit_damaged")
+        {
+            let event = board_event(kind, before.controller(), Some(before.lki.entity));
+            self.capture_delayed_with_snapshot(&event, Some(before))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn capture_delayed_with_snapshot(
         &mut self,
         event: &Event<Committed<'_>>,

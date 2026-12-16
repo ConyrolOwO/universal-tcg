@@ -28,6 +28,8 @@ mod audit;
 mod batch2_ood;
 #[path = "performance/batch3_ood.rs"]
 mod batch3_ood;
+#[path = "performance/batch4_ood.rs"]
+mod batch4_ood;
 #[path = "performance/determinization.rs"]
 mod determinization;
 #[path = "performance/ood.rs"]

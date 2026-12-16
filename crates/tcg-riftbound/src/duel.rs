@@ -1424,6 +1424,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         before: crate::combat_apply::UnitBeforeCombatEvent,
     ) -> Result<usize> {
         self.release_borrowed_gear(before.lki.entity)?;
+        self.turn.history_mut().record_death(before.controller())?;
         let mut captures = self.rules.triggers.capture_death(
             &self.entry.world,
             self,
@@ -2170,7 +2171,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             }
             PriorityAction::Hide(option) => return self.select_hide(option.choice),
             PriorityAction::RevealUnit(option) => {
-                PrioritySubmission::RevealUnit(self.reveal_unit(option.choice)?)
+                PrioritySubmission::RevealUnit(self.reveal_unit(option)?)
             }
             PriorityAction::RevealGear(option) => {
                 PrioritySubmission::RevealGear(self.reveal_gear(option.choice)?)
@@ -2615,6 +2616,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let next = self.turn.finish_ending(&mut self.resources)?;
         self.facts.spell_locks = [false; 2];
         self.facts.attached_this_turn.clear();
+        self.facts.sacrifice_recalls_this_turn.clear();
         self.facts.unit_scoring_this_turn.clear();
         self.show_off.begin_turn();
         self.turn_effects.movement_locks.clear();
@@ -3023,7 +3025,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .rules
             .damage
             .lethal_controllers(&self.view(), self.zones());
-        let needs_replacements = input.showdown.combat && self.combat_can_replace_deaths();
+        let needs_replacements =
+            input.showdown.combat && self.combat_can_replace_deaths(input.roster);
         let turn = self
             .board_resolution
             .combat_turn(self.turn.active(), self.turn.turn());
@@ -3114,6 +3117,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn capture_combat_deaths(&mut self, combat: &CombatReceipt) -> Result<()> {
+        for hit in &combat.damage {
+            self.capture_unit_damage(hit.before, hit.placed)?;
+        }
         self.capture_combat_death_replacements(&combat.death_replacements)?;
         for recall in &combat.recalls {
             self.move_host_attachments(recall.object, recall.base)?;
@@ -3579,7 +3585,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Err(MatchError::Window(self.turn.priority().window()).into());
         }
         self.show_off.cleanup(self.turn.priority().chain());
-        if self.token_destination().is_some() {
+        if self.token_destination().is_some()
+            || self.deployment_object().is_some()
+            || self.board_resolution.waiting_deployment_cost()
+        {
             return Ok(Window::CleaningUp(id));
         }
         if !self.sweep_board_lethal()? {
@@ -4089,6 +4098,17 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
     ) {
         self.services.facts.adjust_next_card_box(actor, cost);
     }
+    fn grants_play_keyword(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        card: EntityRef,
+        keyword: u32,
+    ) -> bool {
+        self.board
+            .view(world, self.services)
+            .grants_play_keyword(actor, card, keyword)
+    }
     fn optional_cost_rebates(&self, world: &WorldState, actor: SeatId) -> u32 {
         self.board
             .view(world, self.services)
@@ -4118,12 +4138,15 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
         item: &AnnouncedDeployment,
         orientation: u8,
     ) -> u8 {
+        let view = self.board.view(world, self.services);
         if item.kind == DeploymentKind::Unit
-            && self.board.view(world, self.services).restricts_site_action(
-                item.paid.actor,
-                item.destination,
-                "enter_exhausted",
-            )
+            && (view.restricts_site_action(item.paid.actor, item.destination, "enter_exhausted")
+                || view.restricts_action_on(
+                    item.paid.actor,
+                    item.paid.source,
+                    item.paid.source,
+                    "enter_exhausted",
+                ))
         {
             READY
         } else {

@@ -133,7 +133,7 @@ pub(super) fn project_special<R: RngSource + Clone>(
                 .iter()
                 .map(|choice| ActionSpec {
                     kind: SELECT_DEATH_REPLACEMENT,
-                    subject: visible(choice.source),
+                    subject: visible(choice.sacrifice.unwrap_or(choice.source)),
                     target: visible(choice.target),
                     aux: match choice.kind {
                         ReplacementKind::Hourglass => 0,
@@ -143,6 +143,8 @@ pub(super) fn project_special<R: RngSource + Clone>(
                         ReplacementKind::LegendRecall => 4,
                         ReplacementKind::DeclineLegendRecall => 5,
                         ReplacementKind::RegisteredRecall => 6,
+                        ReplacementKind::SacrificeRecall => 7,
+                        ReplacementKind::DeclineSacrificeRecall => 8,
                     },
                     ..ActionSpec::default()
                 })

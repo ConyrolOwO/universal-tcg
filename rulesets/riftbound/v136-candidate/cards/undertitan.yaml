@@ -1,0 +1,39 @@
+card: riftbound:undertitan
+effects:
+  - kind: triggered
+    id: rules-reveal
+    active_zones: [deck]
+    event:
+      event: immediate_deck_reveal
+      subject: {kind: entity, entity: {kind: self}}
+      player: {kind: actor}
+    body:
+      - op: emit_intent
+        intent: {kind: add_resource, player: {kind: actor}, resource: energy, count: {kind: constant, value: 2}}
+  - kind: triggered
+    id: rules
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: for_each
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+              - {kind: controlled_by, player: {kind: actor}}
+              - {kind: card_type, card_type: unit}
+              - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+              - kind: any_of
+                filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+        bind: other
+        body:
+          - op: emit_intent
+            intent:
+              kind: add_modifier
+              target: {kind: register, name: other}
+              layer: add_might
+              modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 2}}
+              duration: {kind: until_end_of_turn}

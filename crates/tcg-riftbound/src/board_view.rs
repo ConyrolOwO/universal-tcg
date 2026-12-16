@@ -126,6 +126,7 @@ pub struct BoardFacts {
     attacking_excess: u32,
     pub(crate) beginning_player: Option<SeatId>,
     pub(crate) attached_this_turn: BTreeSet<EntityRef>,
+    pub(crate) sacrifice_recalls_this_turn: BTreeSet<EntityRef>,
     pub(crate) unit_scoring_this_turn: BTreeSet<(EntityRef, u32)>,
     pub(crate) buff_layers: BTreeMap<EntityRef, u64>,
     pub(crate) buff_election: Option<crate::spells::buff_payment::BuffElection>,
@@ -366,6 +367,7 @@ pub(crate) struct BoardCatalog<'p> {
     local_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     site_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     legend_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    play_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     local_keyword_zones: BTreeSet<u32>,
     optional_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     combat_spell_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -428,6 +430,7 @@ impl<'p> BoardCatalog<'p> {
         let mut local_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut site_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut legend_keywords = BTreeMap::<_, Vec<_>>::new();
+        let mut play_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut local_keyword_zones = BTreeSet::new();
         let battlefield_kind = crate::pack_symbol(pack, "zone", "battlefield");
         let site_relation = crate::pack_symbol(pack, "relation", "site");
@@ -448,6 +451,7 @@ impl<'p> BoardCatalog<'p> {
                         "restrictions" => &mut target_restrictions,
                         "self_stats" => &mut self_stats,
                         "self_keywords" => &mut self_keywords,
+                        "play_keywords" => &mut play_keywords,
                         "keywords" => match spec
                             .target_zone_scope()
                             .map_err(|_| BoardError::InvalidRestriction(definition, slot))?
@@ -512,6 +516,7 @@ impl<'p> BoardCatalog<'p> {
             local_keywords,
             site_keywords,
             legend_keywords,
+            play_keywords,
             local_keyword_zones,
             optional_cost_rules,
             combat_spell_cost_rules,
@@ -773,6 +778,32 @@ impl<'p> BoardView<'_, 'p> {
             .map(|(source, rules)| rules.iter().filter(|rule| rule.modifiers_for_actor(self, source, unit, actor)
                 .is_ok_and(|modifiers| modifiers.into_iter().any(|modifier| matches!(modifier, VmModifier::AddTrait(id) if id == rebate))))
                 .count() as u32).sum()
+    }
+
+    pub(crate) fn grants_play_keyword(&self, actor: SeatId, card: EntityRef, keyword: u32) -> bool {
+        let rules = &self.model.catalog.play_keywords;
+        !rules.is_empty()
+            && self.world.entities().any(|(entity, state)| {
+                let Some(specs) = rules.get(&state.definition) else {
+                    return false;
+                };
+                let source = EntityRef {
+                    entity,
+                    incarnation: state.incarnation,
+                };
+                self.controller(source) == Some(actor)
+                    && specs.iter().any(|spec| {
+                        spec.modifiers_for(self, source, card)
+                            .is_ok_and(|modifiers| {
+                                modifiers.into_iter().any(|m| {
+                                    matches!(
+                                        m,
+                                        VmModifier::AddKeyword { keyword: id, .. } if id == keyword
+                                    )
+                                })
+                            })
+                    })
+            })
     }
 
     pub(crate) fn optional_cost_rebates(&self, actor: SeatId) -> u32 {

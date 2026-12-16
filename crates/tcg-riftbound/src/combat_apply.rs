@@ -418,6 +418,10 @@ impl<'p> CombatApplication<'p> {
         if permanently
             && (!receipt.deaths.is_empty() || !receipt.death_replacements.applied.is_empty())
         {
+            crate::battlefield_effects::record_sacrifice_recalls(
+                state,
+                &receipt.death_replacements.applied,
+            );
             state.facts.retain_live(state.world);
         }
         Ok(receipt)
@@ -620,11 +624,10 @@ impl<'p> CombatApplication<'p> {
         if !deaths.is_empty() {
             receipt.death_replacements = replace(state, undo, &deaths)?;
             deaths.retain(|(before, _)| {
-                !receipt
-                    .death_replacements
-                    .applied
-                    .iter()
-                    .any(|replaced| replaced.choice.target == before.lki.entity)
+                !receipt.death_replacements.applied.iter().any(|replaced| {
+                    replaced.choice.target == before.lki.entity
+                        || replaced.choice.sacrifice == Some(before.lki.entity)
+                })
             });
         }
         receipt.deaths = self.kill_units(state, undo, deaths)?;

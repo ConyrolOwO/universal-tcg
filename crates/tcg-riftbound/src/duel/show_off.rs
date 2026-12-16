@@ -555,9 +555,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     DisclosurePlay::Priority(PriorityAction::Deploy(option)) => {
                         self.select_deployment(option.choice, Some(option.acceleration))
                     }
-                    DisclosurePlay::Priority(PriorityAction::RevealUnit(option)) => self
-                        .reveal_unit(option.choice)
-                        .map(PrioritySubmission::RevealUnit),
+                    DisclosurePlay::Priority(PriorityAction::RevealUnit(option)) => {
+                        self.reveal_unit(option).map(PrioritySubmission::RevealUnit)
+                    }
                     DisclosurePlay::Priority(PriorityAction::Spell(option)) => {
                         self.select_spell(option)
                     }

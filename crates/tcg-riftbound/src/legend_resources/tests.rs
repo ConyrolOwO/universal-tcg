@@ -236,13 +236,21 @@ fn actual_legend_activations_exhaust_preserve_priority_and_rollback_overflow() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
     assert_eq!(pack.header.snapshot_id, SNAPSHOT);
-    for scope in SpendingScope::ALL {
+    for scope in [
+        SpendingScope::Spell,
+        SpendingScope::Gear,
+        SpendingScope::Showdown,
+    ] {
         let mut fixture = Fixture::new(&pack);
         let card = scope.card().unwrap();
         let source = fixture.place(card, A, SeatZone::Legend);
         fixture.place(card, B, SeatZone::Legend);
         fixture.place(card, A, SeatZone::Base);
-        let action = LegendResourceAction { source, scope };
+        let action = LegendResourceAction {
+            source,
+            scope,
+            banish: None,
+        };
         assert_eq!(fixture.options(A, None), [action]);
         assert!(fixture.options(B, None).is_empty());
         assert_eq!(action.projection().aux, scope as u16);
@@ -305,6 +313,7 @@ fn signed_board_credits_require_a_ready_controlled_source_in_play() {
     let action = LegendResourceAction {
         source,
         scope: SpendingScope::Board,
+        banish: None,
     };
     assert_eq!(fixture.options(A, None), [action]);
     assert!(fixture.options(B, None).is_empty());
@@ -326,6 +335,7 @@ fn signed_board_credits_require_a_ready_controlled_source_in_play() {
     let action = LegendResourceAction {
         source: gold,
         scope: SpendingScope::Board,
+        banish: None,
     };
     let wild = ResourceId(
         u8::try_from(pack_symbol(pack.body, "resource", "power_wild").unwrap()).unwrap(),
@@ -421,7 +431,11 @@ fn actual_scopes_pay_only_the_matching_printed_spell_gear_or_showdown_price() {
         } else {
             cost
         };
-        let action = LegendResourceAction { source, scope };
+        let action = LegendResourceAction {
+            source,
+            scope,
+            banish: None,
+        };
         assert!(fixture.quote(cost, purpose).is_none());
         if scope == SpendingScope::Showdown {
             assert!(fixture.options(A, Some(purpose)).is_empty());

@@ -31,7 +31,7 @@ mod reveal;
 
 #[cfg(test)]
 pub(crate) use reveal::FACE_UP;
-pub(crate) use reveal::{REVEAL_PAYMENT_FILTER, apply_reveal_payment, reveal_payment};
+pub(crate) use reveal::{REVEAL_PAYMENT_FILTER, RevealRoute, apply_reveal_payment, reveal_payment};
 
 pub use reveal::{
     HiddenPermanentChoice, HiddenPermanentOption, HiddenUnitChoice, HiddenUnitOption,

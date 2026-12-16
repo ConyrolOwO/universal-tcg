@@ -125,7 +125,7 @@ fn v136_off_turn_momentary_companion_expires_without_granting_its_next_incarnati
     let [option]: [crate::hidden::HiddenUnitOption; 1] =
         duel.discover_revealed_units(A).try_into().unwrap();
     assert_eq!(option.choice.source, hidden);
-    let reveal = duel.reveal_unit(option.choice).unwrap();
+    let reveal = duel.reveal_unit(option).unwrap();
     assert_eq!(
         duel.turn.priority().window(),
         Window::ReadyToResolve(reveal.chain)
@@ -612,6 +612,10 @@ fn v136_hidden_hourglass_enters_its_site_and_recalls_before_the_lower_blade() {
     );
     assert_eq!(duel.world().locate(borrowed.entity).unwrap().zone, b_base);
     assert_eq!(duel.world().locate(hourglass.entity).unwrap().zone, b_trash);
+    if let Some(deaths) = pack_symbol(pack.body, "metric", "turn_friendly_deaths") {
+        assert_eq!(duel.turn.history().player_metric(A, deaths), Some(0));
+        assert_eq!(duel.turn.history().player_metric(B, deaths), Some(1));
+    }
     assert_eq!(duel.world().members(b_hand).unwrap().len(), hand_before + 2);
 }
 
@@ -643,4 +647,55 @@ fn v136_targetless_hidden_spell_finalizes_without_a_target_ballot() {
     assert!(duel.observe(B).unwrap().hidden_backs().next().is_none());
     assert_eq!(resolve_spell(&mut duel, A, item), Window::Main(A));
     assert_eq!(duel.world().members(hand).unwrap().len(), before + 2);
+}
+
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn batch4_breacher_can_accelerate_a_free_hidden_reveal_at_its_site() {
+    use super::batch4_burrow::{BREACHER, Session, choose, funded, next, settle, zone};
+    use crate::ballots::{ACCELERATE, REVEALED_UNIT};
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = funded(&pack, 0, 0, 0);
+    let site = duel.zones().fields[0];
+    occupy(&mut duel, A, 0);
+    let hidden = cover(&mut duel, A, "riftbound:momentary-companion", site)
+        .record
+        .source;
+    advance_turn(&mut duel, A);
+    advance_turn(&mut duel, B);
+    let base = zone(&duel, SeatZone::Base);
+    place(&mut duel, BREACHER, A, base);
+    let energy = duel.rules.runes.energy();
+    let chaos = duel.rules.runes.power(RuneDomain::Chaos);
+    duel.resources.set(A, energy, 1).unwrap();
+    duel.resources.set(A, chaos, 1).unwrap();
+    let mut session = Session::new(duel);
+    next(&mut session);
+    let handle = public_projection_tests::handle(session.duel(), A, hidden);
+    let reveal = |a: &CandidateAction| {
+        a.kind == PriorityActionKind::PlayUnit as u16 && a.subject == Some(handle)
+    };
+    assert!(
+        session
+            .observe(A)
+            .unwrap()
+            .candidates()
+            .unwrap()
+            .iter()
+            .any(|a| reveal(a) && a.flags == REVEALED_UNIT)
+    );
+    choose(&mut session, |a| {
+        reveal(a) && a.flags == REVEALED_UNIT | ACCELERATE
+    });
+    settle(&mut session);
+    let duel = session.duel();
+    let entered = duel.world().bind_entity(hidden.entity).unwrap();
+    assert_eq!(duel.entity_zone(entered), Some(site));
+    assert_eq!(
+        duel.world().resolve_entity(entered).unwrap().orientation,
+        READY
+    );
+    assert_eq!(duel.resources.amount(A, energy).unwrap(), 0);
+    assert_eq!(duel.resources.amount(A, chaos).unwrap(), 0);
 }

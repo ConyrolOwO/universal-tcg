@@ -1,0 +1,53 @@
+card: riftbound:noxian-emissary
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: &board [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - {kind: resource, resource: power_order, amount: {kind: constant, value: 1}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: {kind: counter, entity: {kind: self}, counter: empowered}
+      right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - &self {kind: entity, entity: {kind: self}}
+                - {kind: card_type, card_type: unit}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          counter: empowered
+          amount: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-deathknell
+    active_zones: *board
+    event:
+      event: unit_dies
+      subject:
+        kind: all
+        filters:
+          - *self
+          - {kind: keyword, keyword: Empowered}
+    capture: source_last_known
+    keyword: Deathknell
+    body:
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:recruit
+          count: {kind: constant, value: 2}
+          destination:
+            kind: fixed
+            zone: {kind: owned, zone: base, owner: {kind: actor}}

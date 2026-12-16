@@ -229,10 +229,15 @@ pub enum SpellOrigin {
     Hand,
     Trash,
     InstructedTrash,
+    InstructedBanish,
     Concealed { site: ZoneId, private_zone: ZoneId },
 }
 
 impl SpellOrigin {
+    pub(crate) fn instructed(self) -> bool {
+        matches!(self, Self::InstructedTrash | Self::InstructedBanish)
+    }
+
     fn locked_target_zone(self, spec: &PlaySpecRef<'_>) -> Option<ZoneId> {
         match self {
             Self::Concealed { site, .. }
@@ -1417,13 +1422,9 @@ impl<'p> Spells<'p> {
                 } else {
                     uses_power && resource.name.starts_with("power_")
                 };
-                let scoped = [
-                    SpendingScope::Spell,
-                    SpendingScope::Gear,
-                    SpendingScope::Showdown,
-                ]
-                .iter()
-                .any(|scope| scope.resource() == resource.name);
+                let scoped = SpendingScope::RESTRICTED
+                    .iter()
+                    .any(|scope| scope.resource() == resource.name);
                 !scoped
                     && contributes
                     && !candidate.int(amount.index).is_ok_and(|amount| amount <= 0)
@@ -2150,7 +2151,7 @@ impl<'p> Spells<'p> {
                 .stages
                 .push(vec![clause.exhaust_payment(object.object)]);
         }
-        let delivery = if selected.origin == SpellOrigin::InstructedTrash {
+        let delivery = if selected.origin.instructed() {
             Delivery::DeferredInPlace
         } else {
             Delivery::Queued {
@@ -2221,16 +2222,18 @@ impl<'p> Spells<'p> {
             .zone;
         let permission = context.board.instructed_spell(actor, source);
         let (origin, origin_kind) = if let Some(permission) = permission {
-            let expected = if permission.staged {
-                SeatZone::Chain
-            } else {
-                SeatZone::Trash
+            let expected = match (permission.staged, permission.origin) {
+                (true, _) => SeatZone::Chain,
+                (false, SpellOrigin::InstructedTrash) => SeatZone::Trash,
+                // Preview before the chosen card is banished and staged.
+                (false, SpellOrigin::InstructedBanish) => SeatZone::Deck,
+                _ => return Err(SpellError::InvalidSource),
             };
             if entity.owner != actor || self.zones.owned(actor, expected) != Some(origin) {
                 return Err(SpellError::InvalidSource);
             }
             (
-                SpellOrigin::InstructedTrash,
+                permission.origin,
                 world.zone(origin).ok_or(SpellError::InvalidSource)?.kind,
             )
         } else if self.zones.owned(actor, SeatZone::Hand) == Some(origin) {
@@ -2251,9 +2254,10 @@ impl<'p> Spells<'p> {
         }
         let spec = self.cached_play(card)?.ok_or(match origin {
             SpellOrigin::Hand => SpellError::Unsupported(card),
-            SpellOrigin::Trash | SpellOrigin::InstructedTrash | SpellOrigin::Concealed { .. } => {
-                SpellError::InvalidSource
-            }
+            SpellOrigin::Trash
+            | SpellOrigin::InstructedTrash
+            | SpellOrigin::InstructedBanish
+            | SpellOrigin::Concealed { .. } => SpellError::InvalidSource,
         })?;
         let temporary_flow = origin == SpellOrigin::Trash
             && context.board.has_temporary_flow(actor, source)
@@ -2264,7 +2268,7 @@ impl<'p> Spells<'p> {
                     .any(|zone| zone.id == u32::from(self.trash_kind))
             });
         let (alt_index, route, exit_replacement) = match origin {
-            SpellOrigin::Hand => {
+            SpellOrigin::Hand | SpellOrigin::InstructedBanish => {
                 let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
                 if route.condition.is_some()
                     || !matches!(

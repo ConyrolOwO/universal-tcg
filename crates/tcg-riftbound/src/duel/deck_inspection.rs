@@ -207,6 +207,49 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(HostStep::Complete(outcome))
     }
 
+    /// Resource additions that occur *as* the card is revealed are immediate.
+    /// The card is still in the deck and no affordability check has run yet.
+    pub(super) fn apply_deck_reveal(&mut self, player: SeatId, object: EntityRef) -> Result<()> {
+        let Some(kind) = self.event_kind("immediate_deck_reveal") else {
+            return Ok(());
+        };
+        let definition = self.card_definition(object).ok_or(VmError::InvalidChoice)?;
+        if !self.rules.triggers.card_observes(definition, kind) {
+            return Ok(());
+        }
+        let event = board_event(kind, player, Some(object));
+        let captures = self.rules.triggers.capture_filtered(
+            self.world(),
+            &self.view(),
+            &event,
+            self.turn.active(),
+            |_, _| 0,
+            |donor| donor == object,
+        )?;
+        self.apply_immediate_adds(captures)
+    }
+
+    pub(super) fn recycle_revealed(
+        &mut self,
+        origin: Origin,
+        remainder: Vec<EntityRef>,
+    ) -> Result<()> {
+        if !remainder.is_empty() {
+            self.apply_deck_inspection(
+                origin,
+                PrefixResolution {
+                    selected: None,
+                    reveal_selected: false,
+                    draw_selected: false,
+                    remainder,
+                },
+                InspectionRoute::RevealAndRecycle,
+            )?;
+        }
+        self.predict.retain_live(&self.entry.world);
+        Ok(())
+    }
+
     fn apply_deck_inspection(
         &mut self,
         origin: Origin,
@@ -232,6 +275,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         } else {
             None
         };
+        if let Some(object) = exposed {
+            self.apply_deck_reveal(player, object)?;
+        }
         let mut rng = self.entry.rng.clone();
         let (remainder, destination) = match route {
             InspectionRoute::DrawAndTrash(trash) => (result.remainder, trash),

@@ -1,0 +1,29 @@
+card: riftbound:void-burrower
+effects:
+  - kind: triggered
+    id: rules
+    active_zones: [legend]
+    event:
+      event: battlefield_conquer
+      player: {kind: actor}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    body:
+      - op: dialect_op
+        op_id: offer_instructed_unit
+        imm_args:
+          - {kind: zone, id: deck}
+          - {kind: text, value: normal}
+          - {kind: text, value: banish_then_play}
+          - {kind: int, value: 2}
+          - {kind: int, value: -1}

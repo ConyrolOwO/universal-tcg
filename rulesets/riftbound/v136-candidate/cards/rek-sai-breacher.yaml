@@ -1,0 +1,28 @@
+card: riftbound:rek-sai-breacher
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+    - id: accelerate
+      cost:
+        stages:
+          - payments:
+              - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+              - {kind: resource, resource: power_fury, amount: {kind: constant, value: 1}}
+      max_repetitions: 1
+  entry_after_cost: {cost: accelerate, orientation: ready}
+static_abilities:
+  - id: rules-outside-hand
+    active_zones: [base, battlefield]
+    layer: play_keywords
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: controlled_by, player: {kind: actor}}
+        - {kind: not, filter: {kind: zone_kind, zone: hand}}
+    modifiers:
+      - {kind: add_keyword, keyword: Accelerate}

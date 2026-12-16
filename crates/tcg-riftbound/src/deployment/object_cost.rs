@@ -39,14 +39,14 @@ impl ObjectElection {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoardObjectAction {
-    Destroy,
+    Destroy { component: Option<u32> },
     ReturnToHand(ZoneId),
 }
 
 impl BoardObjectAction {
     const fn code(self) -> u16 {
         match self {
-            Self::Destroy => DESTROY_COST,
+            Self::Destroy { .. } => DESTROY_COST,
             Self::ReturnToHand(_) => RETURN_COST,
         }
     }
@@ -83,6 +83,7 @@ pub struct DeploymentObjectResponse {
 
 #[derive(Clone)]
 pub struct DeploymentObjectBallot {
+    instructed: Option<StagedRoute>,
     request: NonZeroU32,
     choice: DeploymentChoice,
     window: Window,
@@ -156,6 +157,7 @@ impl DeploymentObjectBallot {
 
 #[derive(Clone)]
 pub struct PreparedDeploymentObject {
+    instructed: Option<StagedRoute>,
     choice: DeploymentChoice,
     window: Window,
     definition: CardDefId,
@@ -174,7 +176,7 @@ impl PreparedDeploymentObject {
 
     pub(crate) const fn return_destination(&self) -> Option<ZoneId> {
         match self.action {
-            BoardObjectAction::Destroy => None,
+            BoardObjectAction::Destroy { .. } => None,
             BoardObjectAction::ReturnToHand(destination) => Some(destination),
         }
     }
@@ -208,10 +210,22 @@ pub(super) struct PaidObject {
 impl PaidObject {
     pub(super) fn into_receipt(self) -> (EntityRef, PaymentReceipt) {
         let mut receipt = self.receipt;
-        receipt.stages.push(vec![PaymentFact::Objects {
+        let fact = PaymentFact::Objects {
             action: self.action.code(),
             selected: vec![self.target],
-        }]);
+        };
+        let fact = match self.action {
+            BoardObjectAction::Destroy {
+                component: Some(id),
+            } => PaymentFact::Component {
+                id,
+                receipt: PaymentReceipt {
+                    stages: vec![vec![fact]],
+                },
+            },
+            _ => fact,
+        };
+        receipt.stages.push(vec![fact]);
         (self.target, receipt)
     }
 }
@@ -224,7 +238,17 @@ impl Deployments<'_> {
         choice: DeploymentChoice,
         request: NonZeroU32,
     ) -> Result<Option<DeploymentObjectBallot>, DeploymentError> {
-        let plan = self.prepare_scoped(context, priority, choice, false, ScopedQuote::Preview)?;
+        let plan = self.prepare_scoped(context, priority, choice, false, ScopedQuote::Held)?;
+        self.object_ballot(plan, priority.window(), choice, request)
+    }
+
+    pub(super) fn object_ballot(
+        &self,
+        plan: DeploymentPlan,
+        window: Window,
+        choice: DeploymentChoice,
+        request: NonZeroU32,
+    ) -> Result<Option<DeploymentObjectBallot>, DeploymentError> {
         let Some(candidates) = plan.object_cost else {
             return Ok(None);
         };
@@ -247,9 +271,10 @@ impl Deployments<'_> {
             actions.push(action);
         }
         Ok(Some(DeploymentObjectBallot {
+            instructed: plan.instructed,
             request,
             choice,
-            window: priority.window(),
+            window,
             definition: plan.definition,
             actions,
         }))
@@ -286,11 +311,14 @@ impl Deployments<'_> {
             priority,
             ballot.choice,
             false,
-            ScopedQuote::Preview,
+            ballot
+                .instructed
+                .map_or(ScopedQuote::Held, StagedRoute::quote),
             ObjectElection::Pay(target),
         )?;
         let action = require_object(&plan, ballot.definition, target)?;
         Ok(Some(PreparedDeploymentObject {
+            instructed: ballot.instructed,
             choice: ballot.choice,
             window: ballot.window,
             definition: ballot.definition,
@@ -303,14 +331,17 @@ impl Deployments<'_> {
         &self,
         context: &mut DeploymentContext<'_, impl DeploymentState>,
         priority: &mut Priority<T>,
-        choice: DeploymentChoice,
+        ballot: &DeploymentObjectBallot,
     ) -> Result<ChainId, DeploymentError> {
+        let choice = ballot.choice;
         let plan = self.prepare_object(
             context,
             priority,
             choice,
             false,
-            ScopedQuote::Held,
+            ballot
+                .instructed
+                .map_or(ScopedQuote::Held, StagedRoute::quote),
             ObjectElection::Skip,
         )?;
         self.commit(context, priority, choice, plan, None)
@@ -331,7 +362,9 @@ impl Deployments<'_> {
             priority,
             prepared.choice,
             false,
-            ScopedQuote::Held,
+            prepared
+                .instructed
+                .map_or(ScopedQuote::Held, StagedRoute::quote),
             ObjectElection::Pay(prepared.target),
         )?;
         if require_object(&plan, prepared.definition, prepared.target)? != prepared.action {
@@ -371,7 +404,7 @@ impl Deployments<'_> {
         let prepared = &pending.prepared;
         let choice = prepared.choice;
         let target = prepared.target;
-        if prepared.action != BoardObjectAction::Destroy {
+        if !matches!(prepared.action, BoardObjectAction::Destroy { .. }) {
             return Err(DeploymentError::InvalidObjectPayment);
         }
         let completed = match (&deaths.original.departures[..], &deaths.replacements[..]) {
@@ -430,7 +463,7 @@ impl Deployments<'_> {
             .ok_or(DeploymentError::InvalidSource)?;
         if priority.window() != prepared.window
             || source.definition != prepared.definition
-            || source.owner != choice.actor
+            || prepared.instructed.is_none() && source.owner != choice.actor
             || source.controller != choice.actor
             || context
                 .world
@@ -439,7 +472,9 @@ impl Deployments<'_> {
         {
             return Err(DeploymentError::InvalidObjectPayment);
         }
-        priority.check_announcement(choice.actor, pending.plan.timing)?;
+        if prepared.instructed.is_none() {
+            priority.check_announcement(choice.actor, pending.plan.timing)?;
+        }
         self.commit(
             context,
             priority,
@@ -500,7 +535,9 @@ impl Deployments<'_> {
                         .map_err(VmError::from)?
                 {
                     let action = match action {
-                        ObjectCostActionRef::Destroy => BoardObjectAction::Destroy,
+                        ObjectCostActionRef::Destroy => BoardObjectAction::Destroy {
+                            component: bind.map(|name| name.index),
+                        },
                         ObjectCostActionRef::Move { destination } => {
                             let owner = world
                                 .resolve_entity(target)
@@ -558,6 +595,7 @@ impl Deployments<'_> {
         };
         let mut options = Vec::new();
         let mut first_price = None;
+        let mut any_scoped = false;
         let host = context.board.expressions(context.world);
         let grant = spec.default.as_ref().expect("validated default route");
         let offered = std::iter::once(None)
@@ -593,13 +631,14 @@ impl Deployments<'_> {
                 power,
                 show_price: true,
             });
-            first_price.get_or_insert((price, costs, scoped));
+            any_scoped |= scoped;
+            first_price.get_or_insert((price, costs));
         }
-        let (cost, costs, scoped) = first_price.ok_or(DeploymentError::Unaffordable)?;
+        let (cost, costs) = first_price.ok_or(DeploymentError::Unaffordable)?;
         Ok((
             cost,
             costs,
-            scoped,
+            any_scoped,
             (!matches!(objects.election, ObjectElection::Skip)).then_some(options),
         ))
     }

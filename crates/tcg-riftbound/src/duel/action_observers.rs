@@ -199,6 +199,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &self.pack.cards[card.0 as usize],
             self.rules.action_observers.spell,
         );
+        let object = self
+            .world()
+            .bind_entity(top)
+            .ok_or(WorldError::NoEntity(top))?;
+        self.apply_deck_reveal(player, object)?;
         self.information_events
             .push(InformationEvent::DeckTopRevealed { item, player, card });
         if drawn {
@@ -213,10 +218,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .ok_or(WorldError::NoEntity(top))?;
             self.information.remember_public_hand_card(handle, hand);
         } else {
-            let object = self
-                .world()
-                .bind_entity(top)
-                .ok_or(WorldError::NoEntity(top))?;
             self.predict
                 .mark_public_deck_card(&self.entry.world, object, deck);
         }

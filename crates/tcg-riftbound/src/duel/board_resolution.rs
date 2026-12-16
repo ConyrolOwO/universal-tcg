@@ -52,7 +52,7 @@ impl CombatChoice {
 #[derive(Clone)]
 pub(super) enum PaidCardDestroy {
     Spell(PendingSpellDestroy),
-    Deployment(PendingDeploymentDestroy),
+    Deployment(Box<PendingDeploymentDestroy>),
 }
 
 impl PaidCardDestroy {
@@ -152,9 +152,16 @@ impl Resolution {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
-    pub(super) fn combat_can_replace_deaths(&self) -> bool {
+    pub(super) fn combat_can_replace_deaths(&self, roster: &[crate::combat::CombatUnit]) -> bool {
         !self.board_resolution.hourglass_order.is_empty()
             || !self.board_resolution.registrations.is_empty()
+            || roster.iter().any(|unit| {
+                self.world().resolve_entity(unit.unit).is_some_and(|state| {
+                    self.rules
+                        .battlefield_effects
+                        .has_sacrifice_recall(state.definition)
+                })
+            })
             || (0..self.world().seat_count())
                 .filter_map(SeatId::new)
                 .any(|seat| {
@@ -600,6 +607,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .shields
             .retain(|shield| shield.has_remaining());
         for mark in &receipt.marks {
+            self.capture_unit_damage(mark.draft.target, mark.placed)
+                .map_err(host_error)?;
             self.damage_effects
                 .credits
                 .record(mark.draft.target.lki.entity, mark.draft.actor);
@@ -791,7 +800,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.board_resolution
             .registrations
             .retain(|registration| !receipt.consumed_registrations.contains(registration));
-        for exit in &receipt.original.departures {
+        self.capture_death_exits(&receipt.original)?;
+        self.capture_death_replacements(&receipt.replacements)?;
+        self.capture_death_events(&receipt.original)
+    }
+
+    fn capture_death_exits(&mut self, receipt: &BoardEffectReceipt) -> Result<()> {
+        for exit in &receipt.departures {
             self.damage_effects
                 .credits
                 .forget(exit.draft.before.lki.entity);
@@ -806,8 +821,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 exit.draft.destination,
             )?;
         }
-        self.capture_death_replacements(&receipt.replacements)?;
-        for event in receipt.original.death_events() {
+        Ok(())
+    }
+
+    fn capture_death_events(&mut self, receipt: &BoardEffectReceipt) -> Result<()> {
+        for event in receipt.death_events() {
             self.record_split_damage_death(event.payload);
             self.record_death_move(event.payload)?;
             let before = event.payload.draft.before;
@@ -829,6 +847,29 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 lki: event.lki,
             };
             self.capture_death_event(&captured, before)?;
+            // A death belongs to the last controller, while a deliberate kill
+            // belongs to the player resolving the instruction (including a
+            // delayed ability). Do not credit state-based lethal cleanup.
+            if event.payload.draft.cause == crate::battlefield_effects::DepartureKind::Destroy
+                && event.payload.draft.kind == crate::battlefield_effects::PermanentKind::Unit
+                && let Some(kind) = self.event_kind("unit_killed")
+            {
+                let killed = Event {
+                    kind,
+                    intent_kind: IntentKind(kind.0),
+                    actor: Some(event.payload.draft.actor),
+                    ..captured
+                };
+                let observers = self.rules.triggers.capture_death(
+                    &self.entry.world,
+                    self,
+                    &killed,
+                    before,
+                    self.turn.active(),
+                )?;
+                self.append_trigger_captures(observers)?;
+                self.capture_delayed_with_snapshot(&killed, Some(before))?;
+            }
         }
         Ok(())
     }
@@ -870,6 +911,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         replacements: &[crate::battlefield_effects::AppliedDeathReplacement],
     ) -> Result<()> {
         for replaced in replacements {
+            if let Some(receipt) = &replaced.sacrifice {
+                self.capture_death_exits(receipt)?;
+                self.capture_death_events(receipt)?;
+            }
             self.damage_effects
                 .credits
                 .forget(replaced.before.lki.entity);
@@ -879,8 +924,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 replaced.arrived,
             )?;
             if replaced.exhausted
-                && replaced.choice.kind
-                    == crate::battlefield_effects::ReplacementKind::RegisteredRecall
+                && (replaced.sacrifice.is_some()
+                    || replaced.choice.kind
+                        == crate::battlefield_effects::ReplacementKind::RegisteredRecall)
             {
                 self.capture_orientation_change(
                     replaced.choice.replacement_controller(),
@@ -888,6 +934,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 )?;
             }
             if let Some(gear) = replaced.gear_death {
+                // Replacement gear leaves in a separate batch, outside the
+                // death events for the unit that was saved.
+                self.turn
+                    .history_mut()
+                    .record_death(gear.draft.before.controller())?;
                 self.capture_board_exit(
                     gear.draft.actor,
                     gear.draft.before.lki,

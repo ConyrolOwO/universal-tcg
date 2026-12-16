@@ -3,8 +3,9 @@
 use tcg_core::observation::ActionSpec;
 use tcg_ir::vm::Immediate;
 
+use super::instructed_units::InstructedDestination;
 use super::*;
-use crate::{deployment::DeploymentKind, has_type};
+use crate::{deployment::DeploymentAcceleration, has_type};
 
 const LINK_OPERATION: &str = "link_trash_units_in_banish";
 pub(super) const REPLAY_OPERATION: &str = "replay_linked_banished_unit";
@@ -61,11 +62,6 @@ pub(super) struct LinkedReplayBallot {
     step: LinkedReplayStep,
     source: Option<EntityRef>,
     actions: Vec<ActionSpec>,
-}
-
-struct LinkedDestination {
-    zone: ZoneId,
-    cost: ActionCost,
 }
 
 impl LinkedReplayBallot {
@@ -297,6 +293,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .is_some_and(|candidate| {
                     candidate.kind == action.kind
                         && candidate.aux == action.aux
+                        && candidate.flags == action.flags
                         && candidate
                             .subject
                             .and_then(|handle| cache.resolve_handle(self.world(), handle))
@@ -359,40 +356,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             LinkedReplayStep::Destination => {
                 let source = ballot.source.ok_or(BallotError::StaleRequest)?;
                 let destination = ZoneId(u8::try_from(action.aux)?);
-                let ordinal = self.next_ordinal(actor)?;
-                let (history, priority) = self.turn.history_and_priority();
-                priority.check_instructed_announcement(parent, actor)?;
-                let board = DeploymentBoard {
-                    board: &self.board,
-                    fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
-                    services: BoardServices {
-                        history,
-                        resources: None,
-                        facts: &self.facts,
-                    },
+                let acceleration = DeploymentAcceleration::from_flags(action.flags)
+                    .ok_or(BallotError::InvalidOption)?;
+                let choice = DeploymentChoice {
+                    actor,
+                    source,
+                    destination,
+                    accelerate: acceleration.elected(),
                 };
-                let item = self.rules.deployment.pay_instructed_unit(
-                    &mut DeploymentContext {
-                        world: &mut self.entry.world,
-                        pools: &mut self.resources,
-                        runes: &self.rules.runes,
-                        board: &board,
-                    },
-                    priority,
-                    DeploymentChoice {
-                        actor,
-                        source,
-                        destination,
-                        accelerate: false,
-                    },
-                )?;
-                debug_assert_eq!(item.kind, DeploymentKind::Unit);
-                let id =
-                    priority.resolve_queued_after_cleanup(parent, actor, Item::Deployment(item))?;
-                self.record_announced(actor, id, ordinal)?;
-                self.invalidate_priority_ballot();
-                self.rebuild_observers(None)?;
-                Ok(Some(id))
+                let instruction = self.rules.deployment.linked_instruction(actor)?;
+                match self.commit_instructed_permanent(parent, choice, instruction, acceleration)? {
+                    PrioritySubmission::Deployment(id) => Ok(Some(id)),
+                    PrioritySubmission::DeploymentObject(_) => Ok(None),
+                    _ => Err(BallotError::StaleRequest.into()),
+                }
             }
         }
     }
@@ -401,50 +378,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         actor: SeatId,
         source: EntityRef,
-    ) -> Result<Vec<LinkedDestination>> {
-        let zones = self.zones();
-        let base = zones
-            .owned(actor, SeatZone::Base)
-            .ok_or(BallotError::StaleRequest)?;
-        let destinations = std::iter::once(base)
-            .chain(zones.active_battlefields(&self.entry.world))
-            .collect::<Vec<_>>();
-        let board = DeploymentBoard {
-            board: &self.board,
-            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
-            services: BoardServices {
-                history: self.turn.history(),
-                resources: None,
-                facts: &self.facts,
-            },
-        };
-        let context = DeploymentContext {
-            world: &mut self.entry.world,
-            pools: &mut self.resources,
-            runes: &self.rules.runes,
-            board: &board,
-        };
-        let priority = self.turn.priority();
-        let mut choices = Vec::new();
-        for destination in destinations {
-            let choice = DeploymentChoice {
-                actor,
-                source,
-                destination,
-                accelerate: false,
-            };
-            if let Some((energy, power)) = self
-                .rules
-                .deployment
-                .instructed_price(&context, priority, choice)?
-            {
-                choices.push(LinkedDestination {
-                    zone: destination,
-                    cost: ActionCost { energy, power },
-                });
-            }
-        }
-        Ok(choices)
+    ) -> Result<Vec<InstructedDestination>> {
+        let instruction = self.rules.deployment.linked_instruction(actor)?;
+        self.permanent_destinations(actor, source, instruction, true)
     }
 
     fn open_linked_destination(
@@ -452,7 +388,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         origin: Origin,
         parent: ChainId,
         source: EntityRef,
-        prices: &[LinkedDestination],
+        prices: &[InstructedDestination],
     ) -> Result<()> {
         let actions = prices
             .iter()
@@ -460,6 +396,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 kind: CHOOSE_DESTINATION,
                 subject: Some(source),
                 aux: u16::from(offer.zone.0),
+                flags: offer.acceleration as u16,
                 ..ActionSpec::default()
             })
             .collect();

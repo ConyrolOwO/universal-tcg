@@ -881,7 +881,10 @@ fn payload_field<'a>(
     Some(&field.value)
 }
 
-fn printed_domains<'a>(pack: &'a ArchivedGamePack, card: &ArchivedCardDef) -> Option<Vec<&'a str>> {
+pub(crate) fn printed_domains<'a>(
+    pack: &'a ArchivedGamePack,
+    card: &ArchivedCardDef,
+) -> Option<Vec<&'a str>> {
     let ArchivedCellValue::List(list) =
         payload_field(pack, card, card.payload_root.to_native(), "domains")?
     else {

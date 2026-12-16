@@ -398,6 +398,7 @@ fn v136_walking_roost_opponent_places_its_physical_bird_after_the_parent() {
                     zones,
                     fields: &fields,
                     window: priority.window(),
+                    accelerations: &[],
                 },
                 request,
                 |_, _| true
@@ -412,6 +413,7 @@ fn v136_walking_roost_opponent_places_its_physical_bird_after_the_parent() {
             zones,
             fields: &fields,
             window,
+            accelerations: &[],
         };
         let ballot = host
             .pending
@@ -453,7 +455,8 @@ fn v136_walking_roost_opponent_places_its_physical_bird_after_the_parent() {
                         world: host.world,
                         zones,
                         fields: &fields,
-                        window
+                        window,
+                        accelerations: &[],
                     },
                     &ballot,
                     &attacker,
@@ -468,7 +471,8 @@ fn v136_walking_roost_opponent_places_its_physical_bird_after_the_parent() {
                         world: host.world,
                         zones,
                         fields: &contested,
-                        window
+                        window,
+                        accelerations: &[],
                     },
                     &ballot,
                     &defender,
@@ -485,6 +489,7 @@ fn v136_walking_roost_opponent_places_its_physical_bird_after_the_parent() {
                         zones,
                         fields: &fields,
                         window,
+                        accelerations: &[],
                     },
                     &ballot,
                     &defender,
