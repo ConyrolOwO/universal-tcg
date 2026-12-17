@@ -17,4 +17,5 @@ pub mod releases;
 pub mod revisions;
 pub mod rule_blobs;
 pub mod snapshots;
+pub mod synergy;
 pub mod v136;

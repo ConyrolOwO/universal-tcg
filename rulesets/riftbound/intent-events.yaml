@@ -1,0 +1,322 @@
+# Riftbound 声明式「意图 → 方言事件 → 跨游戏通用事件类」映射表（V7 阶段 1A.1）
+# 硬约束：导出器与 E0 因果账本对未在本表登记的 intent_kind 或表外 (intent_kind, event_kind) 发射对立即报错。
+game_id: riftbound
+schema_version: 1
+
+# 61 个符文战场方言事件 -> 14 个跨游戏通用 EventClass + 规则级主体牌种不变量
+events:
+  # 1. Play（出牌 / 启动 / 宣告目标 / 暗置）
+  play_card:
+    event_class: play
+  completed_play:
+    event_class: play
+  completed_play_before_observers:
+    event_class: play
+  completed_play_after_observers:
+    event_class: play
+  completed_play_with_return:
+    event_class: play
+  immediate_completed_play:
+    event_class: play
+  completed_activation:
+    event_class: play
+  gear_activated:
+    event_class: play
+    required_card_types: [gear]
+  target_declared:
+    event_class: play
+  hide_at_battlefield:
+    event_class: play
+    required_card_types: [battlefield]
+
+  # 2. Enter（衍生物复制入场 / 装备附着）
+  unit_copy_token_entered:
+    event_class: enter
+    required_card_types: [unit]
+  equipment_attached:
+    event_class: enter
+    required_card_types: [unit]
+
+  # 3. Leave（死亡 / 击杀 / 离场 / 回手 / 放逐）
+  unit_dies:
+    event_class: leave
+    required_card_types: [unit]
+  gear_dies:
+    event_class: leave
+    required_card_types: [gear]
+  unit_killed:
+    event_class: leave
+    required_card_types: [unit]
+  unit_deaths:
+    event_class: leave
+  board_departure:
+    event_class: leave
+    required_card_types: [unit, gear]
+  battlefield_unit_departed:
+    event_class: leave
+    required_card_types: [unit]
+  unit_returned_to_hand:
+    event_class: leave
+    required_card_types: [unit]
+  owned_card_banished:
+    event_class: leave
+
+  # 4. Move（位置移动）
+  move:
+    event_class: move
+    required_card_types: [unit]
+  immediate_move:
+    event_class: move
+    required_card_types: [unit]
+
+  # 5. Attack（进攻 / 对决开启）
+  attack:
+    event_class: attack
+    required_card_types: [unit]
+  combat_role_alone:
+    event_class: attack
+    required_card_types: [unit]
+  showdown_began_here:
+    event_class: attack
+  combat_started_here:
+    event_class: attack
+    required_card_types: [battlefield]
+
+  # 6. Defend（防守）
+  defend:
+    event_class: defend
+    required_card_types: [unit]
+  battlefield_defend:
+    event_class: defend
+    required_card_types: [battlefield]
+
+  # 7. CombatResult（战斗胜负 / 结算结束 / 受伤）
+  combat_win:
+    event_class: combat_result
+  combat_member_win:
+    event_class: combat_result
+    required_card_types: [unit]
+  local_battlefield_combat_win:
+    event_class: combat_result
+  combat_end:
+    event_class: combat_result
+  combat_member_end:
+    event_class: combat_result
+    required_card_types: [unit]
+  unit_damaged:
+    event_class: combat_result
+    required_card_types: [unit]
+
+  # 8. ControlZone（征服 / 驻守）
+  conquer:
+    event_class: control_zone
+    required_card_types: [unit]
+  battlefield_conquer:
+    event_class: control_zone
+    required_card_types: [battlefield]
+  local_battlefield_conquer:
+    event_class: control_zone
+  attacking_combat_conquer:
+    event_class: control_zone
+    required_card_types: [unit]
+  uncontrolled_conquer:
+    event_class: control_zone
+    required_card_types: [unit]
+  hold:
+    event_class: control_zone
+    required_card_types: [unit]
+  battlefield_hold:
+    event_class: control_zone
+    required_card_types: [battlefield]
+  local_battlefield_hold:
+    event_class: control_zone
+  hold_with_hidden:
+    event_class: control_zone
+    required_card_types: [unit]
+
+  # 9. Score（得分）
+  battlefield_score:
+    event_class: score
+
+  # 10. Draw（抽牌 / 牌顶揭示）
+  second_card_drawn:
+    event_class: draw
+  immediate_deck_reveal:
+    event_class: draw
+
+  # 11. Resource（符文回收 / 横置重置）
+  rune_recycled:
+    event_class: resource
+    required_card_types: [rune]
+  orientation_changed:
+    event_class: resource
+  exhaust_three_allies:
+    event_class: resource
+
+  # 12. Counter（增益 / 赋能计数）
+  buff_spent:
+    event_class: counter
+    required_card_types: [unit]
+  became_empowered:
+    event_class: counter
+  scheduled_ending_empower:
+    event_class: counter
+
+  # 13. Stat（战力阈值越过）
+  might_threshold_up:
+    event_class: stat
+    required_card_types: [unit]
+  might_ten_threshold_up:
+    event_class: stat
+    required_card_types: [unit]
+
+  # 14. Phase（阶段与回合步骤）
+  beginning_phase_start:
+    event_class: phase
+  main_phase_start:
+    event_class: phase
+  immediate_main_phase_start:
+    event_class: phase
+  ending_step:
+    event_class: phase
+  local_battlefield_ending_step:
+    event_class: phase
+  scheduled_ending_ability:
+    event_class: phase
+  turn_ended:
+    event_class: phase
+
+# 全量 IR / VM 意图 -> 直接发射事件 (events) 与状态派生事件 (derived_events)
+intents:
+  destroy:
+    events: [unit_dies, gear_dies, unit_killed, unit_deaths, board_departure, owned_card_banished]
+    derived_events: [might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+  destroy_by:
+    events: [unit_dies, gear_dies, unit_killed, unit_deaths, board_departure, owned_card_banished]
+    derived_events: [might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+  deal_damage:
+    events: [unit_damaged]
+    derived_events: [unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+  deal_group_damage:
+    events: [unit_damaged]
+    derived_events: [unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+  deal_allocated_damage:
+    events: [unit_damaged]
+    derived_events: [unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+  deal_damage_batch:
+    events: [unit_damaged]
+    derived_events: [unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+  return_to_owner:
+    events: [board_departure, unit_returned_to_hand, owned_card_banished]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up]
+  move_to_owner:
+    events: [board_departure, unit_returned_to_hand, owned_card_banished, rune_recycled]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up]
+  move:
+    events: [move, immediate_move, battlefield_unit_departed, board_departure, unit_returned_to_hand, owned_card_banished]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend]
+  move_along_routes:
+    events: [move, immediate_move, battlefield_unit_departed, board_departure, unit_returned_to_hand, owned_card_banished]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend]
+  move_prefix:
+    events: []
+    derived_events: []
+  counter_chain_item:
+    events: [owned_card_banished]
+    derived_events: []
+  draw:
+    events: [second_card_drawn]
+    derived_events: []
+  discard_deck_top:
+    events: []
+    derived_events: []
+  inspect_top:
+    events: [immediate_deck_reveal]
+    derived_events: [second_card_drawn]
+  inspect_reorder:
+    events: [immediate_deck_reveal]
+    derived_events: []
+  inspect_prefix:
+    events: [immediate_deck_reveal, second_card_drawn, owned_card_banished]
+    derived_events: []
+  reveal:
+    events: [immediate_deck_reveal]
+    derived_events: []
+  reveal_zone_for_resolution:
+    events: []
+    derived_events: []
+  grant_controlled_zone_visibility_until_turn_end:
+    events: []
+    derived_events: []
+  play_unit_tokens:
+    events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, unit_copy_token_entered]
+    derived_events: [might_threshold_up, might_ten_threshold_up]
+  queue_token_plays:
+    events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, unit_copy_token_entered]
+    derived_events: [might_threshold_up, might_ten_threshold_up]
+  queue_token_plays_in_kind:
+    events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, unit_copy_token_entered]
+    derived_events: [might_threshold_up, might_ten_threshold_up]
+  attach:
+    events: [equipment_attached]
+    derived_events: [might_threshold_up, might_ten_threshold_up, unit_dies, unit_deaths, board_departure]
+  detach:
+    events: []
+    derived_events: [might_threshold_up, might_ten_threshold_up, unit_dies, unit_deaths, board_departure]
+  add_modifier:
+    events: []
+    derived_events: [might_threshold_up, might_ten_threshold_up, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, buff_spent, orientation_changed]
+  add_group_modifier:
+    events: []
+    derived_events: [might_threshold_up, might_ten_threshold_up, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, buff_spent, orientation_changed]
+  grant_keywords:
+    events: []
+    derived_events: [might_threshold_up, might_ten_threshold_up]
+  change_keyword:
+    events: []
+    derived_events: [might_threshold_up, might_ten_threshold_up]
+  add_counters:
+    events: [became_empowered]
+    derived_events: [buff_spent, might_threshold_up, might_ten_threshold_up]
+  set_counter:
+    events: [became_empowered, buff_spent]
+    derived_events: [might_threshold_up, might_ten_threshold_up]
+  set_orientation:
+    events: [orientation_changed, exhaust_three_allies]
+    derived_events: []
+  set_group_orientation:
+    events: [orientation_changed, exhaust_three_allies]
+    derived_events: []
+  add_resource:
+    events: []
+    derived_events: []
+  pay_cost:
+    events: [orientation_changed, exhaust_three_allies, rune_recycled, buff_spent, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished]
+    derived_events: []
+  award_points:
+    events: []
+    derived_events: []
+  register_turn_replacement:
+    events: []
+    derived_events: []
+  queue_extra_turn:
+    events: []
+    derived_events: []
+  restrict_play_until_turn_end:
+    events: []
+    derived_events: []
+  grant_next_play_repeat_until_turn_end:
+    events: []
+    derived_events: []
+  grant_play_modifier_until_turn_end:
+    events: []
+    derived_events: [might_threshold_up, might_ten_threshold_up]
+  win_game:
+    events: []
+    derived_events: []
+  shuffle:
+    events: []
+    derived_events: []
+  gain_life:
+    events: []
+    derived_events: []

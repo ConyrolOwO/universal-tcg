@@ -1,0 +1,506 @@
+# Riftbound 逃生舱（dialect_op）抽象端口签名小表（V7 阶段 1A.1）
+# 覆盖 rulesets/riftbound/v136-candidate/cards/ 全部 919 张卡与 schema-dict.yaml 中的全部 37 个 dialect_op。
+# 硬约束：导出器遇到任何未在本表登记的 dialect_op 立即报错退出，严禁静默忽略。
+game_id: riftbound
+schema_version: 1
+
+dialect_ops:
+  add_combat_might_snapshot:
+    summary: 在触发的战斗期间按自身当前战力倍率叠加战斗战力
+    produces:
+      - events: [might_threshold_up, might_ten_threshold_up]
+        self_subject: true
+        card_types: [unit]
+        controller: own
+    modifies:
+      - polarity: positive
+        self_target: true
+        card_types: [unit]
+        controller: own
+        zones: [battlefield]
+        boosts_might: true
+
+  apply_paid_stat:
+    summary: 若支付了指定可选费用组件，则为命名目标增加属性
+    produces:
+      - events: [might_threshold_up, might_ten_threshold_up]
+        target_arg_index: 1
+        card_types: [unit]
+        controller: own
+    modifies:
+      - polarity: positive
+        target_arg_index: 1
+        card_types: [unit]
+        controller: own
+        zones: [base, battlefield]
+        boosts_might: true
+
+  apply_unit_copy_token:
+    summary: 令刚入场的复制衍生物复制同区域内声明的另一单位特征
+    produces:
+      - events: [might_threshold_up, might_ten_threshold_up]
+        card_types: [unit]
+        controller: own
+    modifies:
+      - polarity: positive
+        card_types: [unit]
+        controller: own
+        zones: [base, battlefield]
+        boosts_might: true
+
+  banish_and_replay_declared_unit:
+    summary: 放逐声明目标单位并按规则重新进场（或关联至源离场释放）
+    produces:
+      - events: [board_departure, owned_card_banished, immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, might_threshold_up, might_ten_threshold_up]
+        target_arg_index: 0
+        card_types: [unit]
+        controller: any
+        zone_from: [base, battlefield, banish]
+        zone_to: [banish, base, battlefield]
+    answers:
+      - target_arg_index: 0
+        card_types: [unit]
+        zones: [base, battlefield]
+
+  battlefield_source_exchange:
+    summary: 将战场源替换为指定战场牌（如灌木丛光环）并在离场后恢复
+    produces:
+      - events: [might_threshold_up, might_ten_threshold_up]
+        card_types: [unit]
+        controller: own
+    modifies:
+      - polarity: positive
+        card_types: [unit]
+        controller: own
+        zones: [battlefield]
+        boosts_might: true
+
+  borrow_declared_gear:
+    summary: 夺取对手在场装备控制权并移至己方基地附着于自身
+    produces:
+      - events: [board_departure, equipment_attached, might_threshold_up, might_ten_threshold_up]
+        target_arg_index: 0
+        card_types: [gear, unit]
+        controller: any
+    modifies:
+      - polarity: positive
+        self_target: true
+        card_types: [unit]
+        controller: own
+        zones: [base, battlefield]
+        boosts_might: true
+    answers:
+      - target_arg_index: 0
+        card_types: [gear]
+        zones: [base, battlefield]
+
+  borrow_unit_until_ending:
+    summary: 暂时夺取战场上一名敌方单位的控制权并重置，直至回合结束步骤归还
+    produces:
+      - events: [orientation_changed, might_threshold_up, might_ten_threshold_up]
+        use_first_play_target: true
+        card_types: [unit]
+        controller: any
+    answers:
+      - use_first_play_target: true
+        card_types: [unit]
+        zones: [battlefield]
+
+  choose_battlefield_gear_token:
+    summary: 选择合法战场并创建入场指定带部署关键词的装备衍生物（如炸弹）
+    produces:
+      - events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers]
+        card_arg_index: 0
+        card_types: [gear]
+        controller: own
+        zone_to: [battlefield]
+
+  counter_and_lock_spell_player:
+    summary: 反击连锁上的目标法术，并禁止其控制者本回合继续施放法术
+    produces:
+      - events: [owned_card_banished]
+        card_types: [spell]
+        controller: any
+    modifies:
+      - polarity: suppress
+        card_types: [spell]
+        controller: opp
+        zones: [hand, champion, trash, banish, concealed]
+        suppressed_rule: play_spell
+    answers:
+      - chain_target: true
+        card_types: [spell]
+        zones: [chain]
+
+  counter_unless_energy:
+    summary: 除非目标连锁法术控制者支付额外能量，否则反击该法术
+    produces:
+      - events: [owned_card_banished, orientation_changed]
+        card_types: [spell, gear, unit]
+        controller: any
+    answers:
+      - chain_target: true
+        card_types: [spell]
+        zones: [chain]
+
+  create_battlefield_and_enter:
+    summary: 额外创建一个专属战场并进入该战场
+    produces:
+      - events: [move, immediate_move, might_threshold_up, might_ten_threshold_up]
+        self_subject: true
+        card_types: [unit]
+        controller: own
+        zone_to: [battlefield]
+
+  draw_if_cast_from:
+    summary: 若本法术从指定区域施放（如手牌而非暗置），则抽取指定数量卡牌
+    produces:
+      - events: [second_card_drawn]
+        controller: own
+    fetches:
+      - card_types: [unit, gear, spell]
+        zone_from: [deck]
+        zone_to: [hand]
+
+  empower_target_until_ending:
+    summary: 为目标赋予赋能标记，并在结束步骤回收该临时赋能
+    produces:
+      - events: [became_empowered, scheduled_ending_empower, might_threshold_up, might_ten_threshold_up]
+        target_arg_index: 0
+        card_types: [unit, gear]
+        controller: any
+    modifies:
+      - polarity: positive
+        target_arg_index: 0
+        card_types: [unit, gear]
+        controller: own
+        zones: [base, battlefield]
+        boosts_might: true
+
+  grant_next_card_discount:
+    summary: 为本回合接下来打出的卡牌提供能量减免
+    modifies:
+      - polarity: positive
+        card_types: [unit, gear, spell]
+        controller: own
+        zones: [hand, champion, trash, banish, concealed]
+
+  grant_temporary_flow:
+    summary: 允许目标坟墓场中的法术在本回合获得临时涌流（从坟墓施放后放逐）
+    consumes:
+      - event_class: play
+        via: play_grant
+        target_arg_index: 0
+        card_types: [spell]
+        controller: own
+        zone_from: [trash]
+    produces:
+      - events: [play_card, completed_play, completed_play_before_observers, completed_play_after_observers, owned_card_banished]
+        target_arg_index: 0
+        card_types: [spell]
+        controller: own
+        zone_from: [trash]
+        zone_to: [banish]
+    modifies:
+      - polarity: positive
+        target_arg_index: 0
+        card_types: [spell]
+        controller: own
+        zones: [trash]
+    fetches:
+      - card_types: [spell]
+        zone_from: [trash]
+        zone_to: [chain]
+
+  link_trash_units_in_banish:
+    summary: 将坟墓场中的单位放逐并绑定至本永久物以备后续重放
+    consumes:
+      - event_class: leave
+        via: target
+        card_types: [unit]
+        controller: own
+        zone_from: [trash]
+    produces:
+      - events: [owned_card_banished]
+        card_types: [unit]
+        controller: own
+        zone_from: [trash]
+        zone_to: [banish]
+
+  offer_detach_declared_equipment:
+    summary: 可选将目标装备从当前宿主卸除
+    produces:
+      - events: [might_threshold_up, might_ten_threshold_up]
+        card_types: [unit]
+        controller: own
+
+  offer_instructed_unit:
+    summary: 允许从指定来源区（坟墓场或手牌）按费用覆盖规则打出合格单位
+    consumes:
+      - event_class: play
+        via: play_grant
+        zone_arg_index: 0
+        max_energy_arg_index: 3
+        card_types: [unit]
+        controller: own
+    produces:
+      - events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, might_threshold_up, might_ten_threshold_up]
+        zone_arg_index: 0
+        max_energy_arg_index: 3
+        card_types: [unit]
+        controller: own
+        zone_to: [base, battlefield]
+    modifies:
+      - polarity: positive
+        card_types: [unit]
+        controller: own
+        zones: [hand, trash]
+    fetches:
+      - card_types: [unit]
+        zone_arg_index: 0
+        max_energy_arg_index: 3
+        zone_to: [base, battlefield]
+
+  offer_opponent_trash_unit:
+    summary: 从对手坟墓场选择并打出一名单位归己方控制
+    produces:
+      - events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, might_threshold_up, might_ten_threshold_up]
+        card_types: [unit]
+        controller: own
+        zone_from: [trash]
+        zone_to: [base, battlefield]
+    fetches:
+      - card_types: [unit]
+        zone_from: [trash]
+        zone_to: [base, battlefield]
+
+  optional_enemy_move_to_zone:
+    summary: 可选将已声明的敌方单位强制移动至目标战场
+    produces:
+      - events: [move, immediate_move, battlefield_unit_departed, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend, might_threshold_up, might_ten_threshold_up]
+        use_first_play_target: true
+        card_types: [unit]
+        controller: opp
+        zone_from: [base, battlefield]
+        zone_to: [battlefield]
+    answers:
+      - use_first_play_target: true
+        card_types: [unit]
+        zones: [base, battlefield]
+
+  play_trash_source:
+    summary: 从坟墓场将自身重新打出进场
+    consumes:
+      - event_class: leave
+        via: play_grant
+        self_subject: true
+        card_types: [unit]
+        controller: own
+        zone_from: [trash]
+    produces:
+      - events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, might_threshold_up, might_ten_threshold_up]
+        self_subject: true
+        card_types: [unit]
+        controller: own
+        zone_from: [trash]
+        zone_to: [base, battlefield]
+
+  play_unit_copy_token:
+    summary: 创建并排队入场镜像单位衍生物，入场后触发 unit_copy_token_entered
+    produces:
+      - events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, unit_copy_token_entered, might_threshold_up, might_ten_threshold_up]
+        card_arg_index: 0
+        card_types: [unit]
+        controller: own
+        zone_to: [base, battlefield]
+
+  predict_deck_prefix:
+    summary: 预知查看牌库顶若干张牌，可弃置或调整顺序
+    produces:
+      - events: [immediate_deck_reveal]
+        controller: own
+    fetches:
+      - card_types: [unit, gear, spell]
+        zone_from: [deck]
+        zone_to: [deck, trash]
+
+  predict_disclosed_power:
+    summary: 按展示牌的符文需求执行公开预知检视
+    produces:
+      - events: [immediate_deck_reveal]
+        controller: own
+
+  prevent_effect_damage_for_turn:
+    summary: 本回合防止己方单位受到的效果伤害
+    modifies:
+      - polarity: positive
+        card_types: [unit]
+        controller: own
+        zones: [base, battlefield]
+
+  ready_disclosed_selection:
+    summary: 重置展示流程中选定的至多两枚符文
+    produces:
+      - events: [orientation_changed]
+        card_types: [rune]
+        controller: own
+
+  register_damage_prevention:
+    summary: 为目标在场单位注册指定额度的伤害护盾
+    modifies:
+      - polarity: positive
+        use_first_play_target: true
+        card_types: [unit]
+        controller: own
+        zones: [base, battlefield]
+
+  replace_death_with_paid_legend_recall:
+    summary: 传奇替代效果：花费费用与目标单位上的增益标记，将致死改为召回基地并横置
+    consumes:
+      - event_class: counter
+        via: condition
+        card_types: [unit]
+        controller: own
+        counter: buff
+    produces:
+      - events: [buff_spent, orientation_changed]
+        card_types: [unit, legend]
+        controller: own
+    modifies:
+      - polarity: positive
+        card_types: [unit]
+        controller: own
+        zones: [base, battlefield]
+
+  replay_linked_banished_unit:
+    summary: 将此前由本永久物关联放逐的单位打出回场
+    consumes:
+      - event_class: leave
+        via: play_grant
+        card_types: [unit]
+        controller: own
+        zone_from: [banish]
+    produces:
+      - events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, might_threshold_up, might_ten_threshold_up]
+        card_types: [unit]
+        controller: own
+        zone_from: [banish]
+        zone_to: [base, battlefield]
+    fetches:
+      - card_types: [unit]
+        zone_from: [banish]
+        zone_to: [base, battlefield]
+
+  resolve_showdown_recall:
+    summary: 在对决中将目标己方参战单位召回基地
+    produces:
+      - events: [move, immediate_move, battlefield_unit_departed, might_threshold_up, might_ten_threshold_up]
+        target_arg_index: 0
+        card_types: [unit]
+        controller: own
+    modifies:
+      - polarity: positive
+        target_arg_index: 0
+        card_types: [unit]
+        controller: own
+        zones: [battlefield]
+
+  resolve_split_damage:
+    summary: 按己方施害单位战力向任意名战场敌方单位分配伤害，每击杀一名触发子程序
+    calls_subroutine_arg_index: 3
+    consumes:
+      - event_class: stat
+        via: target
+        target_arg_index: 0
+        card_types: [unit]
+        controller: own
+        zone_from: [base, battlefield]
+    produces:
+      - events: [unit_damaged, unit_dies, unit_deaths, board_departure, owned_card_banished]
+        target_arg_index: 1
+        card_types: [unit]
+        controller: opp
+        zone_from: [battlefield]
+        zone_to: [trash]
+    answers:
+      - target_arg_index: 1
+        card_types: [unit]
+        zones: [battlefield]
+
+  resolve_token_or_draw:
+    summary: 触发选择造衍生物装备（如黄金）或支付符文费用抽牌
+    produces:
+      - events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers]
+        card_arg_index: 0
+        card_types: [gear]
+        controller: own
+        zone_to: [base]
+      - events: [second_card_drawn]
+        controller: own
+    fetches:
+      - card_types: [unit, gear, spell]
+        zone_from: [deck]
+        zone_to: [hand]
+
+  resolve_weaponmaster:
+    summary: 武器大师入场时可选支付减免附着费用，将一件己方在场装备附着到自身
+    consumes:
+      - event_class: enter
+        via: target
+        target_arg_index: 0
+        card_types: [gear]
+        controller: own
+        zone_from: [base, battlefield]
+        keywords: [Equip]
+    produces:
+      - events: [equipment_attached, might_threshold_up, might_ten_threshold_up]
+        self_subject: true
+        card_types: [unit]
+        controller: own
+    modifies:
+      - polarity: positive
+        self_target: true
+        card_types: [unit]
+        controller: own
+        zones: [base, battlefield]
+        boosts_might: true
+
+  restrict_observed_unit_movement:
+    summary: 禁止刚观测到入场的敌方单位在本回合移动
+    modifies:
+      - polarity: suppress
+        card_types: [unit]
+        controller: opp
+        zones: [base, battlefield]
+        suppressed_rule: move
+
+  reveal_top_and_draw_spell:
+    summary: 检视并展示牌库顶牌，若为法术则抽上手
+    produces:
+      - events: [immediate_deck_reveal, second_card_drawn]
+        card_types: [spell]
+        controller: own
+    fetches:
+      - card_types: [spell]
+        zone_from: [deck]
+        zone_to: [hand]
+
+  schedule_ending_ability:
+    summary: 为自身预约本回合结束步骤的延迟触发事件 scheduled_ending_ability
+    produces:
+      - events: [scheduled_ending_ability]
+        self_subject: true
+        controller: own
+        timing: delayed
+
+  watch_declared_death:
+    summary: 监听目标敌方单位在本次结算中的死亡并在结算后触发奖励子程序
+    calls_subroutine_arg_index: 1
+    consumes:
+      - event: unit_dies
+        event_class: leave
+        via: trigger
+        target_arg_index: 0
+        card_types: [unit]
+        controller: opp
+        zone_from: [base, battlefield]
