@@ -402,3 +402,70 @@ fn v136_mighty_crossing_opens_exact_pair_once_and_resolves_untargeted() {
     );
     assert!(game.pending_triggers().is_empty());
 }
+
+#[test]
+#[ignore = "requires the reviewed V136 tournament candidate at TCG_RIFTBOUND_V136_PACK"]
+fn v136_fae_porter_explicit_actor_payer_opens_trigger_fee_ballot() {
+    let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
+    let pack = read_pack(&bytes).unwrap();
+    for with_ally in [false, true] {
+        let (mut game, _) = opening(&pack, ROGUE);
+        let zones = game.zones();
+        let base = zones.owned(A, SeatZone::Base).unwrap();
+        let site = zones.active_battlefields(game.world()).next().unwrap();
+        let porter = place(&mut game, "riftbound:fae-porter", A, base);
+        let ally = with_ally.then(|| place(&mut game, "riftbound:veteran-poro", A, base));
+        let mut movement = game
+            .prepare_move(
+                MoveCommand {
+                    actor: A,
+                    destination: site,
+                },
+                routes,
+            )
+            .unwrap();
+        let pick = movement
+            .candidates()
+            .iter()
+            .position(|candidate| candidate.unit == porter)
+            .map(|index| u16::try_from(index).unwrap())
+            .unwrap();
+        let MoveCommit::Applied(receipt) =
+            game.commit_move(&mut movement, &[pick], routes).unwrap()
+        else {
+            panic!("fae-porter move must apply directly");
+        };
+        game.capture_moved(receipt).unwrap();
+        assert_eq!(game.pending_triggers().len(), 1);
+        game.begin_trigger_placement().unwrap();
+        let Some(PriorityPrompt::TriggerFee { request, actor: A }) =
+            game.open_trigger_fee(A, 0).unwrap()
+        else {
+            panic!("explicit actor payer trigger must open TriggerFee ballot");
+        };
+        let kinds: Vec<u16> = game
+            .observe(A)
+            .unwrap()
+            .candidates()
+            .unwrap()
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        if with_ally {
+            assert_eq!(
+                kinds,
+                vec![trigger_fee::PAY_TRIGGER_FEE, trigger_fee::SKIP_TRIGGER_FEE]
+            );
+            assert!(ally.is_some());
+        } else {
+            assert_eq!(kinds, vec![trigger_fee::SKIP_TRIGGER_FEE]);
+            let TriggerTargetSubmission::Finished { chain: None, .. } = game
+                .submit_trigger_fee(A, PriorityResponse { request, option: 0 })
+                .unwrap()
+            else {
+                panic!("unpayable optional trigger fee must decline cleanly");
+            };
+            assert!(game.pending_triggers().is_empty());
+        }
+    }
+}

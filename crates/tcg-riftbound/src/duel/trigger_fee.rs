@@ -865,17 +865,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         for payment in &stage.payments {
             match payment {
                 PaymentRef::Resource {
-                    payer: None,
+                    payer,
                     resource,
                     amount,
                 } if resource.id == u32::from(runes.energy().0) && energy.is_none() => {
+                    if let Some(payer) = payer
+                        && eval.player(payer.index)? != capture.origin.actor
+                    {
+                        return Ok(None);
+                    }
                     energy = Some(u32::try_from(eval.int(amount.index)?)?);
                 }
                 PaymentRef::Resource {
-                    payer: None,
+                    payer,
                     resource,
                     amount,
                 } if power == PowerRequirement::None => {
+                    if let Some(payer) = payer
+                        && eval.player(payer.index)? != capture.origin.actor
+                    {
+                        return Ok(None);
+                    }
                     let Some(domain) = RuneDomain::ALL
                         .into_iter()
                         .find(|&domain| resource.id == u32::from(runes.power(domain).0))
@@ -888,10 +898,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     };
                 }
                 PaymentRef::AnyResource {
-                    payer: None,
+                    payer,
                     resources,
                     amount,
                 } if power == PowerRequirement::None => {
+                    if let Some(payer) = payer
+                        && eval.player(payer.index)? != capture.origin.actor
+                    {
+                        return Ok(None);
+                    }
                     let domains: Vec<_> = RuneDomain::ALL
                         .into_iter()
                         .filter(|&domain| {
