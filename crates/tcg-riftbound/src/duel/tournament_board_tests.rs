@@ -332,6 +332,33 @@ fn bandle_tree_ages_two_independent_facedown_cards() {
 
 #[test]
 #[ignore = "requires TCG_RIFTBOUND_TOURNAMENT_BOARD_PACK"]
+fn concealed_spells_are_skipped_while_spell_locked() {
+    let raw = bytes();
+    let pack = read_pack(&raw).unwrap();
+    let name = "riftbound:bandle-tree";
+    let mut game = fixture(&pack, name);
+    let site = battlefield(&game, name, B);
+    set_control(&mut game, site, A);
+    place(&mut game, UNIT, A, site);
+    fund(&mut game);
+    let hidden = conceal(&mut game, "riftbound:back-off", site);
+    turn(&mut game, A);
+    turn(&mut game, B);
+    fund(&mut game);
+    place(&mut game, UNIT, B, site);
+    assert!(
+        game.discover_spells(A)
+            .unwrap()
+            .options
+            .iter()
+            .any(|opt| opt.source == hidden)
+    );
+    game.facts.spell_locks[usize::from(A.index())] = true;
+    assert!(game.discover_spells(A).unwrap().options.is_empty());
+}
+
+#[test]
+#[ignore = "requires TCG_RIFTBOUND_TOURNAMENT_BOARD_PACK"]
 fn candlelit_sanctum_keeps_the_conquerors_predict_private() {
     let raw = bytes();
     let pack = read_pack(&raw).unwrap();

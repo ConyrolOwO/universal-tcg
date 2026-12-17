@@ -11,6 +11,16 @@ impl<'p> Spells<'p> {
         discovery: &mut SpellDiscovery,
     ) -> Result<(), SpellError> {
         for record in records {
+            if priority.window().seat() != Some(record.actor)
+                || !context.board.may_play_spell(record.actor)
+                || !context.board.allows_hidden_reveal(
+                    context.world,
+                    record.actor,
+                    record.placement.locked_zone,
+                )
+            {
+                continue;
+            }
             let entity = context
                 .world
                 .resolve_entity(record.source)
@@ -33,7 +43,11 @@ impl<'p> Spells<'p> {
                         discovery.options.push(preview.option);
                     }
                 }
-                Err(SpellError::WrongTargetShape | SpellError::Unaffordable) => {}
+                Err(
+                    SpellError::WrongTargetShape
+                    | SpellError::Unaffordable
+                    | SpellError::Priority(PriorityError::IllegalTiming(_)),
+                ) => {}
                 Err(SpellError::Unsupported(_)) => discovery.gaps.push(SpellGap {
                     source: record.source,
                     reason: SpellGapReason::Declaration,
