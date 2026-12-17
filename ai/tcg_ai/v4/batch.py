@@ -1,5 +1,6 @@
 """从 Rust feat4 扁平数值表构造按桶编组的页张量，保留逐帧归属和跨页边。"""
 
+import threading
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -323,13 +324,110 @@ def _split(tables, config, paged):
     return by_bucket, remote_links, remote_rel
 
 
-def _gather(tables, columns, length, pages, width, tensor, frame_map):
+class _PinnedSlotRing:
+    """按桶长与张量槽位维护双缓冲锁页暂存区，经 CUDA Event 归还所有权"""
+
+    def __init__(self, ring_size: int = 2) -> None:
+        self._ring_size = max(2, ring_size)
+        self._slots: dict[tuple[str, tuple[int, ...], torch.dtype], list[tuple[Tensor, torch.cuda.Event | None]]] = {}
+        self._cursors: dict[tuple[str, tuple[int, ...], torch.dtype], int] = {}
+
+    def upload(self, name: str, arr: np.ndarray, device: torch.device) -> Tensor:
+        """通过事件保护的锁页双缓冲将连续主机数组异步拷入当前 CUDA 流"""
+        c_arr = np.ascontiguousarray(arr)
+        rows = c_arr.shape[0]
+        if rows == 0:
+            return torch.from_numpy(c_arr).to(device=device)
+        cap = max(16, 1 << (rows - 1).bit_length())
+        tail_shape = c_arr.shape[1:]
+        with torch.inference_mode(False), torch.no_grad():
+            src_t = torch.from_numpy(c_arr)
+            key = (name, (cap, *tail_shape), src_t.dtype)
+            ring = self._slots.get(key)
+            if ring is None:
+                ring = [
+                    (torch.empty((cap, *tail_shape), dtype=src_t.dtype, pin_memory=True), None)
+                    for _ in range(self._ring_size)
+                ]
+                self._slots[key] = ring
+                self._cursors[key] = 0
+            idx = self._cursors[key]
+            self._cursors[key] = (idx + 1) % self._ring_size
+            pinned_buf, done_event = ring[idx]
+            if done_event is not None:
+                done_event.synchronize()
+            view = pinned_buf[:rows]
+            view.copy_(src_t)
+            stream = torch.cuda.current_stream(device)
+            dst = torch.empty((rows, *tail_shape), dtype=src_t.dtype, device=device)
+            dst.copy_(view, non_blocking=True)
+            ev = torch.cuda.Event()
+            ev.record(stream)
+            ring[idx] = (pinned_buf, ev)
+        return dst
+
+
+class _HostGatherScratch:
+    """线程私有的按页长复用主机打包工作缓冲，消除大尺寸关系矩阵反复 mmap/munmap"""
+
+    def __init__(self) -> None:
+        self.valid: dict[int, np.ndarray] = {}
+        self.keys: dict[int, np.ndarray] = {}
+        self.rel: dict[int, np.ndarray] = {}
+        self.pinned = _PinnedSlotRing(ring_size=2)
+
+    def acquire(self, length: int, size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """获取至少容纳 `size` 页的已清零 `(valid, keys, rel)` 切片"""
+        cur = self.rel.get(length)
+        if cur is None or cur.shape[0] < size:
+            cap = max(16, 1 << (max(size, 1) - 1).bit_length())
+            self.valid[length] = np.empty((cap, length), dtype=bool)
+            self.keys[length] = np.empty((cap, length, 4), dtype=np.int64)
+            self.rel[length] = np.empty((cap, length, length), dtype=np.int32)
+        v_slice = self.valid[length][:size]
+        k_slice = self.keys[length][:size]
+        r_slice = self.rel[length][:size]
+        v_slice.fill(False)
+        k_slice.fill(0)
+        r_slice.fill(0)
+        return v_slice, k_slice, r_slice
+
+
+_PACK_TLS = threading.local()
+_REUSABLE_CUDA_PACKING = True
+
+
+def set_reusable_cuda_packing(enabled: bool) -> None:
+    """开启或关闭 CUDA 打包路径的线程本地缓冲复用与锁页双缓冲 H2D 流水
+
+    Args:
+        enabled: 为真时在 CUDA 目标设备上复用工作缓冲，为假时回退逐次新建数组。
+    """
+    global _REUSABLE_CUDA_PACKING
+    _REUSABLE_CUDA_PACKING = bool(enabled)
+
+
+def _thread_scratch() -> _HostGatherScratch:
+    scratch = getattr(_PACK_TLS, "scratch", None)
+    if scratch is None:
+        scratch = _HostGatherScratch()
+        _PACK_TLS.scratch = scratch
+    return scratch
+
+
+def _gather(tables, columns, length, pages, width, tensor, frame_map, *, cuda_device: torch.device | None = None):
     size = len(pages)
     frames = tables["frames"]
     rows = np.array([p.frame for p in pages], dtype=np.int64)
-    valid = np.zeros((size, length), dtype=bool)
-    keys = np.zeros((size, length, 4), dtype=np.int64)
-    rel = np.zeros((size, length, length), dtype=np.int32)
+    use_reuse = cuda_device is not None and _REUSABLE_CUDA_PACKING
+    if use_reuse:
+        scratch = _thread_scratch()
+        valid, keys, rel = scratch.acquire(length, size)
+    else:
+        scratch = None
+        valid = np.zeros((size, length), dtype=bool)
+        keys = np.zeros((size, length, 4), dtype=np.int64)
+        rel = np.zeros((size, length, length), dtype=np.int32)
     for i, page in enumerate(pages):
         k = len(page.keys)
         keys[i, :k] = page.keys
@@ -344,6 +442,18 @@ def _gather(tables, columns, length, pages, width, tensor, frame_map):
     destinations = rows if frame_map is None else frame_map[rows]
     owners = np.column_stack((np.flatnonzero(owned), (destinations[:, None] * width + indices)[owned]))
     tokens = frames[rows, 3, None] + indices
+    if use_reuse and scratch is not None and cuda_device is not None:
+        up = scratch.pinned.upload
+        return TokenBatch(
+            up(f"valid_{length}", valid, cuda_device),
+            up(f"keys_{length}", keys, cuda_device),
+            tensor(owners),
+            up(f"rel_{length}", rel, cuda_device),
+            tensor(links),
+            tensor(tables["global"][rows]),
+            tensor(tables["global_player"].reshape(-1, 2, 33)[rows]),
+            *(tensor(x[tokens]) for x in columns),
+        )
     return TokenBatch(
         tensor(valid),
         tensor(keys),
@@ -396,8 +506,10 @@ class _PreparedBatch:
             selected[:, 0] = targets[keep]
             return tensor(selected)
 
+        dev_obj = torch.device(device)
+        cuda_dev = dev_obj if dev_obj.type == "cuda" else None
         groups = tuple(
-            _gather(self.tables, self.token_columns, k, bins[k], width, tensor, frame_map)
+            _gather(self.tables, self.token_columns, k, bins[k], width, tensor, frame_map, cuda_device=cuda_dev)
             for k in sorted(bins)
             if bins[k]
         )

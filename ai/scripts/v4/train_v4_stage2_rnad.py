@@ -18,9 +18,10 @@ import os
 import random
 import shutil
 import sys
+import threading
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -36,6 +37,7 @@ from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.training.league import LeagueSnapshot, PFSPLeague
 from tcg_ai.v4 import FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
+from tcg_ai.v4.batch import _prepare_batch
 from tcg_ai.v4.checkpoint import (
     build_v4_model_from_safetensors,
     load_v4_inference_safetensors,
@@ -45,6 +47,19 @@ from tcg_ai.v4.checkpoint import (
 from tcg_ai.v4.decoder import beam_search
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
 from tcg_ai.v4.training import ChainAction, ChainDiagnostics, ValueReservoir, critical_frames, sample_chain_action
+from tcg_ai.v4.training.async_p0 import (
+    ROLE_NAME_TO_ID,
+    AsyncFaultChannel,
+    DoubleBufferedPublicPolicy,
+    HomogeneousDualStreamRunner,
+    LagAndRegBoundaryMonitor,
+    RejectionLedger,
+    RoleDeficitScheduler,
+    VersionCreditController,
+    apply_rank_cpu_affinity,
+    denominator_version_tag,
+    reduce_learner_ess_diagnostics,
+)
 from tcg_ai.v4.training.aux_heads import AllPassAuxHead
 from tcg_ai.v4.training.chain_supervision import ChainSupervisionDataset, OnlineAllPassPool
 from tcg_ai.v4.training.distributed import (
@@ -55,6 +70,7 @@ from tcg_ai.v4.training.distributed import (
 )
 from tcg_ai.v4.training.g1 import ConsequenceHead
 from tcg_ai.v4.training.online_consequence import OnlineConsequencePool, global_ready
+from tcg_ai.v4.training.reservoir import compact_public_record, reweight_distributed_rank_value_sample
 from tcg_ai.v4.training.runtime import ROOT, bridge
 from tcg_ai.v4.training.shards import FrameRecord
 from tcg_ai.v4.training.stage2_compile import Stage2Compiler
@@ -195,40 +211,13 @@ def parse_deck_sampling_weights(
 
 
 def _league_to_dict(league: PFSPLeague) -> dict[str, Any]:
-    return {
-        "max_history": league.max_history,
-        "self_play_prob": league.self_play_prob,
-        "history_prob": league.history_prob,
-        "exploiter_prob": league.exploiter_prob,
-        "max_exploiters": league.max_exploiters,
-        "exploiter_reset_interval": league.exploiter_reset_interval,
-        "exploiter_reset_winrate": league.exploiter_reset_winrate,
-        "exploiter_min_games": league.exploiter_min_games,
-        "exploiter_steps": league.exploiter_steps,
-        "exploiter_wins": league.exploiter_wins,
-        "exploiter_games": league.exploiter_games,
-        "exploiter_generation": league.exploiter_generation,
-        "snapshots": [asdict(s) for s in league.snapshots],
-    }
+    return league.state_dict()
 
 
 def _league_from_dict(data: dict[str, Any]) -> PFSPLeague:
-    snaps = [LeagueSnapshot(**s) for s in data.get("snapshots", [])]
-    return PFSPLeague(
-        max_history=int(data["max_history"]),
-        self_play_prob=float(data["self_play_prob"]),
-        history_prob=float(data["history_prob"]),
-        exploiter_prob=float(data["exploiter_prob"]),
-        snapshots=snaps,
-        max_exploiters=int(data["max_exploiters"]),
-        exploiter_reset_interval=int(data["exploiter_reset_interval"]),
-        exploiter_reset_winrate=float(data["exploiter_reset_winrate"]),
-        exploiter_min_games=int(data["exploiter_min_games"]),
-        exploiter_steps=int(data["exploiter_steps"]),
-        exploiter_wins=float(data["exploiter_wins"]),
-        exploiter_games=int(data["exploiter_games"]),
-        exploiter_generation=int(data["exploiter_generation"]),
-    )
+    league = PFSPLeague()
+    league.load_state_dict(data)
+    return league
 
 
 @dataclass
@@ -240,6 +229,7 @@ class _SlotEpisode:
     snapshot_path: str | None = None
     learner_seat: int = -1  # -1 表示双方均由学习者控制（纯自博弈）
     game_id: int = 0
+    generation: int = 0
     steps: int = 0
     setup: tuple[int, int, int] | None = None
     records: list[FrameRecord] = field(default_factory=list)
@@ -307,6 +297,13 @@ class _ActiveOpponentManager:
         return "exploiter", self._exploiter_slot
 
 
+def _episode_deck_label(ep: _SlotEpisode, deck_ids: Sequence[str] | None) -> str:
+    if ep.setup is None or not deck_ids:
+        return "unknown"
+    idx = ep.setup[ep.learner_seat] if ep.learner_seat in (0, 1) else ep.setup[0]
+    return str(deck_ids[idx]) if 0 <= idx < len(deck_ids) else f"deck_{idx}"
+
+
 def _reset_and_fold_slots(
     pool,
     slots: list[int],
@@ -320,12 +317,16 @@ def _reset_and_fold_slots(
     exploiter_mode: bool,
     max_forced: int,
     deck_weights: Sequence[float] | None = None,
+    league_lock: threading.RLock | None = None,
+    rejection_ledger: RejectionLedger | None = None,
+    deck_ids: Sequence[str] | None = None,
 ) -> tuple[int, int]:
     """并行重置指定槽位并自动折叠开局可能存在的强制单步，返回 `(err_cnt, done_cnt)`"""
     err_cnt = 0
     done_cnt = 0
     pending = list(slots)
     specialist_pool = hasattr(opp_mgr, "draw_many")
+    role_scheduler = hasattr(opp_mgr, "next_ticket")
     if specialist_pool and (exploiter_mode or league is not None):
         raise ValueError("specialist OpponentPool cannot be combined with general PFSPLeague or exploiter_mode")
     deck_indices = list(range(num_decks)) if deck_weights is not None else None
@@ -346,6 +347,33 @@ def _reset_and_fold_slots(
                     game_id=gid,
                     setup=(d0, d1, seed),
                 )
+        elif role_scheduler and not exploiter_mode:
+            for s in pending:
+                ticket = opp_mgr.next_ticket(
+                    league=league,
+                    num_decks=num_decks,
+                    rng=rng,
+                    deck_weights=deck_weights,
+                    league_lock=league_lock,
+                )
+                gid = next_game_id[0]
+                next_game_id[0] += 1
+                games.append((s, ticket.d0, ticket.d1, ticket.seed))
+                episodes[s] = _SlotEpisode(
+                    role=ticket.role,
+                    snapshot_id=ticket.snapshot_id,
+                    snapshot_path=ticket.snapshot_path,
+                    learner_seat=ticket.learner_seat,
+                    game_id=gid,
+                    generation=ticket.generation,
+                    setup=(ticket.d0, ticket.d1, ticket.seed),
+                )
+                if league is not None and ticket.snapshot_id != "self":
+                    if league_lock is not None:
+                        with league_lock:
+                            league.acquire_ticket(ticket.snapshot_id, gid, ticket.generation)
+                    else:
+                        league.acquire_ticket(ticket.snapshot_id, gid, ticket.generation)
         else:
             for s in pending:
                 if deck_weights is None:
@@ -369,7 +397,15 @@ def _reset_and_fold_slots(
                 elif league is None:
                     episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
                 else:
-                    role, snap = opp_mgr.sample_match(league, rng)
+                    if league_lock is not None:
+                        with league_lock:
+                            role, snap = opp_mgr.sample_match(league, rng)
+                            if snap is not None:
+                                league.acquire_ticket(snap.snapshot_id, gid, 0)
+                    else:
+                        role, snap = opp_mgr.sample_match(league, rng)
+                        if snap is not None:
+                            league.acquire_ticket(snap.snapshot_id, gid, 0)
                     if snap is None:
                         episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
                     else:
@@ -387,12 +423,50 @@ def _reset_and_fold_slots(
         for s, w, e in zip(pending, winners, errors, strict=True):
             if e is not None:
                 err_cnt += 1
+                if role_scheduler and not exploiter_mode:
+                    opp_mgr.record_rejection(episodes[s].role)
+                if rejection_ledger is not None:
+                    rejection_ledger.record(
+                        reason="reset_fold_error",
+                        role=episodes[s].role,
+                        deck_id=_episode_deck_label(episodes[s], deck_ids),
+                        steps=0,
+                        snapshot_id=episodes[s].snapshot_id,
+                    )
                 retry.append(s)
             elif w is not None:
                 done_cnt += 1
+                if role_scheduler and not exploiter_mode:
+                    opp_mgr.record_completion(episodes[s].role)
                 retry.append(s)
         pending = retry
     return err_cnt, done_cnt
+
+
+def _prefetch_group_cpu(
+    pool,
+    slots: list[int],
+    *,
+    limit: int,
+    config: V4ModelConfig,
+    timing: Stage2Timing | None = None,
+) -> tuple[dict[str, Any], Any, np.ndarray | None]:
+    """为指定槽位组预执行 Rust 公开观察枚举与 CPU `PreparedBatch` 分桶（供 `pipe0` 重叠使用）"""
+    if timing is not None:
+        timing.start()
+    batch = pool.observe_and_legal_batch(slots, limit=limit)
+    if timing is not None:
+        timing.stop("rollout_rust")
+    if len(batch["model_slots"]) == 0:
+        return batch, None, None
+    obs = batch["observation"]
+    if timing is not None:
+        timing.start()
+    crit_flags = critical_frames(obs)
+    prepared = _prepare_batch(obs, None, config, True)
+    if timing is not None:
+        timing.stop("rollout_adapt_h2d")
+    return batch, prepared, crit_flags
 
 
 def _select_group_actions(
@@ -412,18 +486,31 @@ def _select_group_actions(
     torch_rng: torch.Generator,
     timing: Stage2Timing | None = None,
     consequence_rows: dict[int, tuple[dict[str, Any], int, int]] | None = None,
+    prefetched_cpu: tuple[dict[str, Any], Any, np.ndarray | None] | None = None,
+    next_group_prefetch_fn: Callable[[], tuple[dict[str, Any], Any, np.ndarray | None]] | None = None,
+    next_prefetch_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None,
+    rare_slots: set[int] | None = None,
+    response_slots: set[int] | None = None,
 ) -> tuple[dict[int, tuple[FrameRecord, float, float, bool]], list[int]]:
     """对同策略槽位组执行一次 Rust 批量观察枚举与 GPU 前向，返回逐槽决策记录与异常槽"""
     out: dict[int, tuple[FrameRecord, float, float, bool]] = {}
     errored: list[int] = []
     if not slots:
+        if next_group_prefetch_fn is not None and next_prefetch_box is not None:
+            next_prefetch_box.append(next_group_prefetch_fn())
         return out, errored
 
-    if timing is not None:
-        timing.start()
-    batch = pool.observe_and_legal_batch(slots, limit=limit)
-    if timing is not None:
-        timing.stop("rollout_rust")
+    if prefetched_cpu is not None:
+        batch, prepared_world, crit_flags = prefetched_cpu
+    else:
+        if timing is not None:
+            timing.start()
+        batch = pool.observe_and_legal_batch(slots, limit=limit)
+        if timing is not None:
+            timing.stop("rollout_rust")
+        prepared_world = None
+        crit_flags = None
+
     for err_slot, _msg in batch["errors"]:
         errored.append(int(err_slot))
 
@@ -452,16 +539,25 @@ def _select_group_actions(
 
     m_slots = batch["model_slots"].tolist()
     if not m_slots:
+        if next_group_prefetch_fn is not None and next_prefetch_box is not None:
+            next_prefetch_box.append(next_group_prefetch_fn())
         return out, errored
 
     obs = batch["observation"]
     if timing is not None:
         timing.start()
-    crit_flags = critical_frames(obs)
-    world_batch = adapt_batch(obs, device=device, config=runner.config)
+    if crit_flags is None:
+        crit_flags = critical_frames(obs)
+    if prepared_world is not None:
+        world_batch = prepared_world.world(device)
+    else:
+        world_batch = adapt_batch(obs, device=device, config=runner.config)
     if timing is not None:
         timing.stop("rollout_adapt_h2d")
         timing.start()
+
+    dec_ev_start: torch.cuda.Event | None = None
+    dec_ev_end: torch.cuda.Event | None = None
     with torch.inference_mode(), torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
         encoded = runner.encode(world_batch)
         v_probs_gpu = encoded.v_pub_logit.float().sigmoid()
@@ -471,11 +567,29 @@ def _select_group_actions(
         exhaustive = batch["exhaustive"].tolist()
         log_pi_gpu: torch.Tensor | None = None
         if int(frame_offs[-1]) > 0:
+            if timing is not None and device.type == "cuda":
+                cur_s = torch.cuda.current_stream(device)
+                dec_ev_start = torch.cuda.Event(enable_timing=True)
+                dec_ev_end = torch.cuda.Event(enable_timing=True)
+                dec_ev_start.record(cur_s)
             log_pi_gpu = runner.decoder.score_log_probs(encoded, seqs, frame_offs, masks)
+            if dec_ev_end is not None:
+                dec_ev_end.record(torch.cuda.current_stream(device))
+
+        # pipe0：当前组 GPU Encoder+Decoder 已入队执行，在 `.cpu()` 同步阻塞前重叠下一组 CPU 枚举与分桶。
+        if next_group_prefetch_fn is not None and next_prefetch_box is not None:
+            if timing is not None:
+                timing.stop("rollout_gpu_fwd")
+            next_prefetch_box.append(next_group_prefetch_fn())
+            if timing is not None:
+                timing.start()
+
         log_pi_all = log_pi_gpu.float().cpu() if log_pi_gpu is not None else None
         v_probs = v_probs_gpu.cpu().numpy()
     if timing is not None:
         timing.stop("rollout_gpu_fwd")
+        if dec_ev_start is not None and dec_ev_end is not None:
+            timing.add_extra_ms("rollout_decoder_ms", dec_ev_start.elapsed_time(dec_ev_end))
 
     path_offs = seqs["offsets"]
     path_syms = seqs["symbols"]
@@ -510,6 +624,10 @@ def _select_group_actions(
                 diagnostics.record(choice)
                 pick = choice.index
                 beh_lp = choice.behavior_logp
+                if choice.rare and rare_slots is not None:
+                    rare_slots.add(int(slot))
+                if choice.non_pass and response_slots is not None:
+                    response_slots.add(int(slot))
             else:
                 probs = lp_scaled.exp()
                 pick = int(torch.multinomial(probs, 1, generator=torch_rng).item())
@@ -637,6 +755,46 @@ def _record_rejected_episode(
         stream.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
+def _merge_chain_diagnostics(dst: ChainDiagnostics, src: ChainDiagnostics) -> None:
+    """将采样段局部 `ChainDiagnostics` 原子合并入主线程累计诊断器"""
+    dst.requests += src.requests
+    dst.windows += src.windows
+    dst.eligible += src.eligible
+    dst.non_pass += src.non_pass
+    dst.sum_ratio += src.sum_ratio
+    dst.sum_square += src.sum_square
+    dst.response_windows += src.response_windows
+    dst.tactical += src.tactical
+    dst.rare += src.rare
+    dst.rare_weight += src.rare_weight
+
+
+def _commit_staged_rollout_side_effects(
+    stats: dict[str, Any],
+    *,
+    reservoir: ValueReservoir | None,
+    online_ap_pool: OnlineAllPassPool | None,
+    diagnostics: ChainDiagnostics,
+) -> None:
+    """在采样段通过版本信用核验后，将暂存的完赛局、在线全让过样本与采样诊断提交入主池"""
+    seg_diag: ChainDiagnostics | None = stats.get("staged_diagnostics")
+    if seg_diag is not None:
+        _merge_chain_diagnostics(diagnostics, seg_diag)
+    if reservoir is not None:
+        for gid, recs, outs, preds, crits in stats.get("staged_reservoir_games", ()):
+            reservoir.add_game(
+                gid,
+                recs,
+                outcomes=outs,
+                predictions=preds,
+                critical=crits,
+                compact_records=False,
+            )
+    if online_ap_pool is not None:
+        for ap_item in stats.get("staged_all_pass_items", ()):
+            online_ap_pool.add(**ap_item)
+
+
 def _collect_unroll(
     pool,
     episodes: list[_SlotEpisode],
@@ -668,10 +826,22 @@ def _collect_unroll(
     error_log: Path | None = None,
     error_rules: Feat4Rules | None = None,
     deck_weights: Sequence[float] | None = None,
+    pipe0_prefetch: bool = False,
+    stage_side_effects: bool = False,
+    policy_version: int = 0,
+    league_lock: threading.RLock | None = None,
+    consequence_lock: threading.Lock | None = None,
+    rejection_ledger: RejectionLedger | None = None,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
     """执行 `unroll_steps × num_envs` 并发自博弈采样并维护蓄水池与联赛结果"""
+    import contextlib
+
     num_envs = len(episodes)
-    num_decks = len(pool.deck_ids)
+    deck_ids_list = list(pool.deck_ids)
+    num_decks = len(deck_ids_list)
+    role_scheduler = hasattr(opp_mgr, "record_step_observations") and not exploiter_mode
+    eff_diag = ChainDiagnostics() if stage_side_effects else diagnostics
+
     steps_recs: list[list[FrameRecord]] = []
     steps_priv: list[list[np.ndarray]] = []
     behavior_logp = np.zeros((unroll_steps, num_envs), dtype=np.float32)
@@ -680,6 +850,8 @@ def _collect_unroll(
     actors = np.zeros((unroll_steps, num_envs), dtype=np.int64)
     policy_mask = np.zeros((unroll_steps, num_envs), dtype=np.bool_)
     valid_mask = np.ones((unroll_steps, num_envs), dtype=np.bool_)
+    rare_mask = np.zeros((unroll_steps, num_envs), dtype=np.bool_)
+    role_ids = np.zeros((unroll_steps, num_envs), dtype=np.int64)
 
     completed_games = 0
     error_games = 0
@@ -689,6 +861,9 @@ def _collect_unroll(
     exp_train_wins = 0.0
     exp_train_games = 0
     league_results: list[tuple[str, float]] = []
+    league_results_v2: list[tuple[int, int, str, float]] = []
+    staged_reservoir_games: list[tuple[int, list[FrameRecord], list[float], list[float], list[bool]]] = []
+    staged_all_pass_items: list[dict[str, Any]] = []
 
     learner_model.eval()
     if main_frozen_model is not None:
@@ -709,12 +884,13 @@ def _collect_unroll(
         missing_slots: list[int] = []
 
         for s in range(num_envs):
+            ep = episodes[s]
+            role_ids[t, s] = ROLE_NAME_TO_ID.get(ep.role, 0)
             if s not in actor_by_slot:
                 missing_slots.append(s)
                 continue
             act = int(actor_by_slot[s])
             actors[t, s] = act
-            ep = episodes[s]
             is_learner = ep.learner_seat == -1 or act == ep.learner_seat
             policy_mask[t, s] = is_learner
             if is_learner:
@@ -725,56 +901,129 @@ def _collect_unroll(
         step_decisions: dict[int, tuple[FrameRecord, float, float, bool]] = {}
         consequence_rows = {} if not exploiter_mode and online_consequence_pool is not None else None
         err_slots: set[int] = set(missing_slots)
+        step_rare_slots: set[int] = set()
+        step_resp_slots: set[int] = set()
 
-        dec_l, err_l = _select_group_actions(
-            pool,
-            learner_model,
-            learner_slots,
-            is_learner_group=True,
-            consequence_rows=consequence_rows,
-            temperature=temperature,
-            epsilon_chain=epsilon_chain,
-            proposal_mode=proposal_mode,
-            limit=limit,
-            beam_width=beam_width,
-            device=device,
-            use_bf16=use_bf16,
-            diagnostics=diagnostics,
-            torch_rng=torch_rng,
-            timing=timing,
-        )
-        step_decisions.update(dec_l)
-        err_slots.update(err_l)
-
+        # 组序列严格保持先学习者组、后各活跃对手组的原确定性顺序；pipe0 仅提前准备下一组 CPU 分桶。
+        group_plan: list[tuple[bool, str | None, str | None, list[int]]] = []
+        if learner_slots:
+            group_plan.append((True, None, None, learner_slots))
         for (snap_id, snap_path), group_slots in opp_groups.items():
-            if snap_id == "main_frozen":
-                assert main_frozen_model is not None
-                opp_runner = main_frozen_model
-            else:
-                assert snap_path is not None
-                if timing is not None:
-                    timing.start()
-                opp_runner = snapshot_cache.get_runner(snap_id, snap_path)
-                if timing is not None:
-                    timing.stop("rollout_snapshot_copy")
-            dec_o, err_o = _select_group_actions(
+            if group_slots:
+                group_plan.append((False, snap_id, snap_path, group_slots))
+
+        prefetched_next: tuple[dict[str, Any], Any, np.ndarray | None] | None = None
+        if pipe0_prefetch and len(group_plan) > 1:
+            prefetched_next = _prefetch_group_cpu(
                 pool,
-                opp_runner,
-                group_slots,
-                is_learner_group=False,
-                consequence_rows=consequence_rows,
-                temperature=temperature,
-                epsilon_chain=0.0,
+                group_plan[0][3],
                 limit=limit,
-                beam_width=beam_width,
-                device=device,
-                use_bf16=use_bf16,
-                diagnostics=diagnostics,
-                torch_rng=torch_rng,
+                config=learner_model.config,
                 timing=timing,
             )
-            step_decisions.update(dec_o)
-            err_slots.update(err_o)
+
+        for g_idx, (is_l_grp, snap_id, snap_path, grp_slots) in enumerate(group_plan):
+            cur_prefetch = prefetched_next
+            prefetched_next = None
+            next_fn: Callable[[], tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
+            next_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
+            if pipe0_prefetch and g_idx + 1 < len(group_plan):
+                next_slots = group_plan[g_idx + 1][3]
+                next_box = []
+
+                def _run_next_prefetch(ns: list[int] = next_slots) -> tuple[dict[str, Any], Any, np.ndarray | None]:
+                    return _prefetch_group_cpu(
+                        pool,
+                        ns,
+                        limit=limit,
+                        config=learner_model.config,
+                        timing=timing,
+                    )
+
+                next_fn = _run_next_prefetch
+
+            if is_l_grp:
+                dec_g, err_g = _select_group_actions(
+                    pool,
+                    learner_model,
+                    grp_slots,
+                    is_learner_group=True,
+                    consequence_rows=consequence_rows,
+                    temperature=temperature,
+                    epsilon_chain=epsilon_chain,
+                    proposal_mode=proposal_mode,
+                    limit=limit,
+                    beam_width=beam_width,
+                    device=device,
+                    use_bf16=use_bf16,
+                    diagnostics=eff_diag,
+                    torch_rng=torch_rng,
+                    timing=timing,
+                    prefetched_cpu=cur_prefetch,
+                    next_group_prefetch_fn=next_fn,
+                    next_prefetch_box=next_box,
+                    rare_slots=step_rare_slots,
+                    response_slots=step_resp_slots,
+                )
+            elif snap_id == "main_frozen":
+                assert main_frozen_model is not None
+                dec_g, err_g = _select_group_actions(
+                    pool,
+                    main_frozen_model,
+                    grp_slots,
+                    is_learner_group=False,
+                    consequence_rows=consequence_rows,
+                    temperature=temperature,
+                    epsilon_chain=0.0,
+                    limit=limit,
+                    beam_width=beam_width,
+                    device=device,
+                    use_bf16=use_bf16,
+                    diagnostics=eff_diag,
+                    torch_rng=torch_rng,
+                    timing=timing,
+                    prefetched_cpu=cur_prefetch,
+                    next_group_prefetch_fn=next_fn,
+                    next_prefetch_box=next_box,
+                )
+            else:
+                assert snap_id is not None and snap_path is not None
+                if timing is not None:
+                    timing.start()
+                lease_cm = snapshot_cache.lease_runner(snap_id, snap_path)
+                opp_runner = lease_cm.__enter__()
+                if timing is not None:
+                    timing.stop("rollout_snapshot_copy")
+                try:
+                    dec_g, err_g = _select_group_actions(
+                        pool,
+                        opp_runner,
+                        grp_slots,
+                        is_learner_group=False,
+                        consequence_rows=consequence_rows,
+                        temperature=temperature,
+                        epsilon_chain=0.0,
+                        limit=limit,
+                        beam_width=beam_width,
+                        device=device,
+                        use_bf16=use_bf16,
+                        diagnostics=eff_diag,
+                        torch_rng=torch_rng,
+                        timing=timing,
+                        prefetched_cpu=cur_prefetch,
+                        next_group_prefetch_fn=next_fn,
+                        next_prefetch_box=next_box,
+                    )
+                finally:
+                    lease_cm.__exit__(None, None, None)
+
+            if next_box:
+                prefetched_next = next_box[0]
+            step_decisions.update(dec_g)
+            err_slots.update(err_g)
+
+        for rs in step_rare_slots:
+            rare_mask[t, rs] = True
 
         # 严格在公开动作决策完成后，批量抓取训练期特权输入与在线全 Pass 规则真值。
         valid_slots = sorted(step_decisions)
@@ -793,7 +1042,9 @@ def _collect_unroll(
             if consequence_rows is not None and online_consequence_pool is not None:
                 if timing is not None:
                     timing.start()
-                online_consequence_pool.collect(pool, step_decisions, consequence_rows)
+                lock_cm = consequence_lock if consequence_lock is not None else contextlib.nullcontext()
+                with lock_cm:
+                    online_consequence_pool.collect(pool, step_decisions, consequence_rows)
                 consequence_rows.clear()
                 if timing is not None:
                     timing.stop("rollout_consequence")
@@ -815,7 +1066,7 @@ def _collect_unroll(
                     opp_sc = ap_raw["opp_score"].tolist()
                     for idx, s in enumerate(chain_slots):
                         rec_s, _, vp_s, _ = step_decisions[s]
-                        online_ap_pool.add(
+                        ap_kwargs = dict(
                             game_id=episodes[s].game_id,
                             obs=lambda r=rec_s: merge_frame_records_to_obs([r]),
                             status=int(statuses[idx]),
@@ -826,7 +1077,12 @@ def _collect_unroll(
                             own_score=int(own_sc[idx]),
                             opp_score=int(opp_sc[idx]),
                             v_pub=float(vp_s),
+                            policy_version=int(policy_version),
                         )
+                        if stage_side_effects:
+                            staged_all_pass_items.append(ap_kwargs)
+                        else:
+                            online_ap_pool.add(**ap_kwargs)
 
         fallback_rec = next(iter(step_decisions.values()))[0] if step_decisions else None
         if fallback_rec is None:
@@ -837,19 +1093,36 @@ def _collect_unroll(
         step_actions: list[tuple[int, list[list[int]]]] = []
 
         for s in range(num_envs):
+            ep = episodes[s]
             if s in step_decisions:
                 rec, beh_lp, v_prob, is_crit = step_decisions[s]
                 row_recs.append(rec)
                 row_priv.append(priv_by_slot.get(s, np.empty((0, 4), dtype=np.uint64)))
                 behavior_logp[t, s] = beh_lp
                 step_actions.append((s, rec.path_symbols.tolist()))
+                if role_scheduler:
+                    opp_mgr.record_step_observations(
+                        role=ep.role,
+                        valid_frames=1,
+                        active_response=(s in step_resp_slots),
+                    )
                 if not exploiter_mode:
-                    ep = episodes[s]
-                    ep.records.append(rec)
+                    # 长期蓄水池仅需公开观测字段，提前在入队时剥离路径/掩码负载避免整局持有冗余数组。
+                    ep.records.append(compact_public_record(rec) if stage_side_effects else rec)
                     ep.predictions.append(v_prob)
                     ep.critical.append(is_crit)
             else:
-                _record_rejected_episode(error_log, episodes[s], "observation", max_forced, error_rules)
+                _record_rejected_episode(error_log, ep, "observation", max_forced, error_rules)
+                if role_scheduler:
+                    opp_mgr.record_rejection(ep.role)
+                if rejection_ledger is not None:
+                    rejection_ledger.record(
+                        reason="observation",
+                        role=ep.role,
+                        deck_id=_episode_deck_label(ep, deck_ids_list),
+                        steps=ep.steps,
+                        snapshot_id=ep.snapshot_id,
+                    )
                 row_recs.append(fallback_rec)
                 row_priv.append(np.empty((0, 4), dtype=np.uint64))
                 valid_mask[t, s] = False
@@ -872,6 +1145,16 @@ def _collect_unroll(
                 ep.steps += 1
                 if err is not None:
                     _record_rejected_episode(error_log, ep, str(err), max_forced, error_rules)
+                    if role_scheduler:
+                        opp_mgr.record_rejection(ep.role)
+                    if rejection_ledger is not None:
+                        rejection_ledger.record(
+                            reason="step_error",
+                            role=ep.role,
+                            deck_id=_episode_deck_label(ep, deck_ids_list),
+                            steps=ep.steps,
+                            snapshot_id=ep.snapshot_id,
+                        )
                     error_games += 1
                     valid_mask[t, s] = False
                     policy_mask[t, s] = False
@@ -881,30 +1164,51 @@ def _collect_unroll(
                     done[t, s] = True
                     rewards[t, s] = 1.0 if int(actors[t, s]) == int(winner) else -1.0
                     completed_games += 1
+                    if role_scheduler:
+                        opp_mgr.record_completion(ep.role)
                     if exploiter_mode:
                         exp_train_wins += float(int(winner) == ep.learner_seat)
                         exp_train_games += 1
                     else:
                         if reservoir is not None and ep.records:
                             outcomes = [1.0 if r.actor == int(winner) else 0.0 for r in ep.records]
-                            reservoir.add_game(
-                                ep.game_id,
-                                ep.records,
-                                outcomes=outcomes,
-                                predictions=ep.predictions,
-                                critical=ep.critical,
-                            )
+                            if stage_side_effects:
+                                staged_reservoir_games.append(
+                                    (ep.game_id, list(ep.records), outcomes, list(ep.predictions), list(ep.critical))
+                                )
+                            else:
+                                reservoir.add_game(
+                                    ep.game_id,
+                                    ep.records,
+                                    outcomes=outcomes,
+                                    predictions=ep.predictions,
+                                    critical=ep.critical,
+                                )
                         if ep.role == "history":
                             history_games += 1
-                            league_results.append((ep.snapshot_id, float(int(winner) == ep.learner_seat)))
+                            won_f = float(int(winner) == ep.learner_seat)
+                            league_results.append((ep.snapshot_id, won_f))
+                            league_results_v2.append((ep.game_id, ep.generation, ep.snapshot_id, won_f))
                         elif ep.role == "exploiter":
                             exploiter_games += 1
-                            league_results.append((ep.snapshot_id, float(int(winner) == ep.learner_seat)))
+                            won_f = float(int(winner) == ep.learner_seat)
+                            league_results.append((ep.snapshot_id, won_f))
+                            league_results_v2.append((ep.game_id, ep.generation, ep.snapshot_id, won_f))
                         elif ep.role in ("parent", "mirror", "legacy"):
                             league_results.append((ep.role, float(int(winner) == ep.learner_seat)))
                     reset_needed.append(s)
                 elif ep.steps >= max_game_steps:
                     _record_rejected_episode(error_log, ep, "step_cap", max_forced, error_rules)
+                    if role_scheduler:
+                        opp_mgr.record_rejection(ep.role)
+                    if rejection_ledger is not None:
+                        rejection_ledger.record(
+                            reason="step_cap",
+                            role=ep.role,
+                            deck_id=_episode_deck_label(ep, deck_ids_list),
+                            steps=ep.steps,
+                            snapshot_id=ep.snapshot_id,
+                        )
                     cap_games += 1
                     done[t, s] = True
                     rewards[t, s] = 0.0
@@ -925,6 +1229,9 @@ def _collect_unroll(
                 exploiter_mode=exploiter_mode,
                 max_forced=max_forced,
                 deck_weights=deck_weights,
+                league_lock=league_lock,
+                rejection_ledger=rejection_ledger,
+                deck_ids=deck_ids_list,
             )
             if timing is not None:
                 timing.stop("rollout_rust")
@@ -988,8 +1295,10 @@ def _collect_unroll(
         next_privileged=next_priv,
         next_actors=next_actors,
         next_valid=next_valid,
+        rare_mask=rare_mask,
+        role_ids=role_ids,
     )
-    stats = {
+    stats: dict[str, Any] = {
         "completed_games": completed_games,
         "error_games": error_games,
         "cap_games": cap_games,
@@ -998,7 +1307,23 @@ def _collect_unroll(
         "exp_train_wins": exp_train_wins,
         "exp_train_games": exp_train_games,
         "league_results": league_results,
+        "league_results_v2": league_results_v2,
     }
+    if stage_side_effects:
+        stats["staged_diagnostics"] = eff_diag
+        stats["staged_reservoir_games"] = staged_reservoir_games
+        stats["staged_all_pass_items"] = staged_all_pass_items
+        stats["episode_audit_rows"] = [
+            {
+                "role": ep.role,
+                "deck_id": _episode_deck_label(ep, deck_ids_list),
+                "steps": ep.steps,
+                "snapshot_id": ep.snapshot_id,
+            }
+            for ep in episodes
+        ]
+    if timing is not None and stage_side_effects:
+        stats["sampling_timing"] = timing.metrics()
     return rollout, stats
 
 
@@ -1093,6 +1418,12 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--num-envs", type=int, default=64, help="每卡并发环境槽位数")
     cli.add_argument("--unroll-steps", type=int, default=16)
     cli.add_argument("--learner-chunk-steps", type=int, default=4)
+    cli.add_argument(
+        "--keep-k-chunks",
+        type=int,
+        default=0,
+        help="Phase 1 主网单遍保留计算图的分块数（0 关闭保持双遍，>0 保留前 k 块，-1 保留全部块）",
+    )
     cli.add_argument("--total-updates", type=int, default=40000)
     cli.add_argument(
         "--max-wall-seconds",
@@ -1228,9 +1559,58 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--compile", action="store_true", help="兼容旧用法，等价于 --compile-scope learner")
     cli.add_argument("--compile-scope", choices=("none", "encoder", "learner", "all"), help="主策略编译范围")
     cli.add_argument("--profile-timing", action="store_true", help="同步记录每步分段墙钟和显存峰值")
+    cli.add_argument(
+        "--async-dual-stream",
+        action="store_true",
+        help="启用每卡单进程双流同构执行器（Sampling Stream + Training Stream + 本地 HBM 双缓冲 + 6 条 P0 护栏）",
+    )
+    cli.add_argument(
+        "--async-max-lag",
+        type=int,
+        choices=(0, 1),
+        default=0,
+        help="双流异步版本信用滞后硬上限（硬锁 0 或 1；设为 1 时自动启用 --async-dual-stream）",
+    )
+    cli.add_argument(
+        "--denominator-mode",
+        choices=("per_rank_equal", "compat_3shard", "global_token_mean"),
+        default="per_rank_equal",
+        help="分布式损失分母显式治理模式（P0-1）",
+    )
+    cli.add_argument("--logical-shards", type=int, default=3, help="compat_3shard 模式下的基准逻辑分片数")
+    cli.add_argument(
+        "--role-deficit-scheduler",
+        action="store_true",
+        help="启用按原子换席对偿还角色开局欠额的 RoleDeficitScheduler（双流模式下默认自动启用）",
+    )
+    cli.add_argument(
+        "--pipe0-prefetch",
+        action="store_true",
+        help="启用同帧下一策略组 CPU 观察分桶预取重叠（pipe0）",
+    )
+    cli.add_argument(
+        "--cpu-affinity-per-rank",
+        type=str,
+        default=None,
+        help="按 local_rank 硬绑物理核组（如 '4-12;13-21'）",
+    )
+    cli.add_argument(
+        "--min-learner-chain-ess",
+        type=float,
+        default=0.90,
+        help="Learner 端全局链窗口 w=pi_now/mu 有效样本比例告警红线（P0-3）",
+    )
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     cli.add_argument("--seed", type=int, default=20261210)
     args = cli.parse_args()
+    if args.async_max_lag == 1:
+        args.async_dual_stream = True
+    if args.async_dual_stream:
+        args.role_deficit_scheduler = True
+    if args.logical_shards < 1:
+        cli.error("--logical-shards must be positive")
+    if not math.isfinite(args.min_learner_chain_ess) or not 0.0 <= args.min_learner_chain_ess <= 1.0:
+        cli.error("--min-learner-chain-ess must be in [0, 1]")
     if args.v5_stage is not None and (not args.v5_stage.strip() or not args.resume or args.init_checkpoint):
         cli.error("--v5-stage requires a nonempty name and --resume only")
     if args.own_deck_only and not args.use_deck_summary:
@@ -1408,9 +1788,15 @@ def _load_optimizer_state(optimizer: torch.optim.AdamW, state: dict[str, Any]) -
 
 def main() -> None:
     """运行多卡 Stage 2 V4 R-NaD + PFSP League + Exploiter 主训闭环"""
+    import contextlib
+
     args = parse_args()
-    rank, _local_rank, world_size, device = init_distributed(args.device)
+    rank, local_rank, world_size, device = init_distributed(args.device)
+    dual_runner: HomogeneousDualStreamRunner | None = None
     try:
+        bound_cores: list[int] | None = None
+        if args.cpu_affinity_per_rank:
+            bound_cores = apply_rank_cpu_affinity(args.cpu_affinity_per_rank, local_rank)
         use_bf16 = bool(args.bf16 and device.type == "cuda")
         torch.manual_seed(args.seed + rank)
         if device.type == "cuda":
@@ -1688,7 +2074,18 @@ def main() -> None:
         snapshot_cache = CompiledSnapshotCache(
             cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache, metadata=metadata
         )
-        opp_mgr = _ActiveOpponentManager(args.active_history_opponents, args.active_opponent_refresh_games)
+        league_lock = threading.RLock()
+        consequence_lock = threading.Lock()
+        rejection_ledger = RejectionLedger()
+        opp_mgr: Any = (
+            RoleDeficitScheduler(
+                active_history=max(1, args.active_history_opponents),
+                refresh_games=args.active_opponent_refresh_games,
+                generation=0,
+            )
+            if args.role_deficit_scheduler
+            else _ActiveOpponentManager(args.active_history_opponents, args.active_opponent_refresh_games)
+        )
         reservoir = ValueReservoir(
             tau=args.reservoir_tau,
             seed=args.seed + rank * 1337,
@@ -1697,9 +2094,21 @@ def main() -> None:
         )
         rng = random.Random(args.seed + rank * 100_003 + start_update)
         torch_rng = torch.Generator(device="cpu").manual_seed(args.seed + rank * 100_003 + start_update)
+        exp_rng = random.Random(args.seed + rank * 100_003 + start_update + 777_777)
+        exp_torch_rng = torch.Generator(device="cpu").manual_seed(args.seed + rank * 100_003 + start_update + 777_777)
         next_game_id = [rank * 100_000_000_000 + start_update * 10_000]
+        exp_next_game_id = [rank * 100_000_000_000 + 50_000_000_000 + start_update * 10_000]
         diagnostics = ChainDiagnostics()
-        exp_diagnostics = ChainDiagnostics() if relay is not None else diagnostics
+        exp_diagnostics = ChainDiagnostics() if (relay is not None or args.async_dual_stream) else diagnostics
+
+        # 若为全新联赛起点，立即落盘 u000000 种子快照入池，确保早期 PFSP 与首轮开局即有历史参照。
+        if league is not None and not league.snapshots:
+            snap0 = args.out_dir / "snapshots" / f"rnad_u{start_update:06d}.inference.safetensors"
+            if rank == 0:
+                save_v4_inference_safetensors(snap0, model, card_ids=card_ids, **metadata)
+            if world_size > 1:
+                dist.barrier()
+            league.register(LeagueSnapshot(f"main_u{start_update:06d}", "main", start_update, str(snap0)))
 
         # 初始化主线环境池；若启用 Exploiter 则维护独立槽位池，避免切换时中断主线在途对局。
         main_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
@@ -1715,6 +2124,9 @@ def main() -> None:
             exploiter_mode=False,
             max_forced=args.max_forced,
             deck_weights=deck_weights,
+            league_lock=league_lock,
+            rejection_ledger=rejection_ledger,
+            deck_ids=list(pool.deck_ids),
         )
         exp_pool = None
         exp_episodes: list[_SlotEpisode] = []
@@ -1733,8 +2145,8 @@ def main() -> None:
                 list(range(args.num_envs)),
                 exp_episodes,
                 num_decks=len(exp_pool.deck_ids),
-                rng=rng,
-                next_game_id=next_game_id,
+                rng=exp_rng if args.async_dual_stream else rng,
+                next_game_id=exp_next_game_id if args.async_dual_stream else next_game_id,
                 league=None,
                 opp_mgr=opp_mgr,
                 exploiter_mode=True,
@@ -1742,14 +2154,85 @@ def main() -> None:
                 deck_weights=deck_weights,
             )
 
-        # 若为全新联赛起点，立即落盘 u000000 种子快照入池，确保早期 PFSP 有历史参照。
-        if league is not None and not league.snapshots:
-            snap0 = args.out_dir / "snapshots" / f"rnad_u{start_update:06d}.inference.safetensors"
-            if rank == 0:
-                save_v4_inference_safetensors(snap0, model, card_ids=card_ids, **metadata)
-            if world_size > 1:
-                dist.barrier()
-            league.register(LeagueSnapshot(f"main_u{start_update:06d}", "main", start_update, str(snap0)))
+        denom_version = denominator_version_tag(
+            args.denominator_mode,
+            world_size=world_size,
+            num_envs=args.num_envs,
+            unroll_steps=args.unroll_steps,
+            logical_shards=args.logical_shards,
+        )
+        lag_reg_monitor = LagAndRegBoundaryMonitor(reg_update_interval=args.reg_update_interval)
+        policy_version = start_update
+
+        if args.async_dual_stream:
+            double_buffer = DoubleBufferedPublicPolicy(
+                cfg,
+                table,
+                device,
+                model,
+                initial_version=policy_version,
+            )
+            credit_ctrl = VersionCreditController(
+                max_lag=args.async_max_lag,
+                columns_per_unroll=args.num_envs,
+                initial_commit=start_update,
+                initial_policy_version=policy_version,
+            )
+            fault_channel = AsyncFaultChannel()
+            err_log_path = args.out_dir / f"rejected_rank{rank}.jsonl"
+
+            def _async_collect_callback(
+                frozen_policy: V4Model,
+                seg_policy_ver: int,
+                samp_stream: torch.cuda.Stream | None,
+            ) -> tuple[RolloutBatch, dict[str, Any]]:
+                s_timing = Stage2Timing(device, stream=samp_stream) if args.profile_timing else None
+                return _collect_unroll(
+                    pool,
+                    main_episodes,
+                    learner_model=frozen_policy,
+                    main_frozen_model=None,
+                    snapshot_cache=snapshot_cache,
+                    reservoir=reservoir,
+                    league=league,
+                    opp_mgr=opp_mgr,
+                    exploiter_mode=False,
+                    unroll_steps=args.unroll_steps,
+                    temperature=args.temperature,
+                    epsilon_chain=args.epsilon_chain,
+                    proposal_mode=args.proposal_mode,
+                    limit=args.limit,
+                    beam_width=args.beam_width,
+                    max_game_steps=args.max_game_steps,
+                    max_forced=args.max_forced,
+                    device=device,
+                    use_bf16=use_bf16,
+                    rng=rng,
+                    torch_rng=torch_rng,
+                    next_game_id=next_game_id,
+                    diagnostics=diagnostics,
+                    online_ap_pool=online_ap_pool,
+                    online_consequence_pool=online_consequence_pool,
+                    timing=s_timing,
+                    error_log=err_log_path,
+                    error_rules=rules,
+                    deck_weights=deck_weights,
+                    pipe0_prefetch=args.pipe0_prefetch,
+                    stage_side_effects=True,
+                    policy_version=seg_policy_ver,
+                    league_lock=league_lock,
+                    consequence_lock=consequence_lock,
+                    rejection_ledger=rejection_ledger,
+                )
+
+            dual_runner = HomogeneousDualStreamRunner(
+                device=device,
+                double_buffer=double_buffer,
+                credit_controller=credit_ctrl,
+                collect_fn=_async_collect_callback,
+                fault_channel=fault_channel,
+                rejection_ledger=rejection_ledger,
+            )
 
         num_params = sum(p.numel() for p in model.parameters())
         if rank == 0:
@@ -1763,6 +2246,9 @@ def main() -> None:
             print(
                 f"[V4-Stage2] tier={args.tier} params={num_params:,} world_size={world_size} "
                 f"envs={args.num_envs}/gpu unroll={args.unroll_steps} chunk={args.learner_chunk_steps} "
+                f"keep_k={args.keep_k_chunks} async={args.async_dual_stream}(max_lag={args.async_max_lag}) "
+                f"pipe0={args.pipe0_prefetch} denom={denom_version} "
+                f"role_sched={isinstance(opp_mgr, RoleDeficitScheduler)} cores={bound_cores} "
                 f"league={args.enable_league} exploiter={use_exploiter} bf16={use_bf16} "
                 f"compile_scope={args.compile_scope} snapshot_gpu_cache={args.snapshot_gpu_cache} "
                 f"fold_runes={args.fold_equivalent_runes} proposal={args.proposal_mode} "
@@ -1792,7 +2278,29 @@ def main() -> None:
 
         for update in range(start_update + 1, args.total_updates + 1):
             final_update = update
-            timing = Stage2Timing(device) if args.profile_timing else None
+            train_stream = torch.cuda.current_stream(device) if device.type == "cuda" else None
+            timing = (
+                Stage2Timing(device, stream=train_stream if dual_runner is not None else None)
+                if args.profile_timing
+                else None
+            )
+            if args.profile_timing and dual_runner is not None and device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+            step_wall_t0 = time.perf_counter()
+
+            # 在启动下一步后台预采前先行同步墙钟预算信号，确保完赛或写断点前双流零在途干净排空（P0-6）。
+            wall_budget_reached = False
+            if args.max_wall_seconds > 0.0:
+                stop_t = torch.tensor(
+                    [int((time.perf_counter() - t_start) >= args.max_wall_seconds) if rank == 0 else 0],
+                    dtype=torch.int64,
+                    device=device,
+                )
+                if world_size > 1:
+                    dist.broadcast(stop_t, src=0)
+                wall_budget_reached = bool(stop_t.item())
+            is_final_update = update == args.total_updates or wall_budget_reached
+
             lr = (
                 relay.lr(update)
                 if relay
@@ -1807,7 +2315,7 @@ def main() -> None:
                 for grp in consequence_optimizer.param_groups:
                     grp["lr"] = lr * args.consequence_lr_mult
 
-            # 决定本步是否穿插一次在线 Exploiter 训练更新。
+            # 决定本步（及下一步）是否穿插同步在线 Exploiter 训练更新（安全边界插入，P0-5）。
             run_exp = False
             exp_ready_step = max(args.exploiter_start_update, critic_warmup_until)
             if use_exploiter and update > exp_ready_step:
@@ -1815,6 +2323,12 @@ def main() -> None:
                 if exp_budget >= 1.0:
                     exp_budget -= 1.0
                     run_exp = True
+            next_step_runs_exp = (
+                not is_final_update
+                and use_exploiter
+                and (update + 1) > exp_ready_step
+                and (exp_budget + args.exploiter_update_ratio) >= 1.0
+            )
 
             if run_exp:
                 if timing is not None:
@@ -1822,7 +2336,7 @@ def main() -> None:
                 assert exp_pool is not None and exploiter_model is not None and exploiter_critic is not None
                 assert exploiter_reg_net is not None and exploiter_optimizer is not None and league is not None
                 _schedule_learner(exploiter_optimizer, lr, args.deck_gate_lr_mult)
-                rollout, r_stats = _collect_unroll(
+                rollout_exp, r_stats_exp = _collect_unroll(
                     exp_pool,
                     exp_episodes,
                     learner_model=exploiter_model,
@@ -1842,18 +2356,19 @@ def main() -> None:
                     max_forced=args.max_forced,
                     device=device,
                     use_bf16=use_bf16,
-                    rng=rng,
-                    torch_rng=torch_rng,
-                    next_game_id=next_game_id,
+                    rng=exp_rng if dual_runner is not None else rng,
+                    torch_rng=exp_torch_rng if dual_runner is not None else torch_rng,
+                    next_game_id=exp_next_game_id if dual_runner is not None else next_game_id,
                     diagnostics=exp_diagnostics,
                     deck_weights=deck_weights,
+                    pipe0_prefetch=args.pipe0_prefetch,
                 )
                 exp_metrics = run_chunked_rnad_update(
                     exploiter_model,
                     exploiter_reg_net,
                     exploiter_critic,
                     exploiter_optimizer,
-                    rollout,
+                    rollout_exp,
                     device=device,
                     chunk_steps=args.learner_chunk_steps,
                     use_bf16=use_bf16,
@@ -1870,16 +2385,23 @@ def main() -> None:
                     logit_l2_weight=args.logit_l2_weight,
                     critic_warmup=False,
                     grad_clip=args.grad_clip,
+                    keep_k_chunks=args.keep_k_chunks,
+                    denominator_mode=args.denominator_mode,
+                    logical_shards=args.logical_shards,
                 )
                 exp_vec = torch.tensor(
-                    [r_stats["exp_train_wins"], float(r_stats["exp_train_games"])], dtype=torch.float64, device=device
+                    [r_stats_exp["exp_train_wins"], float(r_stats_exp["exp_train_games"])],
+                    dtype=torch.float64,
+                    device=device,
                 )
                 if world_size > 1:
                     dist.all_reduce(exp_vec, op=dist.ReduceOp.SUM)
-                league.exploiter_steps += 1
-                league.exploiter_wins += float(exp_vec[0].item())
-                league.exploiter_games += int(exp_vec[1].item())
-                if league.exploiter_steps % max(1, args.reg_update_interval // 2) == 0:
+                with league_lock:
+                    league.exploiter_steps += 1
+                    league.exploiter_wins += float(exp_vec[0].item())
+                    league.exploiter_games += int(exp_vec[1].item())
+                    exp_steps_now = league.exploiter_steps
+                if exp_steps_now % max(1, args.reg_update_interval // 2) == 0:
                     if _should_sync_reg_net(
                         exp_metrics,
                         max_kl=args.reg_sync_max_kl,
@@ -1900,8 +2422,9 @@ def main() -> None:
                     league.exploiter_games >= league.exploiter_min_games and exp_wr >= league.exploiter_reset_winrate
                 )
                 if should_reset:
-                    league.exploiter_generation += 1
-                    gen = league.exploiter_generation
+                    with league_lock:
+                        league.exploiter_generation += 1
+                        gen = league.exploiter_generation
                     exp_path = (
                         args.out_dir / "snapshots" / f"exploiter_gen{gen:03d}_u{update:06d}.inference.safetensors"
                     )
@@ -1909,56 +2432,84 @@ def main() -> None:
                         save_v4_inference_safetensors(exp_path, exploiter_model, card_ids=card_ids, **metadata)
                     if world_size > 1:
                         dist.barrier()
-                    league.register(
-                        LeagueSnapshot(f"exploiter_gen{gen:03d}_u{update:06d}", "exploiter", update, str(exp_path))
-                    )
+                    with league_lock:
+                        league.register(
+                            LeagueSnapshot(f"exploiter_gen{gen:03d}_u{update:06d}", "exploiter", update, str(exp_path))
+                        )
+                        league.exploiter_steps = 0
+                        league.exploiter_wins = 0.0
+                        league.exploiter_games = 0
                     exploiter_model.load_state_dict(model.state_dict())
                     exploiter_critic.load_state_dict(critic.state_dict())
                     exploiter_reg_net.load_state_dict(model.state_dict())
                     if exploiter_target_net is not None:
                         exploiter_target_net.load_state_dict(model.state_dict())
                     exploiter_optimizer.state.clear()
-                    league.exploiter_steps = 0
-                    league.exploiter_wins = 0.0
-                    league.exploiter_games = 0
                 if timing is not None:
                     timing.stop("exploiter")
 
             # 主策略更新步。
             in_critic_warmup = update <= critic_warmup_until
-            rollout, r_stats = _collect_unroll(
-                pool,
-                main_episodes,
-                learner_model=model,
-                main_frozen_model=None,
-                snapshot_cache=snapshot_cache,
-                reservoir=reservoir,
-                league=league,
-                opp_mgr=opp_mgr,
-                exploiter_mode=False,
-                unroll_steps=args.unroll_steps,
-                temperature=args.temperature,
-                epsilon_chain=args.epsilon_chain,
-                proposal_mode=args.proposal_mode,
-                limit=args.limit,
-                beam_width=args.beam_width,
-                max_game_steps=args.max_game_steps,
-                max_forced=args.max_forced,
-                device=device,
-                use_bf16=use_bf16,
-                rng=rng,
-                torch_rng=torch_rng,
-                next_game_id=next_game_id,
-                diagnostics=diagnostics,
-                online_ap_pool=online_ap_pool,
-                online_consequence_pool=online_consequence_pool,
-                timing=timing,
-                error_log=args.out_dir / f"rejected_rank{rank}.jsonl" if relay is not None else None,
-                error_rules=rules,
-                deck_weights=deck_weights,
+            saved_latest_here = update % args.checkpoint_interval == 0 or is_final_update
+            save_archive_here = args.archive_checkpoint_interval > 0 and (
+                update % args.archive_checkpoint_interval == 0 or is_final_update
             )
+            drain_after_step = is_final_update or saved_latest_here or save_archive_here or next_step_runs_exp
 
-            # 跨卡同步游戏统计与 PFSP 联赛胜负记录。
+            segment_lag = 0
+            sampling_wall_ms = 0.0
+            if dual_runner is not None:
+                seg, segment_lag = dual_runner.consume_for_commit(update)
+                rollout = seg.rollout
+                r_stats = seg.stats
+                sampling_wall_ms = seg.sampling_wall_ms
+                if args.async_max_lag == 1 and not drain_after_step:
+                    dual_runner.prefetch_for_commit(update + 1)
+                _commit_staged_rollout_side_effects(
+                    r_stats,
+                    reservoir=reservoir,
+                    online_ap_pool=online_ap_pool,
+                    diagnostics=diagnostics,
+                )
+            else:
+                rollout, r_stats = _collect_unroll(
+                    pool,
+                    main_episodes,
+                    learner_model=model,
+                    main_frozen_model=None,
+                    snapshot_cache=snapshot_cache,
+                    reservoir=reservoir,
+                    league=league,
+                    opp_mgr=opp_mgr,
+                    exploiter_mode=False,
+                    unroll_steps=args.unroll_steps,
+                    temperature=args.temperature,
+                    epsilon_chain=args.epsilon_chain,
+                    proposal_mode=args.proposal_mode,
+                    limit=args.limit,
+                    beam_width=args.beam_width,
+                    max_game_steps=args.max_game_steps,
+                    max_forced=args.max_forced,
+                    device=device,
+                    use_bf16=use_bf16,
+                    rng=rng,
+                    torch_rng=torch_rng,
+                    next_game_id=next_game_id,
+                    diagnostics=diagnostics,
+                    online_ap_pool=online_ap_pool,
+                    online_consequence_pool=online_consequence_pool,
+                    timing=timing,
+                    error_log=args.out_dir / f"rejected_rank{rank}.jsonl" if relay is not None else None,
+                    error_rules=rules,
+                    deck_weights=deck_weights,
+                    pipe0_prefetch=args.pipe0_prefetch,
+                    policy_version=policy_version,
+                    league_lock=league_lock,
+                    consequence_lock=consequence_lock,
+                    rejection_ledger=rejection_ledger,
+                )
+
+            # 跨卡同步游戏统计与 PFSP 联赛胜负记录（按确定发局序去重回写，支持 draining，P0-4）。
             g_vec = torch.tensor(
                 [
                     r_stats["completed_games"],
@@ -1979,25 +2530,41 @@ def main() -> None:
             step_exp_games = int(g_vec[4].item())
 
             if league is not None:
+                local_v2: list[tuple[int, int, str, float]] = r_stats.get("league_results_v2", [])
                 if world_size > 1:
-                    gathered: list[list[tuple[str, float]]] = [None] * world_size  # type: ignore[list-item]
-                    dist.all_gather_object(gathered, r_stats["league_results"])
-                    all_results = [item for sub in gathered for item in sub]
+                    gathered_v2: list[list[tuple[int, int, str, float]]] = [None] * world_size  # type: ignore[list-item]
+                    dist.all_gather_object(gathered_v2, local_v2)
+                    all_v2 = [item for sub in gathered_v2 for item in sub]
                 else:
-                    all_results = r_stats["league_results"]
-                for snap_id, won in all_results:
-                    league.record_result(snap_id, won)
+                    all_v2 = local_v2
+                if all_v2:
+                    with league_lock:
+                        league.record_results_ordered(all_v2)
 
-            # 按需从三层互斥蓄水池抽样公开价值批次（需池内已有完赛样本）。
+            # 按需从三层互斥蓄水池抽样公开价值批次，并在多池分布式下执行并集质量密度修正（P0-5）。
             val_sample = None
-            if (
+            want_pub_res = (
                 not in_critic_warmup
                 and args.pub_value_mode != "onpolicy_vtrace"
                 and args.pub_value_weight
                 and update % args.pub_value_interval == 0
-                and int(reservoir.counts.sum()) >= 8
-            ):
-                val_sample = reservoir.sample(min(args.value_batch, int(reservoir.counts.sum())))
+            )
+            if want_pub_res:
+                local_ready_res = int(reservoir.counts.sum()) >= 8
+                local_mass = reservoir.active_mass() if local_ready_res else 0.0
+                if local_ready_res:
+                    val_sample = reservoir.sample(min(args.value_batch, int(reservoir.counts.sum())))
+                if world_size > 1:
+                    mass_t = torch.tensor([local_mass], dtype=torch.float64, device=device)
+                    dist.all_reduce(mass_t, op=dist.ReduceOp.SUM)
+                    active_total_mass = float(mass_t.item())
+                    if val_sample is not None and active_total_mass > 0.0:
+                        val_sample = reweight_distributed_rank_value_sample(
+                            val_sample,
+                            local_mass=local_mass,
+                            active_total_mass=active_total_mass,
+                            world_size=world_size,
+                        )
 
             wean_steps = max(1, int(args.total_updates * args.bc_kl_wean_frac))
             bc_w = (
@@ -2036,9 +2603,11 @@ def main() -> None:
                 and not in_critic_warmup
                 and update % args.consequence_interval == 0
             ):
-                local_ready = online_consequence_pool.total() >= args.consequence_min_ready
+                with consequence_lock if dual_runner is not None else contextlib.nullcontext():
+                    local_ready = online_consequence_pool.total() >= args.consequence_min_ready
                 if global_ready(local_ready, device):
-                    f_batch = online_consequence_pool.sample(args.consequence_batch)
+                    with consequence_lock if dual_runner is not None else contextlib.nullcontext():
+                        f_batch = online_consequence_pool.sample(args.consequence_batch)
             fk_batch = (
                 chain_sup_ds.sample_forks(
                     args.fork_rank_batch,
@@ -2098,9 +2667,64 @@ def main() -> None:
                 provably_lost_pub_weight=args.provably_lost_pub_weight,
                 fork_samples=fk_batch,
                 fork_rank_weight=args.fork_rank_weight,
+                keep_k_chunks=args.keep_k_chunks,
+                denominator_mode=args.denominator_mode,
+                logical_shards=args.logical_shards,
             )
+
+            public_updated = not in_critic_warmup
+            if dual_runner is not None:
+                policy_version = dual_runner.complete_step(
+                    update,
+                    learner_model=model,
+                    public_policy_updated=public_updated,
+                    training_stream=train_stream,
+                )
+            elif public_updated:
+                policy_version += 1
+
+            ess_reduced = reduce_learner_ess_diagnostics(metrics, device=device, world_size=world_size)
+            metrics.update(ess_reduced)
+            lag_reg_monitor.record(
+                update=update,
+                lag=segment_lag,
+                chain_ess=metrics["global_learner_chain_ess"],
+                kl_to_reg=metrics["kl_to_reg"],
+                vtrace_adv_mass_lost=metrics["vtrace_adv_mass_lost"],
+                p99_abs_log_ratio=metrics["p99_abs_log_ratio"],
+            )
+            if (
+                rank == 0
+                and metrics["global_learner_chain_count"] >= 32.0
+                and metrics["global_learner_chain_ess"] < args.min_learner_chain_ess
+            ):
+                print(
+                    f"[V4-S2 P0-3 WARN u{update:05d}] global_learner_chain_ess="
+                    f"{metrics['global_learner_chain_ess']:.4f} < {args.min_learner_chain_ess:.2f} "
+                    f"(lag={segment_lag}, n={int(metrics['global_learner_chain_count'])})",
+                    flush=True,
+                )
+
             if timing is not None:
-                timing_row = {"update": update, **timing.metrics()}
+                l_t = timing.metrics()
+                s_t = r_stats.get("sampling_timing")
+                if s_t is not None:
+                    for ph in (
+                        "rollout_rust",
+                        "rollout_adapt_h2d",
+                        "rollout_gpu_fwd",
+                        "rollout_snapshot_copy",
+                        "rollout_split_records",
+                        "rollout_decoder_ms",
+                    ):
+                        if ph in s_t:
+                            l_t[ph] = float(s_t[ph])
+                    l_t["sampling_stream_wall_ms"] = round(sampling_wall_ms, 3)
+                    l_t["step_overlapped_wall_ms"] = round((time.perf_counter() - step_wall_t0) * 1000.0, 3)
+                dec_ms = float(l_t.get("rollout_decoder_ms", 0.0))
+                denom_wall = float(l_t.get("step_overlapped_wall_ms", l_t["update_ms"]))
+                l_t["rollout_decoder_share_pct"] = round(100.0 * dec_ms / max(denom_wall, 1e-6), 3)
+                timing_row = {"update": update, "lag": segment_lag, **l_t}
                 if stage2_compiler is not None:
                     from torch._dynamo.utils import counters as dynamo_counters
 
@@ -2128,18 +2752,6 @@ def main() -> None:
                             flush=True,
                         )
 
-            wall_budget_reached = False
-            if args.max_wall_seconds > 0.0:
-                stop_t = torch.tensor(
-                    [int((time.perf_counter() - t_start) >= args.max_wall_seconds) if rank == 0 else 0],
-                    dtype=torch.int64,
-                    device=device,
-                )
-                if world_size > 1:
-                    dist.broadcast(stop_t, src=0)
-                wall_budget_reached = bool(stop_t.item())
-            is_final_update = update == args.total_updates or wall_budget_reached
-
             if update % args.snapshot_interval == 0 or is_final_update:
                 snap_path = args.out_dir / "snapshots" / f"rnad_u{update:06d}.inference.safetensors"
                 if rank == 0:
@@ -2148,13 +2760,12 @@ def main() -> None:
                 if world_size > 1:
                     dist.barrier()
                 if league is not None:
-                    league.register(LeagueSnapshot(f"main_u{update:06d}", "main", update, str(snap_path)))
+                    with league_lock:
+                        league.register(LeagueSnapshot(f"main_u{update:06d}", "main", update, str(snap_path)))
 
-            saved_latest_here = update % args.checkpoint_interval == 0 or is_final_update
-            save_archive_here = args.archive_checkpoint_interval > 0 and (
-                update % args.archive_checkpoint_interval == 0 or is_final_update
-            )
             if saved_latest_here or save_archive_here:
+                if dual_runner is not None and dual_runner.in_flight_count != 0:
+                    raise RuntimeError("P0-6 violation: checkpoint triggered with non-drained in-flight rollout")
                 f_state = None
                 if online_consequence_pool is not None:
                     assert consequence_head is not None and consequence_optimizer is not None
@@ -2162,7 +2773,18 @@ def main() -> None:
                         online_consequence_pool, consequence_head, consequence_optimizer, world_size
                     )
                 if rank == 0:
-                    checkpoint_meta = {**metadata, "action_rules": rules.metadata()}
+                    checkpoint_meta: dict[str, Any] = {
+                        **metadata,
+                        "action_rules": rules.metadata(),
+                        "denominator_mode": args.denominator_mode,
+                        "denominator_version": denom_version,
+                        "async_dual_stream": bool(args.async_dual_stream),
+                        "async_max_lag": int(args.async_max_lag),
+                        "policy_version": int(policy_version),
+                        "rejection_ledger": rejection_ledger.summary_dict(),
+                    }
+                    if isinstance(opp_mgr, RoleDeficitScheduler):
+                        checkpoint_meta["role_scheduler"] = opp_mgr.metrics()
                     if relay is not None:
                         checkpoint_meta.update(v5_relay=asdict(relay), pack_sha256=pack_sha256)
                     if g2_enabled or relay is not None:
@@ -2212,7 +2834,7 @@ def main() -> None:
                 window_samples = 0
                 # 接力统计只计学习者。先跨进程求和，再算比例和 ESS，避免平均分卡比例。
                 log_diag = diagnostics
-                if relay is not None and world_size > 1:
+                if (relay is not None or args.async_dual_stream) and world_size > 1:
                     totals = torch.tensor(list(asdict(diagnostics).values()), dtype=torch.float64, device=device)
                     dist.all_reduce(totals)
                     log_diag = ChainDiagnostics(*totals.tolist())
@@ -2223,6 +2845,10 @@ def main() -> None:
                         "update": update,
                         "phase": "critic_warmup" if in_critic_warmup else "rnad",
                         "world_size": world_size,
+                        "denominator_version": denom_version,
+                        "async_dual_stream": bool(args.async_dual_stream),
+                        "lag": segment_lag,
+                        "policy_version": policy_version,
                         "lr": lr,
                         "eta": args.rnad_eta,
                         "samples_per_sec": round(sps, 1),
@@ -2233,9 +2859,11 @@ def main() -> None:
                         "history_games": step_hist_games,
                         "exploiter_games": step_exp_games,
                         "league_snapshots": len(league.snapshots) if league is not None else 0,
+                        "league_draining": len(league.draining_snapshots) if league is not None else 0,
                         "exploiter_generation": league.exploiter_generation if league is not None else 0,
                         "reservoir_counts": reservoir.counts.tolist(),
                         **({"online_all_pass_counts": online_ap_pool.counts()} if online_ap_pool is not None else {}),
+                        **({"role_scheduler": opp_mgr.metrics()} if isinstance(opp_mgr, RoleDeficitScheduler) else {}),
                         **{k: round(v, 5) for k, v in metrics.items()},
                         **{k: round(v, 4) for k, v in c_diag.items()},
                     }
@@ -2260,13 +2888,13 @@ def main() -> None:
                     with metrics_path.open("a", encoding="utf-8") as mf:
                         mf.write(json.dumps(row, ensure_ascii=False) + "\n")
                     print(
-                        f"[V4-S2 u{update:05d}/{args.total_updates} {row['phase']}] "
+                        f"[V4-S2 u{update:05d}/{args.total_updates} {row['phase']} lag={segment_lag}] "
                         f"sps={row['samples_per_sec']:.0f} games={counters['completed_games']} "
                         f"err={counters['error_games']} cap={counters['cap_games']} "
                         f"loss={row['loss_total']:.3f} (pol={row['loss_policy']:.3f} "
                         f"priv={row['loss_v_priv']:.3f} pub={row['loss_v_pub']:.3f}) "
                         f"ent={row['entropy']:.3f} kl={row['kl_to_reg']:.4f} "
-                        f"z={row['z_loss']:.2f} l2={row['logit_l2']:.2f} "
+                        f"z={row['z_loss']:.2f} l_ess={row['global_learner_chain_ess']:.4f} "
                         f"ess={row['ess']:.1f} expG={row['exploiter_generation']} vram={peak_vram:.2f}G{f_log}",
                         flush=True,
                     )
@@ -2280,6 +2908,13 @@ def main() -> None:
                 "tier": args.tier,
                 "parameters": num_params,
                 "world_size": world_size,
+                "denominator_mode": args.denominator_mode,
+                "denominator_version": denom_version,
+                "async_dual_stream": bool(args.async_dual_stream),
+                "async_max_lag": int(args.async_max_lag),
+                "pipe0_prefetch": bool(args.pipe0_prefetch),
+                "keep_k_chunks": int(args.keep_k_chunks),
+                "policy_version": int(policy_version),
                 "total_updates": final_update,
                 "target_total_updates": args.total_updates,
                 "wall_budget_reached": args.max_wall_seconds > 0.0 and final_update < args.total_updates,
@@ -2288,7 +2923,11 @@ def main() -> None:
                 "error_games": counters["error_games"],
                 "cap_games": counters["cap_games"],
                 "league_snapshots": len(league.snapshots) if league is not None else 0,
+                "league_draining": len(league.draining_snapshots) if league is not None else 0,
                 "exploiter_generation": league.exploiter_generation if league is not None else 0,
+                "lag_reg_monitor": lag_reg_monitor.summary_dict(),
+                "rejection_ledger": rejection_ledger.summary_dict(),
+                **({"role_scheduler": opp_mgr.metrics()} if isinstance(opp_mgr, RoleDeficitScheduler) else {}),
                 "elapsed_seconds": round(elapsed, 2),
                 "latest_checkpoint": str(latest_ckpt),
                 "inference_weights": str(latest_inf),
@@ -2308,7 +2947,13 @@ def main() -> None:
                 json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
             print(f"[V4-Stage2 Complete] u{final_update} elapsed={elapsed:.1f}s", flush=True)
+    except BaseException as exc:
+        if dual_runner is not None:
+            dual_runner.fault_channel.trigger(exc, source="training_stream")
+        raise
     finally:
+        if dual_runner is not None:
+            dual_runner.close()
         cleanup_distributed()
 
 

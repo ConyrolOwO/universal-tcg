@@ -27,20 +27,26 @@ class Stage2Timing:
 
     Args:
         device: 本训练进程执行前反传的设备。
+        stream: 可选绑定的独立 CUDA 流；指定时仅同步该流以避免跨流阻塞双流重叠。
     """
 
-    def __init__(self, device: torch.device) -> None:
+    def __init__(self, device: torch.device, *, stream: torch.cuda.Stream | None = None) -> None:
         self.device = device
+        self._stream = stream
         self._seconds = dict.fromkeys(_PHASES, 0.0)
+        self._extra_ms: dict[str, float] = {}
         self._sync()
-        if device.type == "cuda":
+        if device.type == "cuda" and stream is None:
             torch.cuda.reset_peak_memory_stats(device)
         self._update_start = perf_counter()
         self._start = self._update_start
 
     def _sync(self) -> None:
         if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
+            if self._stream is not None:
+                self._stream.synchronize()
+            else:
+                torch.cuda.synchronize(self.device)
 
     def start(self) -> None:
         """完成前序设备工作后开始记录一个阶段"""
@@ -58,6 +64,10 @@ class Stage2Timing:
             self._seconds.setdefault(phase, 0.0)
         self._seconds[phase] += perf_counter() - self._start
 
+    def add_extra_ms(self, name: str, elapsed_ms: float) -> None:
+        """累加由 CUDA Event 等非阻塞方式测得的细分阶段毫秒数"""
+        self._extra_ms[name] = self._extra_ms.get(name, 0.0) + float(elapsed_ms)
+
     def metrics(self) -> dict[str, float]:
         """返回毫秒计时和本步 CUDA 分配显存峰值
 
@@ -69,6 +79,7 @@ class Stage2Timing:
         peak = torch.cuda.max_memory_allocated(self.device) / 2**20 if self.device.type == "cuda" else 0.0
         return {
             **{phase: seconds * 1_000 for phase, seconds in self._seconds.items()},
+            **self._extra_ms,
             "update_ms": wall_ms,
             "peak_vram_mib": peak,
         }

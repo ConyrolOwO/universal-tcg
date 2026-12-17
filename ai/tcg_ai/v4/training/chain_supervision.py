@@ -46,6 +46,8 @@ class AllPassSample:
     own_lethal_on_pass: float
     score_swing: float
     provably_lost_public: bool
+    policy_version: int = 0
+    behavior_v_pub: float | None = None
 
 
 @dataclass(frozen=True)
@@ -343,6 +345,7 @@ class OnlineAllPassPool:
         neutral_keep_prob: float = 0.10,
         max_per_game_cat: int = 2,
         seed: int = 20261211,
+        namespace: str = "onl",
     ) -> None:
         if capacity_per_cat < 1:
             raise ValueError("capacity_per_cat must be positive")
@@ -350,9 +353,12 @@ class OnlineAllPassPool:
             raise ValueError("neutral_keep_prob must be in [0, 1]")
         if max_per_game_cat < 1:
             raise ValueError("max_per_game_cat must be positive")
+        if not namespace or not namespace.strip():
+            raise ValueError("namespace must be non-empty")
         self.capacity_per_cat = capacity_per_cat
         self.neutral_keep_prob = neutral_keep_prob
         self.max_per_game_cat = max_per_game_cat
+        self.namespace = namespace.strip()
         self._rng = random.Random(seed)
         self.buckets: dict[str, deque[AllPassSample]] = {
             cat: deque(maxlen=capacity_per_cat) for cat in ONLINE_ALL_PASS_CATEGORIES
@@ -373,6 +379,7 @@ class OnlineAllPassPool:
         own_score: int,
         opp_score: int,
         v_pub: float | None = None,
+        policy_version: int = 0,
     ) -> str | None:
         """按五桶分层、同局去重与负例降采样规则尝试将单帧在线链样本入池
 
@@ -406,7 +413,7 @@ class OnlineAllPassPool:
         obs_dict = obs() if callable(obs) else obs
         self.buckets[cat].append(
             AllPassSample(
-                frame_id=f"onl_{self._seq}",
+                frame_id=f"{self.namespace}_{self._seq}",
                 source_seed=game_id,
                 category=cat,
                 obs=_normalize_obs(obs_dict),
@@ -414,9 +421,20 @@ class OnlineAllPassPool:
                 own_lethal_on_pass=1.0 if own_lethal else 0.0,
                 score_swing=float(score_swing),
                 provably_lost_public=bool(provably_lost_public and opp_lethal),
+                policy_version=int(policy_version),
+                behavior_v_pub=float(v_pub) if v_pub is not None else None,
             )
         )
         return cat
+
+    def purge_below_version(self, min_policy_version: int) -> int:
+        """清理早于指定策略版本的过期或被拒绝样本，返回清理条数"""
+        removed = 0
+        for cat, buf in self.buckets.items():
+            kept = [item for item in buf if item.policy_version >= min_policy_version]
+            removed += len(buf) - len(kept)
+            self.buckets[cat] = deque(kept, maxlen=self.capacity_per_cat)
+        return removed
 
     def counts(self) -> dict[str, int]:
         """返回当前各桶实时样本数"""

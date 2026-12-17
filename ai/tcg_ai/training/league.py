@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import asdict, dataclass, field, fields
+from collections import OrderedDict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
@@ -59,6 +61,8 @@ class PFSPLeague:
     history_prob: float = 0.35
     exploiter_prob: float = 0.15
     snapshots: list[LeagueSnapshot] = field(default_factory=list)
+    draining_snapshots: list[LeagueSnapshot] = field(default_factory=list)
+    max_draining: int = 32
     max_exploiters: int = 8
     exploiter_reset_interval: int = 100
     exploiter_reset_winrate: float = 0.65
@@ -67,6 +71,8 @@ class PFSPLeague:
     exploiter_wins: float = 0.0
     exploiter_games: int = 0
     exploiter_generation: int = 0
+    _active_tickets: dict[str, set[tuple[int, int]]] = field(default_factory=dict, repr=False, compare=False)
+    _committed_games: OrderedDict[tuple[int, int], None] = field(default_factory=OrderedDict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         probabilities = (self.self_play_prob, self.history_prob, self.exploiter_prob)
@@ -78,7 +84,7 @@ class PFSPLeague:
             raise ValueError("克星重置胜率必须在 [0, 1] 内")
 
     def register(self, snap: LeagueSnapshot) -> None:
-        """注册冻结快照并在超出角色容量时淘汰旧快照
+        """注册冻结快照，超出角色容量时将淘汰快照转入 `draining` 状态继续接收在途对局结果
 
         Args:
             snap: 待归入主线或克星池的唯一快照。
@@ -88,29 +94,115 @@ class PFSPLeague:
         """
         if snap.role not in {"main", "exploiter"}:
             raise ValueError(f"未知的联赛快照角色 {snap.role!r}")
-        if snap.snapshot_id == "self" or any(known.snapshot_id == snap.snapshot_id for known in self.snapshots):
+        known_ids = {s.snapshot_id for s in (*self.snapshots, *self.draining_snapshots)}
+        if snap.snapshot_id == "self" or snap.snapshot_id in known_ids:
             raise ValueError(f"重复或预留的联赛快照标识 {snap.snapshot_id!r}")
         self.snapshots.append(snap)
         role_pool = [s for s in self.snapshots if s.role == snap.role]
+        evicted: LeagueSnapshot | None = None
         if snap.role == "exploiter" and len(role_pool) > self.max_exploiters:
-            self.snapshots.remove(role_pool[0])
+            evicted = role_pool[0]
         elif snap.role == "main" and len(role_pool) > self.max_history:
             older_snaps = role_pool[: -min(self.max_history, 5)]
-            self.snapshots.remove(max(older_snaps, key=lambda s: s.main_winrate))
+            evicted = max(older_snaps, key=lambda s: s.main_winrate)
+        if evicted is not None:
+            self.snapshots.remove(evicted)
+            self.draining_snapshots.append(evicted)
+            self._prune_draining()
 
-    def record_result(self, snapshot_id: str, main_won: bool | float, decay: float = 0.98) -> None:
-        """以指数滑动窗口记录主战体对冻结快照的结果
+    def _prune_draining(self) -> None:
+        while len(self.draining_snapshots) > self.max_draining:
+            candidate = next(
+                (s for s in self.draining_snapshots if not self._active_tickets.get(s.snapshot_id)),
+                None,
+            )
+            if candidate is None:
+                break
+            self.draining_snapshots.remove(candidate)
+            self._active_tickets.pop(candidate.snapshot_id, None)
 
-        Args:
-            snapshot_id: 本局开局锁定的对手标识。当前自身或已退池的对手可无条目。
-            main_won: 主战体的胜负布尔值或期望得分，规则和局为 0.5。
-            decay: 滑动窗口的保留系数。
-        """
+    def acquire_ticket(self, snapshot_id: str, game_id: int, generation: int = 0) -> None:
+        """在开局时登记某冻结快照的在途对局发票（供 `draining` 排空与迟到回写追踪）"""
+        if snapshot_id == "self":
+            return
+        self._active_tickets.setdefault(snapshot_id, set()).add((int(game_id), int(generation)))
+
+    def find_snapshot(self, snapshot_id: str, *, include_draining: bool = True) -> LeagueSnapshot | None:
+        """按标识查找活跃池（及可选 `draining` 池）中的快照条目"""
         for snap in self.snapshots:
             if snap.snapshot_id == snapshot_id:
-                snap.wins_against_main = snap.wins_against_main * decay + float(main_won)
-                snap.games_against_main = snap.games_against_main * decay + 1.0
-                return
+                return snap
+        if include_draining:
+            for snap in self.draining_snapshots:
+                if snap.snapshot_id == snapshot_id:
+                    return snap
+        return None
+
+    def record_result(
+        self,
+        snapshot_id: str,
+        main_won: bool | float,
+        decay: float = 0.98,
+        *,
+        game_id: int | None = None,
+        generation: int = 0,
+    ) -> bool:
+        """以指数滑动窗口记录主战体对活跃或 `draining` 快照的结果，支持按 `(game_id, generation)` 去重
+
+        Args:
+            snapshot_id: 本局开局锁定的对手标识。
+            main_won: 主战体的胜负布尔值或期望得分，规则和局为 0.5。
+            decay: 滑动窗口的保留系数。
+            game_id: 可选的全局唯一对局号；传入时自动拦截重复回写并释放对应在途票。
+            generation: 采样器/Worker 世代号，隔离重连旧票。
+
+        Returns:
+            实际写入统计时返回 `True`；若为重复票或无对应快照条目则返回 `False`。
+        """
+        if game_id is not None:
+            ticket = (int(game_id), int(generation))
+            if ticket in self._committed_games:
+                return False
+            self._committed_games[ticket] = None
+            while len(self._committed_games) > 65536:
+                self._committed_games.popitem(last=False)
+            in_flight = self._active_tickets.get(snapshot_id)
+            if in_flight is not None:
+                in_flight.discard(ticket)
+                if not in_flight:
+                    self._active_tickets.pop(snapshot_id, None)
+
+        target = self.find_snapshot(snapshot_id, include_draining=True)
+        if target is None:
+            return False
+        target.wins_against_main = target.wins_against_main * decay + float(main_won)
+        target.games_against_main = target.games_against_main * decay + 1.0
+        self._prune_draining()
+        return True
+
+    def record_results_ordered(
+        self,
+        results: Iterable[tuple[int, int, str, bool | float]],
+        *,
+        decay: float = 0.98,
+    ) -> int:
+        """将一批乱序到达的 `(game_id, generation, snapshot_id, main_won)` 按确定发局序去重回写
+
+        消除并发多池完赛顺序抖动对指数衰减胜率（如 0.98 衰减）的非确定性扰动。
+
+        Args:
+            results: `(game_id, generation, snapshot_id, main_won)` 四元组序列。
+            decay: 滑动窗口保留系数。
+
+        Returns:
+            成功去重回写的有效局数。
+        """
+        ordered = sorted(results, key=lambda item: (int(item[0]), int(item[1]), str(item[2])))
+        committed = 0
+        for gid, gen, sid, won in ordered:
+            if self.record_result(sid, won, decay=decay, game_id=int(gid), generation=int(gen)):
+                committed += 1
+        return committed
 
     def sample_role_opponent(self, role: str, rng: random.Random) -> LeagueSnapshot | None:
         """按 PFSP 权重从指定角色池中抽样单个冻结快照
@@ -181,18 +273,65 @@ class PFSPLeague:
         self.exploiter_games = 0
 
     def state_dict(self) -> dict[str, Any]:
-        """返回可随训练断点序列化的完整联赛状态"""
-        return asdict(self)
+        """返回可随训练断点序列化的完整联赛状态（含 `draining` 队列）"""
+        return {
+            "max_history": self.max_history,
+            "self_play_prob": self.self_play_prob,
+            "history_prob": self.history_prob,
+            "exploiter_prob": self.exploiter_prob,
+            "snapshots": [asdict(s) for s in self.snapshots],
+            "draining_snapshots": [asdict(s) for s in self.draining_snapshots],
+            "max_draining": self.max_draining,
+            "max_exploiters": self.max_exploiters,
+            "exploiter_reset_interval": self.exploiter_reset_interval,
+            "exploiter_reset_winrate": self.exploiter_reset_winrate,
+            "exploiter_min_games": self.exploiter_min_games,
+            "exploiter_steps": self.exploiter_steps,
+            "exploiter_wins": self.exploiter_wins,
+            "exploiter_games": self.exploiter_games,
+            "exploiter_generation": self.exploiter_generation,
+        }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
-        """恢复角色池、滑动胜率、超参和在线克星统计
+        """恢复角色池、`draining` 队列、滑动胜率、超参和在线克星统计
 
         Args:
-            state: `state_dict()` 返回的联赛状态。
+            state: `state_dict()` 返回的联赛状态（向后兼容不含 `draining_snapshots` 的旧断点）。
         """
-        league = PFSPLeague(**{**state, "snapshots": [LeagueSnapshot(**snap) for snap in state["snapshots"]]})
-        for descriptor in fields(self):
-            setattr(self, descriptor.name, getattr(league, descriptor.name))
+        league = PFSPLeague(
+            max_history=int(state["max_history"]),
+            self_play_prob=float(state["self_play_prob"]),
+            history_prob=float(state["history_prob"]),
+            exploiter_prob=float(state["exploiter_prob"]),
+            snapshots=[LeagueSnapshot(**snap) for snap in state.get("snapshots", [])],
+            draining_snapshots=[LeagueSnapshot(**snap) for snap in state.get("draining_snapshots", [])],
+            max_draining=int(state.get("max_draining", 32)),
+            max_exploiters=int(state["max_exploiters"]),
+            exploiter_reset_interval=int(state["exploiter_reset_interval"]),
+            exploiter_reset_winrate=float(state["exploiter_reset_winrate"]),
+            exploiter_min_games=int(state["exploiter_min_games"]),
+            exploiter_steps=int(state["exploiter_steps"]),
+            exploiter_wins=float(state["exploiter_wins"]),
+            exploiter_games=int(state["exploiter_games"]),
+            exploiter_generation=int(state["exploiter_generation"]),
+        )
+        self.max_history = league.max_history
+        self.self_play_prob = league.self_play_prob
+        self.history_prob = league.history_prob
+        self.exploiter_prob = league.exploiter_prob
+        self.snapshots = league.snapshots
+        self.draining_snapshots = league.draining_snapshots
+        self.max_draining = league.max_draining
+        self.max_exploiters = league.max_exploiters
+        self.exploiter_reset_interval = league.exploiter_reset_interval
+        self.exploiter_reset_winrate = league.exploiter_reset_winrate
+        self.exploiter_min_games = league.exploiter_min_games
+        self.exploiter_steps = league.exploiter_steps
+        self.exploiter_wins = league.exploiter_wins
+        self.exploiter_games = league.exploiter_games
+        self.exploiter_generation = league.exploiter_generation
+        self._active_tickets.clear()
+        self._committed_games.clear()
 
 
 def sample_balanced_matchups(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -11,6 +11,48 @@ from tcg_ai.v4.batch import FEAT4_COLUMNS
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
+
+_EMPTY_PATH_U64 = np.empty((0, 4), dtype=np.uint64)
+_EMPTY_LENS_U64 = np.empty(0, dtype=np.uint64)
+
+
+def _own_array(arr: np.ndarray) -> np.ndarray:
+    """若数组是底层大块缓冲的视图，则复制为紧凑独立存储，防止单帧钉住整批观测内存"""
+    return arr.copy() if arr.base is not None else arr
+
+
+def compact_public_record(record: Any) -> Any:
+    """将进入长期公开价值蓄水池的 `FrameRecord` 压缩为仅含公开观测的独立紧凑切片
+
+    剥离公开价值监督无需使用的完整动作路径、候选掩码与教师分布数组，并解除对外部整批大数组的视图引用。
+
+    Args:
+        record: 原始 `FrameRecord` 或任意用户自定义样本句柄。
+
+    Returns:
+        解耦且剥离动作负载后的紧凑 `FrameRecord`（非 `FrameRecord` 对象原样返回）。
+    """
+    if not (hasattr(record, "frame") and hasattr(record, "path_symbols") and hasattr(record, "side_tables")):
+        return record
+    compact_side = {name: _own_array(arr) for name, arr in record.side_tables.items()}
+    return replace(
+        record,
+        frame=_own_array(record.frame),
+        global_row=_own_array(record.global_row),
+        global_player=_own_array(record.global_player),
+        token_header=_own_array(record.token_header),
+        entity_dyn=_own_array(record.entity_dyn),
+        rel_bitmask_u16=_own_array(record.rel_bitmask_u16),
+        pages=_own_array(record.pages),
+        page_keys=_own_array(record.page_keys),
+        side_tables=compact_side,
+        path_symbols=_EMPTY_PATH_U64,
+        mask_symbols=_EMPTY_PATH_U64,
+        mask_lengths=_EMPTY_LENS_U64,
+        path_lengths=None,
+        teacher_probs=None,
+        step_path=None,
+    )
 
 
 def critical_frames(observation: dict) -> np.ndarray:
@@ -104,6 +146,12 @@ class ValueReservoir:
         self.counts = np.zeros(3, dtype=np.int64)
         self.overlap_count = 0
 
+    def active_mass(self) -> float:
+        """返回当前池对应的目标分布总驻留质量 `M_a`（供多池合并密度修正使用）"""
+        if self._eviction == "fifo":
+            return float(self._bin_mass.sum())
+        return float(self._mass)
+
     def add_game(
         self,
         game_id: Hashable,
@@ -114,6 +162,7 @@ class ValueReservoir:
         critical: Sequence[bool],
         game_weight: float = 1.0,
         frame_weights: Sequence[float] | None = None,
+        compact_records: bool = True,
     ) -> None:
         """整局登记一次，帧按局内序号唯一标识
 
@@ -150,7 +199,8 @@ class ValueReservoir:
         for record, target, mass, s in zip(records, y, weights, strata, strict=True):
             self.counts[s] += 1
             bucket = self._bins[s]
-            entry = (record, target, mass)
+            stored_rec = compact_public_record(record) if compact_records else record
+            entry = (stored_rec, target, mass)
             if len(bucket) < self._capacity:
                 bucket.append(entry)
                 self._bin_mass[s] += mass
@@ -164,6 +214,10 @@ class ValueReservoir:
                 if j < self._capacity:
                     self._bin_mass[s] += mass - bucket[j][2]
                     bucket[j] = entry
+        if len(self._games) > max(65536, self._capacity * 16):
+            # 限制极长训下局号去重集无界增长，同时保留近期大窗口防重。
+            self._games.clear()
+            self._games.add(game_id)
 
     def sample(self, size: int) -> ValueSample:
         """生成不重复的公开价值样本和精确密度比
@@ -214,3 +268,130 @@ class ValueReservoir:
             # P(驻留) × P(抽中 | 驻留) = available / seen × quota / available。
             q = quota[s] / (k * self.counts[s])
         return ValueSample(list(records), np.asarray(targets), s, p, q, p / q)
+
+
+def reweight_multi_pool_value_sample(
+    sample: ValueSample,
+    *,
+    local_mass: float,
+    total_mass: float,
+    local_k: int | None = None,
+    total_k: int,
+) -> ValueSample:
+    """按多池驻留并集质量修正单池抽样的 BCE 密度权重（异步 P0-5 护栏）
+
+    依据公式 `w_i = [(M_a / ΣM) / (k_a / K)] * (p_a(i) / q_a(i))` 修正多池局部抽样平均偏差，
+    使得跨池 `mean(w_i * BCE_i)`（或分布式 `world_size` 等大小抽样下的均梯）对全局并集无偏。
+
+    Args:
+        sample: 本地池抽出的原始 `ValueSample`。
+        local_mass: 本地池当前有效驻留质量 `M_a`（`reservoir.active_mass()`）。
+        total_mass: 所有参与本次更新的池质量总和 `Σ M_b`。
+        local_k: 本地池本次抽样条数 `k_a`；缺省取 `len(sample.records)`。
+        total_k: 所有参与池本次抽样总条数 `K = Σ k_b`。
+
+    Returns:
+        修正 `p_target`、`q_sampler` 与 `weights` 后的新 `ValueSample`（请勿再除以权重和）。
+
+    Raises:
+        ValueError: 质量或样本条数非正、或本地量超过全局总量。
+    """
+    k_a = len(sample.records) if local_k is None else int(local_k)
+    if k_a < 1 or total_k < k_a:
+        raise ValueError(f"invalid sample counts: local_k={k_a}, total_k={total_k}")
+    if (
+        not (np.isfinite(local_mass) and np.isfinite(total_mass))
+        or local_mass <= 0.0
+        or total_mass + 1e-12 < local_mass
+    ):
+        raise ValueError(f"invalid pool masses: local_mass={local_mass}, total_mass={total_mass}")
+    eff_total_mass = max(total_mass, local_mass)
+    mass_share = local_mass / eff_total_mass
+    sample_share = k_a / float(total_k)
+    p_global = sample.p_target * mass_share
+    q_global = sample.q_sampler * sample_share
+    return ValueSample(
+        records=sample.records,
+        targets=sample.targets,
+        strata=sample.strata,
+        p_target=p_global,
+        q_sampler=q_global,
+        weights=p_global / q_global,
+    )
+
+
+def reweight_distributed_rank_value_sample(
+    sample: ValueSample,
+    *,
+    local_mass: float,
+    active_total_mass: float,
+    world_size: int,
+) -> ValueSample:
+    """修正分布式多 rank 各自计算局部均值后再经 `1 / world_size` 梯度平均时的公开价值权重
+
+    在 `sync_distributed_grads` 下，每个活跃 rank 内部先对本地 `k_r` 条样本取均值，再按 `1 / world_size`
+    跨卡平均梯度；按 `scale_r = world_size * (M_r / Σ_{活跃 rank} M_b)` 缩放后，即使各卡完赛质量 `M_r`、
+    局部批大小 `k_r` 不同或部分卡尚未达启抽门槛，全局均梯仍对活跃池并集严格无偏。
+
+    Args:
+        sample: 当前 rank 本地池抽出的原始 `ValueSample`。
+        local_mass: 当前 rank 本地池的有效驻留质量 `M_r`。
+        active_total_mass: 本步所有实际参与抽样的 rank 池有效质量之和 `Σ M_b`。
+        world_size: 分布式总进程数（`sync_distributed_grads` 的平均分母）。
+
+    Returns:
+        缩放权重后的 `ValueSample`（供单卡 `_public_loss` 直接取 `mean(weights * BCE)`）。
+
+    Raises:
+        ValueError: 进程数或池质量参数非法。
+    """
+    if world_size < 1:
+        raise ValueError(f"world_size must be positive, got {world_size}")
+    if (
+        not (np.isfinite(local_mass) and np.isfinite(active_total_mass))
+        or local_mass <= 0.0
+        or active_total_mass + 1e-12 < local_mass
+    ):
+        raise ValueError(f"invalid distributed pool masses: local_mass={local_mass}, total={active_total_mass}")
+    eff_total = max(active_total_mass, local_mass)
+    mass_share = local_mass / eff_total
+    p_global = sample.p_target * mass_share
+    q_global = sample.q_sampler / float(world_size)
+    return ValueSample(
+        records=sample.records,
+        targets=sample.targets,
+        strata=sample.strata,
+        p_target=p_global,
+        q_sampler=q_global,
+        weights=p_global / q_global,
+    )
+
+
+def merge_multi_pool_value_samples(samples_with_masses: Sequence[tuple[ValueSample, float]]) -> ValueSample:
+    """将多个采样池的 `(ValueSample, active_mass)` 合并为全局密度修正后的单一 `ValueSample`
+
+    Args:
+        samples_with_masses: 非空的 `(sample, pool_active_mass)` 序列。
+
+    Returns:
+        可直接传入 `mean(weights * BCE)` 的全局无偏 `ValueSample`。
+
+    Raises:
+        ValueError: 输入序列为空。
+    """
+    if not samples_with_masses:
+        raise ValueError("expected at least one pool ValueSample")
+    total_mass = sum(float(m) for _, m in samples_with_masses)
+    total_k = sum(len(s.records) for s, _ in samples_with_masses)
+    reweighted = [
+        reweight_multi_pool_value_sample(s, local_mass=float(m), total_mass=total_mass, total_k=total_k)
+        for s, m in samples_with_masses
+    ]
+    return ValueSample(
+        records=[rec for s in reweighted for rec in s.records],
+        targets=np.concatenate([s.targets for s in reweighted]),
+        strata=np.concatenate([s.strata for s in reweighted]),
+        p_target=np.concatenate([s.p_target for s in reweighted]),
+        q_sampler=np.concatenate([s.q_sampler for s in reweighted]),
+        weights=np.concatenate([s.weights for s in reweighted]),
+    )
