@@ -493,7 +493,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.sync_site_controllers();
         self.refresh_witness_layers()?;
         self.board_resolution.affects_lethality(actor);
-        self.record_sweep_cause();
 
         for route in &moves {
             let before = &route.before;

@@ -773,7 +773,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.refresh_witness_layers()?;
         self.board_resolution.affects_lethality(actor);
         self.record_stat_change_cause();
-        self.record_sweep_cause();
         self.observe_causal_modify_explicit(false, actor, gear, None, host);
         self.rebuild_observers(None)?;
         // The Equipment tag still applies while the attached card's Equip

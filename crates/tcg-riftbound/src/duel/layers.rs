@@ -438,9 +438,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .controller(source)
                 .unwrap_or_else(|| self.turn.active());
             self.observe_causal_modify_explicit(false, actor, source, None, target);
+            self.record_stat_change_cause();
+        } else {
+            self.record_sweep_cause();
         }
-        self.record_stat_change_cause();
-        self.record_sweep_cause();
         if becomes_unit
             && let Some(relation) = self.rules.action_observers.attached
             && let Some(host) = self.facts.relation_target(relation, target)
@@ -559,12 +560,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }
                 })
                 .collect();
+            let has_negative = rules
+                .iter()
+                .any(|rule| !causal::is_positive_layer_op(&rule.operation));
             self.install_board_layers(self.runtime_layers.iter().chain(&rules).cloned())?;
             self.runtime_layers.extend(rules);
             self.layer_sequence = sequence;
             self.board_resolution.affects_lethality(self.turn.active());
-            self.record_stat_change_cause();
-            self.record_sweep_cause();
+            if !positive_targets.is_empty() {
+                self.record_stat_change_cause();
+            }
+            if has_negative {
+                self.record_sweep_cause();
+            }
             self.observe_causal_modify_targets(&positive_targets);
         }
         Ok(applied(count, None))

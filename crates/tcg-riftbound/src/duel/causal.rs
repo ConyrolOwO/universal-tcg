@@ -148,6 +148,8 @@ pub(crate) struct CausalState {
     pub(crate) sweep_cause: Option<ActiveCause>,
     token_producers: [(u32, Option<ActiveCause>); 8],
     token_cursor: u8,
+    chain_cards: [(u32, Option<CardDefId>); 16],
+    chain_cursor: u8,
     buff_grants: [(Option<EntityRef>, Option<ActiveCause>); 16],
     buff_cursor: u8,
     ledger: Option<Arc<CausalLedger>>,
@@ -180,6 +182,26 @@ impl CausalState {
         self.token_producers
             .iter()
             .find_map(|&(id, cause)| (id == chain_id).then_some(cause).flatten())
+    }
+
+    #[inline]
+    pub(crate) fn record_chain_card(&mut self, chain_id: u32, card: CardDefId) {
+        for slot in &mut self.chain_cards {
+            if slot.0 == chain_id && slot.1.is_some() {
+                slot.1 = Some(card);
+                return;
+            }
+        }
+        let idx = usize::from(self.chain_cursor) % self.chain_cards.len();
+        self.chain_cards[idx] = (chain_id, Some(card));
+        self.chain_cursor = self.chain_cursor.wrapping_add(1);
+    }
+
+    #[inline]
+    pub(crate) fn lookup_chain_card(&self, chain_id: u32) -> Option<CardDefId> {
+        self.chain_cards
+            .iter()
+            .find_map(|&(id, card)| (id == chain_id).then_some(card).flatten())
     }
 
     #[inline]
@@ -326,7 +348,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.entry
             .world
             .entity(entity.entity)
+            .filter(|state| state.incarnation == entity.incarnation)
             .map(|state| state.definition)
+    }
+
+    pub(super) fn live_chain_item_card_def(&self, chain_id: u32) -> Option<CardDefId> {
+        if let Some(card) = self.causal.lookup_chain_card(chain_id) {
+            return Some(card);
+        }
+        for entry in self.turn.priority().chain() {
+            if entry.id.get() == chain_id {
+                if let Some(finalized) = crate::spells::SpellChainItem::finalized(
+                    &entry.payload,
+                    entry.id,
+                    entry.controller,
+                ) {
+                    return Some(finalized.card);
+                }
+                if let super::Item::Token(token) = &entry.payload {
+                    return self
+                        .causal
+                        .lookup_token_producer(token.producer().get())
+                        .and_then(|p| p.cause_card)
+                        .or_else(|| self.entity_card_def(token.object));
+                }
+            }
+        }
+        None
     }
 
     #[inline]
@@ -335,9 +383,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         origin: Origin,
         intent_name: Option<&'static str>,
     ) -> ActiveCause {
+        let cause_card = origin
+            .chain_item
+            .and_then(|id| self.live_chain_item_card_def(id))
+            .or_else(|| self.entity_card_def(origin.source));
         ActiveCause {
             cause: origin.to_event_cause(),
-            cause_card: self.entity_card_def(origin.source),
+            cause_card,
             intent_name,
         }
     }
@@ -349,13 +401,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         source: EntityRef,
         chain_item: Option<u32>,
     ) -> ActiveCause {
+        let cause_card = chain_item
+            .and_then(|id| self.live_chain_item_card_def(id))
+            .or_else(|| self.entity_card_def(source));
         ActiveCause {
             cause: EventCause {
                 actor,
                 source,
                 chain_item,
             },
-            cause_card: self.entity_card_def(source),
+            cause_card,
             intent_name: None,
         }
     }
@@ -423,7 +478,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         } else {
             capture.donor
         };
-        if triggered_entity.entity == cause.source.entity {
+        if triggered_entity == cause.source {
             return;
         }
         let fact = CausalTriggerFact {
@@ -445,14 +500,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Option<CardDefId> {
         self.causal
             .active
-            .filter(|active| active.cause.source.entity == cause.source.entity)
+            .filter(|active| active.cause == cause)
             .and_then(|active| active.cause_card)
+            .or_else(|| {
+                cause
+                    .chain_item
+                    .and_then(|id| self.live_chain_item_card_def(id))
+            })
             .or_else(|| self.entity_card_def(cause.source))
             .or_else(|| {
                 event
                     .lki
                     .iter()
-                    .find(|snap| snap.entity.entity == cause.source.entity)
+                    .find(|snap| snap.entity == cause.source)
                     .map(|snap| snap.card_definition())
             })
     }
@@ -524,14 +584,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(cause) = cause_override.or_else(|| self.current_event_cause()) else {
             return;
         };
-        if target_controller == cause.actor || target_entity.entity == cause.source.entity {
+        if target_controller == cause.actor || target_entity == cause.source {
             return;
         }
         let Some(cause_card) = self
             .causal
             .active
-            .filter(|active| active.cause.source.entity == cause.source.entity)
+            .filter(|active| active.cause == cause)
             .and_then(|active| active.cause_card)
+            .or_else(|| {
+                cause
+                    .chain_item
+                    .and_then(|id| self.live_chain_item_card_def(id))
+            })
             .or_else(|| self.entity_card_def(cause.source))
         else {
             return;

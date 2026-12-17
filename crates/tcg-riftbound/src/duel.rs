@@ -3820,6 +3820,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .expect("ready item exists")
             .payload
             .clone();
+        if let Some(card) = self.live_chain_item_card_def(id.get()) {
+            self.causal.record_chain_card(id.get(), card);
+        }
         match payload {
             Item::Token(token) => self.resolve_fixed_token_entry(id, token),
             Item::Activation(activation) => {
@@ -5101,6 +5104,7 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             .causal
             .pending_dialect
             .take()
+            .filter(|p| p.cause.source == origin.source && p.cause.chain_item == origin.chain_item)
             .unwrap_or_else(|| self.make_active_cause(origin, None));
         let step = self.with_active_cause(Some(active), |this| {
             this.resume_dialect_inner(origin, op, payload, answer)
@@ -5254,6 +5258,7 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             .causal
             .pending_vm_intent
             .take()
+            .filter(|p| p.cause.source == origin.source && p.cause.chain_item == origin.chain_item)
             .unwrap_or_else(|| self.make_active_cause(origin, None));
         let step = self.with_active_cause(Some(active), |this| {
             this.resume_intent_inner(origin, payload, answer)

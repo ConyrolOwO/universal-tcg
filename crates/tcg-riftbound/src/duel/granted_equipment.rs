@@ -446,10 +446,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             Timing::Main,
             Item::Activation(activation),
         )?;
+        self.causal.record_chain_card(id.get(), definition);
         self.invalidate_priority_ballot();
-        self.capture_orientation_change(choice.actor, choice.source)?;
-        self.capture_gear_activation(choice.actor, choice.source)?;
-        self.capture_announced_targets(id, choice.actor)?;
+        let grant_cause = self.make_entity_cause(choice.actor, choice.source, Some(id.get()));
+        self.with_active_cause(Some(grant_cause), |this| -> Result<()> {
+            this.capture_orientation_change(choice.actor, choice.source)?;
+            this.capture_gear_activation(choice.actor, choice.source)?;
+            this.capture_announced_targets(id, choice.actor)?;
+            Ok(())
+        })?;
         Ok(id)
     }
 }
