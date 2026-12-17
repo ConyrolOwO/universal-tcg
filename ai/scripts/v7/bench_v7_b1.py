@@ -124,7 +124,7 @@ def run_pair(folder: Path, checkpoint: Path, env: dict[str, str]) -> None:
         raise ValueError("完整断点与冻结 armB 推理权重不匹配")
     start, prior = int(saved["update"]), saved["counters"]
     del saved, public
-    env.update(MALLOC_MMAP_THRESHOLD_="268435456", MALLOC_TRIM_THRESHOLD_="-1", RAYON_NUM_THREADS="6")
+    env.update(MALLOC_MMAP_THRESHOLD_="268435456", MALLOC_TRIM_THRESHOLD_="-1", RAYON_NUM_THREADS="12")
     common = _args(pack, embeddings, checkpoint, start + _STEPS)
     reports = []
     for arm, flags in (("off", []), ("on", ["--enable-transition"])):
@@ -134,7 +134,13 @@ def run_pair(folder: Path, checkpoint: Path, env: dict[str, str]) -> None:
             print(json.dumps(cmd), file=log, flush=True)
             subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         reports.append(_report(directory, start, prior))
-    result = dict(start=start, warmup=_WARM, measured=_MEASURE, **_compare(*reports))
+    result = dict(
+        start=start,
+        warmup=_WARM,
+        measured=_MEASURE,
+        rayon_threads=int(env["RAYON_NUM_THREADS"]),
+        **_compare(*reports),
+    )
     report = json.dumps(result, indent=2, allow_nan=False)
     (folder / "b1.json").write_text(report + "\n", encoding="utf8")
     print(report, flush=True)
