@@ -95,7 +95,7 @@ def main() -> None:
     cli.add_argument("panel", choices=("ood", "anchors"))
     cli.add_argument("--gpu", required=True, type=int, help="nvidia-smi 物理卡号")
     cli.add_argument("--uuid", required=True, help="已核准的 GPU-... 完整 UUID")
-    cli.add_argument("--extension", required=True, type=Path, help="隔离构建的 b4859ab Python 桥")
+    cli.add_argument("--extension", required=True, type=Path, help="隔离构建的锁定提交 Python 桥")
     cli.add_argument("--out-dir", required=True, type=Path, help="新的独立实验目录")
     cli.add_argument("--weights", type=Path, help="候选推理权重，缺省使用锁定的 armB")
     args = cli.parse_args()

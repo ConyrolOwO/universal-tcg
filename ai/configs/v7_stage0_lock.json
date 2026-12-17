@@ -15,11 +15,11 @@
     "card_table_sha256": "968521fc54d5be7423e05ba9d67f7ac78e04c5cda87b5e107d7e4f6ff194958d"
   },
   "ood_pack": {
-    "path": "target/b7a_base_753.tcgpak",
-    "sha256": "9dff3937e3dd115cefe94cfcffb0642dd799cea3d9abcbc5a75e5eeed7a34792",
-    "usage": "94 OOD vs 36 tournament decks only. Same ordered IDs and BGE, changed structural features. Require explicit feat4 card_ids_json mapping (armB verified 1106 matched, 0 new, 0 dropped).",
-    "card_table_sha256": "0ed1278286f690b1ec3821ed5f03a5d59e7519cdb97ed25b054b2980f5b2dba8",
-    "commit": "b4859abf442d00ac41e9fd9ddb59e880f32fe704"
+    "path": "../tcg_database_v2/packs/v136-candidate/riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak",
+    "sha256": "e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7412f74014744e",
+    "usage": "94 OOD vs 36 tournament decks only (Phase II Batch 10, 919 cards / 953 slots). Same ordered IDs and BGE, changed structural features. Require explicit feat4 card_ids_json mapping (armB verified 1106 matched, 0 new, 0 dropped).",
+    "card_table_sha256": "2d13df2de26356da235f3641f350282843d331fbeb23a65a2e47dd4ce01f523b",
+    "commit": "2807dd7530be760cb6f8acc8687b85b67e60cd47"
   },
   "embeddings": {
     "path": "../tcg_database_v2/embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors",
@@ -41,9 +41,9 @@
     "abi": "feat3"
   },
   "windows_bridge": {
-    "path": "target/v7-stage0/_tcg_ai_bridge_b4859ab.dll",
-    "sha256": "76008baf6d4f2d9a0b49b2a4d7e0152ff2579893c66abdba3b43581fe54d3be2",
-    "commit": "b4859abf442d00ac41e9fd9ddb59e880f32fe704",
+    "path": "target/v7-stage0/_tcg_ai_bridge_2c92445.dll",
+    "sha256": "deb1a2e48b8dcaf1e4a2192aef0af9f8ca94c7a2af5c31790813e9fbda3cf7f0",
+    "commit": "2c924455871b476f40321001f7b7283be760be53",
     "usage": "Local reference only. Set TCG_FEAT4_EXTENSION to a release build from this commit with feature python on each platform."
   },
   "v5_50k": {
