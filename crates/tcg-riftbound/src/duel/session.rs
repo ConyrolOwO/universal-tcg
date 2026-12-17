@@ -296,7 +296,9 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             if !matches!(
                 decision,
                 Decision::Priority(
-                    PriorityPrompt::SpellTarget { .. } | PriorityPrompt::SpellRepeatTarget { .. }
+                    PriorityPrompt::SpellTarget { .. }
+                        | PriorityPrompt::SpellRepeatTarget { .. }
+                        | PriorityPrompt::SpellZoneFirst { .. }
                 )
             ) {
                 return true;
@@ -633,7 +635,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                 };
                 self.duel.capture_moved(receipt)?;
                 if let Some(contest) = receipt.showdown(
-                    &self.duel.rules.movement,
+                    &self.duel.movement(),
                     self.duel.world(),
                     self.duel.battlefield_control(),
                 ) {
@@ -831,9 +833,15 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             kind,
             subject,
             aux: capture.event.0,
-            flags: capture
-                .scoring_site()
-                .map_or(0, |site| u16::from(site.0) + 1),
+            // A mode keeps its identity even when earlier alternatives have
+            // already been used or lack a legal target.
+            flags: if capture.modal_wave.is_some() {
+                u16::try_from(capture.slot + 1).unwrap_or(u16::MAX)
+            } else {
+                capture
+                    .scoring_site()
+                    .map_or(0, |site| u16::from(site.0) + 1)
+            },
             ..ActionSpec::default()
         }
     }
@@ -1002,7 +1010,9 @@ fn effect_actions(choice: &ChoiceKind) -> Vec<ActionSpec> {
             .iter()
             .map(|&candidate| ActionSpec {
                 kind: CHOOSE_VM,
-                aux: u16::try_from(candidate).unwrap_or(u16::MAX),
+                flags: u16::from(candidate & super::resolution_payment::AMOUNT != 0),
+                aux: u16::try_from(candidate & !super::resolution_payment::AMOUNT)
+                    .unwrap_or(u16::MAX),
                 ..ActionSpec::default()
             })
             .collect(),

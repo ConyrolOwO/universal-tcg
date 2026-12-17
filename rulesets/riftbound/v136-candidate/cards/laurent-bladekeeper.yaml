@@ -1,0 +1,8 @@
+card: riftbound:laurent-bladekeeper
+static_abilities:
+  - id: rules-ganking
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: keywords
+    modifiers:
+      - {kind: add_keyword, keyword: Ganking}

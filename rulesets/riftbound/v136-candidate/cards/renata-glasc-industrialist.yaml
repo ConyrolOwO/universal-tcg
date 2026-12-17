@@ -1,0 +1,8 @@
+card: riftbound:renata-glasc-industrialist
+static_abilities:
+  - id: rules-tokens
+    active_zones: [base, battlefield]
+    layer: entry_rules
+    filter: {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: token_enter_exhausted}}

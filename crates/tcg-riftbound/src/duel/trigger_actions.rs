@@ -128,6 +128,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             pools: &self.resources,
             effective_amount: &|_, target| view.effective_deflect(target, deflect?),
         };
+        let destination = ballot.destination(response.option);
         match ballot.bind(&self.rules.triggers, &context, observer, chooser, response)? {
             TriggerTargetChoice::Accepted(accepted) => {
                 let next = accepted.target_ballot(
@@ -147,7 +148,41 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             TriggerTargetChoice::Announce(announcement) => {
                 if let Some(&target) = announcement.targets.values().flatten().next() {
-                    let source = self.pending_triggers[request.index].origin;
+                    let capture = &self.pending_triggers[request.index];
+                    let source = capture.origin;
+                    if destination.is_none()
+                        && let [role] = self.rules.triggers.declaration(capture)?.targets.as_slice()
+                        && matches!(role.bind.value, "move_to_location" | "move_to_battlefield")
+                    {
+                        // CR 355.4. A zone is chosen after the mover and before
+                        // finalization. Its physical anchor signs this ballot.
+                        let origin = self.entity_zone(target).ok_or(BallotError::StaleRequest)?;
+                        let mut options: Vec<_> = self
+                            .battlefield_sources()
+                            .filter(|field| field.site != origin)
+                            .map(|field| (field.card, field.site))
+                            .collect();
+                        if role.bind.value == "move_to_location"
+                            && let Some(controller) = self.controller(target)
+                            && let Some(base) = self.zones().owned(controller, SeatZone::Base)
+                            && base != origin
+                        {
+                            // CR 359.3.e.6. Movement bans negate the instruction
+                            // on resolution. They do not make this choice illegal.
+                            options.push((target, base));
+                        }
+                        if options.is_empty() {
+                            return self.remove_unavailable_trigger(request.index);
+                        }
+                        let ballot = ballot.with_destinations(
+                            self.next_priority_request()?,
+                            announcement,
+                            options,
+                        );
+                        return Ok(TriggerTargetSubmission::Choice(
+                            self.publish_trigger_targets(ballot)?,
+                        ));
+                    }
                     let charge = funds.amount(&self.rules.triggers, &view, source.actor, target)?;
                     if charge > 0 {
                         if funds.quote(self.world(), source.actor, charge).is_none() {
@@ -157,6 +192,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             self.next_priority_request()?,
                             announcement,
                             charge,
+                            destination,
                         );
                         return Ok(TriggerTargetSubmission::Choice(
                             self.publish_trigger_targets(ballot)?,
@@ -166,7 +202,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 if announcement.accepted && self.pending_triggers[request.index].payment_required {
                     return self.continue_trigger_fee(request.index, announcement, 0);
                 }
-                let chain = self.place_trigger(chooser, request.index, announcement)?;
+                let chain = if let Some(zone) = destination {
+                    let mut prepared = self
+                        .rules
+                        .triggers
+                        .prepare(
+                            self.pending_triggers[request.index].clone(),
+                            &view,
+                            announcement,
+                        )?
+                        .ok_or(TriggerTargetError::StaleRequest)?;
+                    prepared.move_destination = Some(zone);
+                    self.finish_prepared_trigger(request.index, Some(prepared))?
+                } else {
+                    self.place_trigger(chooser, request.index, announcement)?
+                };
                 self.finish_targeted_trigger(chain)
             }
             TriggerTargetChoice::DeclineDeflect => self.remove_unavailable_trigger(request.index),
@@ -192,11 +242,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let costs = funds
                     .quote(self.world(), actor, amount)
                     .ok_or(ZoneDeflectError::Unaffordable)?;
-                let prepared = self
+                let mut prepared = self
                     .rules
                     .triggers
                     .prepare(capture, &view, announcement)?
                     .ok_or(TriggerTargetError::StaleRequest)?;
+                prepared.move_destination = destination;
                 self.turn.priority().check_trigger_placement(actor)?;
                 self.rules.runes.pay_trigger_cost(
                     &mut self.entry.world,

@@ -8,13 +8,45 @@ use crate::{
 
 use super::*;
 
+#[derive(Default)]
+pub(super) struct MoveLimits {
+    base: Option<ZoneId>,
+    origin_locks: [Option<ZoneId>; 3],
+    anchored: Vec<EntityRef>,
+    closed: Vec<ZoneId>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct MoveCharge {
+    energy: u32,
+    power: u32,
+}
+
+impl MoveCharge {
+    pub(super) fn accumulate(&mut self, [flat, extra]: [(u32, u32); 2], count: usize) {
+        let copies = u32::try_from(count.saturating_sub(1)).unwrap_or(u32::MAX);
+        self.energy = self
+            .energy
+            .saturating_add(flat.0)
+            .saturating_add(extra.0.saturating_mul(copies));
+        self.power = self
+            .power
+            .saturating_add(flat.1)
+            .saturating_add(extra.1.saturating_mul(copies));
+    }
+
+    pub(super) fn free(self) -> bool {
+        self.energy == 0 && self.power == 0
+    }
+}
+
 pub(super) fn move_rules<'a>(
     model: &'a BoardModel<'_>,
     restriction: u128,
     open_site: Option<ZoneId>,
     movement_locks: &'a [(SeatId, EntityRef)],
     extra_gankers: &'a [EntityRef],
-    base_routes: (Option<ZoneId>, [Option<ZoneId>; 3]),
+    base_routes: MoveLimits,
     route_rules: impl Fn(&WorldState, MoveRoute) -> RouteRule + 'a,
 ) -> impl Fn(&WorldState, MoveRoute) -> RouteRule + 'a {
     move |world, route| {
@@ -22,8 +54,12 @@ pub(super) fn move_rules<'a>(
         decision.allow_between_fields |= open_site == Some(route.command.destination)
             || extra_gankers.contains(&route.candidate.unit);
         decision.forbidden |= movement_locks.contains(&(route.command.actor, route.candidate.unit));
-        decision.forbidden |= base_routes.0 == Some(route.command.destination)
-            && base_routes.1.contains(&Some(route.candidate.origin));
+        decision.forbidden |= base_routes.closed.contains(&route.command.destination)
+            || (base_routes.base == Some(route.command.destination)
+                && (base_routes
+                    .origin_locks
+                    .contains(&Some(route.candidate.origin))
+                    || base_routes.anchored.contains(&route.candidate.unit)));
         decision.forbidden |= restriction != 0
             && model
                 .derived(world, route.candidate.unit)
@@ -34,6 +70,12 @@ pub(super) fn move_rules<'a>(
 
 fn layer_operation(pack: &ArchivedGamePack, modifier: VmModifier) -> Result<LayerOp> {
     Ok(match modifier {
+        VmModifier::AddType(kind) => LayerOp::ChangeTypes {
+            add: 1u128
+                .checked_shl(kind)
+                .ok_or(VmError::Malformed("invalid added type"))?,
+            remove: 0,
+        },
         VmModifier::SetStat { stat, amount } => LayerOp::SetStat {
             index: u8::try_from(stat)?,
             value: amount,
@@ -82,7 +124,36 @@ fn layer_operation(pack: &ArchivedGamePack, modifier: VmModifier) -> Result<Laye
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
-    pub(super) fn base_move_routes(&self, actor: SeatId) -> (Option<ZoneId>, [Option<ZoneId>; 3]) {
+    pub(super) fn quote_move_charge(
+        &self,
+        actor: SeatId,
+        charge: MoveCharge,
+    ) -> Option<tcg_core::play::CostBundle> {
+        use crate::{
+            legend_resources::{SpendContext, SpendPurpose},
+            resources::{BoxCost, PowerRequirement, RuneDomain},
+        };
+        self.rules.deployment.legend_resources().quote_box(
+            &self.rules.runes,
+            self.world(),
+            &self.resources,
+            actor,
+            &BoxCost {
+                energy: charge.energy,
+                power: if charge.power == 0 {
+                    PowerRequirement::None
+                } else {
+                    PowerRequirement::OneOf {
+                        amount: charge.power,
+                        domains: RuneDomain::ALL.to_vec(),
+                    }
+                },
+            },
+            SpendContext::from_priority(SpendPurpose::Other, self.turn.priority()),
+        )
+    }
+
+    pub(super) fn base_move_routes(&self, actor: SeatId) -> Result<MoveLimits> {
         let view = self.view();
         let fields = self.battlefield_control();
         let blocked = std::array::from_fn(|index| {
@@ -90,7 +161,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             view.restricts_site_action(actor, site, "move_to_base")
                 .then_some(site)
         });
-        (self.zones().owned(actor, SeatZone::Base), blocked)
+        let mut limits = MoveLimits {
+            base: self.zones().owned(actor, SeatZone::Base),
+            origin_locks: blocked,
+            ..MoveLimits::default()
+        };
+        for field in fields {
+            let mut charge = MoveCharge::default();
+            charge.accumulate(view.charges_for_move(actor, field.site)?, 1);
+            if !charge.free() && self.quote_move_charge(actor, charge).is_none() {
+                limits.closed.push(field.site);
+            }
+            for &id in self.world().members(field.site).unwrap_or_default() {
+                if let Some(unit) = self.world().bind_entity(id)
+                    && view.controller(unit) == Some(actor)
+                    && view.blocks_retreat(actor, unit)
+                {
+                    limits.anchored.push(unit);
+                }
+            }
+        }
+        Ok(limits)
     }
 
     pub(super) fn extra_gankers(&self) -> Vec<EntityRef> {
@@ -284,6 +375,67 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .filter(|&source| self.rules.damage.increases_chosen_penalty(&board, source))
             .fold(amount, |value, _| value.saturating_sub(1));
         LayerOp::AddStat { index, amount }
+    }
+
+    pub(super) fn add_linked_or_ordinary(
+        &mut self,
+        source: EntityRef,
+        target: EntityRef,
+        layer: u32,
+        modifier: VmModifier,
+        duration: Duration,
+    ) -> Result<VmOutcome> {
+        let linked = pack_symbol(self.pack, "layer", "linked_types") == Some(layer)
+            || pack_symbol(self.pack, "layer", "linked_might") == Some(layer);
+        if !linked {
+            return self.add_board_modifiers(&[target], layer, modifier, duration);
+        }
+        if !self.is_live(source) || !self.is_live(target) {
+            return Ok(applied(0, None));
+        }
+        // Both parts of a transformation share their source. Reselection
+        // removes the pair, leaving other sources intact.
+        let mut rules = self.runtime_layers.clone();
+        if matches!(modifier, VmModifier::AddType(_)) {
+            rules.retain(|rule| rule.source != Some(source));
+        }
+        let sequence = self
+            .layer_sequence
+            .checked_add(1)
+            .ok_or(VmError::Malformed("timestamp exhausted"))?;
+        let becomes_unit = matches!(
+            modifier,
+            VmModifier::AddType(kind) if pack_symbol(self.pack, "card_type", "unit") == Some(kind)
+        );
+        rules.push(LayerRule {
+            layer: if matches!(modifier, VmModifier::SetStat { .. }) {
+                u8::try_from(
+                    pack_symbol(self.pack, "layer", "set_might")
+                        .ok_or(MatchError::MissingSymbol("set_might"))?,
+                )?
+            } else {
+                0
+            },
+            timestamp: sequence,
+            source: Some(source),
+            duration: LayerDuration::Ongoing,
+            predicate: LayerPredicate::Entity(target),
+            operation: layer_operation(self.pack, modifier)?,
+        });
+        self.install_board_layers(rules.iter().cloned())?;
+        self.runtime_layers = rules;
+        self.layer_sequence = sequence;
+        if becomes_unit
+            && let Some(relation) = self.rules.action_observers.attached
+            && let Some(host) = self.facts.relation_target(relation, target)
+        {
+            self.facts.set_relation(relation, target, host, false);
+            self.equipment_copies.forget_gear(target);
+            self.facts.attached_this_turn.remove(&target);
+            self.refresh_witness_layers()?;
+        }
+        self.board_resolution.affects_lethality(self.turn.active());
+        Ok(applied(1, None))
     }
 
     pub(super) fn add_board_modifiers(

@@ -73,6 +73,9 @@ pub struct Committed<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CapturedTrigger {
     pub(crate) text_instance: u16,
+    // Distinguish separate events from the same object pending at once.
+    pub(crate) modal_wave: Option<usize>,
+    pub(crate) extra_disarm: i32,
     pub event: EventKind,
     pub donor: EntityRef,
     pub donor_definition: CardDefId,
@@ -80,6 +83,7 @@ pub struct CapturedTrigger {
     pub chooser: SeatId,
     pub slot: u32,
     pub captures: Vec<VmValue>,
+    pub(crate) scheduled_selection: Option<Box<TriggerTargetOffer>>,
     pub last_known: Option<Box<LkiSnapshot>>,
     pub optional: bool,
     pub usage: Option<UsageLimit>,
@@ -116,12 +120,15 @@ impl CapturedTrigger {
         Self {
             event: Self::REFLEXIVE,
             text_instance: 0,
+            modal_wave: None,
+            extra_disarm: 0,
             donor,
             donor_definition: definition,
             origin: ready.origin,
             chooser: ready.origin.actor,
             slot: ready.body_slot,
             captures: ready.captures,
+            scheduled_selection: None,
             last_known: None,
             optional: ready.optional,
             usage: None,
@@ -145,11 +152,14 @@ impl CapturedTrigger {
             event,
             donor: hunt.origin.source,
             text_instance: 0,
+            modal_wave: None,
+            extra_disarm: 0,
             donor_definition: definition,
             origin: hunt.origin,
             chooser: hunt.origin.actor,
             slot: u32::MAX,
             captures: Vec::new(),
+            scheduled_selection: None,
             last_known: None,
             optional: false,
             usage: None,
@@ -238,6 +248,7 @@ pub struct PreparedTrigger {
     pub payment: Option<PaymentReceipt>,
     player_target: Option<SeatId>,
     declared_field: Option<DeclaredField>,
+    pub(crate) move_destination: Option<ZoneId>,
     locked_locations: Vec<(u32, EntityRef, ZoneId)>,
     selected_mode: Option<u16>,
 }
@@ -1036,7 +1047,27 @@ impl<'p> Triggers<'p> {
         declared_field: Option<DeclaredField>,
     ) -> Result<Option<PreparedTrigger>, TriggerError> {
         if !captured.has_declaration() {
-            if !announcement.targets.is_empty()
+            let mut move_destination = None;
+            if let Some(selection) = &captured.scheduled_selection {
+                let Some(chosen) = announcement.targets.get(&selection.bind) else {
+                    return Err(TriggerError::InvalidTargets);
+                };
+                if announcement.targets.len() != 1
+                    || chosen.len() > 1
+                    || chosen
+                        .iter()
+                        .any(|target| !selection.candidates.contains(target))
+                {
+                    return Err(TriggerError::InvalidTargets);
+                }
+                if chosen.is_empty() {
+                    return Ok(None);
+                }
+                if let [VmValue::Zone(zone)] = captured.captures.as_slice() {
+                    move_destination = Some(*zone);
+                }
+            }
+            if (captured.scheduled_selection.is_none() && !announcement.targets.is_empty())
                 || player_target.is_some()
                 || declared_field.is_some()
             {
@@ -1058,6 +1089,7 @@ impl<'p> Triggers<'p> {
                 declared_field: None,
                 locked_locations: Vec::new(),
                 selected_mode: None,
+                move_destination,
             }));
         }
         let spec = self.declaration(&captured)?;
@@ -1152,6 +1184,7 @@ impl<'p> Triggers<'p> {
             declared_field,
             locked_locations,
             selected_mode: None,
+            move_destination: None,
         }))
     }
 
@@ -1446,6 +1479,8 @@ fn record(
     CapturedTrigger {
         event: event.kind,
         text_instance: 0,
+        modal_wave: (spec.capture == TriggerCapture::Modal).then_some(0),
+        extra_disarm: 0,
         donor,
         donor_definition: spec.card,
         origin,
@@ -1453,6 +1488,7 @@ fn record(
         slot: spec.slot_index,
         captures,
         last_known: last_known.map(Box::new),
+        scheduled_selection: None,
         optional: spec.optional,
         usage: spec.usage_limit,
         payment_required: spec.finalization_cost.is_some(),

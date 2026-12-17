@@ -1154,11 +1154,30 @@
         "exclude_current": {
           "type": "boolean"
         },
+        "following_bind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "following_target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "public_zones": {
           "type": "array",
           "items": {
             "type": "string"
           }
+        },
+        "required_if_available": {
+          "description": "An auxiliary role with count [0, 1] that must be chosen if its filter matches.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "target": {
           "type": "string"
@@ -3804,6 +3823,45 @@
       "description": "提交给替代与提交管线的状态变化。牌面基础定义仍由卡库快照提供。",
       "oneOf": [
         {
+          "description": "Commit a variable resource payment during resolution. Its receipt exposes the amount.",
+          "type": "object",
+          "properties": {
+            "cost": {
+              "$ref": "#/$defs/Cost"
+            },
+            "kind": {
+              "type": "string",
+              "const": "pay_cost"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cost"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "card_type": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "restrict_play_until_turn_end"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "card_type"
+          ]
+        },
+        {
           "description": "Counter the preceding chain item and route its physical card to its owner.",
           "type": "object",
           "properties": {
@@ -5726,6 +5784,9 @@
         "same_controller": {
           "type": "boolean"
         },
+        "same_location": {
+          "type": "boolean"
+        },
         "second": {
           "type": "string"
         }
@@ -7274,6 +7335,11 @@
           ]
         },
         {
+          "description": "Declare one of the modal effects from this source for the same event.\nEach alternative has its own targets and usage limit.",
+          "type": "string",
+          "const": "modal"
+        },
+        {
           "description": "Use the original source snapshot and bind its last occupied zone.",
           "type": "string",
           "const": "source_last_known_origin"
@@ -7835,6 +7901,12 @@
         },
         "bind": {
           "type": "string"
+        },
+        "opponent_zone_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "target": {
           "type": "string"

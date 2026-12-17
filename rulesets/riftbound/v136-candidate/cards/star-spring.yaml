@@ -1,0 +1,30 @@
+card: riftbound:star-spring
+effects:
+  - kind: triggered
+    id: rules-recall
+    active_zones: [battlefields]
+    event:
+      event: completed_play
+      to: &here {kind: associated, entity: {kind: self}, relation: site}
+      completed_play: {card_type: unit, card_only: true}
+    capture: event_actor_subject
+    usage_limit: {kind: per_entity_per_player_on_capture, count: 1, reset: {kind: per_turn}}
+    optional: true
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: in_zone, zone: *here}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: not, filter: {kind: entity, entity: {kind: input, name: event_actor_subject}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: ally}
+          to: {kind: owned, zone: base, owner: {kind: actor}}
+          reason: relocate
+          preserve_orientation: true

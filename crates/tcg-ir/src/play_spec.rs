@@ -256,8 +256,11 @@ impl<'a> PlaySpecRef<'a> {
         }
         if self.ordered_pair.is_some()
             && announced.as_chunks::<2>().0.iter().any(|pair| {
-                !matches!((pair[0].objects.as_slice(), pair[1].objects.as_slice()),
-                    ([first], [second]) if first.entity != second.entity)
+                match (pair[0].objects.as_slice(), pair[1].objects.as_slice()) {
+                    ([first], [second]) => first.entity == second.entity,
+                    ([_], []) => self.targets[1].count[0] != 0,
+                    _ => true,
+                }
             })
         {
             return Err(invalid("ordered_pair.targets"));
@@ -1021,7 +1024,7 @@ pub fn read_play_spec(
     })?;
     if let Some(zone) = zone_first
         && (!matches!(targets.as_slice(), [target] if target.bind == zone.target
-            && matches!(target.count, [0, 1] | [1, 1]) && target.bind != zone.bind)
+            && (matches!(target.count, [0, 1] | [1, 1]) || (target.count==[0,u16::MAX] && target.stat_budget.is_some())) && target.bind != zone.bind)
             || modes.is_some()
             || ordered_pair.is_some()
             || declared_zone.is_some()
@@ -1037,6 +1040,13 @@ pub fn read_play_spec(
         && (modes.is_some()
             || max_resolutions != 1
             || targets.iter().any(|target| target.bind == zone.bind)
+            || zone
+                .required_if_available
+                .is_some_and(|name| !targets.iter().any(|t| t.bind == name && t.count == [0, 1]))
+            || zone.following.is_some_and(|(role, bind)| {
+                targets.iter().any(|t| t.bind == bind)
+                    || !targets.iter().any(|t| t.bind == role && t.count == [1, 1])
+            })
             || !targets
                 .iter()
                 .any(|target| target.bind == zone.target && target.count == [1, 1]))

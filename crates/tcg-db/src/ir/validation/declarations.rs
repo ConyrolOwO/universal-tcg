@@ -141,7 +141,8 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     if let Some(pair) = &play.ordered_pair
         && (!matches!(play.targets.as_slice(), [first, second]
             if first.bind == pair.first && second.bind == pair.second
-                && first.count == [1, 1] && second.count == [1, 1])
+                && first.count == [1, 1] && matches!(second.count, [1, 1] | [0, 1]))
+            || (pair.same_location && pair.distinct_locations)
             || play.modes.is_some())
     {
         return Err(invalid(
@@ -151,7 +152,7 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     if let Some(zone) = &play.zone_first {
         require_name(&zone.bind, "preselected zone")?;
         if !matches!(play.targets.as_slice(), [target]
-            if target.bind == zone.target && matches!(target.count, [0, 1] | [1, 1]))
+            if target.bind == zone.target && matches!(target.count, [0, 1] | [1, 1] | [0,u16::MAX]))
             || scope.targets.contains_key(&zone.bind)
             || play.declared_zone.is_some()
             || play.chain_target.is_some()
@@ -171,6 +172,11 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     }
     if let Some(zone) = &play.declared_zone {
         require_name(&zone.bind, "declared zone")?;
+        if let Some(name) = &zone.required_if_available
+            && scope.targets.get(name) != Some(&[0, 1])
+        {
+            return Err(invalid("conditional role must have count [0, 1]"));
+        }
         if scope.targets.get(&zone.target) != Some(&[1, 1])
             || scope.targets.contains_key(&zone.bind)
             || (zone.public_zones.is_empty() && zone.target_controller_zones.is_empty())
@@ -298,8 +304,28 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
             ));
         }
         scope.inputs.insert(zone.bind.clone(), RegisterType::Zone);
+        match (&zone.following_target, &zone.following_bind) {
+            (Some(second), Some(bind))
+                if second != &zone.target
+                    && scope.targets.get(second) == Some(&[1, 1])
+                    && !scope.targets.contains_key(bind)
+                    && !scope.inputs.contains_key(bind) =>
+            {
+                require_name(bind, "following destination")?;
+                scope.inputs.insert(bind.clone(), RegisterType::Zone);
+            }
+            (None, None) => {}
+            _ => {
+                return Err(invalid(
+                    "a second destination needs its own required role and distinct binding",
+                ));
+            }
+        }
     }
     if let Some(zone) = &play.zone_first {
+        if let Some(kind) = &zone.opponent_zone_kind {
+            ctx.require("zone", kind)?;
+        }
         scope.inputs.insert(zone.bind.clone(), RegisterType::Zone);
     }
     if let Some(chain) = &play.chain_target {

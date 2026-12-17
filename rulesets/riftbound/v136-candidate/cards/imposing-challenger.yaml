@@ -1,0 +1,32 @@
+card: riftbound:imposing-challenger
+effects:
+  - kind: triggered
+    id: rules-move
+    active_zones: [base, battlefield]
+    event: {event: move, subject: {kind: entity, entity: {kind: self}}}
+    optional: true
+    targets:
+      - bind: move_to_battlefield
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+            - kind: compare
+              comparison: {kind: less}
+              left: {kind: derived_stat, entity: {kind: current_target}, stat: might}
+              right: {kind: derived_stat, entity: {kind: self}, stat: might}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: move_to_battlefield}
+        bind: mover
+        body:
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: entities, entities: [{kind: register, name: mover}]}
+              to: {kind: associated, relation: declared_move_destination, entity: {kind: register, name: mover}}
+              reason: relocate
+              preserve_orientation: true

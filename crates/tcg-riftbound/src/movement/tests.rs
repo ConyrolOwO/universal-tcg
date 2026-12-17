@@ -648,7 +648,9 @@ fn original_v136_standard_move_rolls_back_exhaust_when_placement_fails() {
         destination: missing,
     };
     assert!(matches!(
-        movement.pay_and_place(&mut entry.world, &mut pools, command, &units),
+        movement.pay_and_place(&mut entry.world, &mut pools, &PreparedMove {
+            command,turn:1,candidates:Vec::new(),max:2,charge:None,committed:None,
+        }, &units),
         Err(MoveError::Play(PlayError::State(tcg_core::WorldError::NoZone(zone)))) if zone == missing
     ));
     assert_eq!(pools, initial);

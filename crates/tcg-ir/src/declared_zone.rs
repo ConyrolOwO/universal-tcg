@@ -17,6 +17,7 @@ pub struct ZoneFirstRef<'a> {
     pub use_locked_zone: bool,
     pub target_in_selected_zone: bool,
     pub allow_target_in_any_zone: bool,
+    pub opponent_zone_kind: Option<SymbolRef<'a>>,
     pub(crate) play_slot: u32,
 }
 
@@ -36,7 +37,11 @@ impl ZoneFirstRef<'_> {
 
     /// Bind the physical zone after the game's destination and payment checks.
     pub fn bind_choice(self, host: &impl ExprHost, destination: ZoneId) -> Option<ZoneFirstChoice> {
-        (host.zone_kind(destination) == Some(self.zone_kind.id)).then_some(ZoneFirstChoice {
+        (host.zone_kind(destination) == Some(self.zone_kind.id)
+            || self
+                .opponent_zone_kind
+                .is_some_and(|k| host.zone_kind(destination) == Some(k.id)))
+        .then_some(ZoneFirstChoice {
             play_slot: self.play_slot,
             bind: self.bind.index,
             destination,
@@ -67,6 +72,7 @@ pub(super) fn read_zone_first<'a>(
             "use_locked_zone",
             "target_in_selected_zone",
             "allow_target_in_any_zone",
+            "opponent_zone_kind",
         ])?;
     Ok(ZoneFirstRef {
         target: fields.text("target")?,
@@ -86,6 +92,8 @@ pub(super) fn read_zone_first<'a>(
                 fields.boolean("target_in_selected_zone")
             })?
             .unwrap_or(false),
+        opponent_zone_kind: fields
+            .optional_extension("opponent_zone_kind", |v| reader.symbol(v, "zone"))?,
         allow_target_in_any_zone: fields
             .optional_extension("allow_target_in_any_zone", |_| {
                 fields.boolean("allow_target_in_any_zone")
@@ -95,13 +103,15 @@ pub(super) fn read_zone_first<'a>(
     })
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DeclaredZoneRef<'a> {
     pub target: TextRef<'a>,
     pub bind: TextRef<'a>,
     pub public_zones: Vec<SymbolRef<'a>>,
     pub target_controller_zones: Vec<SymbolRef<'a>>,
     pub exclude_current: bool,
+    pub required_if_available: Option<TextRef<'a>>,
+    pub following: Option<(TextRef<'a>, TextRef<'a>)>,
     pub(crate) play_slot: u32,
 }
 
@@ -112,9 +122,24 @@ pub struct DeclaredZoneChoice {
     pub(crate) bind: u32,
     pub(crate) target: EntityRef,
     pub(crate) destination: ZoneId,
+    pub(crate) following: Option<(u32, EntityRef, ZoneId)>,
 }
 
 impl DeclaredZoneChoice {
+    pub fn followed_by(mut self, other: Self) -> Option<Self> {
+        if self.play_slot != other.play_slot
+            || self.bind == other.bind
+            || self.following.is_some()
+            || other.following.is_some()
+        {
+            return None;
+        }
+        self.following = Some((other.bind, other.target, other.destination));
+        Some(self)
+    }
+    pub fn second_destination(self) -> Option<ZoneId> {
+        self.following.map(|value| value.2)
+    }
     pub const fn target(self) -> EntityRef {
         self.target
     }
@@ -125,6 +150,15 @@ impl DeclaredZoneChoice {
 }
 
 impl DeclaredZoneRef<'_> {
+    pub fn next_role(&self) -> Option<Self> {
+        let (target, bind) = self.following?;
+        Some(Self {
+            target,
+            bind,
+            following: None,
+            ..self.clone()
+        })
+    }
     /// Current controller's permitted zones come first, followed by public zones
     /// in physical order. A destination's effect restrictions resolve later.
     pub fn options(
@@ -179,6 +213,7 @@ impl DeclaredZoneRef<'_> {
             .then_some(DeclaredZoneChoice {
                 play_slot: self.play_slot,
                 bind: self.bind.index,
+                following: None,
                 target,
                 destination,
             })
@@ -225,6 +260,9 @@ pub(super) fn read_declared_zone<'a>(
             "public_zones",
             "target_controller_zones",
             "exclude_current",
+            "following_target",
+            "following_bind",
+            "required_if_available",
         ])?;
     let public_zones = fields.list("public_zones", |zone| reader.symbol(zone, "zone"))?;
     let target_controller_zones = fields.list("target_controller_zones", |zone| {
@@ -250,6 +288,17 @@ pub(super) fn read_declared_zone<'a>(
         public_zones,
         target_controller_zones,
         exclude_current: fields.boolean("exclude_current")?,
+        required_if_available: fields.optional_extension("required_if_available", |_| {
+            fields.text("required_if_available")
+        })?,
+        following: match (
+            fields.optional_extension("following_target", |_| fields.text("following_target"))?,
+            fields.optional_extension("following_bind", |_| fields.text("following_bind"))?,
+        ) {
+            (Some(t), Some(b)) if t != target && b != bind && t != b => Some((t, b)),
+            (None, None) => None,
+            _ => return Err(invalid("declared_zone.following")),
+        },
         play_slot,
     })
 }

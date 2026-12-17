@@ -182,6 +182,7 @@ pub(super) fn lower(
                         second: SECOND.into(),
                         distinct_locations: false,
                         same_controller: false,
+                        same_location: false,
                     }),
                     ..PlaySpec::default()
                 },

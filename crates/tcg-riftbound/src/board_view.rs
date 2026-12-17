@@ -453,6 +453,9 @@ pub(crate) struct BoardCatalog<'p> {
     resources: BTreeSet<u32>,
     stats: BTreeSet<u32>,
     target_restrictions: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    movement_charges: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    moves_this_turn: Option<u32>,
+    shield_value: Option<u32>,
     self_stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     unit_stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     unit_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -461,6 +464,8 @@ pub(crate) struct BoardCatalog<'p> {
     power_resources: Vec<ResourceId>,
     entry_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     resource_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    scoring_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    destination_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     extra_energy: Option<u32>,
     unit_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     showdown_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -542,11 +547,14 @@ impl<'p> BoardCatalog<'p> {
 
         let base = printed.iter().map(|card| card.base).collect::<Arc<[_]>>();
         let mut target_restrictions = BTreeMap::<_, Vec<_>>::new();
+        let mut movement_charges = BTreeMap::<_, Vec<_>>::new();
         let mut self_stats = BTreeMap::<_, Vec<_>>::new();
         let mut unit_stats = BTreeMap::<_, Vec<_>>::new();
         let mut unit_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut entry_rules = BTreeMap::<_, Vec<_>>::new();
         let mut resource_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut scoring_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut destination_rules = BTreeMap::<_, Vec<_>>::new();
         let mut unit_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut showdown_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut self_keywords = BTreeMap::<_, Vec<_>>::new();
@@ -573,11 +581,14 @@ impl<'p> BoardCatalog<'p> {
                         .map_err(|_| BoardError::InvalidRestriction(definition, slot))?;
                     let table = match spec.layer.name {
                         "restrictions" => &mut target_restrictions,
+                        "move_cost" | "additional_move_cost" => &mut movement_charges,
                         "self_stats" => &mut self_stats,
                         "unit_stats" => &mut unit_stats,
                         "unit_keywords" => &mut unit_keywords,
                         "entry_rules" => &mut entry_rules,
                         "resource_policy" => &mut resource_rules,
+                        "scoring_policy" => &mut scoring_rules,
+                        "destination_policy" => &mut destination_rules,
                         "unit_cost" => &mut unit_cost_rules,
                         "showdown_cost" => &mut showdown_cost_rules,
                         "self_keywords" => &mut self_keywords,
@@ -642,6 +653,9 @@ impl<'p> BoardCatalog<'p> {
             resources: symbols("resource").map(|(id, _)| id).collect(),
             stats,
             target_restrictions,
+            movement_charges,
+            moves_this_turn: crate::pack_symbol(pack, "counter", "moves_this_turn"),
+            shield_value: crate::pack_symbol(pack, "counter", "shield_value"),
             self_stats,
             unit_stats,
             unit_keywords,
@@ -657,6 +671,8 @@ impl<'p> BoardCatalog<'p> {
                 .collect(),
             entry_rules,
             resource_rules,
+            scoring_rules,
+            destination_rules,
             extra_energy: crate::pack_symbol(pack, "trait", "golden_income"),
             unit_cost_rules,
             showdown_cost_rules,
@@ -1202,8 +1218,59 @@ impl<'p> BoardView<'_, 'p> {
         self.world
     }
 
+    pub(crate) fn scoring_rule(&self, actor: SeatId, source: EntityRef, name: &str) -> bool {
+        let catalog = &self.model.catalog;
+        let Some(rules) = self
+            .card_definition(source)
+            .and_then(|id| catalog.scoring_rules.get(&id))
+        else {
+            return false;
+        };
+        let Some(id) = crate::pack_symbol(catalog.pack, "trait", name) else {
+            return false;
+        };
+        rules.iter().any(|rule| {
+            rule.modifiers_for_actor(self, source, source, actor)
+                .is_ok_and(|changes| changes.contains(&VmModifier::AddTrait(id)))
+        })
+    }
+
+    pub(crate) fn destination_surcharge(
+        &self,
+        actor: SeatId,
+        unit: EntityRef,
+        site: ZoneId,
+    ) -> Option<u32> {
+        let catalog = &self.model.catalog;
+        if catalog.destination_rules.is_empty() {
+            return None;
+        }
+        let source = self.site_card(site)?;
+        let rules = catalog
+            .destination_rules
+            .get(&self.card_definition(source)?)?;
+        let power = crate::pack_symbol(catalog.pack, "resource", "power_wild")?;
+        rules.iter().find_map(|rule| {
+            rule.modifiers_for_actor(self, source, unit, actor)
+                .ok()?
+                .into_iter()
+                .find_map(|change| match change {
+                    VmModifier::PlayCostIncrease { resource, amount } if resource == power => {
+                        Some(amount)
+                    }
+                    _ => None,
+                })
+        })
+    }
+
     pub(crate) fn restricts_site_action(&self, actor: SeatId, site: ZoneId, action: &str) -> bool {
         let catalog = &self.model.catalog;
+        if action == "play_unit"
+            && self.zone_kind(site) == catalog.battlefield_kind
+            && self.restricts_entry_rule(actor, "play_away_from_base")
+        {
+            return true;
+        }
         let Some(target) = self.site_card(site) else {
             return false;
         };
@@ -1217,6 +1284,63 @@ impl<'p> BoardView<'_, 'p> {
         std::iter::once(target)
             .chain(legend)
             .any(|source| self.restricts_action_on(actor, source, target, action))
+    }
+
+    pub(crate) fn charges_for_move(
+        &self,
+        actor: SeatId,
+        site: ZoneId,
+    ) -> Result<[(u32, u32); 2], VmError> {
+        let catalog = &self.model.catalog;
+        let mut amounts = [(0_u32, 0_u32); 2];
+        for &id in self.world.members(site).unwrap_or_default() {
+            let Some(source) = self.world.bind_entity(id) else {
+                continue;
+            };
+            let Some(specs) = self
+                .card_definition(source)
+                .and_then(|card| catalog.movement_charges.get(&card))
+            else {
+                continue;
+            };
+            for spec in specs {
+                let fees = &mut amounts[usize::from(spec.layer.name == "additional_move_cost")];
+                for item in spec.modifiers_for_actor(self, source, source, actor)? {
+                    let VmModifier::PlayCostIncrease { resource, amount } = item else {
+                        return Err(VmError::Malformed("expected move charge"));
+                    };
+                    let slot = if Some(resource)
+                        == crate::pack_symbol(catalog.pack, "resource", "energy")
+                    {
+                        &mut fees.0
+                    } else if Some(resource)
+                        == crate::pack_symbol(catalog.pack, "resource", "power_wild")
+                    {
+                        &mut fees.1
+                    } else {
+                        return Err(VmError::Malformed("unsupported move charge"));
+                    };
+                    *slot = slot.saturating_add(amount);
+                }
+            }
+        }
+        Ok(amounts)
+    }
+
+    pub(crate) fn blocks_retreat(&self, actor: SeatId, unit: EntityRef) -> bool {
+        let catalog = &self.model.catalog;
+        self.world.entities().any(|(id, state)| {
+            catalog.target_restrictions.contains_key(&state.definition)
+                && self.restricts_action_on(
+                    actor,
+                    EntityRef {
+                        entity: id,
+                        incarnation: state.incarnation,
+                    },
+                    unit,
+                    "move_to_base",
+                )
+        })
     }
 
     pub(crate) fn restricts_local_unit_site_action(
@@ -1704,6 +1828,10 @@ impl ExprHost for BoardView<'_, '_> {
             .flatten()
     }
 
+    fn active_player(&self) -> Option<SeatId> {
+        self.services.history.active_player()
+    }
+
     fn derived_stat(&self, entity: EntityRef, stat: u32) -> Option<i32> {
         if self.model.catalog.combat.combat_might == Some(stat) {
             let (site, attacker) = self.services.facts.combat_site?;
@@ -1730,6 +1858,19 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn counter(&self, entity: EntityRef, counter: u32) -> Option<i32> {
+        if self.model.catalog.moves_this_turn == Some(counter) {
+            return Some(self.services.history.move_count(entity));
+        }
+        if self.model.catalog.shield_value == Some(counter) {
+            let keyword = crate::pack_symbol(self.model.catalog.pack, "keyword", "Shield")?;
+            let printed = self
+                .model
+                .catalog
+                .combat
+                .printed_amount(self.card_definition(entity)?, keyword)?;
+            let amount = printed.checked_add(self.extra_keyword_amount(entity, keyword)?)?;
+            return i32::try_from(amount).ok();
+        }
         if self.link_snapshot == Some(entity)
             && self.model.catalog.combat.in_combat == Some(counter)
             && let Some(in_combat) = self.combat_snapshot

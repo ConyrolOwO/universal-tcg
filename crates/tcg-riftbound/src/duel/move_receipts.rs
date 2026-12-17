@@ -135,18 +135,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             power: self.rules.runes.wild(),
         };
         for capture in captures {
-            let spec = self.rules.triggers.declaration(&capture)?;
-            if spec.optional
-                || spec.finalization_cost.is_some()
-                || spec.usage_limit.is_some()
-                || !spec.targets.is_empty()
-                || spec.player_target.is_some()
-                || spec.zone_target.is_some()
-            {
-                return Err(VmError::Malformed(
-                    "immediate Add cannot declare or pay an ordinary ability",
-                )
-                .into());
+            if capture.has_declaration() {
+                let spec = self.rules.triggers.declaration(&capture)?;
+                if spec.optional
+                    || spec.finalization_cost.is_some()
+                    || spec.usage_limit.is_some()
+                    || !spec.targets.is_empty()
+                    || spec.player_target.is_some()
+                    || spec.zone_target.is_some()
+                {
+                    return Err(VmError::Malformed(
+                        "immediate Add cannot declare or pay an ordinary ability",
+                    )
+                    .into());
+                }
             }
             let mut vm = Vm::new(
                 self.pack,

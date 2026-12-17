@@ -126,7 +126,10 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
         | (Q(P::TokenProducer { .. }), 0x2a3) => DeclineOrSkip,
         (Q(P::DeploymentObject { .. }), 0x238)
         | (Q(P::SpellObject { .. }), 0x228)
-        | (Q(P::TriggerObjectFee { .. } | P::TriggerFee { .. }), 0x2d2 | 0x2d3 | 0x2d6 | 0x2b3)
+        | (
+            Q(P::TriggerObjectFee { .. } | P::TriggerFee { .. }),
+            0x2d2 | 0x2d3 | 0x2d6 | 0x2d7 | 0x2b3,
+        )
         | (Q(P::EmpowerCost { .. }), 0x28a)
         | (Q(P::SpellBuff { .. }), 0x2d4) => PaySacOrDiscard,
         (Q(P::EquipmentHost { .. }), 0x287) | (Q(P::GrantedAttachment { .. }), 0x2c3 | 0x2c4) => {
@@ -137,6 +140,7 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
         (Q(P::InstructedUnit { .. }), 0x291) if c.flags & 1 != 0 => PlayAlt1,
         (Q(P::InstructedUnit { .. }), 0x291) | (Q(P::InstructedSpellPlay { .. }), 0x292) => Play,
         (Q(P::SplitDamage { .. }), 0x285) | (Phase::Combat, 0x346 | 0x348) => ChooseAllocate,
+        (Phase::Effect, 0x344) if c.flags & 1 != 0 => ChooseAllocate,
         (Phase::Effect, 0x344) if c.subject.is_none() => mode(c.aux).unwrap_or(SelectTarget),
         (Phase::Effect, 0x344)
         | (Phase::Combat, 0x345 | 0x347)
@@ -192,7 +196,7 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
     Ok(CandidateClass::Executable(verb))
 }
 fn abstract_mode(phase: Phase, c: &CandidateAction) -> bool {
-    matches!((phase,c.kind),(Phase::Effect,0x344) if c.subject.is_none())
+    matches!((phase,c.kind),(Phase::Effect,0x344) if c.subject.is_none() && c.flags & 1 == 0)
         || matches!(
             (phase, c.kind),
             (
@@ -225,6 +229,8 @@ pub(super) fn needs_option(phase: Phase, c: &CandidateAction, large: bool) -> bo
             )
         )
         || matches!(phase, Phase::TriggerOrder)
+        // A destination surcharge is independent of the unit's acceleration route.
+        || matches!((phase, c.kind), (Phase::Priority(P::Choice { .. }), 0x200) if c.flags & 0x40 != 0)
         || matches!(
             (phase, c.kind),
             (
@@ -246,7 +252,8 @@ pub(super) struct ActivationRoute {
 }
 
 fn amount_choice(c: &CandidateAction) -> bool {
-    matches!(c.kind, 0x285 | 0x346 | 0x348 | 0x299) || (c.kind == 0x260 && c.flags & 1 != 0)
+    matches!(c.kind, 0x285 | 0x346 | 0x348 | 0x299)
+        || (matches!(c.kind, 0x260 | 0x344) && c.flags & 1 != 0)
 }
 
 fn activation_route(definition: u32, ordinal: usize) -> ActivationRoute {
@@ -913,6 +920,75 @@ mod tests {
     use super::*;
     use std::num::NonZeroU32;
     use tcg_core::SeatId;
+
+    #[test]
+    fn destination_surcharges_and_remaining_trigger_modes_keep_distinct_options() {
+        let phase = Phase::Priority(P::Choice {
+            request: NonZeroU32::new(1).unwrap(),
+            actor: SeatId::new(0).unwrap(),
+        });
+        let action = |kind, flags| CandidateAction {
+            kind,
+            aux: 3,
+            cost_ref: 0,
+            flags,
+            subject: tcg_core::observation::OpaqueHandle::new(1),
+            target: None,
+        };
+        for route in [0, 1, 17, 33, 49] {
+            let normal = action(0x200, route);
+            let paid = action(0x200, route | 0x40);
+            assert_eq!(classify(phase, &normal), classify(phase, &paid));
+            assert!(!needs_option(phase, &normal, false));
+            assert!(needs_option(phase, &paid, false));
+        }
+        let fee = Phase::Priority(P::TriggerObjectFee {
+            request: NonZeroU32::new(2).unwrap(),
+            actor: SeatId::new(0).unwrap(),
+        });
+        assert_eq!(
+            classify(fee, &action(0x2d7, 0)).unwrap(),
+            CandidateClass::Executable(Verb::PaySacOrDiscard)
+        );
+        let mut options = BTreeSet::new();
+        for slot in [1, 3] {
+            let trigger = action(0x341, slot);
+            assert_eq!(
+                classify(Phase::TriggerOrder, &trigger).unwrap(),
+                CandidateClass::Executable(Verb::ChooseOrder)
+            );
+            assert!(needs_option(Phase::TriggerOrder, &trigger, false));
+            assert!(options.insert([trigger.kind, trigger.aux, trigger.flags]));
+        }
+    }
+
+    #[test]
+    fn resolving_payment_uses_unique_integer_paths_without_consuming_modal_slots() {
+        let choices: Vec<_> = (0..64)
+            .map(|aux| CandidateAction {
+                kind: 0x344,
+                subject: None,
+                target: None,
+                cost_ref: 0,
+                aux,
+                flags: 1,
+            })
+            .collect();
+        assert!(!large_modal(Phase::Effect, &choices));
+        let amount = |c: &CandidateAction| u32::from(c.aux);
+        let domain = Domain::sparse(choices.iter().map(amount).collect::<Vec<_>>());
+        let mut seen = BTreeSet::new();
+        for c in &choices {
+            assert!(amount_choice(c));
+            assert_eq!(
+                classify(Phase::Effect, c).unwrap(),
+                CandidateClass::Executable(Verb::ChooseAllocate)
+            );
+            let path = domain.encode(amount(c)).unwrap();
+            assert_eq!(domain.decode(&path), Some(amount(c)));
+            assert!(seen.insert(path));
+        }
+    }
 
     #[test]
     fn resource_conversion_uses_integer_paths_only_for_variable_amounts() {

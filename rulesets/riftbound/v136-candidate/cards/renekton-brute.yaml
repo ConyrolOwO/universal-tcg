@@ -1,0 +1,35 @@
+card: riftbound:renekton-brute
+static_abilities:
+  - id: rules-empowered
+    active_zones: [base, battlefield]
+    layer: self_keywords
+    filter: {kind: entity, entity: {kind: self}}
+    condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: empowered}, right: {kind: constant, value: 0}}
+    modifiers:
+      - {kind: add_keyword, keyword: Deflect}
+      - {kind: add_keyword, keyword: Ganking}
+effects:
+  - kind: activated
+    id: rules-grow
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-threshold
+    active_zones: [base, battlefield]
+    event: {event: might_ten_threshold_up, subject: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: emit_intent
+        intent: {kind: set_counter, target: {kind: self}, counter: empowered, amount: {kind: constant, value: 1}}

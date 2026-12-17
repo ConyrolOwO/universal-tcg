@@ -235,6 +235,14 @@ pub enum PlayModifier {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Intent {
+    /// Commit a variable resource payment during resolution. Its receipt exposes the amount.
+    PayCost {
+        cost: Box<super::declarations::Cost>,
+    },
+    RestrictPlayUntilTurnEnd {
+        player: PlayerExpr,
+        card_type: String,
+    },
     /// Counter the preceding chain item and route its physical card to its owner.
     CounterChainItem {
         item: ChainItemExpr,

@@ -1,0 +1,22 @@
+card: riftbound:hungry-wolf
+effects:
+  - kind: activated
+    id: rules-ready
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    condition: {kind: compare, comparison: {kind: greater}, left: {kind: player_metric, player: {kind: actor}, metric: turn_enemy_unit_targets}, right: {kind: constant, value: 0}}
+    usage_limit: {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_order, amount: {kind: constant, value: 1}}
+    body:
+      - op: emit_intent
+        intent: {kind: set_orientation, target: {kind: self}, orientation: ready}
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}

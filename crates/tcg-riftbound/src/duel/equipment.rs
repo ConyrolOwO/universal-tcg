@@ -51,6 +51,7 @@ pub(super) struct EquipmentBallot {
 #[derive(Clone, Copy)]
 enum EquipmentStage {
     Host,
+    Destination(EntityRef),
     Cost { target: Option<EntityRef> },
 }
 
@@ -69,6 +70,7 @@ impl EquipmentBallot {
     pub(super) const fn selected_host(&self) -> Option<EntityRef> {
         match self.stage {
             EquipmentStage::Host => None,
+            EquipmentStage::Destination(target) => Some(target),
             EquipmentStage::Cost { target } => target,
         }
     }
@@ -88,8 +90,13 @@ impl EquipmentBallot {
     }
 
     pub(super) fn visible_request(&self, viewer: SeatId, current: bool) -> Option<NonZeroU32> {
-        (viewer == self.choice.actor && current && matches!(self.stage, EquipmentStage::Host))
-            .then_some(self.request)
+        (viewer == self.choice.actor
+            && current
+            && matches!(
+                self.stage,
+                EquipmentStage::Host | EquipmentStage::Destination(_)
+            ))
+        .then_some(self.request)
     }
 
     pub(super) fn visible_cost_request(&self, viewer: SeatId, current: bool) -> Option<NonZeroU32> {
@@ -119,12 +126,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(relation) = self.rules.action_observers.attached else {
             return Ok(());
         };
-        let equipment = &self.rules.gear_activations;
+        let gear_type = pack_symbol(self.pack, "card_type", "gear");
+        let deploy = pack_symbol(self.pack, "keyword", "Deploy");
         let board = self.view();
         let zones = self.zones();
         // CR 107.1.c.1, 149.3 and 718.5.e–g. Control of the host and
         // equipment are independent. An attached card follows its host even
-        // into the other base. Only an unattached card is recalled at cleanup.
+        // into the other base. Any non-Deploy, non-Unit, unattached Gear away
+        // from its controller's base is recalled at cleanup.
         let bases = (0..self.world().seat_count())
             .filter_map(SeatId::new)
             .filter_map(|seat| zones.owned(seat, SeatZone::Base));
@@ -137,7 +146,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .flat_map(|zone| self.world().members(zone).into_iter().flatten())
             .filter_map(|&id| {
                 let gear = self.world().bind_entity(id)?;
-                if !equipment.is_equipment(board.card_definition(gear)?) {
+                if !gear_type.is_some_and(|kind| board.has_card_type(gear, kind) == Some(true))
+                    || self.is_unit(gear)
+                    || deploy.is_some_and(|kw| board.has_keyword(gear, kw) == Some(true))
+                {
                     return None;
                 }
                 let host = self.facts.relation_target(relation, gear);
@@ -333,7 +345,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             stage,
         });
         Ok(match stage {
-            EquipmentStage::Host => PrioritySubmission::EquipmentHost(request),
+            EquipmentStage::Host | EquipmentStage::Destination(_) => {
+                PrioritySubmission::EquipmentHost(request)
+            }
             EquipmentStage::Cost { .. } => PrioritySubmission::EquipmentCost(request),
         })
     }
@@ -407,7 +421,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let choice = self
             .equipment_ballot()
             .filter(|ballot| {
-                ballot.request == response.request && matches!(ballot.stage, EquipmentStage::Host)
+                ballot.request == response.request
+                    && matches!(
+                        ballot.stage,
+                        EquipmentStage::Host | EquipmentStage::Destination(_)
+                    )
             })
             .ok_or(BallotError::StaleRequest)?
             .choice;
@@ -431,7 +449,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let ballot = self
             .equipment_ballot()
             .filter(|ballot| {
-                ballot.request == response.request && matches!(ballot.stage, EquipmentStage::Host)
+                ballot.request == response.request
+                    && matches!(
+                        ballot.stage,
+                        EquipmentStage::Host | EquipmentStage::Destination(_)
+                    )
             })
             .ok_or(BallotError::StaleRequest)?;
         let choice = ballot.choice;
@@ -458,6 +480,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .and_then(|subject| observer.resolve_handle(self.world(), subject))
             .filter(|&host| Some(host) == action.subject)
             .ok_or(BallotError::StaleProjection)?;
+        if let EquipmentStage::Destination(target) = ballot.stage {
+            let id = self.activate_with_object_cost(choice, Some(target), None, &[host])?;
+            self.invalidate_priority_ballot();
+            self.capture_announced_targets(id, actor)?;
+            return Ok(PrioritySubmission::Activation(id));
+        }
+        if self.chooses_battlefield_from_base(choice, host) {
+            let actions = self
+                .battlefield_sources()
+                .map(|field| ActionSpec {
+                    kind: SELECT_ACTIVATION_TARGET,
+                    subject: Some(field.card),
+                    ..Default::default()
+                })
+                .collect();
+            return self.publish_equipment_ballot(
+                choice,
+                EquipmentStage::Destination(host),
+                ChoiceSchema::Option,
+                actions,
+            );
+        }
         if let Some(mut donors) = self.activation_exhaust_donors(choice)? {
             if self.requires_distinct_donor(choice) {
                 donors.retain(|&donor| donor != host);
@@ -696,6 +740,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<VmOutcome> {
         if eligibility != AttachmentEligibility::Eligible
             || gear == host
+            || self.is_unit(gear)
             || self.rules.action_observers.attached != Some(relation)
         {
             return Ok(applied(0, None));

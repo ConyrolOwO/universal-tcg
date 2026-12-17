@@ -339,7 +339,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.stage_instructed_unit(rules, origin.source)
     }
 
-    pub(super) fn offer_hand_unit(
+    pub(super) fn offer_filtered_unit(
         &mut self,
         request: tcg_ir::vm::OfferPlayRequest,
         grant: tcg_ir::play_spec::PlayGrantRef<'_>,
@@ -352,9 +352,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice.into());
         };
         let actor = request.player;
+        let zone = match grant.origin_zones.as_slice() {
+            [zone] if zone.name == "hand" => SeatZone::Hand,
+            [zone] if zone.name == "trash" => SeatZone::Trash,
+            _ => return Err(VmError::InvalidChoice.into()),
+        };
         let source = self
             .zones()
-            .owned(actor, SeatZone::Hand)
+            .owned(actor, zone)
             .ok_or(VmError::InvalidChoice)?;
         let entry = self
             .turn

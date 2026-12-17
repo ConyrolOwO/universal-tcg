@@ -1,0 +1,33 @@
+card: riftbound:unforgiven
+effects:
+  - kind: activated
+    id: rules-move
+    active_zones: [legend]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 2}}
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    targets:
+      - bind: move_from_or_to_base
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: move_from_or_to_base}
+        bind: mover
+        body:
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: entities, entities: [{kind: register, name: mover}]}
+              to: {kind: associated, relation: declared_move_destination, entity: {kind: register, name: mover}}
+              reason: relocate
+              preserve_orientation: true

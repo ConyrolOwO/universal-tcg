@@ -1,0 +1,7 @@
+card: riftbound:reckoner-s-arena
+static_abilities:
+  - id: rules-scoring
+    active_zones: [battlefields]
+    layer: scoring_policy
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers: [{kind: add_trait, trait_id: hold_activates_conquer}]

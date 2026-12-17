@@ -179,6 +179,7 @@ impl<C> TurnFlow<C> {
             history: TurnHistory::from_pack(pack, 2)?.with_match(
                 ScoreTrack::new(2, &entry.zones.fields)?,
                 entry.turns_started,
+                first,
             ),
             phase,
             turn: 1,
@@ -441,6 +442,7 @@ impl<C> TurnFlow<C> {
         self.order = order;
         self.turn = next_turn;
         self.history.set_turns_started(index, count);
+        self.history.set_active_player(next.seat);
         self.phase = TurnPhase::Awaken;
         *pools = next_pools;
         Ok(next)

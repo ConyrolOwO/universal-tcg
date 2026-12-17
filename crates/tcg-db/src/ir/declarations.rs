@@ -123,6 +123,13 @@ pub struct DeclaredZoneSelection {
     pub public_zones: Vec<String>,
     pub target_controller_zones: Vec<String>,
     pub exclude_current: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following_bind: Option<String>,
+    /// An auxiliary role with count [0, 1] that must be chosen if its filter matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_if_available: Option<String>,
 }
 
 /// Lock a location first, then declare an object in the required location.
@@ -142,6 +149,8 @@ pub struct ZoneFirstSelection {
     pub target_in_selected_zone: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_target_in_any_zone: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opponent_zone_kind: Option<String>,
 }
 
 /// Select a physical zone before choosing the associated required target.
@@ -176,6 +185,8 @@ pub struct OrderedTargetPair {
     pub distinct_locations: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub same_controller: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_location: bool,
 }
 
 /// A finalized item declared before commitment and revalidated for resolution.
@@ -681,6 +692,9 @@ pub struct PaidResourceThreshold {
 pub enum TriggerCapture {
     #[default]
     Current,
+    /// Declare one of the modal effects from this source for the same event.
+    /// Each alternative has its own targets and usage limit.
+    Modal,
     SourceLastKnown,
     /// Use the original source snapshot and bind its last occupied zone.
     SourceLastKnownOrigin,

@@ -274,6 +274,7 @@ pub(super) struct TokenPlacementContext<'a> {
     pub world: &'a WorldState,
     pub zones: Zones,
     pub fields: &'a [BattlefieldControl],
+    pub additional_fields: &'a [ZoneId],
     pub window: Window,
     pub accelerations: &'a [(DeploymentAcceleration, CostBundle)],
 }
@@ -588,9 +589,11 @@ impl TokenPlays {
                 .active_battlefields(context.world)
                 .filter(|&site| {
                     token.kind == DeploymentKind::Gear
-                        || context.fields.iter().any(|control| {
-                            control.site == site && control.controller == Some(token.actor)
-                        }) && permits_field(token.actor, site)
+                        || (context.additional_fields.contains(&site)
+                            || context.fields.iter().any(|control| {
+                                control.site == site && control.controller == Some(token.actor)
+                            }))
+                            && permits_field(token.actor, site)
                 }),
         );
         Ok(Some((token, destinations)))
@@ -766,6 +769,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
     }
 
+    // CR 185.2.a,d. A free-location unit token receives ordinary destination
+    // permissions. Re-evaluate grants and blockers before committing the ballot.
+    fn additional_token_fields(&self, token: &PendingToken) -> Vec<ZoneId> {
+        if token.kind != DeploymentKind::Unit || token.destination.is_some() {
+            return Vec::new();
+        }
+        let Some(unit) = pack_symbol(self.pack, "card_type", "unit") else {
+            return Vec::new();
+        };
+        let view = self.view();
+        if !view.grants_lone_enemy_play(token.actor, token.object) {
+            return Vec::new();
+        }
+        self.battlefield_control()
+            .iter()
+            .map(|field| field.site)
+            .filter(|&site| {
+                crate::deployment::lone_enemy_at(self.world(), &view, token.actor, site, unit)
+            })
+            .collect()
+    }
+
     /// The current Chain item stays in cleanup while the token controller chooses.
     pub(super) fn open_token_destination(&mut self) -> Result<bool> {
         let Some(token) = self.token_plays.pending.front() else {
@@ -788,6 +813,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             TokenPlacementContext {
                 world: &self.entry.world,
                 zones: self.entry.zones,
+                additional_fields: &self.additional_token_fields(token),
                 fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
                 window: self.turn.priority().window(),
                 accelerations: &accelerations,
@@ -841,6 +867,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             TokenPlacementContext {
                 world: &self.entry.world,
                 zones: self.entry.zones,
+                additional_fields: &self.additional_token_fields(&token),
                 fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
                 window,
                 accelerations: &accelerations,
@@ -940,16 +967,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         token: QueuedTokenPlay,
     ) -> Result<ChainProgress> {
         let zones = self.zones();
-        let additional_ready = token.kind == DeploymentKind::Unit
-            && (self.facts.grants_ready_entry(token.actor)
-                || self
-                    .view()
-                    .restricts_entry_rule(token.actor, "enter_exhausted")
-                || self.view().restricts_site_action(
-                    token.actor,
-                    token.destination,
-                    "enter_exhausted",
-                ));
+        let additional_ready = self
+            .view()
+            .restricts_entry_rule(token.actor, "token_enter_exhausted")
+            || token.kind == DeploymentKind::Unit
+                && (self.facts.grants_ready_entry(token.actor)
+                    || self
+                        .view()
+                        .restricts_entry_rule(token.actor, "enter_exhausted")
+                    || self.view().restricts_site_action(
+                        token.actor,
+                        token.destination,
+                        "enter_exhausted",
+                    ));
         self.turn.priority_mut().begin_resolution(id)?;
         let entered = token.enter(&mut self.entry.world, zones, additional_ready)?;
         let entry = entered.entry;

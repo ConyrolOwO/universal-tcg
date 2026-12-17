@@ -77,8 +77,8 @@ pub(crate) fn encode_opening_with_inventory<R: RngSource + Clone>(
         let count = view.zone_total(hand).unwrap_or(0);
         PlayerHeaderVec {
             is_own: s == actor,
-            win_target: 8,
-            distance_to_win: 8,
+            win_target: opening.victory_target(),
+            distance_to_win: opening.victory_target(),
             pending_hold_score: Some(0),
             one_shot_discount: Some(0),
             one_shot_power_discount: Some(0),

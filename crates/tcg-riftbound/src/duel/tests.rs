@@ -1,7 +1,18 @@
 use std::fs;
 
+#[path = "batch10_spells.rs"]
+mod batch10_spells;
+
 #[path = "audit_regression_tests.rs"]
 mod audit_regression_tests;
+#[path = "batch10_auras.rs"]
+mod batch10_auras;
+#[path = "batch10_movement.rs"]
+mod batch10_movement;
+#[path = "batch10_orientation.rs"]
+mod batch10_orientation;
+#[path = "batch10_sites.rs"]
+mod batch10_sites;
 #[path = "batch1_combat_and_choice_tests.rs"]
 mod batch1_combat_and_choice_tests;
 #[path = "batch2_battlefields.rs"]

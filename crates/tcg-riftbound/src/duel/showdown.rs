@@ -5,6 +5,34 @@ use crate::movement::{ShowdownStart, UnitMove};
 use super::*;
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    /// A single attack produces one Disarm announcement per attacker.
+    /// Keep the first declaration's locks and snapshot all other values now.
+    pub(super) fn combine_disarm(&self, captures: &mut Vec<CapturedTrigger>) -> Result<()> {
+        let mut first = std::collections::BTreeMap::<EntityRef, usize>::new();
+        let mut index = 0;
+        while index < captures.len() {
+            let capture = &captures[index];
+            if capture.has_declaration() {
+                let spec = self.rules.triggers.declaration(capture)?;
+                if spec.keyword.is_some_and(|key| key.name == "Disarm") {
+                    let at = *first.entry(capture.origin.source).or_insert(index);
+                    if at != index {
+                        let penalty = activation_receipts::disarm_penalty(spec)
+                            .ok_or(VmError::Malformed("missing Disarm modifier"))?;
+                        captures[at].extra_disarm = captures[at]
+                            .extra_disarm
+                            .checked_add(penalty)
+                            .ok_or(VmError::Malformed("Disarm total overflow"))?;
+                        captures.remove(index);
+                        continue;
+                    }
+                }
+            }
+            index += 1;
+        }
+        Ok(())
+    }
+
     fn capture_combat_site_event(
         &mut self,
         name: &str,
@@ -185,6 +213,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(applied(0, None));
         }
         if counter != self.rules.showdown_members.empowered_counter() {
+            if Some(counter) == pack_symbol(self.pack, "counter", "buff") && amount == 0 {
+                if self.view().counter(target, counter).unwrap_or_default() <= 0 {
+                    return Ok(applied(0, None));
+                }
+                self.spend_unit_buff(target)?;
+                return Ok(applied(1, None));
+            }
             self.facts.set_counter(target, counter, amount);
             if amount <= 0 && counter == self.rules.combat.damage_counter() {
                 self.damage_effects.credits.forget(target);
@@ -247,6 +282,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         to: ZoneId,
         arrived: Option<EntityRef>,
     ) -> Result<()> {
+        self.release_stale_legends()?;
         if let Some(object) = arrived {
             self.move_host_attachments(object, to)?;
         }
@@ -270,6 +306,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         routes: impl IntoIterator<Item = VmMoveRoute>,
     ) -> Result<VmOutcome> {
+        let (moves, charge) = self.relocation_plan(actor, routes)?;
+        self.commit_relocations(actor, moves, charge)
+    }
+
+    pub(super) fn relocation_plan(
+        &self,
+        actor: SeatId,
+        routes: impl IntoIterator<Item = VmMoveRoute>,
+    ) -> Result<(Vec<UnitMove>, layers::MoveCharge)> {
         let zones = self.zones();
         let unit_type =
             pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
@@ -300,9 +345,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if (origin_field.is_none() && base != Some(location.zone))
                 || (!zones.is_battlefield(self.world(), destination) && base != Some(destination))
                 || (base == Some(destination)
-                    && self
+                    && (self
                         .view()
-                        .restricts_site_action(actor, location.zone, "move_to_base"))
+                        .restricts_site_action(actor, location.zone, "move_to_base")
+                        || self.view().blocks_retreat(actor, unit)))
                 || self.turn_effects.movement_locks.contains(&(actor, unit))
                 || (actor != controller
                     && self.view().attachments_for(unit).any(|gear| {
@@ -325,12 +371,57 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 origin_controller: origin_field.and_then(|site| site.controller),
             });
         }
+        // CR 204.4. Charge each destination once for its complete simultaneous
+        // group. A swap can have two different sets of affected sites.
+        let mut charge = layers::MoveCharge::default();
+        for field in self.battlefield_control() {
+            let count = moves.iter().filter(|m| m.destination == field.site).count();
+            if count > 0 {
+                charge.accumulate(self.view().charges_for_move(actor, field.site)?, count);
+            }
+        }
+        Ok((moves, charge))
+    }
+
+    pub(super) fn commit_relocations(
+        &mut self,
+        actor: SeatId,
+        moves: Vec<UnitMove>,
+        charge: layers::MoveCharge,
+    ) -> Result<VmOutcome> {
         if moves.is_empty() {
             return Ok(applied(0, None));
         }
+        let unit_type =
+            pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
+        let price = if charge.free() {
+            None
+        } else {
+            let Some(costs) = self.quote_move_charge(actor, charge) else {
+                return Ok(applied(0, None));
+            };
+            Some(costs)
+        };
 
         let world = &mut self.entry.world;
         let mark = world.begin()?;
+        let pools = if let Some(costs) = price {
+            match self.rules.runes.stage_trigger_cost(
+                world,
+                &self.resources,
+                actor,
+                moves[0].before.entity,
+                &costs,
+            ) {
+                Ok(pools) => Some(pools),
+                Err(error) => {
+                    world.rollback(mark)?;
+                    return Err(error.into());
+                }
+            }
+        } else {
+            None
+        };
         for route in &moves {
             let destination = route.destination;
             let moved = world
@@ -355,6 +446,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         world.commit(mark)?;
+        if let Some(pools) = pools {
+            self.resources = pools;
+        }
 
         for route in &moves {
             self.observe_board_departure(
@@ -434,8 +528,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let candidate = (actor, site);
         if !self.move_contests.contains(&candidate)
             && self
-                .rules
-                .movement
+                .movement()
                 .showdown_at(
                     &self.entry.world,
                     &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
@@ -457,7 +550,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(());
         }
         while let Some((actor, site)) = self.move_contests.front().copied() {
-            if let Some(showdown) = self.rules.movement.showdown_at(
+            if let Some(showdown) = self.movement().showdown_at(
                 &self.entry.world,
                 &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
                 actor,

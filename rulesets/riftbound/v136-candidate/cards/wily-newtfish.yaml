@@ -1,0 +1,16 @@
+card: riftbound:wily-newtfish
+static_abilities:
+  - id: rules-strength
+    active_zones: [base, battlefield]
+    layer: self_stats
+    filter: {kind: entity, entity: {kind: self}}
+    condition: {kind: compare, comparison: {kind: greater}, left: {kind: player_metric, player: {kind: actor}, metric: turn_gained_experience}, right: {kind: constant, value: 0}}
+    modifiers:
+      - {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+  - id: rules-movement
+    active_zones: [base, battlefield]
+    layer: self_keywords
+    filter: {kind: entity, entity: {kind: self}}
+    condition: {kind: compare, comparison: {kind: greater}, left: {kind: player_metric, player: {kind: actor}, metric: turn_gained_experience}, right: {kind: constant, value: 0}}
+    modifiers:
+      - {kind: add_keyword, keyword: Ganking}

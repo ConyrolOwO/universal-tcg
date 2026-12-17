@@ -67,24 +67,31 @@ impl TriggerTargetGroup {
         } else {
             !capture.optional && !capture.payment_required
         };
-        if !capture.has_declaration() || !supported_fee {
-            return Ok(None);
-        }
-        let spec = triggers.declaration(capture)?;
-        let [target] = spec.targets.as_slice() else {
-            return Ok(None);
-        };
-        if spec.zone_target.is_some()
-            || (after_fee && target.group_constraint.is_some())
-            || (target.group_constraint.is_some() && target.distinct_zones.is_none())
-            || target.count[0] != 0
-            || target.count[1] == 0
+        let offers;
+        let (offer, distinct_zones) = if let Some(offered) = capture.scheduled_selection.as_deref()
         {
-            return Ok(None);
-        }
-        let offers = triggers.target_offers(capture, context.host, &TargetBindings::new())?;
-        let [offer] = offers.as_slice() else {
-            return Ok(None);
+            (offered, None)
+        } else {
+            if !capture.has_declaration() || !supported_fee {
+                return Ok(None);
+            }
+            let spec = triggers.declaration(capture)?;
+            let [target] = spec.targets.as_slice() else {
+                return Ok(None);
+            };
+            if spec.zone_target.is_some()
+                || (after_fee && target.group_constraint.is_some())
+                || (target.group_constraint.is_some() && target.distinct_zones.is_none())
+                || target.count[0] != 0
+                || target.count[1] == 0
+            {
+                return Ok(None);
+            }
+            offers = triggers.target_offers(capture, context.host, &TargetBindings::new())?;
+            let [offer] = offers.as_slice() else {
+                return Ok(None);
+            };
+            (offer, target.distinct_zones)
         };
         let mut actions = Vec::new();
         let mut waivers = Vec::new();
@@ -104,7 +111,7 @@ impl TriggerTargetGroup {
                 ..ActionSpec::default()
             });
         }
-        if waivers.is_empty() || target.count[1] < 2 {
+        if waivers.is_empty() || offer.count[1] < 2 {
             actions.retain(|action| {
                 action.cost_ref == 0
                     || funds
@@ -113,7 +120,7 @@ impl TriggerTargetGroup {
             });
         }
         let max = offer.count[1].min(u16::try_from(actions.len()).unwrap_or(u16::MAX));
-        let locations = target.distinct_zones.map(|_| LocationChoices {
+        let locations = distinct_zones.map(|_| LocationChoices {
             remaining: locations.into_iter().collect(),
             offered: actions.iter().filter_map(|action| action.subject).collect(),
             selected: Vec::new(),

@@ -321,6 +321,7 @@ fn symbol_namespace(field: &str, variant: Option<&str>) -> Option<&'static str> 
         | "origin_zones"
         | "public_zones"
         | "target_controller_zones"
+        | "opponent_zone_kind"
         | "zone"
         | "zone_kind"
         | "private_zone"

@@ -171,6 +171,13 @@ pub enum VmPlayModifier {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VmIntent {
+    PayCost {
+        resources: Vec<u32>,
+    },
+    RestrictPlayUntilTurnEnd {
+        player: SeatId,
+        card_type: u32,
+    },
     /// Remove the original lower chain item if game rules permit this counter.
     /// A physical card is sent to the corresponding zone of its owner.
     CounterChainItem {
@@ -430,6 +437,25 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
         let args = Fields::node(self.program, node)?;
         let tag = self.tag(node)?;
         Ok(match tag {
+            t if t == symbol_tag("pay_cost") => {
+                let node = args.node_id("cost")?;
+                if self.tag(node)? != symbol_tag("variable_resource") {
+                    return Err(VmError::Malformed("unsupported resolving payment"));
+                }
+                let cost = Fields::node(self.program, node)?;
+                let resources = cost
+                    .list("resources")?
+                    .iter()
+                    .map(|cell| symbol_id(self.pack, &cell.value, "resource"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                VmIntent::PayCost { resources }
+            }
+            t if t == symbol_tag("restrict_play_until_turn_end") => {
+                VmIntent::RestrictPlayUntilTurnEnd {
+                    player: self.context.player(args.node_id("player")?)?,
+                    card_type: self.symbol(args, "card_type", "card_type")?,
+                }
+            }
             t if t == symbol_tag("counter_chain_item") => VmIntent::CounterChainItem {
                 item: super::chain_item(
                     self.program,

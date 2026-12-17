@@ -1,0 +1,22 @@
+card: riftbound:breakneck-mech
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-mech
+    active_zones: [base, battlefield]
+    layer: unit_keywords
+    filter: {kind: all, filters: [{kind: card_type, card_type: unit}, {kind: controlled_by, player: {kind: actor}}, {kind: trait, trait_name: Mech}]}
+    modifiers:
+      - {kind: add_keyword, keyword: Deflect}
+      - {kind: add_keyword, keyword: Ganking}
+  - id: rules-entry
+    active_zones: [chain]
+    layer: restrictions
+    filter: {kind: entity, entity: {kind: self}}
+    condition: {kind: compare, comparison: {kind: greater}, left: {kind: count, entities: {kind: matching, filter: {kind: all, filters: [{kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}, {kind: trait, trait_name: Mech}, {kind: not, filter: {kind: entity, entity: {kind: self}}}, {kind: controlled_by, player: {kind: actor}}]}}}, right: {kind: constant, value: 0}}
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

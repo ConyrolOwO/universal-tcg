@@ -775,6 +775,22 @@ impl<'p> Vm<'p> {
         {
             return Err(VmError::InvalidArguments(slot));
         }
+        match (declared.following, choice.following) {
+            (Some((role, bind)), Some((name, object, zone)))
+                if bind.index == name
+                    && frame.blocks[0]
+                        .scope
+                        .targets
+                        .get(&role.index)
+                        .is_none_or(|picked| {
+                            picked.is_empty() || picked.as_slice() == [object]
+                        }) =>
+            {
+                frame.inputs.insert(name, VmValue::Zone(zone));
+            }
+            (None, None) => {}
+            _ => return Err(VmError::InvalidArguments(slot)),
+        }
         frame
             .inputs
             .insert(choice.bind, VmValue::Zone(choice.destination));

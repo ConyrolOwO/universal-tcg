@@ -1,0 +1,63 @@
+card: riftbound:rumble-hotheaded
+static_abilities:
+  - id: rules-mech
+    active_zones: [base, battlefield]
+    layer: unit_keywords
+    filter: {kind: all, filters: [{kind: card_type, card_type: unit}, {kind: controlled_by, player: {kind: actor}}, {kind: trait, trait_name: Mech}]}
+    modifiers:
+      - {kind: add_keyword, keyword: Assault}
+effects:
+  - kind: triggered
+    id: rules-recycle
+    active_zones: [battlefield]
+    event: {event: conquer, subject: {kind: entity, entity: {kind: self}}}
+    optional: true
+    targets:
+      - bind: mech
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+            - {kind: card_type, card_type: unit}
+            - {kind: trait, trait_name: Mech}
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter: &donor {kind: all, filters: [{kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}, {kind: card_type, card_type: unit}, {kind: controlled_by, player: {kind: actor}}, {kind: not, filter: {kind: entity, entity: {kind: self}}}]}
+          right: {kind: constant, value: 0}
+        else: []
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            count: [1, 1]
+            filter: *donor
+            visibility: public
+            bind: donor
+          - op: for_each
+            entities: {kind: register, name: donor}
+            bind: recycled
+            body:
+              - op: bind
+                bind: discount
+                value: {kind: int, value: {kind: derived_stat, entity: {kind: register, name: recycled}, stat: might}}
+              - op: emit_intent
+                intent: {kind: move_to_owner, cards: {kind: register, name: donor}, zone: deck}
+              - op: offer_play
+                player: {kind: actor}
+                optional: false
+                grant:
+                  origin_zones: [trash]
+                  target_filter: {kind: entity, entity: {kind: target, bind: mech}}
+                  timing: {kind: immediate}
+                  cost_override:
+                    kind: discount
+                    adjustments:
+                      - {resource: energy, amount: {kind: max, left: {kind: constant, value: 0}, right: {kind: register, name: discount}}, floor: 0}
+                  duration: {kind: static}

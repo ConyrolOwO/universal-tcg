@@ -1,0 +1,35 @@
+card: riftbound:neeko-blending-in
+effects:
+  - kind: triggered
+    id: rules-add
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: greater}
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter: &reserves
+              kind: all
+              filters:
+                - {kind: card_type, card_type: legend}
+                - {kind: in_zone, zone: {kind: owned, zone: battlefield_reserve, owner: {kind: actor}}}
+        right: {kind: constant, value: 0}
+    body:
+      - op: select_cards
+        player: {kind: actor}
+        filter: *reserves
+        count: [1, 1]
+        visibility: private_search
+        bind: chosen
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: register, name: chosen}
+          to: {kind: owned, zone: legend, owner: {kind: actor}}
+          reason: effect
+          preserve_orientation: true

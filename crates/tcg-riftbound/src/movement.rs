@@ -148,6 +148,8 @@ impl Movement<'_> {
 
 #[derive(Clone)]
 pub struct PreparedMove {
+    max: u16,
+    charge: Option<(crate::resources::RuneRules, CostBundle)>,
     command: MoveCommand,
     turn: u32,
     candidates: Vec<MoveCandidate>,
@@ -155,6 +157,18 @@ pub struct PreparedMove {
 }
 
 impl PreparedMove {
+    pub(crate) fn limit(&mut self, max: u16) {
+        self.max = self.max.min(max);
+    }
+
+    pub(crate) fn quote(&mut self, rules: &crate::resources::RuneRules, cost: Option<CostBundle>) {
+        self.charge = cost.map(|cost| (rules.clone(), cost));
+    }
+
+    pub(crate) fn needs_price(&self) -> bool {
+        self.committed.is_none()
+    }
+
     pub const fn command(&self) -> MoveCommand {
         self.command
     }
@@ -166,7 +180,7 @@ impl PreparedMove {
     pub fn schema(&self) -> ChoiceSchema {
         ChoiceSchema::Set {
             min: 1,
-            max: self.candidates.len() as u16,
+            max: self.max,
         }
     }
 
@@ -247,6 +261,7 @@ impl From<HistoryError> for MoveError {
 
 #[derive(Clone)]
 pub struct Movement<'p> {
+    granted_units: Vec<EntityRef>,
     pack: &'p ArchivedGamePack,
     zones: Zones,
     unit: u32,
@@ -257,6 +272,11 @@ pub struct Movement<'p> {
 }
 
 impl<'p> Movement<'p> {
+    pub(crate) fn granting_units(mut self, entities: impl Iterator<Item = EntityRef>) -> Self {
+        self.granted_units.extend(entities);
+        self
+    }
+
     pub fn from_archive(pack: &'p ArchivedGamePack, zones: Zones) -> Result<Self, MoveError> {
         let symbol = |namespace, name| {
             pack_symbol(pack, namespace, name).ok_or(MoveError::MissingSymbol(name))
@@ -266,6 +286,7 @@ impl<'p> Movement<'p> {
             pack,
             zones,
             unit: symbol("card_type", "unit")?,
+            granted_units: Vec::new(),
             base: narrow(symbol("zone", "base")?, "base")?,
             battlefield: narrow(symbol("zone", "battlefield")?, "battlefield")?,
             ganking: narrow(symbol("keyword", "Ganking")?, "Ganking")?,
@@ -320,6 +341,8 @@ impl<'p> Movement<'p> {
             return Err(MoveError::NoCandidates);
         }
         Ok(PreparedMove {
+            max: candidates.len() as u16,
+            charge: None,
             command,
             turn: turn.turn(),
             candidates,
@@ -336,7 +359,10 @@ impl<'p> Movement<'p> {
     ) -> Result<MoveCommit<'r>, MoveError> {
         let mut ordered = picks.to_vec();
         ordered.sort_unstable();
-        if ordered.is_empty() || ordered.windows(2).any(|pair| pair[0] == pair[1]) {
+        if ordered.is_empty()
+            || ordered.len() > usize::from(request.max)
+            || ordered.windows(2).any(|pair| pair[0] == pair[1])
+        {
             return Err(MoveError::InvalidSelection);
         }
         if request.committed.is_none() {
@@ -414,7 +440,7 @@ impl<'p> Movement<'p> {
                 },
             )?;
         }
-        let payment = self.pay_and_place(state.world, state.resources, command, &units)?;
+        let payment = self.pay_and_place(state.world, state.resources, request, &units)?;
         *state.turn.history_mut() = history;
         for field in state
             .fields
@@ -437,9 +463,10 @@ impl<'p> Movement<'p> {
         &self,
         world: &mut WorldState,
         resources: &mut ResourcePools,
-        command: MoveCommand,
+        prepared: &PreparedMove,
         units: &[UnitMove],
     ) -> Result<PaymentReceipt, MoveError> {
+        let command = prepared.command;
         let objects: Vec<_> = units.iter().map(|unit| unit.before.entity).collect();
         let selection = TargetSelection {
             spec: TargetSpec {
@@ -449,7 +476,20 @@ impl<'p> Movement<'p> {
             },
             objects,
         };
-        let policy = MovePayment { units, command };
+        let policy = MovePayment {
+            units,
+            command,
+            runes: prepared.charge.as_ref().map(|(runes, _)| runes),
+        };
+        let mut costs = prepared
+            .charge
+            .as_ref()
+            .map(|(_, costs)| costs.clone())
+            .unwrap_or_default();
+        costs.stages.push(vec![Payment::Objects {
+            action: EXHAUST_AND_PLACE,
+            selection: selection.clone(),
+        }]);
         let request = PlayRequest {
             actor: command.actor,
             source: selection.objects[0],
@@ -460,12 +500,7 @@ impl<'p> Movement<'p> {
             },
             modes: Vec::new(),
             targets: Vec::new(),
-            costs: CostBundle {
-                stages: vec![vec![Payment::Objects {
-                    action: EXHAUST_AND_PLACE,
-                    selection,
-                }]],
-            },
+            costs,
         };
         Ok(play(world, resources, &policy, &request)?.receipt)
     }
@@ -541,7 +576,9 @@ impl<'p> Movement<'p> {
             .filter_map(|&id| {
                 let state = world.entity(id)?;
                 let card = self.pack.cards.get(state.definition.0 as usize)?;
-                has_type(card, self.unit).then_some((world.bind_entity(id)?, state))
+                let object = world.bind_entity(id)?;
+                (has_type(card, self.unit) || self.granted_units.contains(&object))
+                    .then_some((object, state))
             })
     }
 
@@ -583,7 +620,7 @@ impl<'p> Movement<'p> {
             || (location.zone != base && origin_field.is_none())
             || state.controller != command.actor
             || state.orientation != READY
-            || !has_type(card, self.unit)
+            || !(has_type(card, self.unit) || self.granted_units.contains(&candidate.unit))
         {
             return None;
         }
@@ -615,11 +652,24 @@ impl<'p> Movement<'p> {
 }
 
 struct MovePayment<'a> {
+    runes: Option<&'a crate::resources::RuneRules>,
     units: &'a [UnitMove],
     command: MoveCommand,
 }
 
 impl PlayPolicy for MovePayment<'_> {
+    fn produce(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        ability: u16,
+        source: EntityRef,
+    ) -> Result<(), PlayError> {
+        self.runes
+            .and_then(|rules| rules.produce(context, actor, ability, source))
+            .unwrap_or(Err(PlayError::UnsupportedPayment(ability)))
+    }
+
     fn timing_allows(&self, _: &WorldState, actor: SeatId, _: EntityRef, timing: u16) -> bool {
         actor == self.command.actor && timing == MAIN
     }

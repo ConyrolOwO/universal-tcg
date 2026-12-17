@@ -137,6 +137,9 @@ fn declaration(profile: Profile) -> (PlaySpec, Vec<Instruction>, TimingOverride)
             vec!["base".into()]
         },
         exclude_current: true,
+        following_target: None,
+        following_bind: None,
+        required_if_available: None,
     };
     let filter = target_filter(profile);
     let timing = if matches!(profile, Profile::Ride) {

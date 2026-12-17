@@ -1,0 +1,20 @@
+card: riftbound:the-arena-s-greatest
+effects:
+  - kind: triggered
+    id: rules-point
+    active_zones: [battlefields]
+    event:
+      event: beginning_phase_start
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: equal}
+        left: {kind: player_metric, player: {kind: actor}, metric: turns_started}
+        right: {kind: constant, value: 1}
+    body:
+      - op: emit_intent
+        intent:
+          kind: award_points
+          player: {kind: actor}
+          count: {kind: constant, value: 1}

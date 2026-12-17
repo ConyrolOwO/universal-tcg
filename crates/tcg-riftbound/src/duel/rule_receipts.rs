@@ -47,6 +47,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let Some(controller) = self.controller(object) else {
                 continue;
             };
+            if controller != actor
+                && unit.is_some_and(|kind| self.has_card_type(object, kind) == Some(true))
+            {
+                self.turn.history_mut().record_enemy_unit_choice(actor)?;
+            }
             if eligible
                 && controller != actor
                 && self

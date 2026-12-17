@@ -1,0 +1,43 @@
+card: riftbound:void-assault
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: own_main_priority}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: mover
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: controlled_by, player: {kind: actor}}
+    - bind: enemy
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+  declared_zone: {target: mover, bind: destination, public_zones: [battlefield], target_controller_zones: [base], exclude_current: true, following_target: enemy, following_bind: next_site}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: mover}
+          to: {kind: input, name: destination}
+          reason: relocate
+          preserve_orientation: true
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: enemy}
+          to: {kind: input, name: next_site}
+          reason: relocate
+          preserve_orientation: true

@@ -106,6 +106,7 @@ impl std::error::Error for ScoreError {}
 /// Uses one bit per battlefield ZoneId and does not allocate on clone or score.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScoreTrack {
+    victory_target: NonZeroU32,
     battlefields: u128,
     scored: [u128; SeatId::MAX_SEATS as usize],
     points: [u32; SeatId::MAX_SEATS as usize],
@@ -113,6 +114,14 @@ pub struct ScoreTrack {
 }
 
 impl ScoreTrack {
+    pub fn victory_target(&self) -> u32 {
+        self.victory_target.get()
+    }
+
+    pub(crate) fn set_victory_target(&mut self, target: NonZeroU32) {
+        self.victory_target = target;
+    }
+
     /// Apply points awarded by a resolving effect. The host supplies its current
     /// prevention policy and performs victory cleanup at the enclosing boundary.
     pub fn resolve_points_intent(
@@ -155,6 +164,7 @@ impl ScoreTrack {
             known |= bit;
         }
         Ok(Self {
+            victory_target: VICTORY_SCORE,
             battlefields: known,
             scored: [0; SeatId::MAX_SEATS as usize],
             points: [0; SeatId::MAX_SEATS as usize],

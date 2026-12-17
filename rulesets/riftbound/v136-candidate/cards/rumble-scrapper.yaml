@@ -1,0 +1,21 @@
+card: riftbound:rumble-scrapper
+static_abilities:
+  - id: rules-mech
+    active_zones: [base, battlefield]
+    layer: unit_stats
+    filter: {kind: all, filters: [{kind: controlled_by, player: {kind: actor}}, {kind: card_type, card_type: unit}, {kind: trait, trait_name: Mech}]}
+    modifiers:
+      - {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+effects:
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event: {event: hold, subject: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:mech
+          count: {kind: constant, value: 1}
+          destination: {kind: fixed, zone: {kind: owned, zone: base, owner: {kind: actor}}}

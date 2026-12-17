@@ -1,0 +1,43 @@
+card: riftbound:bullet-time
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: site
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: battlefield}
+          - {kind: zone_kind, zone: battlefields}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: pay_cost
+          cost: {kind: variable_resource, resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order], bind: paid}
+        bind: receipt
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: &amount {kind: outcome_actual_count, outcome: receipt}
+          right: {kind: constant, value: 0}
+        then:
+          - op: emit_intent
+            intent:
+              kind: deal_group_damage
+              targets:
+                kind: zone_members
+                zone: {kind: associated, relation: site, entity: {kind: target, bind: site}}
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+              amount: *amount

@@ -1,0 +1,22 @@
+card: riftbound:royal-entourage
+effects:
+  - kind: triggered
+    id: rules-legend
+    active_zones: [base, battlefield]
+    event: {event: completed_play, subject: {kind: entity, entity: {kind: self}}}
+    targets:
+      - bind: legend
+        count: [1, 1]
+        item_filter: {kind: all, filters: [{kind: zone_kind, zone: legend}, {kind: card_type, card_type: legend}]}
+    body:
+      - op: choose_mode
+        player: {kind: actor}
+        modes:
+          - id: ready
+            body:
+              - op: emit_intent
+                intent: {kind: set_group_orientation, targets: {kind: target, bind: legend}, orientation: ready}
+          - id: exhaust
+            body:
+              - op: emit_intent
+                intent: {kind: set_group_orientation, targets: {kind: target, bind: legend}, orientation: exhausted}

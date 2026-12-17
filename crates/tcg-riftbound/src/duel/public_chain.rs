@@ -289,6 +289,7 @@ impl DuelObservation<'_> {
                 source_handle: self.public_handle(activation.paid.source),
                 declared_card_def: Some(activation.definition),
                 target_handles: self.public_target_handles(&activation.declared),
+                target_zone: activation.move_destination,
                 ..view(PublicChainItemKind::Activation)
             },
             Item::Trigger { prepared, declared } => {
@@ -302,6 +303,7 @@ impl DuelObservation<'_> {
                     target_zone: prepared
                         .declared_field()
                         .map(|field| field.zone)
+                        .or(prepared.move_destination)
                         .or(scoring_site),
                     target_player: prepared.player_target(),
                     is_scoring_trigger: scoring_site.is_some(),

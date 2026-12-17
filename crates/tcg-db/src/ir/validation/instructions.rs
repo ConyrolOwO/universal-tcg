@@ -322,6 +322,27 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
                 )),
             }
         }
+        Intent::PayCost { cost } => {
+            let crate::ir::declarations::Cost::VariableResource { resources, bind } = cost.as_ref()
+            else {
+                return Err(invalid(
+                    "a resolving payment requires a variable resource cost",
+                ));
+            };
+            require_name(bind, "receipt")?;
+            if resources.is_empty()
+                || resources.iter().collect::<BTreeSet<_>>().len() != resources.len()
+            {
+                return Err(invalid("expected a nonempty set of resources"));
+            }
+            resources
+                .iter()
+                .try_for_each(|resource| ctx.require("resource", resource).map(|_| ()))
+        }
+        Intent::RestrictPlayUntilTurnEnd { player, card_type } => {
+            check_player(ctx, scope, player)?;
+            ctx.require("card_type", card_type).map(|_| ())
+        }
         Intent::WinGame { player } => check_player(ctx, scope, player),
         Intent::InspectReorder { max_count: 0, .. } => Err(invalid("empty inspection limit")),
         Intent::InspectTop { player, zone } | Intent::InspectReorder { player, zone, .. } => {

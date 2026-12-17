@@ -1,0 +1,64 @@
+card: riftbound:blast-cone
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event: {event: play_card, subject: {kind: entity, entity: {kind: self}}}
+    optional: true
+    targets:
+      - bind: move_to_location
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: move_to_location}
+        bind: mover
+        body:
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: entities, entities: [{kind: register, name: mover}]}
+              to: {kind: associated, relation: declared_move_destination, entity: {kind: register, name: mover}}
+              reason: relocate
+              preserve_orientation: true
+  - kind: triggered
+    id: rules-stun
+    active_zones: [base, battlefield]
+    event:
+      event: move
+      player: {kind: actor}
+      subject: {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    optional: true
+    capture: event_subject
+    finalization_cost:
+      stages:
+        - payments:
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: &stun_target
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: entity, entity: {kind: input, name: event_subject}}
+                - {kind: card_type, card_type: unit}
+                - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          grants: [{keyword: Stun}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: *stun_target
+          layer: restrictions
+          modifier: {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}
+          duration: {kind: until_end_of_turn}

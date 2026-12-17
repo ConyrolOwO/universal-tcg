@@ -49,6 +49,8 @@ pub struct ActivatedGear {
     pub(super) slot: u16,
     pub(crate) targets: TargetBindings,
     pub(crate) declared: Vec<EntityRef>,
+    pub(super) move_destination: Option<ZoneId>,
+    pub(super) source_destination: Option<ZoneId>,
     pub(super) allows_concealed_targets: bool,
 }
 
@@ -67,6 +69,8 @@ impl ActivatedGear {
             slot,
             targets,
             declared,
+            move_destination: None,
+            source_destination: None,
             allows_concealed_targets: false,
         }
     }
@@ -288,6 +292,8 @@ fn self_filter(program: RuleProgram<'_>, filter: u32) -> Option<bool> {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum BodyProfile {
+    ExchangePositions,
+    RelocateFromLegend,
     RelocateSelf,
     RelocateOther,
     RelocateToDonor,
@@ -295,6 +301,7 @@ enum BodyProfile {
     Granted { targeted: bool },
     DestroySelf,
     EmpowerSelf,
+    StrengthenSelf,
     DisempowerTarget,
     ReplayLinkedUnit,
     ReplayBoundCards,
@@ -319,6 +326,8 @@ impl BodyProfile {
         matches!(
             self,
             Self::Granted { targeted: true }
+                | Self::ExchangePositions
+                | Self::RelocateFromLegend
                 | Self::Equip
                 | Self::ReturnObject
                 | Self::ShowdownRecall
@@ -360,6 +369,33 @@ impl BodyProfile {
 
 fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option<BodyProfile> {
     let program = spec.program();
+    // A self modifier can be preceded by a ready instruction in the same ability.
+    let emits_on_self = |op: u32, tag: &str| -> Option<bool> {
+        if program.opcode(op).ok()? != Opcode::EmitIntent {
+            return Some(false);
+        }
+        let ArchivedCellValue::Node(node) =
+            archived_field(program.instruction_fields(op).ok()?, "intent")?
+        else {
+            return None;
+        };
+        if program.node(node.to_native()).ok()?.tag.to_native() != symbol_tag(tag) {
+            return Some(false);
+        }
+        let ArchivedCellValue::Node(target) =
+            archived_field(program.node_fields(node.to_native()).ok()?, "target")?
+        else {
+            return None;
+        };
+        Some(program.node(target.to_native()).ok()?.tag.to_native() == symbol_tag("self"))
+    };
+    if let [prior @ .., stat] = spec.body.as_slice()
+        && emits_on_self(*stat, "add_modifier") == Some(true)
+        && (prior.is_empty()
+            || matches!(prior,[op] if emits_on_self(*op, "set_orientation") == Some(true)))
+    {
+        return Some(BodyProfile::StrengthenSelf);
+    }
     if let [inspect, draw, credit] = spec.body.as_slice()
         && spec.allow_consumed_source
         && [(*inspect,"inspect_reorder"), (*draw,"draw"), (*credit,"add_resource")].into_iter()
@@ -485,6 +521,31 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
             });
         }
         op @ (Opcode::ForEach | Opcode::Branch) => {
+            if op == Opcode::ForEach
+                && spec.targets.len() == 1
+                && let Some(ArchivedCellValue::List(body)) = archived_field(fields, "body")
+                && let Some(ArchivedCellValue::Instruction(first)) = program
+                    .operands_in(body)
+                    .ok()?
+                    .first()
+                    .map(|field| &field.value)
+            {
+                let i = first.to_native();
+                if program.opcode(i).ok()? == Opcode::EmitIntent
+                    && let Some(ArchivedCellValue::Node(node)) =
+                        archived_field(program.instruction_fields(i).ok()?, "intent")
+                    && program.node(node.to_native()).ok()?.tag.to_native()
+                        == symbol_tag("move_along_routes")
+                {
+                    return Some(BodyProfile::ExchangePositions);
+                }
+                if program.opcode(i).ok()? == Opcode::EmitIntent
+                    && spec.targets[0].bind.value == "move_from_or_to_base"
+                    && matches!(spec.active_zones.as_slice(),[zone] if zone.name=="legend")
+                {
+                    return Some(BodyProfile::RelocateFromLegend);
+                }
+            }
             if op == Opcode::ForEach
                 && exhaust_donor_filter(spec).is_some()
                 && spec.cost.stages[0].payments.iter().any(|p| {
@@ -667,7 +728,11 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 == 1)
         && !spec.objects_before_targets
         && spec.usage_limit.is_none_or(|limit| {
-            body.has_exhaust_donor()
+            (body.has_exhaust_donor()
+                || matches!(
+                    body,
+                    BodyProfile::StrengthenSelf | BodyProfile::ExchangePositions
+                ))
                 && limit.scope == UsageScope::PerIncarnation
                 && limit.reset == UsageReset::PerTurn
         })
@@ -679,7 +744,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
         }
         && spec.condition.is_some()
         && matches!(spec.timing, TimingRef::Named(timing) if timing.name ==
-            if body == BodyProfile::ReactiveDraw { "reaction" } else if body.is_legend_action() || matches!(body,BodyProfile::BanishReplaySelf | BodyProfile::RelocateSelf | BodyProfile::RelocateToDonor | BodyProfile::RestrictTarget) { "action" } else { "own_main_priority" })
+            if body == BodyProfile::ReactiveDraw { "reaction" } else if body.is_legend_action() || matches!(body,BodyProfile::BanishReplaySelf | BodyProfile::RelocateSelf | BodyProfile::RelocateToDonor | BodyProfile::RestrictTarget | BodyProfile::ExchangePositions) { "action" } else { "own_main_priority" })
         && spec
             .active_zones
             .iter()
@@ -864,10 +929,13 @@ impl<'p> GearActivations<'p> {
                         && !matches!(
                             body,
                             BodyProfile::EmpowerSelf
+                                | BodyProfile::StrengthenSelf
                                 | BodyProfile::DisempowerTarget
                                 | BodyProfile::ReactiveDraw
                                 | BodyProfile::RelocateSelf
                                 | BodyProfile::RelocateOther
+                                | BodyProfile::ExchangePositions
+                                | BodyProfile::RelocateFromLegend
                                 | BodyProfile::RestrictTarget
                                 | BodyProfile::BanishReplaySelf
                                 | BodyProfile::BattlefieldGear
@@ -1737,6 +1805,56 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(plan.choices)
     }
 
+    pub(super) fn valid_declared_mover(&self, activation: &ActivatedGear) -> Result<bool> {
+        let Some(destination) = activation.move_destination else {
+            return Ok(true);
+        };
+        let [mover] = activation.declared.as_slice() else {
+            return Ok(false);
+        };
+        let profile = self
+            .rules
+            .gear_activations
+            .profiles
+            .iter()
+            .find(|p| p.slot == activation.slot)
+            .ok_or(BallotError::StaleRequest)?;
+        let [target] = profile.spec.targets.as_slice() else {
+            return Ok(false);
+        };
+        let board = self.view();
+        let eval = EvalContext {
+            pack: self.pack,
+            program: profile.spec.program(),
+            host: &board,
+            actor: activation.paid.actor,
+            source: activation.paid.source,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: &activation.targets,
+        };
+        let base = self.zones().owned(activation.paid.actor, SeatZone::Base);
+        if profile.body == BodyProfile::RelocateFromLegend
+            && Some(destination) != base
+            && self.entity_zone(*mover) != base
+        {
+            return Ok(false);
+        }
+        Ok(target
+            .matches_resolution(&eval, *mover)
+            .map_err(VmError::from)?)
+    }
+
+    pub(super) fn chooses_battlefield_from_base(
+        &self,
+        choice: GearActivationOption,
+        target: EntityRef,
+    ) -> bool {
+        self.rules.gear_activations.profiles.iter().any(|profile| {
+            profile.slot == choice.slot && profile.body == BodyProfile::RelocateFromLegend
+        }) && self.entity_zone(target) == self.zones().owned(choice.actor, SeatZone::Base)
+    }
+
     pub(super) fn activation_targets(
         &self,
         choice: GearActivationOption,
@@ -2096,6 +2214,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             _ => return Err(BallotError::InvalidOption.into()),
         }
+        let (move_destination, source_destination) = match (profile.body, target) {
+            (BodyProfile::ExchangePositions, Some(other)) => {
+                (self.entity_zone(choice.source), self.entity_zone(other))
+            }
+            (BodyProfile::RelocateFromLegend, Some(other))
+                if self.chooses_battlefield_from_base(choice, other) =>
+            {
+                let [anchor] = selected else {
+                    return Err(BallotError::InvalidOption.into());
+                };
+                let field = self
+                    .battlefield_sources()
+                    .find(|field| field.card == *anchor)
+                    .ok_or(BallotError::StaleRequest)?;
+                (Some(field.site), None)
+            }
+            (BodyProfile::RelocateFromLegend, Some(_)) => {
+                (self.zones().owned(choice.actor, SeatZone::Base), None)
+            }
+            _ => (None, None),
+        };
         let mut donor = None;
         if let Some(exhaust) = exhaust {
             let [selected] = selected else {
@@ -2133,7 +2272,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             );
         } else if let Some(card_cost) = &card_cost {
             request.costs.stages[0].push(card_cost.payment(selected)?);
-        } else if !selected.is_empty() {
+        } else if !selected.is_empty() && profile.body != BodyProfile::RelocateFromLegend {
             return Err(BallotError::InvalidOption.into());
         }
         let policy = ActivationPayment {
@@ -2249,6 +2388,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             slot: choice.slot,
             targets,
             declared: target.into_iter().collect(),
+            move_destination,
+            source_destination,
             allows_concealed_targets,
         };
         if let Some(before) = destroy_pools {

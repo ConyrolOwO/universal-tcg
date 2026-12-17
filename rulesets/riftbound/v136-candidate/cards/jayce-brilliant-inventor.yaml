@@ -1,0 +1,40 @@
+card: riftbound:jayce-brilliant-inventor
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event: {event: completed_play, subject: {kind: entity, entity: {kind: self}}}
+    optional: true
+    targets:
+      - bind: object
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}, {kind: zone_kind, zone: legend}, {kind: zone_kind, zone: runes}]}
+            - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+            - {kind: orientation, orientation: exhausted}
+    body:
+      - op: emit_intent
+        intent: {kind: set_group_orientation, targets: {kind: target, bind: object}, orientation: ready}
+  - kind: triggered
+    id: rules-first-gear
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      completed_play: {card_type: gear, card_only: true}
+      condition: {kind: compare, comparison: {kind: equal}, left: {kind: player_metric, player: {kind: actor}, metric: turn_finalized_non_token_gears}, right: {kind: constant, value: 1}}
+    optional: true
+    targets:
+      - bind: object
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}, {kind: zone_kind, zone: legend}, {kind: zone_kind, zone: runes}]}
+            - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+            - {kind: orientation, orientation: exhausted}
+    body:
+      - op: emit_intent
+        intent: {kind: set_group_orientation, targets: {kind: target, bind: object}, orientation: ready}

@@ -1,0 +1,67 @@
+card: riftbound:shadow-dash
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: own_main_priority}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  alt_routes:
+    - id: from_trash
+      origin_zones: [trash]
+      timing: {kind: named, timing: own_main_priority}
+      cost_override:
+        kind: alternative
+        cost:
+          stages:
+            - payments:
+                - {kind: resource, resource: energy, amount: {kind: constant, value: 5}}
+                - {kind: resource, resource: power_wild, amount: {kind: constant, value: 2}}
+      condition:
+        kind: matches
+        entity: {kind: self}
+        filter: {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+      exit_replacement: {kind: owned, zone: banish, owner: {kind: actor}}
+  targets:
+    - bind: mover
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+  zone_first: {bind: field, target: mover, zone_kind: battlefield, actor_object_type: unit}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: mover}
+          to: {kind: input, name: field}
+          reason: relocate
+          preserve_orientation: true
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: equal}
+          left:
+            kind: count
+            entities: &allies
+              kind: zone_members
+              zone: {kind: input, name: field}
+              filter:
+                kind: all
+                filters:
+                  - {kind: card_type, card_type: unit}
+                  - {kind: controlled_by, player: {kind: actor}}
+          right: {kind: constant, value: 2}
+        then:
+          - op: emit_intent
+            intent:
+              kind: add_group_modifier
+              targets: *allies
+              layer: add_might
+              modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+              duration: {kind: until_end_of_turn}

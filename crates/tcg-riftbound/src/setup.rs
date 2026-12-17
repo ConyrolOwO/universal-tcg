@@ -392,6 +392,7 @@ impl<'pack> PreparedOpening<'pack> {
 
 #[derive(Clone)]
 pub struct Opening<R> {
+    victory_target: u32,
     entry: DuelEntry<R>,
     progress: OpeningProgress,
 }
@@ -444,6 +445,7 @@ impl<R: RngSource + Clone> Opening<R> {
             draw(&mut world, zones, &mut events, seat, OPENING_DRAW)?;
         }
         let mut opening = Self {
+            victory_target: opening_victory_target(prepared.pack, &world, &battlefields)?,
             entry: DuelEntry {
                 world,
                 rng,
@@ -475,6 +477,11 @@ impl<R: RngSource + Clone> Opening<R> {
 
     pub const fn first(&self) -> SeatId {
         self.entry.first
+    }
+
+    /// Score threshold implied by the selected sites, before the first turn.
+    pub const fn victory_target(&self) -> u32 {
+        self.victory_target
     }
 
     pub const fn battlefields(&self) -> &[SelectedBattlefield; 2] {
@@ -781,6 +788,61 @@ impl PreparedDeck {
         }
         Ok(self.extra_legends.clone())
     }
+}
+
+fn opening_victory_target(
+    pack: &ArchivedGamePack,
+    world: &WorldState,
+    fields: &[SelectedBattlefield],
+) -> Result<u32, OpeningError> {
+    use tcg_ir::{eval::ExprHost, static_spec::read_static_spec, vm::VmModifier};
+    use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus};
+    // No turn history exists during a mulligan. Only public, unconditional
+    // static grants on the selected battlefield objects are visible here.
+    struct Selected<'w>(&'w WorldState);
+    impl ExprHost for Selected<'_> {
+        fn entities(&self) -> Vec<EntityRef> {
+            self.0
+                .entities()
+                .filter_map(|(id, _)| self.0.bind_entity(id))
+                .collect()
+        }
+        fn is_live(&self, object: EntityRef) -> bool {
+            self.0.resolve_entity(object).is_some()
+        }
+        fn entity_zone(&self, object: EntityRef) -> Option<ZoneId> {
+            Some(self.0.locate(object.entity)?.zone)
+        }
+        fn zone_kind(&self, zone: ZoneId) -> Option<u32> {
+            Some(u32::from(self.0.zone(zone)?.kind))
+        }
+    }
+    let mut target = crate::points::VICTORY_SCORE.get();
+    let Some(increase) = pack_symbol(pack, "trait", "increased_victory_score") else {
+        return Ok(target);
+    };
+    for field in fields {
+        let card = &pack.cards[field.definition.0 as usize];
+        let start = card.slots.start.to_native();
+        for slot in start..start + card.slots.len.to_native() {
+            let effect = &pack.bytecode.slots[slot as usize];
+            if matches!(effect.kind, ArchivedSlotKind::StaticAbility)
+                && matches!(effect.status, ArchivedSlotStatus::Executable)
+            {
+                let spec = read_static_spec(pack, field.definition, slot)
+                    .map_err(|_| OpeningError::InvalidPack("site modifier"))?;
+                if spec.layer.name == "scoring_policy"
+                    && spec
+                        .modifiers_for_actor(&Selected(world), field.card, field.card, A)
+                        .is_ok_and(|changes| changes.contains(&VmModifier::AddTrait(increase)))
+                {
+                    target += 1;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(target)
 }
 
 fn check_first(first: Option<SeatId>) -> Result<(), OpeningError> {

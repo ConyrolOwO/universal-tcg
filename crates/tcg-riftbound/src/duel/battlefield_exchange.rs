@@ -551,6 +551,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     self.facts = before_facts;
                     return Err(VmError::HostFailure(error.to_string()));
                 }
+                self.refresh_victory_target();
                 self.board_resolution.affects_lethality(event.actor);
                 Ok(HostStep::Complete(()))
             }

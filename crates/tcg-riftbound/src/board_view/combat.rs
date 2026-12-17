@@ -21,7 +21,11 @@ pub(super) struct CombatLayers<'p> {
 
 impl<'p> CombatLayers<'p> {
     pub(super) fn printed_amount(&self, definition: CardDefId, keyword: u32) -> Option<u32> {
-        let printed = self.printed.as_ref()?.read(definition).ok()?;
+        let printed = self
+            .printed
+            .as_ref()?
+            .read_characteristics(definition)
+            .ok()?;
         Some(if self.assault == Some(keyword) {
             printed.assault
         } else if self.shield == Some(keyword) {
@@ -248,10 +252,13 @@ impl<'p> BoardView<'_, 'p> {
 
     pub(crate) fn combat_might(&self, unit: EntityRef, attacker: SeatId) -> Option<u32> {
         let rules = &self.model.catalog.combat;
+        if !self.has_card_type(unit, rules.unit?)? {
+            return None;
+        }
         let printed = rules
             .printed
             .as_ref()?
-            .read(self.card_definition(unit)?)
+            .read_characteristics(self.card_definition(unit)?)
             .ok()?;
         let (keyword, printed_bonus) = if self.controller(unit)? == attacker {
             (rules.assault?, printed.assault)

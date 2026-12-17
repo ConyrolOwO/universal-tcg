@@ -1,0 +1,24 @@
+card: riftbound:the-grand-plaza
+effects:
+  - kind: triggered
+    id: rules-victory
+    active_zones: [battlefields]
+    event:
+      event: battlefield_hold
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone: {kind: associated, entity: {kind: self}, relation: site}
+            filter:
+              kind: all
+              filters: [{kind: card_type, card_type: unit}, {kind: controlled_by, player: {kind: actor}}]
+        right: {kind: constant, value: 7}
+    body:
+      - op: emit_intent
+        intent: {kind: win_game, player: {kind: actor}}

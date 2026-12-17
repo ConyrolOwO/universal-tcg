@@ -13,7 +13,7 @@ use tcg_ir::{
 use tcg_pack::game_pack::ArchivedCardDef;
 
 use super::{has_type, pack_symbol, scoring::UnitScoringKind};
-use crate::points::{ScoreTrack, VICTORY_SCORE};
+use crate::points::ScoreTrack;
 
 /// Pre-move state for a committed zone change, available even for tokens which
 /// cease to exist after reaching the destination.
@@ -29,9 +29,11 @@ pub struct TurnHistory {
     counts: [[i32; METRIC_COUNT]; SeatId::MAX_SEATS as usize],
     metrics: [Option<u32>; METRIC_COUNT],
     started_metric: Option<u32>,
+    points_metric: Option<u32>,
     victory_gap_metric: Option<u32>,
     own_victory_gap_metric: Option<u32>,
     turns_started: [u32; 2],
+    active_player: Option<SeatId>,
     scores: Option<ScoreTrack>,
     physical_plays: [PhysicalPlays; SeatId::MAX_SEATS as usize],
     permanent_sites: Vec<(SeatId, EntityRef)>,
@@ -113,7 +115,10 @@ const FRIENDLY_DEATHS: usize = PLAYED_EQUIPMENT + 1;
 const ENEMY_SPELL_UNIT_TARGETS: usize = FRIENDLY_DEATHS + 1;
 const BEGINNING_UNIT_DEATHS: usize = ENEMY_SPELL_UNIT_TARGETS + 1;
 const UNIT_DEATHS: usize = BEGINNING_UNIT_DEATHS + 1;
-const METRIC_COUNT: usize = UNIT_DEATHS + 1;
+const FINALIZED_NON_TOKEN_UNITS: usize = UNIT_DEATHS + 1;
+const EXPERIENCE_GAINED: usize = FINALIZED_NON_TOKEN_UNITS + 1;
+const ENEMY_UNITS_CHOSEN: usize = EXPERIENCE_GAINED + 1;
+const METRIC_COUNT: usize = ENEMY_UNITS_CHOSEN + 1;
 
 impl TurnHistory {
     pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
@@ -151,11 +156,16 @@ impl TurnHistory {
                 pack_symbol(pack, "metric", "turn_enemy_spell_unit_targets"),
                 pack_symbol(pack, "metric", "turn_friendly_unit_deaths_beginning"),
                 pack_symbol(pack, "metric", "turn_unit_deaths"),
+                pack_symbol(pack, "metric", "turn_finalized_non_token_units"),
+                pack_symbol(pack, "metric", "turn_gained_experience"),
+                pack_symbol(pack, "metric", "turn_enemy_unit_targets"),
             ],
             started_metric: pack_symbol(pack, "metric", "turns_started"),
+            points_metric: pack_symbol(pack, "metric", "points"),
             victory_gap_metric: pack_symbol(pack, "metric", "nearest_opponent_victory_gap"),
             own_victory_gap_metric: pack_symbol(pack, "metric", "victory_gap"),
             turns_started: [0; 2],
+            active_player: None,
             scores: None,
             physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
             permanent_sites: Vec::new(),
@@ -171,10 +181,24 @@ impl TurnHistory {
         })
     }
 
-    pub(crate) fn with_match(mut self, scores: ScoreTrack, turns_started: [u32; 2]) -> Self {
+    pub(crate) fn with_match(
+        mut self,
+        scores: ScoreTrack,
+        turns_started: [u32; 2],
+        active_player: SeatId,
+    ) -> Self {
         self.scores = Some(scores);
         self.turns_started = turns_started;
+        self.active_player = Some(active_player);
         self
+    }
+
+    pub(crate) const fn active_player(&self) -> Option<SeatId> {
+        self.active_player
+    }
+
+    pub(crate) fn set_active_player(&mut self, seat: SeatId) {
+        self.active_player = Some(seat);
     }
 
     pub(crate) const fn scores(&self) -> &ScoreTrack {
@@ -206,9 +230,17 @@ impl TurnHistory {
     }
 
     pub(crate) fn record_unit_move(&mut self, unit: EntityRef) {
-        if !self.has_moved_unit(unit) {
-            self.moved_units.push(unit);
-        }
+        self.moved_units.push(unit);
+    }
+
+    pub(crate) fn move_count(&self, unit: EntityRef) -> i32 {
+        i32::try_from(
+            self.moved_units
+                .iter()
+                .filter(|&&moved| moved == unit)
+                .count(),
+        )
+        .unwrap_or(i32::MAX)
     }
 
     pub fn has_played_permanent_at(&self, actor: SeatId, source: EntityRef) -> bool {
@@ -229,6 +261,9 @@ impl TurnHistory {
 
     pub fn player_metric(&self, player: SeatId, metric: u32) -> Option<i32> {
         let seat = self.seat_index(player).ok()?;
+        if self.points_metric == Some(metric) {
+            return i32::try_from(self.scores.as_ref()?.points(player).ok()?).ok();
+        }
         if self.started_metric == Some(metric) {
             return self
                 .turns_started
@@ -237,7 +272,7 @@ impl TurnHistory {
         }
         if self.own_victory_gap_metric == Some(metric) {
             let score = self.scores.as_ref()?.points(player).ok()?;
-            return i32::try_from(VICTORY_SCORE.get().abs_diff(score)).ok();
+            return i32::try_from(self.scores.as_ref()?.victory_target().abs_diff(score)).ok();
         }
         if self.victory_gap_metric == Some(metric) {
             let scores = self.scores.as_ref()?;
@@ -245,7 +280,7 @@ impl TurnHistory {
                 .filter_map(SeatId::new)
                 .filter(|&other| other != player)
                 .filter_map(|other| scores.points(other).ok())
-                .map(|score| VICTORY_SCORE.get().abs_diff(score))
+                .map(|score| scores.victory_target().abs_diff(score))
                 .min()?;
             return i32::try_from(gap).ok();
         }
@@ -304,6 +339,10 @@ impl TurnHistory {
         if matches!(played.kind, CompletedPlayKind::Card { .. }) {
             let entries = i32::from(unit) + i32::from(gear) + i32::from(spell);
             counts[PLAYED_TYPE_ENTRIES] = counts[PLAYED_TYPE_ENTRIES].saturating_add(entries);
+            if unit {
+                counts[FINALIZED_NON_TOKEN_UNITS] =
+                    counts[FINALIZED_NON_TOKEN_UNITS].saturating_add(1);
+            }
             if spell {
                 counts[FINALIZED_NON_TOKEN_SPELLS] =
                     counts[FINALIZED_NON_TOKEN_SPELLS].saturating_add(1);
@@ -357,6 +396,24 @@ impl TurnHistory {
     pub(crate) fn record_death(&mut self, controller: SeatId) -> Result<(), HistoryError> {
         let seat = self.seat_index(controller)?;
         let count = &mut self.counts[seat][FRIENDLY_DEATHS];
+        *count = count.saturating_add(1);
+        Ok(())
+    }
+
+    pub(crate) fn record_experience(
+        &mut self,
+        actor: SeatId,
+        gained: i32,
+    ) -> Result<(), HistoryError> {
+        let seat = self.seat_index(actor)?;
+        let count = &mut self.counts[seat][EXPERIENCE_GAINED];
+        *count = count.saturating_add(gained);
+        Ok(())
+    }
+
+    pub(crate) fn record_enemy_unit_choice(&mut self, actor: SeatId) -> Result<(), HistoryError> {
+        let seat = self.seat_index(actor)?;
+        let count = &mut self.counts[seat][ENEMY_UNITS_CHOSEN];
         *count = count.saturating_add(1);
         Ok(())
     }

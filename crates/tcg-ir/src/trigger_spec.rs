@@ -75,6 +75,7 @@ impl std::error::Error for TriggerSpecError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TriggerCapture {
     Current,
+    Modal,
     SourceLastKnown,
     SourceLastKnownOrigin,
     EventOrigin,
@@ -443,6 +444,7 @@ pub fn read_trigger_spec(
             (TriggerCapture::SubjectAsSourceWithDonor, Some(value.index))
         }
         Ok(value) if value.value == "current" => (TriggerCapture::Current, None),
+        Ok(value) if value.value == "modal" => (TriggerCapture::Modal, None),
         Err(PlaySpecError::MissingField("capture")) => (TriggerCapture::Current, None),
         Ok(_) => return Err(PlaySpecError::InvalidField("capture").into()),
         Err(error) => return Err(error.into()),

@@ -1,0 +1,7 @@
+card: riftbound:aspirant-s-climb
+static_abilities:
+  - id: rules-scoring
+    active_zones: [battlefields]
+    layer: scoring_policy
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers: [{kind: add_trait, trait_id: increased_victory_score}]

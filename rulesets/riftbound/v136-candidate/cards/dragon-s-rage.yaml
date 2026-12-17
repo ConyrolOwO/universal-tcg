@@ -1,0 +1,100 @@
+card: riftbound:dragon-s-rage
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: own_main_priority}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: mover
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+  declared_zone: {target: mover, bind: destination, public_zones: [battlefield], target_controller_zones: [base], exclude_current: true}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: mover}
+          to: {kind: input, name: destination}
+          reason: relocate
+          preserve_orientation: true
+        bind: moved
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - kind: compare
+              comparison: {kind: greater}
+              left: {kind: outcome_actual_count, outcome: moved}
+              right: &zero {kind: constant, value: 0}
+            - kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: matching
+                  filter: &other
+                    kind: all
+                    filters:
+                      - {kind: in_zone, zone: {kind: input, name: destination}}
+                      - &enemy {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+                      - &unit_type {kind: card_type, card_type: unit}
+                      - {kind: not, filter: {kind: entity, entity: &mover {kind: target, bind: mover}}}
+              right: *zero
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            filter: *other
+            count: [1, 1]
+            visibility: public
+            bind: other
+          - op: for_each
+            entities: {kind: register, name: other}
+            bind: foe
+            body:
+              - op: emit_reflexive_trigger
+                body_ref: duel
+                capture_regs:
+                  - {kind: entity, value: *mover}
+                  - {kind: entity, value: {kind: register, name: foe}}
+                  - {kind: zone, value: {kind: input, name: destination}}
+                after_source_exit: {zone: trash}
+subroutines:
+  - id: duel
+    parameters:
+      - {name: moved, register_type: entity}
+      - {name: other, register_type: entity}
+      - {name: landing, register_type: zone}
+    body:
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - kind: matches
+              entity: &unit {kind: input, name: moved}
+              filter: &eligible
+                kind: all
+                filters:
+                  - {kind: in_zone, zone: {kind: input, name: landing}}
+                  - *enemy
+                  - *unit_type
+            - {kind: matches, entity: &foe {kind: input, name: other}, filter: *eligible}
+        then:
+          - op: emit_intent
+            intent:
+              kind: deal_damage_batch
+              hits:
+                - source: *unit
+                  target: *foe
+                  amount: {kind: max, left: *zero, right: {kind: derived_stat, entity: *unit, stat: might}}
+                - source: *foe
+                  target: *unit
+                  amount: {kind: max, left: *zero, right: {kind: derived_stat, entity: *foe, stat: might}}

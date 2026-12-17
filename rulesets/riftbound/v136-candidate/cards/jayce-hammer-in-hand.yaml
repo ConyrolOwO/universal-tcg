@@ -1,0 +1,44 @@
+card: riftbound:jayce-hammer-in-hand
+effects:
+  - kind: triggered
+    id: rules-assault
+    active_zones: [base, battlefield]
+    event: {event: orientation_changed, subject: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: orientation, orientation: ready}]}}
+    capture: modal
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: {kind: entities, entities: [{kind: self}]}
+          grants: [{keyword: Assault, argument: {kind: constant, value: 2}}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-deflect
+    active_zones: [base, battlefield]
+    event: {event: orientation_changed, subject: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: orientation, orientation: ready}]}}
+    capture: modal
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: {kind: entities, entities: [{kind: self}]}
+          grants: [{keyword: Deflect, argument: {kind: constant, value: 2}}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-ganking
+    active_zones: [base, battlefield]
+    event: {event: orientation_changed, subject: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: orientation, orientation: ready}]}}
+    capture: modal
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: {kind: entities, entities: [{kind: self}]}
+          grants: [{keyword: Ganking}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}

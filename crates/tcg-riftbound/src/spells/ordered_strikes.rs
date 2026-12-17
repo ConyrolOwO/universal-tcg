@@ -84,6 +84,7 @@ pub struct OrderedStrikeBallot {
     actions: Vec<ActionSpec>,
     schema: ChoiceSchema,
     destinations: Vec<DeclaredZoneChoice>,
+    prior_destination: Option<DeclaredZoneChoice>,
 }
 
 impl OrderedStrikeBallot {
@@ -140,6 +141,7 @@ impl OrderedStrikeBallot {
             actions,
             schema: step.schema,
             destinations: Vec::new(),
+            prior_destination: None,
         }
     }
 
@@ -326,6 +328,7 @@ struct StrikeRoles<'p> {
     triples: Vec<[StrikePick; 3]>,
     distinct_pair: bool,
     same_controller: bool,
+    same_location: bool,
     distinct_locations: bool,
     group_caps: Option<BTreeMap<EntityRef, u16>>,
 }
@@ -452,7 +455,11 @@ impl StrikeRoles<'_> {
     }
 
     fn distinct(&self, left: &StrikePick, right: &StrikePick) -> bool {
+        if right.skipped {
+            return !left.skipped;
+        }
         left.object.entity != right.object.entity
+            && (!self.same_location || left.location.is_some() && left.location == right.location)
             && (!self.same_controller
                 || (left.controller.is_some() && left.controller == right.controller))
             && (!self.distinct_locations
@@ -1104,7 +1111,49 @@ impl<'p> Spells<'p> {
             return Err(SpellError::StaleDeclaration);
         }
         if !ballot.destinations.is_empty() {
-            let destination = ballot.bind_destination(context.world, cache, response)?;
+            let mut destination = ballot.bind_destination(context.world, cache, response)?;
+            if let Some(first) = ballot.prior_destination {
+                destination = first
+                    .followed_by(destination)
+                    .ok_or(SpellError::StaleDeclaration)?;
+            } else {
+                let (_, _, selected) = self.recheck_strikes(
+                    context,
+                    priority,
+                    ballot.spell,
+                    ballot.concealed.as_deref().copied(),
+                )?;
+                if let Some(other) = selected
+                    .spec
+                    .declared_zone
+                    .as_ref()
+                    .and_then(|zone| zone.next_role())
+                {
+                    let host = context.board.expressions(context.world);
+                    let targets = ordered_target_bindings(&selected.spec, &ballot.chosen);
+                    let options = other
+                        .options(context.world, &host, &targets)
+                        .into_iter()
+                        .filter(|&z| {
+                            self.zones.is_battlefield(context.world, z)
+                                || context
+                                    .world
+                                    .zone(z)
+                                    .is_some_and(|zone| zone.owner.is_some())
+                        })
+                        .filter_map(|z| other.choose(context.world, &host, &targets, z))
+                        .collect::<Vec<_>>();
+                    if options.is_empty() {
+                        return Err(SpellError::WrongTargetShape);
+                    }
+                    let mut next = ballot.clone();
+                    next.prior_destination = Some(destination);
+                    next.request = next_request;
+                    return Ok(OrderedStrikeProgress::Targets(
+                        next.with_destinations(other.bind.value, options),
+                    ));
+                }
+            }
             return Ok(OrderedStrikeProgress::Ready(PreparedOrderedStrike {
                 spell: ballot.spell,
                 earlier: Vec::new(),
@@ -1294,9 +1343,16 @@ impl<'p> Spells<'p> {
                 let host = context.board.expressions(context.world);
                 let declared_targets = ordered_target_bindings(&selected.spec, chosen);
                 let zone = destination.ok_or(SpellError::WrongTargetShape)?;
-                if declared.choose(context.world, &host, &declared_targets, zone.destination())
-                    != Some(zone)
-                {
+                let mut expected =
+                    declared.choose(context.world, &host, &declared_targets, zone.destination());
+                if let Some(next) = declared.next_role() {
+                    let other = zone
+                        .second_destination()
+                        .and_then(|z| next.choose(context.world, &host, &declared_targets, z))
+                        .ok_or(SpellError::StaleDeclaration)?;
+                    expected = expected.and_then(|first| first.followed_by(other));
+                }
+                if expected != Some(zone) {
                     return Err(SpellError::StaleDeclaration);
                 }
             }
@@ -1527,6 +1583,7 @@ impl<'p> Spells<'p> {
                 triples,
                 distinct_pair: false,
                 same_controller: false,
+                same_location: false,
                 distinct_locations: false,
                 group_caps: None,
             });
@@ -1545,9 +1602,26 @@ impl<'p> Spells<'p> {
             let mut candidates = self
                 .matching_targets(context.world, eval, rule, site)?
                 .into_iter()
-                .map(|object| self.strike_pick(context, eval, object, distinct_locations))
+                .map(|object| {
+                    self.strike_pick(
+                        context,
+                        eval,
+                        object,
+                        distinct_locations
+                            || spec.ordered_pair.is_some_and(|pair| pair.same_location),
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()?;
-            if rule.count == [0, 1] && spec.declared_zone.is_some() {
+            let required = !candidates.is_empty()
+                && spec
+                    .declared_zone
+                    .as_ref()
+                    .and_then(|zone| zone.required_if_available)
+                    == Some(rule.bind);
+            if rule.count == [0, 1]
+                && !required
+                && (spec.declared_zone.is_some() || spec.ordered_pair.is_some())
+            {
                 candidates.push(StrikePick {
                     controller: None,
                     object: eval.source,
@@ -1596,6 +1670,7 @@ impl<'p> Spells<'p> {
             triples: Vec::new(),
             distinct_pair: spec.ordered_pair.is_some(),
             same_controller: spec.ordered_pair.is_some_and(|pair| pair.same_controller),
+            same_location: spec.ordered_pair.is_some_and(|pair| pair.same_location),
             distinct_locations,
             group_caps,
         })

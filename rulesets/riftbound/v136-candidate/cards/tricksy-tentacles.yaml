@@ -1,0 +1,33 @@
+card: riftbound:tricksy-tentacles
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: own_main_priority}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: targets
+      count: [0, 65535]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - kind: compare
+            comparison: {kind: less_or_equal}
+            left: {kind: derived_stat, stat: might, entity: {kind: current_target}}
+            right: {kind: constant, value: 8}
+      group_constraint: {kind: sum_nonnegative_stat, stat: might, comparison: {kind: less_or_equal}, right: {kind: constant, value: 8}}
+  zone_first: {bind: field, target: targets, zone_kind: battlefield, opponent_zone_kind: base}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: targets}
+          to: {kind: input, name: field}
+          reason: relocate
+          preserve_orientation: true

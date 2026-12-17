@@ -1,0 +1,8 @@
+card: riftbound:arachnoid-horror
+static_abilities:
+  - id: rules-invade
+    active_zones: [hand, champion, trash, banish, base, battlefield]
+    layer: entry_rules
+    filter: {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - {kind: add_trait, trait_id: play_to_lone_enemy}

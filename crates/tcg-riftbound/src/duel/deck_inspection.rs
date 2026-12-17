@@ -245,7 +245,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Window::Resolving(item) = self.turn.priority().window() else {
             return Err(VmError::InvalidChoice.into());
         };
-        let player = origin.actor;
+        let player = cards
+            .first()
+            .and_then(|&card| self.owner(card))
+            .unwrap_or(origin.actor);
         let deck = self
             .zones()
             .owned(player, SeatZone::Deck)

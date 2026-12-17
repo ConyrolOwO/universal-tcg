@@ -1,0 +1,50 @@
+card: riftbound:zed-without-a-sound
+effects:
+  - kind: triggered
+    id: rules-conquer
+    active_zones: [battlefield]
+    event: {event: conquer, subject: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:shadow-clone
+          count: {kind: constant, value: 1}
+          destination: {kind: fixed, zone: {kind: owned, zone: base, owner: {kind: actor}}}
+  - kind: activated
+    id: rules-swap
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: action}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - {kind: resource, resource: power_chaos, amount: {kind: constant, value: 1}}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    targets:
+      - bind: other
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - {kind: not, filter: {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}}
+            - {kind: card_identity, card: riftbound:shadow-clone}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: other}
+        bind: partner
+        body:
+          - op: emit_intent
+            intent:
+              kind: move_along_routes
+              routes:
+                - entity: {kind: self}
+                  destination: {kind: associated, relation: declared_move_destination, entity: {kind: self}}
+                - entity: {kind: register, name: partner}
+                  destination: {kind: associated, relation: declared_move_destination, entity: {kind: register, name: partner}}
+              reason: relocate
+              preserve_orientation: true

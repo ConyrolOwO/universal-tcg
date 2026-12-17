@@ -58,6 +58,30 @@ impl BoardView<'_, '_> {
         )
     }
 
+    pub(crate) fn grants_lone_enemy_play(&self, actor: SeatId, card: EntityRef) -> bool {
+        let Some(tag) = pack_symbol(self.model.catalog.pack, "trait", "play_to_lone_enemy") else {
+            return false;
+        };
+        let permits = |change| matches!(change, VmModifier::AddTrait(id) if id == tag);
+        self.card_definition(card)
+            .and_then(|id| self.model.catalog.entry_rules.get(&id))
+            .into_iter()
+            .flatten()
+            .any(|rule| {
+                rule.modifiers_for_actor(self, card, card, actor)
+                    .is_ok_and(|mods| mods.into_iter().any(permits))
+            })
+            || self.has_entry_rule(actor, permits)
+    }
+
+    pub(crate) fn prevents_effect_ready(&self, target: EntityRef) -> bool {
+        self.public_permanents().any(|source| {
+            self.controller(source).is_some_and(|controller| {
+                self.restricts_action_on(controller, source, target, "ready_by_effect")
+            })
+        })
+    }
+
     pub(super) fn apply_unit_stats(
         &self,
         target: EntityRef,

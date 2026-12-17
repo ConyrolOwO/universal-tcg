@@ -28,6 +28,9 @@ pub(super) struct DamageRules<'p> {
 }
 
 impl<'p> DamageRules<'p> {
+    pub(super) fn immune(&self, board: &BoardView<'_, '_>, source: EntityRef) -> bool {
+        self.self_trait(board, source, self.prevent_damage)
+    }
     pub(super) fn read(pack: &'p ArchivedGamePack) -> Result<Self> {
         let layer = pack_symbol(pack, "layer", "damage_policy");
         let mut by_card = BTreeMap::new();
@@ -399,7 +402,8 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
     }
 }
 
-pub(super) struct CombatDamagePolicy<'a, P> {
+pub(super) struct CombatDamagePolicy<'a, 'p, P> {
+    pub(super) damage_rules: &'a DamageRules<'p>,
     pub(super) delegate: &'a P,
     pub(super) original_shields: &'a [DamageShield],
     pub(super) shields: RefCell<Vec<DamageShield>>,
@@ -407,8 +411,11 @@ pub(super) struct CombatDamagePolicy<'a, P> {
     pub(super) controllers: u8,
 }
 
-impl<P: CombatPolicy> CombatPolicy for CombatDamagePolicy<'_, P> {
+impl<P: CombatPolicy> CombatPolicy for CombatDamagePolicy<'_, '_, P> {
     fn placed_damage(&self, board: &BoardView<'_, '_>, hit: &CombatHit) -> Option<u32> {
+        if self.damage_rules.immune(board, hit.before.lki.entity) {
+            return Some(0);
+        }
         let amount = self
             .delegate
             .placed_damage(board, hit)?
@@ -441,6 +448,9 @@ impl<P: CombatPolicy> CombatPolicy for CombatDamagePolicy<'_, P> {
         hit: &CombatHit,
         might: u32,
     ) -> Option<u32> {
+        if self.damage_rules.immune(board, hit.before.lki.entity) {
+            return None;
+        }
         let minimum = if self.controllers & seat_bit(hit.assigner) != 0 {
             1
         } else {
@@ -555,6 +565,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             roster,
             rules,
             |unit| {
+                if self.rules.damage.immune(&self.view(), unit.unit) {
+                    return None;
+                }
                 let enemy =
                     SeatId::new(unit.controller.index() ^ 1).expect("Riftbound is two-seat");
                 let minimum = if lethal & seat_bit(enemy) != 0 {
@@ -562,7 +575,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 } else {
                     unit.might.saturating_sub(unit.marked).max(1)
                 };
-                minimum.saturating_add(prevention(&self.damage_effects.shields, unit.unit))
+                Some(minimum.saturating_add(prevention(&self.damage_effects.shields, unit.unit)))
             },
         )?)
     }

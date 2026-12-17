@@ -130,7 +130,8 @@ impl std::error::Error for CombatError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Target {
     unit: CombatUnit,
-    minimum_lethal: u32,
+    // CR 467.2.c.10: a damage-immune unit is exempt from mandatory assignment.
+    minimum_lethal: Option<u32>,
     priority: Option<DamagePriority>,
     assigned: bool,
     damage: u32,
@@ -168,7 +169,7 @@ impl Combat {
             declared,
             roster,
             rules,
-            |unit| unit.might.saturating_sub(unit.marked).max(1),
+            |unit| Some(unit.might.saturating_sub(unit.marked).max(1)),
         )
     }
 
@@ -178,7 +179,7 @@ impl Combat {
         declared: bool,
         roster: impl IntoIterator<Item = CombatUnit>,
         rules: AssignmentRules,
-        minimum_lethal: impl Fn(CombatUnit) -> u32,
+        minimum_lethal: impl Fn(CombatUnit) -> Option<u32>,
     ) -> Result<Self, CombatError> {
         check_seat(attacker)?;
         if let Some(controller) = previous_controller {
@@ -256,7 +257,10 @@ impl Combat {
                 });
                 continue;
             }
-            let unassigned = all.iter().copied().filter(|target| !target.assigned);
+            let unassigned = all
+                .iter()
+                .copied()
+                .filter(|target| !target.assigned && target.minimum_lethal.is_some());
             let choice = match self.preferred(unassigned) {
                 Preferred::Conflict(target) => AssignmentChoice::Priority {
                     target,
@@ -267,7 +271,7 @@ impl Combat {
                         .into_iter()
                         .map(|target| Allocation {
                             target: target.unit.unit,
-                            amount: remaining.min(target.minimum_lethal),
+                            amount: remaining.min(target.minimum_lethal.expect("required target")),
                         })
                         .collect(),
                 ),
@@ -417,7 +421,12 @@ impl Combat {
         for target in &self.roster {
             let unit = target.unit;
             let already_lethal = unit.marked > 0 && unit.marked >= unit.might;
-            if self.declared && (already_lethal || target.damage >= target.minimum_lethal) {
+            if self.declared
+                && (already_lethal
+                    || target
+                        .minimum_lethal
+                        .is_some_and(|minimum| target.damage >= minimum))
+            {
                 defeated.push(unit.unit);
             } else {
                 surviving[index(unit.controller)].push(unit.unit);

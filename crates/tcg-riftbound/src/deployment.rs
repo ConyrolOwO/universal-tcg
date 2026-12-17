@@ -108,6 +108,25 @@ pub trait DeploymentState {
         true
     }
 
+    fn destination_surcharge(
+        &self,
+        _world: &WorldState,
+        _actor: SeatId,
+        _source: EntityRef,
+        _site: ZoneId,
+    ) -> Option<u32> {
+        None
+    }
+
+    fn grants_lone_enemy_play(
+        &self,
+        _world: &WorldState,
+        _actor: SeatId,
+        _source: EntityRef,
+    ) -> bool {
+        false
+    }
+
     fn grants_open_play(&self, _world: &WorldState, _actor: SeatId) -> bool {
         false
     }
@@ -690,6 +709,15 @@ impl<'p> Deployments<'p> {
                 };
                 let spec = profile.spec.as_ref();
                 let unit_destinations = if allow_open
+                    || context
+                        .board
+                        .grants_lone_enemy_play(context.world, actor, source)
+                    || destinations[1..].iter().any(|&site| {
+                        context
+                            .board
+                            .destination_surcharge(context.world, actor, source, site)
+                            .is_some()
+                    })
                     || spec.is_some_and(|spec| {
                         spec.extra_destination.is_some() || spec.timed_destination.is_some()
                     }) {
@@ -739,7 +767,16 @@ impl<'p> Deployments<'p> {
                             destination,
                             accelerate,
                         };
-                        for &acceleration in accelerations {
+                        let paid_route = profile.kind == DeploymentKind::Unit
+                            && destination != base
+                            && context
+                                .board
+                                .destination_surcharge(context.world, actor, source, destination)
+                                .is_some();
+                        for acceleration in accelerations.iter().copied().flat_map(|mode| {
+                            std::iter::once(mode)
+                                .chain(paid_route.then(|| mode.with_destination_fee()))
+                        }) {
                             if let Ok(plan) = self.prepare_scoped(
                                 context,
                                 priority,
@@ -1460,13 +1497,26 @@ impl<'p> Deployments<'p> {
         let extra_destination = !normal_destination
             && at_field
             && ((default_timing
-                && (extra.is_some_and(|grant| {
-                    extra_unit_destination(context, choice, controller, grant)
-                }) || (kind == DeploymentKind::Unit
-                    && controller.is_none()
-                    && context.board.grants_open_play(world, actor)
-                    && destination_has_type(context, destination, self.play_card_type(kind))
-                        == Some(false))))
+                && ((kind == DeploymentKind::Unit
+                    && context.board.grants_lone_enemy_play(world, actor, source)
+                    && lone_enemy_at(
+                        world,
+                        &context.board.expressions(world),
+                        actor,
+                        destination,
+                        self.play_card_type(kind),
+                    ))
+                    || extra.is_some_and(|grant| {
+                        extra_unit_destination(context, choice, controller, grant)
+                    })
+                    || (kind == DeploymentKind::Unit
+                        && controller.is_none()
+                        && context.board.grants_open_play(world, actor)
+                        && destination_has_type(
+                            context,
+                            destination,
+                            self.play_card_type(kind),
+                        ) == Some(false))))
                 || timed.is_some_and(|grant| {
                     timed_destination_with_presence(
                         world,
@@ -1475,6 +1525,33 @@ impl<'p> Deployments<'p> {
                         grant,
                     )
                 }));
+        // A player may elect the paid route even when ordinary deployment
+        // reaches the same site. Never silently convert a locked declaration.
+        let paid_route = match quote {
+            ScopedQuote::Listing { acceleration, .. }
+            | ScopedQuote::Selected { acceleration, .. } => acceleration.has_destination_fee(),
+            _ => !normal_destination && !extra_destination,
+        };
+        let additional = (paid_route
+            && kind == DeploymentKind::Unit
+            && at_field
+            && default_timing
+            && instruction
+                .is_none_or(|(rule, _)| matches!(rule.location, InstructedLocation::Normal)))
+        .then(|| {
+            context
+                .board
+                .destination_surcharge(world, actor, source, destination)
+        })
+        .flatten();
+        if quote
+            .acceleration()
+            .is_some_and(DeploymentAcceleration::has_destination_fee)
+            && additional.is_none()
+        {
+            return Err(DeploymentError::InvalidDestination);
+        }
+        let extra_destination = extra_destination || additional.is_some();
         let allowed = match instruction.map(|(rules, _)| rules.location) {
             Some(InstructedLocation::Base) => at_base,
             Some(InstructedLocation::Battlefields) => at_field,
@@ -1691,7 +1768,9 @@ impl<'p> Deployments<'p> {
                 } else {
                     rebates
                 };
-                acceleration.adjust(rebates, fee)?;
+                acceleration
+                    .without_destination_fee()
+                    .adjust(rebates, fee)?;
             }
             fee.add_to(&mut cost)?;
         }
@@ -1765,6 +1844,9 @@ impl<'p> Deployments<'p> {
                 price.energy,
                 |battlefield| context.board.has_played_permanent_at(actor, battlefield),
             )?;
+            if let Some(amount) = additional {
+                price.power.adjust_rainbow(amount, 0);
+            }
             let ordinary = |world: &WorldState, pools: &ResourcePools| {
                 self.legends.quote_box_for(
                     context.runes,
@@ -2024,6 +2106,28 @@ fn extra_unit_destination(
     destination_has_type(context, choice.destination, card_type.id) == Some(require_presence)
 }
 
+// CR 740.2.a counts only units friendly to the one being checked.
+pub(crate) fn lone_enemy_at(
+    world: &WorldState,
+    host: &impl ExprHost,
+    actor: SeatId,
+    destination: ZoneId,
+    unit_type: u32,
+) -> bool {
+    world.members(destination).is_some_and(|members| {
+        members
+            .iter()
+            .filter_map(|&id| world.bind_entity(id))
+            .filter(|&unit| {
+                host.has_card_type(unit, unit_type) == Some(true)
+                    && host.controller(unit).is_some_and(|player| player != actor)
+            })
+            .take(2)
+            .count()
+            == 1
+    })
+}
+
 fn destination_has_type(
     context: &DeploymentContext<'_, impl DeploymentState>,
     destination: ZoneId,
@@ -2146,7 +2250,8 @@ impl<'a> ScopedQuote<'a> {
     }
 }
 
-/// The Accelerate fee elected with a deployment destination.
+/// Optional fees elected with a deployment destination. The destination
+/// bit is independent of the acceleration fee and its possible discounts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]
 pub enum DeploymentAcceleration {
@@ -2155,6 +2260,11 @@ pub enum DeploymentAcceleration {
     RebateEnergy = crate::ballots::ACCELERATE | (1 << 4),
     RebatePower = crate::ballots::ACCELERATE | (1 << 5),
     RebateBoth = crate::ballots::ACCELERATE | (1 << 4) | (1 << 5),
+    Destination = crate::ballots::UNIT_DESTINATION_FEE,
+    DestinationPrinted = crate::ballots::UNIT_DESTINATION_FEE | Self::Printed as u16,
+    DestinationRebateEnergy = crate::ballots::UNIT_DESTINATION_FEE | Self::RebateEnergy as u16,
+    DestinationRebatePower = crate::ballots::UNIT_DESTINATION_FEE | Self::RebatePower as u16,
+    DestinationRebateBoth = crate::ballots::UNIT_DESTINATION_FEE | Self::RebateBoth as u16,
 }
 
 impl DeploymentAcceleration {
@@ -2167,26 +2277,58 @@ impl DeploymentAcceleration {
     }
 
     pub const fn from_flags(flags: u16) -> Option<Self> {
-        match flags {
+        let mode = match flags & !crate::ballots::UNIT_DESTINATION_FEE {
             flags if flags == Self::Declined as u16 => Some(Self::Declined),
             flags if flags == Self::Printed as u16 => Some(Self::Printed),
             flags if flags == Self::RebateEnergy as u16 => Some(Self::RebateEnergy),
             flags if flags == Self::RebatePower as u16 => Some(Self::RebatePower),
             flags if flags == Self::RebateBoth as u16 => Some(Self::RebateBoth),
             _ => None,
+        };
+        match mode {
+            Some(mode) if flags & crate::ballots::UNIT_DESTINATION_FEE != 0 => {
+                Some(mode.with_destination_fee())
+            }
+            _ => mode,
+        }
+    }
+
+    const fn has_destination_fee(self) -> bool {
+        self as u16 & crate::ballots::UNIT_DESTINATION_FEE != 0
+    }
+
+    const fn with_destination_fee(self) -> Self {
+        match self {
+            Self::Declined => Self::Destination,
+            Self::Printed => Self::DestinationPrinted,
+            Self::RebateEnergy => Self::DestinationRebateEnergy,
+            Self::RebatePower => Self::DestinationRebatePower,
+            Self::RebateBoth => Self::DestinationRebateBoth,
+            mode => mode,
+        }
+    }
+
+    const fn without_destination_fee(self) -> Self {
+        match self {
+            Self::Destination => Self::Declined,
+            Self::DestinationPrinted => Self::Printed,
+            Self::DestinationRebateEnergy => Self::RebateEnergy,
+            Self::DestinationRebatePower => Self::RebatePower,
+            Self::DestinationRebateBoth => Self::RebateBoth,
+            mode => mode,
         }
     }
 
     pub const fn elected(self) -> bool {
-        !matches!(self, Self::Declined)
+        self as u16 & crate::ballots::ACCELERATE != 0
     }
 
     pub const fn rebated_price(self) -> Option<[u32; 2]> {
-        match self {
+        match self.without_destination_fee() {
             Self::RebateEnergy => Some([0, 1]),
             Self::RebatePower => Some([1, 0]),
             Self::RebateBoth => Some([0, 0]),
-            Self::Printed | Self::Declined => None,
+            _ => None,
         }
     }
 

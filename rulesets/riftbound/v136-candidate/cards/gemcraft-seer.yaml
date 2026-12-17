@@ -1,0 +1,30 @@
+card: riftbound:gemcraft-seer
+static_abilities:
+  - id: rules-vision
+    active_zones: [base, battlefield]
+    layer: unit_keywords
+    filter: {kind: all, filters: [{kind: controlled_by, player: {kind: actor}}, {kind: card_type, card_type: unit}, {kind: not, filter: {kind: entity, entity: {kind: self}}}]}
+    modifiers:
+      - {kind: add_keyword, keyword: Vision}
+effects:
+  - kind: triggered
+    id: rules-vision
+    active_zones: [base, battlefield]
+    event: {event: completed_play, subject: {kind: entity, entity: {kind: self}}}
+    keyword: Vision
+    body: &vision
+      - op: emit_intent
+        intent:
+          kind: inspect_top
+          player: {kind: actor}
+          zone: {kind: owned, zone: deck, owner: {kind: actor}}
+  - kind: triggered
+    id: rules-allies
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play_after_observers
+      player: {kind: actor}
+      subject: {kind: all, filters: [{kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}, {kind: card_type, card_type: unit}, {kind: controlled_by, player: {kind: actor}}, {kind: not, filter: {kind: entity, entity: {kind: self}}}]}
+      completed_play: {card_type: unit, exclude_source: true}
+    capture: subject_as_source
+    body: *vision

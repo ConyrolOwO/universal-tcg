@@ -1,0 +1,8 @@
+card: riftbound:minotaur-reckoner
+static_abilities:
+  - id: rules-no-retreat
+    active_zones: [base, battlefield]
+    filter: {kind: card_type, card_type: unit}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: move_to_base}}

@@ -1,0 +1,27 @@
+card: riftbound:blue-sentinel
+static_abilities:
+  - id: rules-scoring
+    active_zones: [battlefield]
+    layer: scoring_policy
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers: [{kind: add_trait, trait_id: additional_hold}]
+effects:
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event: {event: hold, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: register_delayed_trigger
+        event: {event: immediate_main_phase_start, player: {kind: actor}}
+        duration: {kind: next_occurrence}
+        body_ref: add-power
+subroutines:
+  - id: add-power
+    parameters: []
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_resource
+          player: {kind: actor}
+          resource: power_wild
+          count: {kind: constant, value: 1}

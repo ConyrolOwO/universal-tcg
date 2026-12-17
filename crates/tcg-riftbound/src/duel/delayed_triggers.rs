@@ -4,7 +4,7 @@ use tcg_ir::{
     RuleProgram,
     eval::EvalContext,
     play_spec::read_event_filter,
-    vm::{TargetBindings, TriggerRequest, TriggerSchedule, delayed_event_bindings},
+    vm::{TargetBindings, TriggerRequest, TriggerSchedule, VmValue, delayed_event_bindings},
 };
 use tcg_pack::ArchivedSlotKind;
 
@@ -133,6 +133,47 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let mut capture =
                 CapturedTrigger::from_reflexive(donor, CardDefId(u32::try_from(index)?), ready);
             capture.event = event.kind;
+            // CR 355.5.b. A delayed relocation declares its public mover when
+            // the delayed item is finalized, not on the original hold.
+            if Some(event.kind) == self.event_kind("main_phase_start")
+                && matches!(capture.captures.as_slice(), [VmValue::Zone(_)])
+                && let Some(bind) = delayed_selection_bind(self.pack, capture.slot)
+            {
+                let mut vm = Vm::new(
+                    self.pack,
+                    capture.donor_definition,
+                    capture.slot,
+                    capture.origin,
+                    TargetBindings::new(),
+                    capture.captures.clone(),
+                )?;
+                let Progress::NeedChoice(ballot) = vm.step(self)? else {
+                    return Err(VmError::InvalidChoice.into());
+                };
+                let tcg_ir::vm::ChoiceKind::Entities {
+                    candidates,
+                    min: 0,
+                    max: 1,
+                    visibility: tcg_ir::vm::SelectionVisibility::Public,
+                } = ballot.request.kind
+                else {
+                    return Err(VmError::InvalidChoice.into());
+                };
+                if candidates.is_empty() {
+                    continue;
+                }
+                capture.optional = true;
+                capture.scheduled_selection = Some(Box::new(crate::triggers::TriggerTargetOffer {
+                    bind,
+                    count: [0, 1],
+                    candidates,
+                    group_constraint: None,
+                }));
+            }
+            if Some(event.kind) == self.event_kind("immediate_main_phase_start") {
+                self.apply_immediate_adds(vec![capture])?;
+                continue;
+            }
             self.pending_triggers.push(capture);
         }
         Ok(count)
@@ -148,4 +189,36 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.reflexive_play.queue.end_turn();
         self.require_no_pending_triggers()
     }
+}
+
+fn delayed_selection_bind(pack: &ArchivedGamePack, slot: u32) -> Option<u32> {
+    use tcg_ir::ArchivedCellValue;
+    use tcg_pack::{Opcode, symbol_tag};
+    let program = RuleProgram::new(pack, slot).ok()?;
+    let fields = program.operands_in(&program.root()?.fields).ok()?;
+    let ArchivedCellValue::List(body) = &fields
+        .iter()
+        .find(|field| field.key.to_native() == symbol_tag("body"))?
+        .value
+    else {
+        return None;
+    };
+    let ArchivedCellValue::Instruction(first) = &program.operands_in(body).ok()?.first()?.value
+    else {
+        return None;
+    };
+    let first = first.to_native();
+    if program.opcode(first).ok()? != Opcode::SelectCards {
+        return None;
+    }
+    let ArchivedCellValue::String(bind) = &program
+        .instruction_fields(first)
+        .ok()?
+        .iter()
+        .find(|field| field.key.to_native() == symbol_tag("bind"))?
+        .value
+    else {
+        return None;
+    };
+    Some(bind.to_native())
 }

@@ -42,6 +42,7 @@ pub enum PriorityActionKind {
 
 pub const ACCELERATE: u16 = 1;
 pub const REVEALED_UNIT: u16 = 2;
+pub const UNIT_DESTINATION_FEE: u16 = 1 << 6;
 pub const GEAR_REACTION: u16 = 1;
 pub const GEAR_CONCEALED: u16 = 1 << 1;
 pub const GEAR_WAIVE_ENERGY: u16 = 1 << 2;

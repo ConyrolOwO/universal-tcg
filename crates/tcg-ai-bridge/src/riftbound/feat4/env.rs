@@ -1418,6 +1418,7 @@ impl EnvPool {
         let State::Main(session, req) = &root_slot.state else {
             return out;
         };
+        out.win_target = session.duel().turn().scores().victory_target();
         let root_actor = req.actor;
         let Some(view) = session.observe(root_actor) else {
             return out;

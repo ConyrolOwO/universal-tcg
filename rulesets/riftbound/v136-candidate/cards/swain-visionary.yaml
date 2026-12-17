@@ -1,0 +1,37 @@
+card: riftbound:swain-visionary
+effects:
+  - kind: triggered
+    id: rules-vision
+    active_zones: [base, battlefield]
+    event: {event: play_card, subject: {kind: entity, entity: {kind: self}}}
+    keyword: Vision
+    body:
+      - op: emit_intent
+        intent:
+          kind: inspect_top
+          player: {kind: actor}
+          zone: {kind: owned, zone: deck, owner: {kind: actor}}
+  - kind: triggered
+    id: rules-score
+    active_zones: [battlefield]
+    event:
+      event: conquer
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: all
+        conditions:
+          - kind: compare
+            comparison: {kind: greater}
+            left: {kind: player_metric, player: {kind: actor}, metric: turn_finalized_non_token_units}
+            right: {kind: constant, value: 0}
+          - kind: compare
+            comparison: {kind: greater}
+            left: {kind: player_metric, player: {kind: actor}, metric: turn_finalized_non_token_gears}
+            right: {kind: constant, value: 0}
+          - kind: compare
+            comparison: {kind: greater}
+            left: {kind: player_metric, player: {kind: actor}, metric: turn_finalized_non_token_spells}
+            right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent: {kind: award_points, player: {kind: actor}, count: {kind: constant, value: 1}}

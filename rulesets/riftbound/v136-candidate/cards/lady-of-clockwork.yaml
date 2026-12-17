@@ -1,0 +1,43 @@
+card: riftbound:lady-of-clockwork
+effects:
+  - kind: triggered
+    id: rules-transform
+    active_zones: [legend]
+    event: {event: main_phase_start, player: {kind: actor}}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+    targets:
+      - bind: chosen
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: gear}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - {kind: controlled_by, player: {kind: actor}}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: chosen}
+        bind: gear
+        body:
+          - op: emit_intent
+            intent:
+              kind: add_modifier
+              target: &gear {kind: register, name: gear}
+              layer: linked_types
+              modifier: {kind: add_type, card_type: unit}
+              duration: {kind: static}
+          - op: emit_intent
+            intent:
+              kind: add_modifier
+              target: *gear
+              layer: linked_might
+              modifier:
+                kind: stat
+                operation: {kind: set}
+                stat: might
+                amount: {kind: printed_stat, entity: *gear, stat: energy}
+              duration: {kind: static}

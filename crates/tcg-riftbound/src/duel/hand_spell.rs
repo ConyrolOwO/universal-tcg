@@ -127,25 +127,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Window::Resolving(id) = self.turn.priority().window() else {
             return Err(VmError::InvalidChoice.into());
         };
-        let (actor, opponent) = self
-            .declared_hand_players(id)
-            .ok_or(VmError::InvalidChoice)?;
-        if origin.actor != actor || origin.chain_item != Some(id.get()) || cards.is_empty() {
+        if origin.chain_item != Some(id.get()) || cards.is_empty() {
             return Err(VmError::InvalidChoice.into());
         }
-        // A targeted player discarding from their own private hand has not
-        // disclosed those cards to the controller of the effect.
-        if self
-            .private_hand_selection
-            .as_ref()
-            .is_some_and(|(item, chooser, selected)| {
-                *item == id && *chooser == opponent && selected == cards
-            })
+        // "Each player discards" needs no player target. Only accept the
+        // private choice actually signed by that hand's owner on this item.
+        if let Some((item, chooser, selected)) = &self.private_hand_selection
+            && *item == id
+            && selected == cards
+            && self.zones().owned(*chooser, SeatZone::Trash) == Some(trash)
+            && self
+                .turn
+                .priority()
+                .chain()
+                .last()
+                .is_some_and(|entry| entry.id == id && entry.controller == origin.actor)
         {
-            let result = self.discard_hand_cards(opponent, cards, trash)?;
+            let result = self.discard_hand_cards(*chooser, cards, trash)?;
             self.private_hand_selection = None;
             return Ok(result);
         }
+        let (_, opponent) = self
+            .declared_hand_players(id)
+            .filter(|(actor, _)| *actor == origin.actor)
+            .ok_or(VmError::InvalidChoice)?;
         let snapshot = self
             .information
             .publicly_revealed_hand(self.world(), id, opponent)

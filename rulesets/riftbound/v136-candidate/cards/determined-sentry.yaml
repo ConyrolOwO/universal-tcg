@@ -1,0 +1,8 @@
+card: riftbound:determined-sentry
+static_abilities:
+  - id: rules-no-retreat
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: move_to_base}}

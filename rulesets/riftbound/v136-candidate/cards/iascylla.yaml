@@ -1,0 +1,37 @@
+card: riftbound:iascylla
+effects:
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event: {event: hold, subject: {kind: entity, entity: {kind: self}}}
+    capture: event_destination
+    body:
+      - op: register_delayed_trigger
+        event: {event: main_phase_start, player: {kind: actor}}
+        duration: {kind: next_occurrence}
+        body_ref: delayed-move
+        capture_regs:
+          - {kind: zone, value: {kind: input, name: event_destination}}
+subroutines:
+  - id: delayed-move
+    parameters: [{name: site, register_type: zone}]
+    body:
+      - op: select_cards
+        player: {kind: actor}
+        visibility: public
+        filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - {kind: not, filter: {kind: in_zone, zone: {kind: input, name: site}}}
+        count: [0, 1]
+        bind: moving
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: register, name: moving}
+          to: {kind: input, name: site}
+          reason: relocate
+          preserve_orientation: true

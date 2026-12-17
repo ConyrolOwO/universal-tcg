@@ -52,6 +52,7 @@ pub struct ZoneFirstBallot {
     window: Window,
     concealed: Option<ConcealedRecord>,
     stage: Stage,
+    pub(crate) budget: Option<SpellTargetBudget>,
     earlier: Vec<(ZoneId, Vec<EntityRef>)>,
     actions: Vec<ActionSpec>,
 }
@@ -103,6 +104,7 @@ impl ZoneFirstBallot {
             window,
             concealed: preview.concealed,
             stage: Stage::Zone(preview.fields),
+            budget: None,
             earlier: Vec::new(),
             actions,
         }
@@ -126,7 +128,11 @@ impl ZoneFirstBallot {
             Stage::Zone(_) => ChoiceSchema::Option,
             Stage::Target { min, .. } => ChoiceSchema::Set {
                 min,
-                max: u16::from(!self.actions.is_empty()),
+                max: if self.budget.is_some() {
+                    self.actions.len() as u16
+                } else {
+                    u16::from(!self.actions.is_empty())
+                },
             },
         }
     }
@@ -162,7 +168,18 @@ impl ZoneFirstBallot {
             Stage::Zone(_) => 1,
             Stage::Target { min, .. } => usize::from(min),
         };
-        if !(minimum..=1).contains(&response.options.len()) {
+        let max = if self.budget.is_some() {
+            self.actions.len()
+        } else {
+            1
+        };
+        if !(minimum..=max).contains(&response.options.len())
+            || response
+                .options
+                .iter()
+                .enumerate()
+                .any(|(i, x)| response.options[..i].contains(x))
+        {
             return Err(SpellError::WrongTargetShape);
         }
         let visible = view.candidates.ok_or(SpellError::StaleDeclaration)?;
@@ -284,7 +301,8 @@ impl<'p> Spells<'p> {
             SpellOrigin::Concealed { site, .. } if rule.use_locked_zone => Some(site),
             _ => None,
         };
-        view.zone_members(self.zones.battlefield_cards)
+        let mut result: Vec<Field> = view
+            .zone_members(self.zones.battlefield_cards)
             .into_iter()
             .flatten()
             .filter_map(|source| {
@@ -306,7 +324,18 @@ impl<'p> Spells<'p> {
                 }
                 Some(Field { zone, source })
             })
-            .collect()
+            .collect();
+        if let Some(kind) = rule.opponent_zone_kind
+            && let Some(other) = opponent::opposing_seat(context.world, option.actor)
+            && let Some(zone) = self.zones.owned(other, SeatZone::Base)
+            && view.zone_kind(zone) == Some(kind.id)
+        {
+            result.push(Field {
+                zone,
+                source: option.source,
+            });
+        }
+        result
     }
 
     pub(crate) fn select_zone_first(
@@ -335,7 +364,7 @@ impl<'p> Spells<'p> {
                 };
                 let mut viable = Vec::new();
                 for field in fields.fields {
-                    let (actions, min) = self.zone_target_actions(
+                    let (actions, min, _) = self.zone_target_actions(
                         context, priority, &selected, option, field, &groups,
                     )?;
                     if !actions.is_empty() || min == 0 {
@@ -364,7 +393,7 @@ impl<'p> Spells<'p> {
             .get(usize::from(response.options[0]))
             .ok_or(SpellError::WrongTargetShape)?;
         let selected = self.select_zone_first_spell(context, priority, option, ballot.concealed)?;
-        let (actions, min) = self.zone_target_actions(
+        let (actions, min, budget) = self.zone_target_actions(
             context,
             priority,
             &selected,
@@ -381,6 +410,7 @@ impl<'p> Spells<'p> {
             window: ballot.window,
             concealed: ballot.concealed,
             earlier: ballot.earlier.clone(),
+            budget,
             stage: Stage::Target {
                 zone: field.zone,
                 min,
@@ -397,7 +427,7 @@ impl<'p> Spells<'p> {
         option: SpellOption,
         field: Field,
         earlier: &[(ZoneId, Vec<EntityRef>)],
-    ) -> Result<(Vec<ActionSpec>, u16), SpellError> {
+    ) -> Result<(Vec<ActionSpec>, u16, Option<SpellTargetBudget>), SpellError> {
         let actor = option.actor;
         let view = context.board.expressions(context.world);
         let eval = EvalContext {
@@ -472,12 +502,50 @@ impl<'p> Spells<'p> {
                     kind: SPELL_TARGET_ACTION,
                     subject: Some(object),
                     cost_ref: tax,
+                    aux: target
+                        .stat_budget
+                        .and_then(|b| b.weight(&view, object))
+                        .unwrap_or_default()
+                        .max(0) as u16,
                     ..ActionSpec::default()
                 });
             }
             quoted.pop();
         }
-        Ok((actions, min))
+        let budget = if let Some(b) = target.stat_budget {
+            let total = actions
+                .iter()
+                .map(|action| u32::from(action.cost_ref))
+                .sum::<u32>();
+            let cost =
+                self.box_cost(context, &eval, selected.spec.card, selected.cost_override())?;
+            let prices = self.targeted_costs(
+                context,
+                &view,
+                (actor, priority.active(), option.source),
+                &cost,
+            )?;
+            let mask = self.rebate_mask(
+                &view,
+                actor,
+                &prices,
+                quoted.iter().map(|&(target, _)| target),
+            );
+            let prior = quoted.iter().map(|&(_, tax)| u32::from(tax)).sum::<u32>();
+            let quote = self.deflect_quote(context, priority, actor, prices.price(mask));
+            let cap = target_payment::deflect_cap(total, |tax| {
+                quote
+                    .plan(context.pools, prior.saturating_add(tax))
+                    .is_some()
+            });
+            Some(SpellTargetBudget {
+                max_total_stat: b.limit,
+                max_total_deflect: cap,
+            })
+        } else {
+            None
+        };
+        Ok((actions, min, budget))
     }
 
     fn select_zone_first_spell(

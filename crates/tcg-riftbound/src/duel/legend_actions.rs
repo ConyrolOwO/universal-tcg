@@ -286,6 +286,34 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
+    // Observe a single committed batch. Three separate exhaustions are not a batch.
+    pub(super) fn capture_exhaust_batch(
+        &mut self,
+        actor: SeatId,
+        targets: impl IntoIterator<Item = EntityRef>,
+    ) -> Result<()> {
+        let Some(kind) = self.event_kind("exhaust_three_allies") else {
+            return Ok(());
+        };
+        let Some(unit) = pack_symbol(self.pack, "card_type", "unit") else {
+            return Ok(());
+        };
+        let mut seen = Vec::new();
+        for target in targets {
+            if self.controller(target) == Some(actor)
+                && self.has_card_type(target, unit) == Some(true)
+                && !seen.contains(&target)
+            {
+                seen.push(target);
+                if seen.len() == 3 {
+                    self.capture_event(&board_event(kind, actor, None), |_, _| 0)?;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn capture_orientation_change(
         &mut self,
         actor: SeatId,

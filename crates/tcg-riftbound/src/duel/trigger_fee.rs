@@ -24,6 +24,7 @@ pub const SKIP_TRIGGER_FEE: u16 = 0x281;
 pub const DISCARD_TRIGGER_FEE: u16 = 0x2d2;
 pub const DESTROY_TRIGGER_FEE: u16 = 0x2d3;
 pub const REMOVE_BUFF_TRIGGER_FEE: u16 = 0x2d6;
+pub const RETURN_TRIGGER_FEE: u16 = 0x2d7;
 pub const BANISH_SOURCE_TRIGGER_FEE: u16 = 0x2b3;
 const EXHAUST_SOURCE: u16 = 0x39;
 const RECYCLE_SOURCE: u16 = 0x3a;
@@ -747,6 +748,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     *self = next;
                     return Ok(result);
                 }
+                RETURN_TRIGGER_FEE => {
+                    let hand = pack_symbol(next.pack, "zone", "hand")
+                        .ok_or(MatchError::MissingSymbol("hand"))?;
+                    next.return_to_owners(actor, &[selected], hand)?;
+                }
                 RECYCLE_SOURCE => {
                     let deck = pack_symbol(next.pack, "zone", "deck")
                         .ok_or(MatchError::MissingSymbol("deck"))?;
@@ -924,10 +930,37 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 } if objects.is_none() => {
                     let actor = capture.origin.actor;
                     let source = capture.origin.source;
-                    let banish = eval.zone(destination.index)?;
+                    let to = eval.zone_for_candidate(destination.index, source)?;
+                    if self
+                        .owner(source)
+                        .and_then(|owner| self.zones().owned(owner, SeatZone::Hand))
+                        == Some(to)
+                    {
+                        let mut legal = Vec::new();
+                        for object in eval.host.entities() {
+                            if self
+                                .entity_zone(object)
+                                .is_some_and(|zone| self.is_board_zone(zone))
+                                && self.controller(object) == Some(actor)
+                                && eval.filter(candidates.index, object)?
+                                && self
+                                    .owner(object)
+                                    .and_then(|owner| self.zones().owned(owner, SeatZone::Hand))
+                                    == Some(eval.zone_for_candidate(destination.index, object)?)
+                            {
+                                legal.push(object);
+                            }
+                        }
+                        available &= !legal.is_empty();
+                        objects = Some(TriggerFeeObjects {
+                            action: RETURN_TRIGGER_FEE,
+                            candidates: legal,
+                        });
+                        continue;
+                    }
                     if !capture.optional
                         && capture.last_known.is_some()
-                        && self.zones().owned(actor, SeatZone::Deck) == Some(banish)
+                        && self.zones().owned(actor, SeatZone::Deck) == Some(to)
                     {
                         let mut legal = Vec::new();
                         if let Some(arrived) = self.world().bind_entity(source.entity)
@@ -946,7 +979,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         });
                         continue;
                     }
-                    if self.zones().owned(actor, SeatZone::Banish) != Some(banish) {
+                    if self.zones().owned(actor, SeatZone::Banish) != Some(to) {
                         return Ok(None);
                     }
                     let legal = self

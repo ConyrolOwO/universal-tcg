@@ -1495,6 +1495,7 @@ impl<'p> Spells<'p> {
             .filter_map(SeatId::new)
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
             .chain(self.zones.active_battlefields(world))
+            .chain(std::iter::once(self.zones.battlefield_cards))
             .filter(|_| explicit_zone.is_none());
         let mut targets = Vec::new();
         // A later role may constrain its candidates by an earlier selection.
@@ -1788,6 +1789,16 @@ impl<'p> Spells<'p> {
                 return Err(SpellError::NeedsRule(SpellGapReason::TargetReselection));
             };
             targets.insert(spec.bind.index, group);
+        }
+        if let Some(pair) = spec.ordered_pair.filter(|p| p.same_location) {
+            let view = context.board.expressions(context.world);
+            // The second role depends on the first. Losing the second does not cancel the first.
+            if !pair.announced(&targets).is_some_and(|[a, b]| {
+                view.entity_zone(a)
+                    .is_some_and(|z| view.entity_zone(b) == Some(z))
+            }) {
+                targets.insert(pair.second.index, Vec::new());
+            }
         }
         Ok(SpellExecutionStart::Ready(PreparedSpellExecution {
             mode: None,

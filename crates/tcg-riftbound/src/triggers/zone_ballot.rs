@@ -68,7 +68,7 @@ pub enum ZoneTriggerAnswer {
     Unavailable,
 }
 
-pub struct ChosenField(ZoneTriggerBallot);
+pub struct ChosenField(Box<ZoneTriggerBallot>);
 
 impl ChosenField {
     pub fn into_unit_ballot(
@@ -88,7 +88,7 @@ impl ChosenField {
             action.flags = u16::from(price.payable) * deflect::TARGET_TAX_PAYABLE;
         }
         self.0.request.request = request;
-        Ok(self.0)
+        Ok(*self.0)
     }
 }
 
@@ -223,12 +223,12 @@ impl ZoneTriggerBallot {
         if actions.is_empty() {
             return Ok(ZoneTriggerAnswer::Unavailable);
         }
-        Ok(ZoneTriggerAnswer::Field(ChosenField(Self {
+        Ok(ZoneTriggerAnswer::Field(ChosenField(Box::new(Self {
             request: self.request,
             capture: self.capture.clone(),
             field: Some(field),
             actions,
-        })))
+        }))))
     }
 }
 

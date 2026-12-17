@@ -144,12 +144,19 @@ pub struct TriggerTargetBallot {
     stage: TriggerTargetStage,
     actions: Vec<ActionSpec>,
     deflect: Option<Box<Announcement>>,
+    destinations: Option<(Box<Announcement>, Vec<tcg_core::ZoneId>)>,
+    locked_destination: Option<tcg_core::ZoneId>,
 }
 
 impl TriggerTargetBallot {
     pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
         self.deflect
             .iter()
+            .chain(
+                self.destinations
+                    .iter()
+                    .map(|(announcement, _)| announcement),
+            )
             .flat_map(|declaration| declaration.targets.values().flatten().copied())
     }
 
@@ -228,6 +235,8 @@ impl TriggerTargetBallot {
                     .map(|kind| action(kind, None))
                     .collect(),
                 deflect: None,
+                destinations: None,
+                locked_destination: None,
             }));
         }
         Self::target_ballot(triggers, context, request, capture, visibility)
@@ -249,11 +258,43 @@ impl TriggerTargetBallot {
         }
     }
 
+    pub(crate) fn with_destinations(
+        &self,
+        request: NonZeroU32,
+        announcement: Announcement,
+        choices: Vec<(EntityRef, tcg_core::ZoneId)>,
+    ) -> Self {
+        let (actions, zones) = choices
+            .into_iter()
+            .map(|(anchor, zone)| (action(TriggerActionKind::Target, Some(anchor)), zone))
+            .unzip();
+        Self {
+            request: TriggerTargetRequest {
+                request,
+                ..self.request
+            },
+            actions,
+            destinations: Some((Box::new(announcement), zones)),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn destination(&self, index: u16) -> Option<tcg_core::ZoneId> {
+        self.locked_destination.or_else(|| {
+            self.destinations
+                .as_ref()?
+                .1
+                .get(usize::from(index))
+                .copied()
+        })
+    }
+
     pub(crate) fn with_deflect(
         &self,
         request: NonZeroU32,
         announcement: Announcement,
         amount: u16,
+        destination: Option<tcg_core::ZoneId>,
     ) -> Self {
         use crate::triggers::zone_ballot::deflect::{DECLINE_LOCAL_DEFLECT, PAY_LOCAL_DEFLECT};
 
@@ -272,6 +313,8 @@ impl TriggerTargetBallot {
                 })
                 .to_vec(),
             deflect: Some(Box::new(announcement)),
+            destinations: None,
+            locked_destination: destination,
         }
     }
 
@@ -331,6 +374,9 @@ impl TriggerTargetBallot {
             (Some(handle), Some(target))
                 if cache.resolve_handle(context.world, handle) == Some(target) =>
             {
+                if let Some((announcement, _)) = &self.destinations {
+                    return Ok(TriggerTargetChoice::Announce((**announcement).clone()));
+                }
                 let spec = triggers.declaration(&self.capture)?;
                 let [role] = spec.targets.as_slice() else {
                     return Err(TriggerTargetError::StaleRequest);
@@ -419,6 +465,8 @@ impl TriggerTargetBallot {
             stage: TriggerTargetStage::Target,
             actions,
             deflect: None,
+            destinations: None,
+            locked_destination: None,
         }))
     }
 }

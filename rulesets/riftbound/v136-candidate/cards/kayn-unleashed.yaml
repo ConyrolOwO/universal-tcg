@@ -1,0 +1,19 @@
+card: riftbound:kayn-unleashed
+static_abilities:
+  - id: rules-ganking
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: keywords
+    modifiers:
+      - {kind: add_keyword, keyword: Ganking}
+  - id: rules-prevent-damage
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left: {kind: counter, entity: {kind: self}, counter: moves_this_turn}
+      right: {kind: constant, value: 2}
+    layer: damage_policy
+    modifiers:
+      - {kind: add_trait, trait_id: prevent_damage}

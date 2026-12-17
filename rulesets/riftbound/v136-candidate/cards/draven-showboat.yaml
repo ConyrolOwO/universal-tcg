@@ -1,0 +1,8 @@
+card: riftbound:draven-showboat
+static_abilities:
+  - id: rules-points
+    active_zones: [base, battlefield]
+    layer: self_stats
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers:
+      - {kind: stat, stat: might, operation: {kind: add}, amount: {kind: player_metric, player: {kind: actor}, metric: points}}

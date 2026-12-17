@@ -192,6 +192,8 @@ fn tournament_replay() {
                 let opening = slot.opening.as_ref().unwrap();
                 let view = opening.observe(actor).unwrap();
                 let codec = encode_opening(opening, pool.pack, Decklist::UnknownToViewer).unwrap();
+                assert_eq!(opening.victory_target(), 8);
+                assert!(codec.world.players.iter().all(|p| p.win_target == 8));
                 let cs = view.candidates().unwrap();
                 let ids: Vec<_> = (0..cs.len() as u16).collect();
                 let shape = view.choice_schema().unwrap();
@@ -276,6 +278,8 @@ fn tournament_replay() {
                         break;
                     }
                 };
+                assert_eq!(s.duel().turn().scores().victory_target(), 8);
+                assert!(codec.world.players.iter().all(|p| p.win_target == 8));
                 let n = view.candidates().unwrap().len();
                 deferred += view
                     .candidates()

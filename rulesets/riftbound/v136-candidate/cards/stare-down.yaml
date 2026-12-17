@@ -1,0 +1,45 @@
+card: riftbound:stare-down
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: own_main_priority}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: ally
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: controlled_by, player: {kind: actor}}
+  zone_first: {bind: field, target: ally, zone_kind: battlefield, allow_target_in_any_zone: true}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: ally}
+        bind: leader
+        body:
+          - op: emit_intent
+            intent:
+              kind: move
+              cards:
+                kind: zone_members
+                zone: {kind: input, name: field}
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+                    - kind: compare
+                      comparison: {kind: less}
+                      left: {kind: derived_stat, entity: {kind: current_target}, stat: might}
+                      right: {kind: derived_stat, entity: {kind: register, name: leader}, stat: might}
+              to: {kind: owned, owner: {kind: opponent, player: {kind: actor}}, zone: base}
+              reason: relocate
+              preserve_orientation: true
+      - op: emit_intent
+        intent: {kind: add_resource, player: {kind: actor}, resource: experience, count: {kind: constant, value: 1}}

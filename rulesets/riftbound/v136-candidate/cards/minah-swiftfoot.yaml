@@ -1,0 +1,66 @@
+card: riftbound:minah-swiftfoot
+effects:
+  - kind: triggered
+    id: rules-discard
+    active_zones: [battlefield]
+    event:
+      event: move
+      subject: {kind: entity, entity: {kind: self}}
+    capture: modal
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: {kind: count, entities: {kind: zone_members, filter: {kind: any}, zone: {kind: owned, zone: hand, owner: {kind: actor}}}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            visibility: private_search
+            filter: {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+            count: [1, 1]
+            bind: mine
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: register, name: mine}
+              to: {kind: owned, zone: trash, owner: {kind: actor}}
+              position: bottom
+              reason: discard
+              preserve_orientation: true
+        else: []
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: {kind: count, entities: {kind: zone_members, filter: {kind: any}, zone: {kind: owned, zone: hand, owner: {kind: opponent, player: {kind: actor}}}}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: opponent, player: {kind: actor}}
+            visibility: private_search
+            filter: {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: opponent, player: {kind: actor}}}}
+            count: [1, 1]
+            bind: theirs
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: register, name: theirs}
+              to: {kind: owned, zone: trash, owner: {kind: opponent, player: {kind: actor}}}
+              position: bottom
+              reason: discard
+              preserve_orientation: true
+        else: []
+  - kind: triggered
+    id: rules-draw
+    active_zones: [battlefield]
+    event:
+      event: move
+      subject: {kind: entity, entity: {kind: self}}
+    capture: modal
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: opponent, player: {kind: actor}}, count: {kind: constant, value: 1}}

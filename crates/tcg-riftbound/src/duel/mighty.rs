@@ -4,12 +4,11 @@ use std::collections::BTreeMap;
 
 use super::*;
 
-const EVENT: &str = "might_threshold_up";
-const MIGHTY: i32 = 5;
+const THRESHOLDS: [(i32, &str); 2] = [(5, "might_threshold_up"), (10, "might_ten_threshold_up")];
 
 #[derive(Clone)]
 pub(super) struct Mighty {
-    event: EventKind,
+    thresholds: Vec<(i32, EventKind)>,
     unit: u32,
     might: u32,
     combat_might: u32,
@@ -22,15 +21,21 @@ impl Mighty {
         world: &WorldState,
         triggers: &Triggers<'_>,
     ) -> Option<Self> {
-        let event = EventKind(u16::try_from(pack_symbol(pack, "event", EVENT)?).ok()?);
-        if !world
-            .entities()
-            .any(|(_, object)| triggers.has_event(object.definition, event))
-        {
+        let thresholds = THRESHOLDS
+            .into_iter()
+            .filter_map(|(value, name)| {
+                let event = EventKind(u16::try_from(pack_symbol(pack, "event", name)?).ok()?);
+                world
+                    .entities()
+                    .any(|(_, object)| triggers.has_event(object.definition, event))
+                    .then_some((value, event))
+            })
+            .collect::<Vec<_>>();
+        if thresholds.is_empty() {
             return None;
         }
         Some(Self {
-            event,
+            thresholds,
             unit: pack_symbol(pack, "card_type", "unit")?,
             might: pack_symbol(pack, "stat", "might")?,
             combat_might: pack_symbol(pack, "stat", "combat_might")?,
@@ -66,18 +71,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     continue;
                 };
                 values.insert(unit, might);
-                if might >= MIGHTY
-                    && let Some(before) = tracker
-                        .previous
-                        .get(&unit)
-                        .copied()
-                        .or_else(|| view.printed_stat(unit, tracker.might))
-                    && before < MIGHTY
+                if let Some(before) = tracker
+                    .previous
+                    .get(&unit)
+                    .copied()
+                    .or_else(|| view.printed_stat(unit, tracker.might))
                     && let Some(controller) = view.controller(unit)
                 {
-                    let mut event = board_event(tracker.event, controller, Some(unit));
-                    event.payload.amount = Some(might);
-                    crossings.push(event);
+                    for &(threshold, kind) in &tracker.thresholds {
+                        if before < threshold && threshold <= might {
+                            let mut event = board_event(kind, controller, Some(unit));
+                            event.payload.amount = Some(might);
+                            crossings.push(event);
+                        }
+                    }
                 }
             }
         }

@@ -1,0 +1,71 @@
+card: riftbound:riven-broken-blade
+effects:
+  - kind: triggered
+    id: rules-buff
+    active_zones: [base, battlefield]
+    event:
+      event: orientation_changed
+      subject: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: orientation, orientation: exhausted}]}
+    capture: modal
+    usage_limit: {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
+    body:
+      - op: emit_intent
+        intent: {kind: add_counters, targets: {kind: entities, entities: [{kind: self}]}, counter: buff, amount: {kind: constant, value: 1}}
+  - kind: triggered
+    id: rules-stun
+    active_zones: [base, battlefield]
+    event:
+      event: orientation_changed
+      subject: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: orientation, orientation: exhausted}]}
+      condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
+    capture: modal
+    usage_limit: {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
+    targets:
+      - bind: enemy
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    body:
+      - op: branch
+        condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
+        else: []
+        then:
+          - op: emit_intent
+            intent: {kind: set_counter, target: {kind: self}, counter: buff, amount: {kind: constant, value: 0}}
+          - op: emit_intent
+            intent:
+              kind: grant_keywords
+              targets: {kind: target, bind: enemy}
+              grants: [{keyword: Stun}]
+              active_zones: [base, battlefield]
+              card_type: unit
+              duration: {kind: until_end_of_turn}
+          - op: emit_intent
+            intent:
+              kind: add_group_modifier
+              targets: {kind: target, bind: enemy}
+              layer: restrictions
+              modifier: {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}
+              duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-ready
+    active_zones: [base, battlefield]
+    event:
+      event: orientation_changed
+      subject: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: orientation, orientation: exhausted}]}
+      condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
+    capture: modal
+    usage_limit: {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
+    body:
+      - op: branch
+        condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
+        else: []
+        then:
+          - op: emit_intent
+            intent: {kind: set_counter, target: {kind: self}, counter: buff, amount: {kind: constant, value: 0}}
+          - op: emit_intent
+            intent: {kind: set_orientation, target: {kind: self}, orientation: ready}

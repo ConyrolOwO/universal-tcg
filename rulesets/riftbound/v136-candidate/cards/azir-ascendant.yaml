@@ -1,0 +1,59 @@
+card: riftbound:azir-ascendant
+effects:
+  - kind: activated
+    id: rules-swap
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: action}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_calm, amount: {kind: constant, value: 1}}
+    usage_limit: {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    targets:
+      - bind: other
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - {kind: not, filter: {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: other}
+        bind: partner
+        body:
+          - op: emit_intent
+            intent:
+              kind: move_along_routes
+              routes:
+                - entity: {kind: self}
+                  destination: {kind: associated, relation: declared_move_destination, entity: {kind: self}}
+                - entity: {kind: register, name: partner}
+                  destination: {kind: associated, relation: declared_move_destination, entity: {kind: register, name: partner}}
+              reason: relocate
+              preserve_orientation: true
+          - op: select_cards
+            player: {kind: actor}
+            visibility: public
+            filter: &attached
+              kind: all
+              filters:
+                - {kind: related_to, relation: attached, entity: {kind: register, name: partner}}
+                - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+            count: [0, 1]
+            bind: selected
+          - op: for_each
+            entities: {kind: register, name: selected}
+            bind: equipment
+            body:
+              - op: emit_intent
+                intent:
+                  kind: attach
+                  relation: attached
+                  attachment: {kind: register, name: equipment}
+                  host: {kind: self}
+                  attachment_filter: *attached
+                  host_filter: {kind: card_type, card_type: unit}

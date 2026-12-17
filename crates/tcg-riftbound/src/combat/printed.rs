@@ -93,13 +93,22 @@ impl<'a> CombatCatalog<'a> {
     }
 
     pub fn read(&self, id: CardDefId) -> Result<CombatPrint, CombatError> {
-        let invalid = || CombatError::InvalidUnitPrint(id);
-        let card = self
+        if !self
             .pack
             .cards
             .get(id.0 as usize)
-            .filter(|card| crate::has_type(card, self.unit))
-            .ok_or_else(invalid)?;
+            .is_some_and(|card| crate::has_type(card, self.unit))
+        {
+            return Err(CombatError::InvalidUnitPrint(id));
+        }
+        self.read_characteristics(id)
+    }
+
+    /// For the live board the unit type can come from a continuous effect.
+    /// Read only printed characteristics here, leaving type and Might to layers.
+    pub(crate) fn read_characteristics(&self, id: CardDefId) -> Result<CombatPrint, CombatError> {
+        let invalid = || CombatError::InvalidUnitPrint(id);
+        let card = self.pack.cards.get(id.0 as usize).ok_or_else(invalid)?;
         let might = card
             .base_stats
             .iter()
@@ -157,11 +166,20 @@ impl<'a> Payload<'a> {
             (self.text(self.field(keyword, "name")?)? == name).then_some(keyword)
         })?;
         let occurrences = self.list(self.field(keyword, "occurrences")?)?;
+        // A bare keyword following its numbered declaration can be a reference
+        // to that value in rules text. Count declarations, not references.
+        let numbered = occurrences.iter().any(|entry| {
+            matches!(
+                self.node(&entry.value)
+                    .and_then(|node| self.field(node, "parameters")),
+                Some(ArchivedCellValue::Node(_))
+            )
+        });
         occurrences.iter().try_fold(0u32, |total, entry| {
             let occurrence = self.node(&entry.value)?;
             let parameters = self.field(occurrence, "parameters")?;
             let amount = match parameters {
-                ArchivedCellValue::Null => 1,
+                ArchivedCellValue::Null => u32::from(!numbered),
                 ArchivedCellValue::Node(_) => {
                     let parameter = self.node(parameters)?;
                     match self.field(parameter, "value")? {

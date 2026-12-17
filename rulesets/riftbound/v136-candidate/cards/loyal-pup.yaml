@@ -1,0 +1,16 @@
+card: riftbound:loyal-pup
+effects:
+  - kind: triggered
+    id: rules-defend
+    active_zones: [base, battlefield]
+    event: {event: battlefield_defend, player: {kind: actor}}
+    capture: event_destination
+    optional: true
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: entities, entities: [{kind: self}]}
+          to: {kind: input, name: event_destination}
+          reason: relocate
+          preserve_orientation: true

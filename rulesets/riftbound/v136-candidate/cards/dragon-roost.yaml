@@ -1,0 +1,8 @@
+card: riftbound:dragon-roost
+static_abilities:
+  - id: rules-dragon
+    active_zones: [battlefields]
+    layer: destination_policy
+    filter: {kind: printed_list_contains, field: tags, item_field: name, value: Dragon}
+    modifiers:
+      - {kind: play_cost_increase, resource: power_wild, amount: {kind: constant, value: 2}}

@@ -1,0 +1,23 @@
+card: riftbound:yasuo-windrider
+static_abilities:
+  - id: rules-ganking
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: keywords
+    modifiers:
+      - {kind: add_keyword, keyword: Ganking}
+effects:
+  - kind: triggered
+    id: rules-third-move
+    active_zones: [base, battlefield]
+    event:
+      event: move
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: equal}
+        left: {kind: counter, entity: {kind: self}, counter: moves_this_turn}
+        right: {kind: constant, value: 3}
+    body:
+      - op: emit_intent
+        intent: {kind: award_points, player: {kind: actor}, count: {kind: constant, value: 1}}

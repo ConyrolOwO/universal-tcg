@@ -1,0 +1,14 @@
+card: riftbound:mageseeker-warden
+static_abilities:
+  - id: rules-placement
+    active_zones: [battlefield]
+    layer: entry_rules
+    filter: {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: play_away_from_base}}
+  - id: rules-ready
+    active_zones: [battlefield]
+    layer: restrictions
+    filter: {kind: all, filters: [{kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}, {kind: any_of, filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]}]}
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: ready_by_effect}}

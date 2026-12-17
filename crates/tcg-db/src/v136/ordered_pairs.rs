@@ -181,6 +181,7 @@ fn declaration(profile: Profile) -> (PlaySpec, TimingOverride, Vec<Instruction>)
                 second: SECOND.into(),
                 distinct_locations: false,
                 same_controller: false,
+                same_location: false,
             }),
             ..PlaySpec::default()
         },

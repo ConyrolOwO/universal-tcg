@@ -40,6 +40,29 @@ pub(super) fn printed_activation_energy(spec: &ActivationSpecRef<'_>, energy: u3
     constant(program, child(program, reduction, "left")?)
 }
 
+/// CR 831.1.d.1 sums the authored penalties when multiple copies trigger.
+/// Read the archived modifier, including grants whose printed keyword is masked.
+pub(super) fn disarm_penalty(spec: &tcg_ir::trigger_spec::TriggerSpecRef<'_>) -> Option<i32> {
+    let [index] = spec.body.as_slice() else {
+        return None;
+    };
+    let program = spec.program();
+    let intent = program
+        .instruction_fields(*index)
+        .ok()?
+        .iter()
+        .find(|cell| cell.key.to_native() == symbol_tag("intent"))?;
+    let ArchivedCellValue::Node(node) = &intent.value else {
+        return None;
+    };
+    let node = node.to_native();
+    if kind(program, node)? != symbol_tag("add_group_modifier") {
+        return None;
+    }
+    let modifier = child(program, node, "modifier")?;
+    constant(program, child(program, modifier, "amount")?)
+}
+
 fn kind(program: RuleProgram<'_>, expression: u32) -> Option<u32> {
     Some(program.node(expression).ok()?.tag.to_native())
 }

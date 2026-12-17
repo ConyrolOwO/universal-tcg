@@ -11,6 +11,7 @@ pub struct OrderedTargetPairRef<'a> {
     pub second: TextRef<'a>,
     pub distinct_locations: bool,
     pub same_controller: bool,
+    pub same_location: bool,
 }
 
 impl OrderedTargetPairRef<'_> {
@@ -69,10 +70,19 @@ pub(super) fn read_ordered_pair<'a>(
     let fields = reader
         .node(value, "ordered_pair")?
         .expect_tag("ordered_pair")?
-        .shape(&["first", "second", "distinct_locations", "same_controller"])?;
+        .shape(&[
+            "first",
+            "second",
+            "distinct_locations",
+            "same_controller",
+            "same_location",
+        ])?;
     let pair = OrderedTargetPairRef {
         first: fields.text("first")?,
         second: fields.text("second")?,
+        same_location: fields
+            .optional_extension("same_location", |_| fields.boolean("same_location"))?
+            .unwrap_or(false),
         same_controller: fields
             .optional_extension("same_controller", |_| fields.boolean("same_controller"))?
             .unwrap_or(false),
@@ -84,7 +94,8 @@ pub(super) fn read_ordered_pair<'a>(
     };
     if !matches!(targets, [first, second]
         if first.bind == pair.first && second.bind == pair.second
-            && first.count == [1, 1] && second.count == [1, 1])
+            && first.count == [1, 1] && matches!(second.count,[1,1]|[0,1]))
+        || (pair.same_location && pair.distinct_locations)
     {
         return Err(invalid("ordered_pair.targets"));
     }
@@ -110,6 +121,7 @@ mod tests {
         let pair = OrderedTargetPairRef {
             distinct_locations: false,
             same_controller: false,
+            same_location: false,
             first: TextRef {
                 index: 1,
                 value: "first",

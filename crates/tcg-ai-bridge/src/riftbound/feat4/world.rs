@@ -404,7 +404,8 @@ pub(super) fn encode_indexed_ballot<'s, 'p, R: RngSource + Clone>(
             r.energy_showdown as i32,
         ]);
         let score = view.points[usize::from(s.index())];
-        let distance = 8u32.saturating_sub(score);
+        let win_target = duel.turn().scores().victory_target();
+        let distance = win_target.saturating_sub(score);
         let pending = if s == view.active
             && matches!(
                 view.phase,
@@ -423,7 +424,7 @@ pub(super) fn encode_indexed_ballot<'s, 'p, R: RngSource + Clone>(
         PlayerHeaderVec {
             is_own: s == actor,
             score,
-            win_target: 8,
+            win_target,
             distance_to_win: distance,
             is_match_point: distance <= 1,
             pending_hold_score: Some(pending),
@@ -448,12 +449,16 @@ pub(super) fn encode_indexed_ballot<'s, 'p, R: RngSource + Clone>(
     let mut seen = BTreeMap::<u32, u16>::new();
     let mut add_faces = |g: &mut Graph, parent: usize, z: ZoneId, ordered: bool, hidden: bool| {
         let mut cards: Vec<&ObservedCard> = view.cards_in(z).into_iter().flatten().collect();
+        if z == zone(actor, SeatZone::BattlefieldReserve) {
+            // Only the acting player's extra legends can be private search choices.
+            cards.retain(|c| pack.quick_meta(c.definition).is_legend);
+        }
         let is_battlefield = g.tokens[parent].header.kind == TokenKind::Battlefield;
         let on_field = |c: &ObservedCard| is_battlefield || z == zone(c.controller, SeatZone::Base);
         let visible_might = |c: &ObservedCard| {
             let meta = pack.quick_meta(c.definition);
             duel.visible_choice_entity(actor, c.handle)
-                .filter(|_| on_field(c) && meta.is_unit)
+                .filter(|&e| on_field(c) && (meta.is_unit || meta.is_gear && duel.is_unit(e)))
                 .zip(pack.might_stat)
                 .and_then(|(e, s)| duel.derived_stat(e, s))
                 .unwrap_or(i32::from(meta.might))
@@ -510,6 +515,11 @@ pub(super) fn encode_indexed_ballot<'s, 'p, R: RngSource + Clone>(
             prev = Some(idx);
             let entity = duel.visible_choice_entity(actor, c.handle);
             let field = on_field(c);
+            let unit =
+                meta.is_unit || (meta.is_gear && field && entity.is_some_and(|e| duel.is_unit(e)));
+            if unit && meta.is_gear {
+                g.tokens[idx].header.role = EntityRole::Unit;
+            }
             let stat = visible_might(c);
             let counter = |id| {
                 entity
@@ -522,7 +532,7 @@ pub(super) fn encode_indexed_ballot<'s, 'p, R: RngSource + Clone>(
             t.is_face_down_hidden = hidden;
             t.is_resource_card = meta.is_rune;
             t.is_exhausted = c.orientation != READY;
-            t.summoning_sick = meta.is_unit.then_some(false);
+            t.summoning_sick = unit.then_some(false);
             if let Some((turns, uses)) = history.age(actor, c.handle, view.turn) {
                 t.turns_on_board = turns;
                 t.acted_count = Some(uses);
@@ -683,6 +693,13 @@ pub(super) fn encode_indexed_ballot<'s, 'p, R: RngSource + Clone>(
         }
     }
     let temp = g.zone(TokenKind::Temporary, None, true);
+    add_faces(
+        &mut g,
+        temp,
+        zone(actor, SeatZone::BattlefieldReserve),
+        false,
+        false,
+    );
     for s in seats {
         for role in [
             SeatZone::Deck,

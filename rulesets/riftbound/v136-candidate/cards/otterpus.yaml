@@ -1,0 +1,15 @@
+card: riftbound:otterpus
+static_abilities:
+  - id: rules-scoring
+    active_zones: [base, battlefield]
+    layer: scoring_policy
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: all
+      conditions:
+        - {kind: is_active_player, player: {kind: actor}}
+        - kind: compare
+          comparison: {kind: less_or_equal}
+          left: {kind: player_metric, player: {kind: actor}, metric: turns_started}
+          right: {kind: constant, value: 2}
+    modifiers: [{kind: add_trait, trait_id: replace_site_point_with_draw}]
