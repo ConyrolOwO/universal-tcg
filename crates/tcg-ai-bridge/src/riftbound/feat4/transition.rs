@@ -1,29 +1,31 @@
 //! trans28.v1: one explicit public action plus its bounded parameter choices.
 //! No world graph, opponent list, teacher or neural evaluation in the search.
-use super::{
-    Decision, Session, Symbol,
-    consequence::{EventFrame, Events, quiet},
-};
+use super::{Decision, Session, Symbol, consequence::quiet};
 use crate::{
     common::schema::BridgeAction,
     riftbound::{
-        adapter::{feat3::public_resource_summary, is_rune_action, to_session_input},
+        adapter::{is_rune_action, to_session_input},
         feat4::sandbox::{Placeholders, PublicSanitizedSandbox},
         pack_store::LoadedPack,
     },
 };
 use std::{collections::VecDeque, rc::Rc};
-use tcg_core::{CardDefId, SeatId, choice::ChoiceSchema, observation::CandidateAction};
+use tcg_core::{
+    CardDefId, EntityId, SeatId, ZoneId, choice::ChoiceSchema, observation::CandidateAction,
+    random::Xoshiro256PlusPlus,
+};
 use tcg_ir::eval::ExprHost;
 use tcg_riftbound::{
     ballots::PriorityActionKind,
     combat::CombatUnit,
     duel::{
-        InformationEvent, PriorityPrompt, SessionPhase, SessionProgress, SessionRequest,
-        vm_selection_prefix_legality,
+        DuelObservation, InformationEvent, PriorityPrompt, SessionPhase, SessionProgress,
+        SessionRequest, vm_selection_prefix_legality,
     },
+    hidden::ObservedHiddenCard,
     main_deck::DeckEvent,
-    setup::SeatZone,
+    predict::{KnownDeckPosition, PredictEvent},
+    setup::{READY, SeatZone},
 };
 
 pub type Features = [f32; 28];
@@ -100,21 +102,29 @@ impl Config {
         let sandbox = PublicSanitizedSandbox::new(live, request, pack, self.markers)?;
         let actor = request.actor;
         let root = PublicState::at(&sandbox.session, pack, actor)?;
-        let session = Rc::new(sandbox.session);
+        let initial = RootBoundary::new(&sandbox.session, actor)?;
+        let mut session = Some(Rc::new(sandbox.session));
         let search = Search {
-            initial: EventFrame::new(&session)?,
+            initial,
             blank: self.markers.blank,
             actor,
             pack,
             root,
             budget: self.budget,
         };
+        let total = paths.len();
         paths
             .iter()
-            .map(|path| {
+            .enumerate()
+            .map(|(idx, path)| {
                 let action = codec.decode(path).ok_or("invalid legal root action")?;
+                let node_session = if idx + 1 == total {
+                    session.take().unwrap()
+                } else {
+                    Rc::clone(session.as_ref().unwrap())
+                };
                 search.run(Node {
-                    session: session.clone(),
+                    session: node_session,
                     request,
                     action,
                     trail: Trail::default(),
@@ -139,14 +149,29 @@ impl PublicState {
         let mut state = Self::default();
         let duel = session.duel();
         let zones = duel.zones();
-        let view = session.observe(actor).ok_or("missing public state")?;
-        let resources = public_resource_summary(duel, pack, zones, &view, actor);
-        state.resources = (resources.total_ready_runes + resources.energy) as f32;
+        let world = duel.world();
+        let energy = ExprHost::resource_amount(duel, actor, pack.energy_resource).unwrap_or(0);
+        let mut ready_runes = 0u32;
+        if let Some(runes_zone) = zones.owned(actor, SeatZone::Runes) {
+            for &id in world.members(runes_zone).unwrap_or_default() {
+                let Some(card) = world.entity(id) else {
+                    continue;
+                };
+                if card.owner == actor
+                    && card.controller == actor
+                    && card.orientation == READY
+                    && pack.quick_meta(card.definition).rune_domain_mask != 0
+                {
+                    ready_runes += 1;
+                }
+            }
+        }
+        state.resources = (ready_runes + energy) as f32;
         let seats = [actor, SeatId::new(1 - actor.index()).unwrap()];
         for (i, seat) in seats.into_iter().enumerate() {
             state.scores[i] = duel.turn().scores().points(seat).unwrap() as f32;
             let hand = zones.owned(seat, SeatZone::Hand).unwrap();
-            state.hands[i] = duel.world().members(hand).unwrap().len() as f32;
+            state.hands[i] = world.members(hand).unwrap().len() as f32;
         }
         let bases = seats.map(|s| zones.owned(s, SeatZone::Base).unwrap());
         let fields = duel.battlefield_control();
@@ -156,19 +181,18 @@ impl PublicState {
             }
         }
         for zone in bases.into_iter().chain(fields.iter().map(|f| f.site)) {
-            for &id in duel.world().members(zone).unwrap_or_default() {
-                let obj = duel.world().bind_entity(id).ok_or("missing board object")?;
-                let card = duel
-                    .world()
-                    .resolve_entity(obj)
-                    .ok_or("missing board card")?;
+            for &id in world.members(zone).unwrap_or_default() {
+                let card = world.entity(id).ok_or("missing board card")?;
                 let meta = pack.quick_meta(card.definition);
                 if meta.is_unit {
                     let side = usize::from(card.controller != actor);
                     state.units[side] += 1.;
                     state.power[side] += pack
                         .might_stat
-                        .and_then(|stat| duel.derived_stat(obj, stat))
+                        .and_then(|stat| {
+                            let obj = world.bind_entity(id)?;
+                            duel.derived_stat(obj, stat)
+                        })
                         .unwrap_or(i32::from(meta.might))
                         .max(0) as f32;
                 }
@@ -287,16 +311,292 @@ impl Summary {
     }
 }
 
+struct DeckSnapshot {
+    zone: ZoneId,
+    members: Vec<EntityId>,
+    /// None when all members are unknown to the root actor (the common case).
+    unknown: Option<Vec<EntityId>>,
+}
+
+impl DeckSnapshot {
+    fn unknown_members(&self) -> &[EntityId] {
+        self.unknown.as_deref().unwrap_or(&self.members)
+    }
+}
+
+/// Owned snapshot of the sanitized root's public boundary.
+/// Storing only owned root metadata avoids borrowing `&Session` across candidates
+/// (allowing the last candidate to mutate in place) and avoids re-scanning root
+/// observations on every simulation step.
+struct RootBoundary {
+    rng: Xoshiro256PlusPlus,
+    deck_actions_len: usize,
+    info_counts: [usize; 2],
+    predict_events: [Vec<PredictEvent>; 2],
+    known_deck_positions: [Vec<KnownDeckPosition>; 2],
+    has_visible_deck: [bool; 2],
+    unknown_hidden: Vec<ObservedHiddenCard>,
+    decks: [DeckSnapshot; 2],
+    rune_decks: [DeckSnapshot; 2],
+}
+
+impl RootBoundary {
+    fn new(session: &Session, actor: SeatId) -> Result<Self, String> {
+        let seats = [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()];
+        let [v0, v1] = seats.map(|s| session.observe(s).ok_or("missing observation"));
+        let views = [v0?, v1?];
+        let actor_view = &views[usize::from(actor.index())];
+        let duel = session.duel();
+        let zones = duel.zones();
+        let world = duel.world();
+
+        let snapshot_zone = |seat: SeatId, role: SeatZone| -> DeckSnapshot {
+            let zone = zones.owned(seat, role).unwrap();
+            let members = world.members(zone).unwrap().to_vec();
+            let visible = actor_view.cards_in(zone).unwrap_or_default();
+            let unknown = (!visible.is_empty()).then(|| {
+                members
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        !visible.iter().any(|c| {
+                            duel.visible_choice_entity(actor, c.handle)
+                                .is_some_and(|e| e.entity == id)
+                        })
+                    })
+                    .collect()
+            });
+            DeckSnapshot {
+                zone,
+                members,
+                unknown,
+            }
+        };
+
+        let decks = seats.map(|s| snapshot_zone(s, SeatZone::Deck));
+        let rune_decks = seats.map(|s| snapshot_zone(s, SeatZone::RuneDeck));
+        let info_counts = [
+            views[0].information_events().count(),
+            views[1].information_events().count(),
+        ];
+        let predict_events = [
+            views[0].predict_events().cloned().collect(),
+            views[1].predict_events().cloned().collect(),
+        ];
+        let has_visible_deck = [0, 1].map(|idx| {
+            decks.iter().any(|snap| {
+                views[idx]
+                    .cards_in(snap.zone)
+                    .is_some_and(|c| !c.is_empty())
+            })
+        });
+        let known_deck_positions = [0, 1].map(|idx| {
+            if has_visible_deck[idx] {
+                views[idx].known_deck_positions()
+            } else {
+                Vec::new()
+            }
+        });
+        let unknown_hidden = actor_view
+            .hidden_cards_with_faces()
+            .filter(|c| c.face.is_none())
+            .collect();
+
+        Ok(Self {
+            rng: *duel.rng(),
+            deck_actions_len: duel.deck_actions().len(),
+            info_counts,
+            predict_events,
+            known_deck_positions,
+            has_visible_deck,
+            unknown_hidden,
+            decks,
+            rune_decks,
+        })
+    }
+
+    fn predict_or_positions_changed(
+        &self,
+        actor_idx: usize,
+        view_actor: &DuelObservation<'_>,
+        opp_idx: usize,
+        view_opp: &DuelObservation<'_>,
+    ) -> bool {
+        for (idx, after_view) in [(actor_idx, view_actor), (opp_idx, view_opp)] {
+            if self.predict_events[idx]
+                .iter()
+                .ne(after_view.predict_events())
+            {
+                return true;
+            }
+            let after_visible = self.decks.iter().any(|snap| {
+                after_view
+                    .cards_in(snap.zone)
+                    .is_some_and(|cards| !cards.is_empty())
+            });
+            if (self.has_visible_deck[idx] || after_visible)
+                && self.known_deck_positions[idx] != after_view.known_deck_positions()
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+enum StepCheck<'a> {
+    Hidden,
+    Done,
+    Continue {
+        candidates: &'a [CandidateAction],
+        schema: Option<ChoiceSchema>,
+    },
+}
+
 struct Search<'a> {
     actor: SeatId,
     pack: &'a LoadedPack,
     root: PublicState,
-    initial: EventFrame<'a>,
+    initial: RootBoundary,
     blank: CardDefId,
     budget: TransitionBudget,
 }
 
 impl Search<'_> {
+    /// Check hidden boundary; when not crossed and continuing, return the
+    /// observation for `req.actor` without calling `observe()` again.
+    fn inspect_step<'s>(
+        &self,
+        next: &'s Session,
+        req: SessionRequest,
+        is_leaf: bool,
+    ) -> Result<StepCheck<'s>, String> {
+        let duel = next.duel();
+        // Fast path: pure RNG/world/deck checks require zero observe() calls.
+        if *duel.rng() != self.initial.rng {
+            return Ok(StepCheck::Hidden);
+        }
+        let deck_actions = duel.deck_actions();
+        if deck_actions.iter().flat_map(|d| &d.events).any(|e| {
+            matches!(e, DeckEvent::Shuffled)
+                || matches!(e, DeckEvent::Taken { cards, .. } if cards.iter().any(|c| c.definition == self.blank))
+        }) {
+            return Ok(StepCheck::Hidden);
+        }
+        let world = duel.world();
+        for snap in &self.initial.rune_decks {
+            if world.members(snap.zone) != Some(snap.members.as_slice())
+                && snap
+                    .unknown_members()
+                    .iter()
+                    .any(|&id| world.locate(id).is_none_or(|p| p.zone != snap.zone))
+            {
+                return Ok(StepCheck::Hidden);
+            }
+        }
+        let mut deck_changed = false;
+        for snap in &self.initial.decks {
+            if world.members(snap.zone) != Some(snap.members.as_slice()) {
+                deck_changed = true;
+                if snap
+                    .unknown_members()
+                    .iter()
+                    .any(|&id| world.locate(id).is_none_or(|p| p.zone != snap.zone))
+                {
+                    return Ok(StepCheck::Hidden);
+                }
+            }
+        }
+
+        // Check actor observation first so actor-visible hidden stops skip observe(opponent).
+        let actor = self.actor;
+        let opponent = SeatId::new(1 - actor.index()).unwrap();
+        let actor_idx = usize::from(actor.index());
+        let opp_idx = usize::from(opponent.index());
+        let bad_info = |event: &InformationEvent| match event {
+            InformationEvent::DeckTopRevealed { card, .. }
+            | InformationEvent::InspectedDeckCardRevealed { card, .. } => *card == self.blank,
+            InformationEvent::HandRevealed(hand) => hand.cards.contains(&self.blank),
+            InformationEvent::FacedownViewingGranted(grant) => grant.viewer == actor,
+            InformationEvent::HandRevealEnded(_) => false,
+        };
+
+        let view_actor = next.observe(actor).ok_or("missing observation")?;
+        if view_actor
+            .information_events()
+            .skip(self.initial.info_counts[actor_idx])
+            .any(bad_info)
+        {
+            return Ok(StepCheck::Hidden);
+        }
+        // A facedown card can leave its zone without a hand/deck journal entry.
+        if !self.initial.unknown_hidden.is_empty()
+            && self
+                .initial
+                .unknown_hidden
+                .iter()
+                .any(|c| !view_actor.hidden_cards_with_faces().any(|x| x == *c))
+        {
+            return Ok(StepCheck::Hidden);
+        }
+        let deck_event_known = deck_changed
+            || deck_actions.len() != self.initial.deck_actions_len
+            || matches!(
+                req.phase,
+                SessionPhase::Priority(
+                    PriorityPrompt::DeckInspection { .. }
+                        | PriorityPrompt::Predict { .. }
+                        | PriorityPrompt::ShownPrediction { .. }
+                )
+            );
+        let actor_sees_blank_in_deck = self.initial.decks.iter().any(|snap| {
+            view_actor
+                .cards_in(snap.zone)
+                .is_some_and(|cards| cards.iter().any(|c| c.definition == self.blank))
+        });
+        if deck_event_known && actor_sees_blank_in_deck {
+            return Ok(StepCheck::Hidden);
+        }
+
+        let view_opp = next.observe(opponent).ok_or("missing observation")?;
+        if view_opp
+            .information_events()
+            .skip(self.initial.info_counts[opp_idx])
+            .any(bad_info)
+        {
+            return Ok(StepCheck::Hidden);
+        }
+        let opp_sees_blank_in_deck = self.initial.decks.iter().any(|snap| {
+            view_opp
+                .cards_in(snap.zone)
+                .is_some_and(|cards| cards.iter().any(|c| c.definition == self.blank))
+        });
+        if (actor_sees_blank_in_deck || opp_sees_blank_in_deck)
+            && (deck_event_known
+                || self.initial.predict_or_positions_changed(
+                    actor_idx,
+                    &view_actor,
+                    opp_idx,
+                    &view_opp,
+                ))
+        {
+            return Ok(StepCheck::Hidden);
+        }
+
+        if is_leaf {
+            Ok(StepCheck::Done)
+        } else {
+            let active_view = if req.actor == actor {
+                view_actor
+            } else {
+                view_opp
+            };
+            let candidates = active_view.candidates().ok_or("missing child candidates")?;
+            let schema = active_view.choice_schema();
+            Ok(StepCheck::Continue { candidates, schema })
+        }
+    }
+
     fn run(&self, first: Node) -> Result<Features, String> {
         let mut frontier = VecDeque::from([first]);
         let mut leaves = Summary::default();
@@ -338,22 +638,28 @@ impl Search<'_> {
                 }
                 SessionProgress::Choice(r) => r,
             };
-            let current = EventFrame::new(next)?;
-            if hidden_boundary(&self.initial, &current, self.actor, request, self.blank) {
-                leaf(next, trail, Stop::Hidden)?;
-                continue;
-            }
-            if quiet(next, request) {
-                leaf(next, trail, Stop::Settled)?;
-                continue;
-            }
-            if steps == self.budget.max_sim_steps {
-                leaf(next, trail, Stop::Capped)?;
-                continue;
-            }
+            let is_quiet = quiet(next, request);
+            let is_leaf = is_quiet || steps == self.budget.max_sim_steps;
+            let (candidates, schema) = match self.inspect_step(next, request, is_leaf)? {
+                StepCheck::Hidden => {
+                    leaf(next, trail, Stop::Hidden)?;
+                    continue;
+                }
+                StepCheck::Done => {
+                    leaf(
+                        next,
+                        trail,
+                        if is_quiet {
+                            Stop::Settled
+                        } else {
+                            Stop::Capped
+                        },
+                    )?;
+                    continue;
+                }
+                StepCheck::Continue { candidates, schema } => (candidates, schema),
+            };
 
-            let view = current.view(request.actor);
-            let candidates = view.candidates().ok_or("missing child candidates")?;
             // Passing closes response windows on both sides. Adding a fresh
             // spell here would change the physical effect of the root action.
             let opponent = request.actor != self.actor;
@@ -374,7 +680,7 @@ impl Search<'_> {
                 continue;
             }
 
-            let schema = view.choice_schema().ok_or("missing child schema")?;
+            let schema = schema.ok_or("missing child schema")?;
             let limit = if opponent {
                 2
             } else {
@@ -398,114 +704,24 @@ impl Search<'_> {
                 let available = self.budget.max_leaves - leaves.rows - frontier.len();
                 actions.truncate(available.min(self.budget.max_branch));
             }
-            frontier.extend(actions.into_iter().map(|action| Node {
-                session: session.clone(),
-                request,
-                action,
-                trail,
-            }));
+            let mut session = Some(session);
+            let last = actions.len() - 1;
+            for (idx, action) in actions.into_iter().enumerate() {
+                let child_session = if idx == last {
+                    session.take().unwrap()
+                } else {
+                    Rc::clone(session.as_ref().unwrap())
+                };
+                frontier.push_back(Node {
+                    session: child_session,
+                    request,
+                    action,
+                    trail,
+                });
+            }
         }
         Ok(leaves.finish())
     }
-}
-
-fn hidden_boundary(
-    before: &EventFrame<'_>,
-    after: &EventFrame<'_>,
-    actor: SeatId,
-    req: SessionRequest,
-    blank: CardDefId,
-) -> bool {
-    let events = Events::between(before, after);
-    if events.rng_changed() {
-        return true;
-    }
-    let seats = [actor, SeatId::new(1 - actor.index()).unwrap()];
-    if events.information_changed() {
-        // Announcing a top card already known to the actor is not a new look.
-        // A second card exposed by recycling it, however, may be a marker.
-        for seat in seats {
-            let start = before.view(seat).information_events().count();
-            if after
-                .view(seat)
-                .information_events()
-                .skip(start)
-                .any(|event| match event {
-                    InformationEvent::DeckTopRevealed { card, .. }
-                    | InformationEvent::InspectedDeckCardRevealed { card, .. } => *card == blank,
-                    InformationEvent::HandRevealed(hand) => hand.cards.contains(&blank),
-                    InformationEvent::FacedownViewingGranted(grant) => grant.viewer == actor,
-                    InformationEvent::HandRevealEnded(_) => false,
-                })
-            {
-                return true;
-            }
-        }
-    }
-    let prior = before.view(actor);
-    let current = after.view(actor);
-    // A facedown card can leave its zone without a hand/deck journal entry.
-    if prior
-        .hidden_cards_with_faces()
-        .any(|c| c.face.is_none() && !current.hidden_cards_with_faces().any(|x| x == c))
-    {
-        return true;
-    }
-    let a = before.session.duel();
-    let b = after.session.duel();
-    let inspection = matches!(
-        req.phase,
-        SessionPhase::Priority(
-            PriorityPrompt::DeckInspection { .. }
-                | PriorityPrompt::Predict { .. }
-                | PriorityPrompt::ShownPrediction { .. }
-        )
-    );
-    if b.deck_actions()
-        .iter()
-        .flat_map(|d| &d.events)
-        .any(|e| matches!(e, DeckEvent::Shuffled)
-            || matches!(e, DeckEvent::Taken { cards, .. } if cards.iter().any(|c| c.definition == blank)))
-    {
-        return true;
-    }
-    for seat in seats {
-        for role in [SeatZone::RuneDeck, SeatZone::Deck] {
-            if role == SeatZone::Deck && !(events.check_deck() || inspection) {
-                continue;
-            }
-            let z = a.zones().owned(seat, role).unwrap();
-            let known = |id| {
-                prior.cards_in(z).into_iter().flatten().any(|c| {
-                    a.visible_choice_entity(actor, c.handle)
-                        .is_some_and(|e| e.entity == id)
-                })
-            };
-            let original = a.world().members(z).unwrap();
-            // The native journal also records draws of a known top, and a
-            // known card moved to the bottom. Neither discovers a new face.
-            if Some(original) != b.world().members(z)
-                && original
-                    .iter()
-                    .any(|&id| b.world().locate(id).is_none_or(|p| p.zone != z) && !known(id))
-            {
-                return true;
-            }
-            if role == SeatZone::Deck
-                && seats.iter().any(|&s| {
-                    after
-                        .view(s)
-                        .cards_in(z)
-                        .into_iter()
-                        .flatten()
-                        .any(|c| c.definition == blank)
-                })
-            {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Traverse native ballots only. A single candidate does not imply a single

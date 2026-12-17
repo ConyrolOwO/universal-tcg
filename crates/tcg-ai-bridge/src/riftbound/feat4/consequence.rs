@@ -29,13 +29,13 @@ fn seats() -> [SeatId; 2] {
 
 /// Hold the projections once. A public rollout can compare every continuation
 /// with the sanitized root until its first unknown event.
-pub(super) struct EventFrame<'a> {
-    pub session: &'a Session,
+struct EventFrame<'a> {
+    session: &'a Session,
     views: [DuelObservation<'a>; 2],
 }
 
 impl<'a> EventFrame<'a> {
-    pub(super) fn new(session: &'a Session) -> Result<Self, String> {
+    fn new(session: &'a Session) -> Result<Self, String> {
         let [left, right] = seats().map(|s| session.observe(s).ok_or("missing observation"));
         Ok(Self {
             session,
@@ -43,7 +43,7 @@ impl<'a> EventFrame<'a> {
         })
     }
 
-    pub(super) fn view(&self, seat: SeatId) -> &DuelObservation<'a> {
+    fn view(&self, seat: SeatId) -> &DuelObservation<'a> {
         &self.views[usize::from(seat.index())]
     }
 }
@@ -58,7 +58,7 @@ impl Events {
             || self.known_positions
     }
 
-    pub(super) fn between(before: &EventFrame<'_>, after: &EventFrame<'_>) -> Self {
+    fn between(before: &EventFrame<'_>, after: &EventFrame<'_>) -> Self {
         let a = before.session.duel();
         let b = after.session.duel();
         let mut events = Self {
@@ -86,18 +86,6 @@ impl Events {
             events.deck_changed |= a.world().members(deck) != b.world().members(deck);
         }
         events
-    }
-
-    pub(super) fn rng_changed(&self) -> bool {
-        self.rng
-    }
-
-    pub(super) fn information_changed(&self) -> bool {
-        self.information
-    }
-
-    pub(super) fn check_deck(&self) -> bool {
-        self.deck_action || self.deck_changed || self.prediction || self.known_positions
     }
 }
 
