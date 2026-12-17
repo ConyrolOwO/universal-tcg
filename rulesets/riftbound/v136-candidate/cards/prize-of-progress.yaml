@@ -1,0 +1,14 @@
+card: riftbound:prize-of-progress
+effects:
+  - kind: triggered
+    id: rules-growth
+    active_zones: [base, battlefield]
+    event: {event: gear_activated, player: {kind: actor}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: entities, entities: [{kind: self}]}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}

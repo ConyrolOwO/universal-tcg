@@ -322,7 +322,9 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
                 )),
             }
         }
-        Intent::InspectTop { player, zone } => {
+        Intent::WinGame { player } => check_player(ctx, scope, player),
+        Intent::InspectReorder { max_count: 0, .. } => Err(invalid("empty inspection limit")),
+        Intent::InspectTop { player, zone } | Intent::InspectReorder { player, zone, .. } => {
             check_player(ctx, scope, player)?;
             check_zone(ctx, scope, zone)
         }

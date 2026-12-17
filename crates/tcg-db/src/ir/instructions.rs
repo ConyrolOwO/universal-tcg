@@ -293,6 +293,15 @@ pub enum Intent {
         player: PlayerExpr,
         zone: ZoneExpr,
     },
+    /// 私下查看有序区域前若干张，任选置底，余下自行排序。
+    InspectReorder {
+        player: PlayerExpr,
+        zone: ZoneExpr,
+        max_count: u16,
+    },
+    WinGame {
+        player: PlayerExpr,
+    },
     /// 从同一区域有序取得最多四张，按印刷条件选至多一张并移动，其余按指定规则放回。
     InspectPrefix {
         player: PlayerExpr,
@@ -313,7 +322,8 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ready: bool,
     },
-    /// Register virtual token plays in order with a fixed destination.
+    /// Queue token plays at a fixed destination or let the player choose
+    /// a legal destination of the specified zone kind for each token.
     QueueTokenPlays {
         player: PlayerExpr,
         token_card: String,

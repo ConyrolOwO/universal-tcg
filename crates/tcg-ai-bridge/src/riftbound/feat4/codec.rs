@@ -245,6 +245,10 @@ pub(super) struct ActivationRoute {
     pub(super) needs_option: bool,
 }
 
+fn amount_choice(c: &CandidateAction) -> bool {
+    matches!(c.kind, 0x285 | 0x346 | 0x348 | 0x299) || (c.kind == 0x260 && c.flags & 1 != 0)
+}
+
 fn activation_route(definition: u32, ordinal: usize) -> ActivationRoute {
     let verbs = [Verb::Activate1, Verb::Activate2, Verb::Activate3];
     ActivationRoute {
@@ -357,10 +361,7 @@ impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
                 |c: &CandidateAction| u32::from(if c.kind == 0x299 { c.cost_ref } else { c.aux });
             let group = |c: &CandidateAction| (c.kind, c.subject, c.target);
             let mut values = BTreeMap::<_, BTreeSet<_>>::new();
-            for c in cs
-                .iter()
-                .filter(|c| matches!(c.kind, 0x285 | 0x346 | 0x348 | 0x299))
-            {
+            for c in cs.iter().filter(|c| amount_choice(c)) {
                 values.entry(group(c)).or_default().insert(amount(c));
             }
             let domains: BTreeMap<_, _> = values
@@ -912,6 +913,108 @@ mod tests {
     use super::*;
     use std::num::NonZeroU32;
     use tcg_core::SeatId;
+
+    #[test]
+    fn resource_conversion_uses_integer_paths_only_for_variable_amounts() {
+        let phase = Phase::Priority(P::Choice {
+            request: NonZeroU32::new(1).unwrap(),
+            actor: SeatId::new(0).unwrap(),
+        });
+        let action = |flags, aux| CandidateAction {
+            kind: 0x260,
+            flags,
+            aux,
+            subject: None,
+            target: None,
+            cost_ref: 0,
+        };
+        assert!(!amount_choice(&action(0, 1)));
+        let amounts = [0, 1, 2, 16, 31, 255];
+        let domain = Domain::sparse(amounts);
+        let mut paths = BTreeSet::new();
+        for amount in amounts {
+            let c = action(1, amount as u16);
+            assert!(amount_choice(&c));
+            assert_eq!(
+                classify(phase, &c).unwrap(),
+                CandidateClass::Executable(Verb::ResourceTap)
+            );
+            let path = domain.encode(u32::from(c.aux)).unwrap();
+            assert_eq!(domain.decode(&path), Some(amount));
+            assert!(paths.insert(path));
+        }
+        for flags in [0, 1, 8] {
+            assert_eq!(
+                classify(
+                    phase,
+                    &CandidateAction {
+                        kind: 0x201,
+                        ..action(flags, 0)
+                    }
+                )
+                .unwrap(),
+                CandidateClass::Executable(Verb::Play)
+            );
+        }
+    }
+
+    #[test]
+    fn candidate_dual_and_granted_slots_disambiguate_the_same_subject() {
+        let Some(path) = std::env::var_os("TCG_RIFTBOUND_V136_PACK") else {
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let pack = tcg_pack::game_pack::read_pack(&bytes).unwrap();
+        let phase = Phase::Priority(P::Choice {
+            request: NonZeroU32::new(1).unwrap(),
+            actor: SeatId::new(0).unwrap(),
+        });
+        let mut candidates = Vec::new();
+        for name in ["riftbound:the-zero-drive", "riftbound:gardens-of-becoming"] {
+            let (id, card) = pack
+                .body
+                .cards
+                .iter()
+                .enumerate()
+                .find(|(_, card)| {
+                    pack.body.strings[card.card_id.to_native() as usize].as_str() == name
+                })
+                .unwrap();
+            let start = card.slots.start.to_native();
+            for slot in start..start + card.slots.len.to_native() {
+                if matches!(
+                    pack.body.bytecode.slots[slot as usize].kind,
+                    tcg_pack::ArchivedSlotKind::Effect
+                ) && tcg_ir::activation_spec::read_activation_spec(
+                    pack.body,
+                    tcg_core::CardDefId(id as u32),
+                    slot,
+                )
+                .unwrap()
+                .is_some()
+                {
+                    candidates.push(CandidateAction {
+                        kind: 0x208,
+                        aux: slot.try_into().unwrap(),
+                        flags: 0,
+                        cost_ref: 0,
+                        subject: tcg_core::observation::OpaqueHandle::new(1),
+                        target: None,
+                    });
+                }
+            }
+        }
+        // Earlier candidate packs may have no signed bodies for either card.
+        if candidates.is_empty() {
+            return;
+        }
+        assert_eq!(candidates.len(), 3);
+        let routes = activation_routes(pack.body, phase, &candidates).unwrap();
+        assert_ne!(routes[&0].verb, routes[&1].verb);
+        assert_eq!(routes[&0].verb, routes[&2].verb);
+        assert!(routes[&0].needs_option && routes[&2].needs_option);
+        assert_ne!(routes[&0].definition, routes[&2].definition);
+    }
 
     #[test]
     fn fourth_activation_uses_option_pointer_with_existing_verb() {

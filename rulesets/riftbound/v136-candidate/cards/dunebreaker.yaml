@@ -1,0 +1,27 @@
+card: riftbound:dunebreaker
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-ready
+    active_zones: [chain]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: less_or_equal}
+      left: {kind: count, entities: {kind: zone_members, zone: {kind: owned, zone: hand, owner: {kind: actor}}, filter: {kind: any}}}
+      right: {kind: constant, value: 2}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}
+effects:
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event: {event: hold, subject: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 2}}

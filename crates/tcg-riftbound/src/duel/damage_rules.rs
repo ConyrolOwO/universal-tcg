@@ -19,6 +19,7 @@ use super::*;
 pub(super) struct DamageRules<'p> {
     by_card: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     spell_bonus: Option<u32>,
+    bonus_stat: Option<u32>,
     prevent_damage: Option<u32>,
     chosen_penalty: Option<u32>,
     opposing_damage_lethal: Option<u32>,
@@ -54,6 +55,7 @@ impl<'p> DamageRules<'p> {
         Ok(Self {
             by_card,
             spell_bonus: pack_symbol(pack, "trait", "spell_damage_bonus"),
+            bonus_stat: pack_symbol(pack, "stat", "bonus_damage"),
             prevent_damage: pack_symbol(pack, "trait", "prevent_damage"),
             chosen_penalty: pack_symbol(pack, "trait", "chosen_might_penalty"),
             opposing_damage_lethal: pack_symbol(pack, "trait", "lethal_opposing_damage"),
@@ -99,6 +101,34 @@ impl<'p> DamageRules<'p> {
         source: EntityRef,
     ) -> bool {
         self.self_trait(board, source, self.chosen_penalty)
+    }
+
+    fn attached_bonus(&self, board: &BoardView<'_, '_>, actor: SeatId) -> Option<u32> {
+        let Some(stat_id) = self.bonus_stat else {
+            return Some(0);
+        };
+        let mut bonus = 0u32;
+        for (gear, host) in board.attachments() {
+            if board.controller(host) != Some(actor) {
+                continue;
+            }
+            let Some(rules) = board
+                .card_definition(gear)
+                .and_then(|definition| self.by_card.get(&definition))
+            else {
+                continue;
+            };
+            for rule in rules {
+                for modifier in rule.modifiers_for(board, gear, host).ok()? {
+                    if let VmModifier::AddStat { stat, amount } = modifier
+                        && stat == stat_id
+                    {
+                        bonus = bonus.checked_add(u32::try_from(amount).ok()?)?;
+                    }
+                }
+            }
+        }
+        Some(bonus)
     }
 
     fn bonus_at(
@@ -303,9 +333,11 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
                     return Some(0);
                 }
                 let mut amount = hit.amount;
-                if let Some(source) = self.effect_source
+                if amount > 0
+                    && let Some(source) = self.effect_source
                     && hit.source.is_none_or(|actual| actual == source)
                 {
+                    amount = amount.checked_add(self.rules.attached_bonus(board, hit.actor)?)?;
                     amount = amount.checked_add(board.spell_damage_bonus(source))?;
                 }
                 if self

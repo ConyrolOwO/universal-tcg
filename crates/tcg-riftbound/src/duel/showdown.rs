@@ -304,6 +304,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         .view()
                         .restricts_site_action(actor, location.zone, "move_to_base"))
                 || self.turn_effects.movement_locks.contains(&(actor, unit))
+                || (actor != controller
+                    && self.view().attachments_for(unit).any(|gear| {
+                        self.view()
+                            .restricts_action_on(actor, gear, unit, "move_by_opponent")
+                    }))
                 || derived
                     .is_some_and(|stats| stats.restrictions & self.rules.move_restriction != 0)
             {

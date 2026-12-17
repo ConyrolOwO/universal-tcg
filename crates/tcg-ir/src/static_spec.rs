@@ -57,6 +57,34 @@ pub enum StaticTargetZone {
 }
 
 impl<'p> StaticSpecRef<'p> {
+    /// The declaration stays on its provider. Its active zones and selection
+    /// predicates determine which objects can act as the activation source.
+    pub fn activation_grants(&self) -> Result<Vec<TextRef<'p>>, PlaySpecError> {
+        let reader = Reader {
+            pack: self.pack,
+            program: self.program,
+        };
+        let mut grants = Vec::new();
+        for &index in &self.modifiers {
+            let fields = reader.fields(self.program.node(index)?)?;
+            if fields.tag == symbol_tag("grant_activation") {
+                grants.push(fields.shape(&["ability_id"])?.text("ability_id")?);
+            }
+        }
+        Ok(grants)
+    }
+
+    /// A public provider can have no controller, so use the requesting actor.
+    pub fn applies_to_actor(
+        &self,
+        host: &impl ExprHost,
+        source: EntityRef,
+        candidate: EntityRef,
+        actor: SeatId,
+    ) -> Result<bool, VmError> {
+        Ok(self.select(host, source, candidate, Some(actor))?.is_some())
+    }
+
     /// Read the after-attachment copy instruction without evaluating static modifiers.
     pub fn copies_on_attach(&self) -> Result<bool, PlaySpecError> {
         let reader = Reader {
@@ -350,6 +378,7 @@ pub fn read_static_spec(
                 "set_controller",
                 "restrict",
                 "grant_play",
+                "grant_activation",
                 "play_cost_discount",
                 "play_cost_increase",
             ],

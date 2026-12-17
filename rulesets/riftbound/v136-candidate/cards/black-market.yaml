@@ -1,0 +1,23 @@
+card: riftbound:black-market
+static_abilities:
+  - id: rules-public-access
+    active_zones: [battlefields]
+    layer: activation_policy
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers:
+      - {kind: grant_activation, ability_id: rules-draw}
+effects:
+  - kind: activated
+    id: rules-draw
+    active_zones: [battlefields]
+    timing: {kind: named, timing: own_main_priority}
+    usage_limit: {kind: per_entity_per_player, count: 1, reset: {kind: per_turn}}
+    cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 2}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

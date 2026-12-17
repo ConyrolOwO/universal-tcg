@@ -115,6 +115,7 @@ pub(super) struct InstructedDestination {
 pub(super) struct InstructedUnits {
     selected: Option<UnitSelection>,
     staged: Option<StagedUnit>,
+    bound: Vec<(ChainId, SeatId, EntityRef)>,
 }
 
 impl InstructedUnits {
@@ -563,6 +564,73 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or_else(|| VmError::Malformed("instructed play text").into())
     }
 
+    pub(super) fn banish_activation_source(
+        &mut self,
+        actor: SeatId,
+        gear: EntityRef,
+    ) -> Result<()> {
+        let banish =
+            pack_symbol(self.pack, "zone", "banish").ok_or(MatchError::MissingSymbol("banish"))?;
+        if self.return_to_owners(actor, &[gear], banish)?.actual_count != 1 {
+            return Err(BallotError::InvalidOption.into());
+        }
+        self.refresh_witness_layers()
+    }
+
+    /// Only the paid source's incarnation can reach its links. The grant is
+    /// evaluated once, then each surviving card takes the ordinary destination,
+    /// optional additional costs and response path of an instructed unit.
+    pub(super) fn offer_bound_units(
+        &mut self,
+        request: tcg_ir::vm::OfferPlayRequest,
+        grant: tcg_ir::play_spec::PlayGrantRef<'_>,
+        registers: &tcg_ir::vm::Bindings,
+        inputs: &tcg_ir::vm::Bindings,
+        targets: &tcg_ir::vm::TargetBindings,
+    ) -> Result<HostStep<VmOutcome>> {
+        use tcg_ir::play_spec::{GrantDurationRef, TimingRef};
+        let Window::Resolving(parent) = self.turn.priority().window() else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        let actor = request.player;
+        if request.origin.chain_item != Some(parent.get())
+            || request.origin.actor != actor
+            || request.optional
+            || !matches!(grant.timing, TimingRef::Immediate)
+            || !matches!(grant.duration, GrantDurationRef::Static)
+            || grant.condition.is_some()
+            || grant.exit_replacement.is_some()
+        {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let filter = grant.target_filter.ok_or(VmError::InvalidChoice)?;
+        let source = request.origin.source;
+        let view = self.view().with_link_snapshot(source);
+        let eval = tcg_ir::eval::EvalContext {
+            actor,
+            source,
+            host: &view,
+            pack: self.pack,
+            program: tcg_ir::RuleProgram::new(self.pack, request.grant.slot)?,
+            registers,
+            inputs,
+            targets,
+        };
+        let mut linked = Vec::new();
+        for card in view.entities() {
+            if view.entity_zone(card).and_then(|zone| view.zone_kind(zone))
+                == Some(grant.origin_zones[0].id)
+                && view.has_card_type(card, self.rules.instructed_units.unit_type) == Some(true)
+                && eval.filter(filter.index, card).map_err(VmError::from)?
+            {
+                linked.push((parent, actor, card));
+            }
+        }
+        let count = i32::try_from(linked.len())?;
+        self.instructed_units.bound.extend(linked);
+        Ok(HostStep::Complete(applied(count, None)))
+    }
+
     pub(super) fn stage_linked_play(
         &mut self,
         parent: ChainId,
@@ -702,6 +770,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn open_instructed_unit_destination(&mut self, parent: ChainId) -> Result<bool> {
+        while self.instructed_units.staged.is_none()
+            && let Some(index) = self
+                .instructed_units
+                .bound
+                .iter()
+                .position(|&(id, _, _)| id == parent)
+        {
+            let (_, actor, card) = self.instructed_units.bound.remove(index);
+            self.stage_linked_play(parent, actor, card)?;
+        }
         let Some(child) = self.instructed_units.staged.clone() else {
             return Ok(false);
         };
@@ -744,7 +822,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             self.instructed_units.staged = None;
             self.rebuild_observers(None)?;
-            return Ok(false);
+            return self.open_instructed_unit_destination(parent);
         }
         let request = self.next_priority_request()?;
         self.rebuild_observers(Some(ProjectionBallot {
@@ -1025,6 +1103,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return Ok(PrioritySubmission::DeploymentObject(request));
             }
         };
+        for (waiting, _, _) in &mut self.instructed_units.bound {
+            if *waiting == parent {
+                *waiting = id;
+            }
+        }
         self.record_announced(actor, id, ordinal)?;
         self.invalidate_priority_ballot();
         self.rebuild_observers(None)?;

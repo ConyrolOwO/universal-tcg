@@ -402,6 +402,14 @@ impl<'p> HiddenCards<'p> {
         })
     }
 
+    pub(crate) fn controls_at(&self, world: &WorldState, actor: SeatId, site: ZoneId) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.record.actor == actor
+                && entry.record.placement.locked_zone == site
+                && current(world, entry.record)
+        })
+    }
+
     pub(crate) fn has_placements(&self, actor: SeatId) -> bool {
         self.entries.iter().any(|entry| entry.record.actor == actor)
     }

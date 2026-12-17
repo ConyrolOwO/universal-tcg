@@ -1,0 +1,31 @@
+card: riftbound:relentless-storm
+effects:
+  - kind: triggered
+    id: rules-channel
+    active_zones: [legend]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left: {kind: derived_stat, entity: {kind: current_target}, stat: might}
+        right: {kind: constant, value: 5}
+      completed_play: {card_type: unit}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player: {kind: actor}
+          from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+          to: {kind: owned, zone: runes, owner: {kind: actor}}
+          count: {kind: constant, value: 1}
+          orientation: exhausted

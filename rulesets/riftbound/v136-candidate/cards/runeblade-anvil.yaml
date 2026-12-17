@@ -1,0 +1,47 @@
+card: riftbound:runeblade-anvil
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event: {event: completed_play, subject: {kind: entity, entity: {kind: self}}, completed_play: {card_type: gear}}
+    body: &banish
+      - op: for_each
+        entities: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 1}
+        bind: top
+        body:
+          - op: emit_intent
+            intent:
+              kind: move_to_owner
+              cards: {kind: entities, entities: [{kind: register, name: top}]}
+              zone: banish
+          - op: offer_play
+            player: {kind: actor}
+            optional: true
+            grant:
+              origin_zones: [banish]
+              target_filter: {kind: same_allocation, entity: {kind: register, name: top}}
+              timing: {kind: inherit}
+              cost_override: {kind: base}
+              duration: {kind: until_end_of_next_turn}
+  - kind: triggered
+    id: rules-leave
+    active_zones: [base, battlefield]
+    event: {event: board_departure, subject: {kind: entity, entity: {kind: self}}}
+    capture: source_last_known
+    body: *banish
+  - kind: activated
+    id: rules-kill
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 2}}
+            - {kind: resource, resource: power_fury, amount: {kind: constant, value: 1}}
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: destroy
+          cards: {kind: matching, filter: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}, {kind: card_type, card_type: gear}]}}

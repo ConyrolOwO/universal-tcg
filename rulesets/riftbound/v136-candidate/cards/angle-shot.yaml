@@ -1,0 +1,62 @@
+card: riftbound:angle-shot
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: first
+      count: [1, 1]
+      item_filter: &first
+        kind: all
+        filters:
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: card_type, card_type: unit}
+    - bind: second
+      count: [1, 1]
+      item_filter: &second
+        kind: all
+        filters:
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: card_type, card_type: gear}
+          - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+  ordered_pair: {first: first, second: second, same_controller: true}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: first}
+        bind: host
+        body:
+          - op: for_each
+            entities: {kind: target, bind: second}
+            bind: other
+            body:
+              - op: branch
+                condition:
+                  kind: matches
+                  entity: &gear {kind: register, name: other}
+                  filter: {kind: controlled_by, player: {kind: controller, entity: &host {kind: register, name: host}}}
+                then:
+                  - op: branch
+                    condition:
+                      kind: matches
+                      entity: *gear
+                      filter: {kind: related_to, relation: attached, entity: *host}
+                    then:
+                      - op: emit_intent
+                        intent: {kind: detach, relation: attached, attachment: *gear, host: *host}
+                    else:
+                      - op: emit_intent
+                        intent:
+                          kind: attach
+                          relation: attached
+                          attachment: *gear
+                          host: *host
+                          attachment_filter: *second
+                          host_filter: *first
+                else: []
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

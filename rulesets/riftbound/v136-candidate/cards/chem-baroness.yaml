@@ -1,0 +1,38 @@
+card: riftbound:chem-baroness
+static_abilities:
+  - id: rules-gold-energy
+    active_zones: [legend]
+    layer: resource_policy
+    filter:
+      kind: all
+      filters:
+        - {kind: card_identity, card: riftbound:gold}
+        - {kind: controlled_by, player: {kind: actor}}
+    condition:
+      kind: compare
+      comparison: {kind: less_or_equal}
+      left: {kind: player_metric, player: {kind: actor}, metric: victory_gap}
+      right: {kind: constant, value: 3}
+    modifiers:
+      - {kind: add_trait, trait_id: golden_income}
+effects:
+  - kind: triggered
+    id: rules-hold
+    active_zones: [legend]
+    event: {event: battlefield_hold, player: {kind: actor}}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: {kind: actor}
+          token_card: riftbound:gold
+          count: {kind: constant, value: 1}
+          destination: {kind: owned, zone: base, owner: {kind: actor}}

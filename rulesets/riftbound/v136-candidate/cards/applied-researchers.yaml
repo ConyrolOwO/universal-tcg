@@ -1,0 +1,53 @@
+card: riftbound:applied-researchers
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: &board [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 3}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: &level {kind: counter, entity: {kind: self}, counter: empowered}
+      right: &zero {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - &self {kind: entity, entity: {kind: self}}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          counter: empowered
+          amount: {kind: constant, value: 1}
+static_abilities:
+  - id: rules-discount
+    active_zones: *board
+    filter: {kind: card_type, card_type: spell}
+    condition:
+      kind: all
+      conditions:
+        - kind: matches
+          entity: {kind: self}
+          filter: {kind: controlled_by, player: {kind: actor}}
+        - kind: compare
+          comparison: {kind: greater}
+          left: *level
+          right: *zero
+    layer: spell_cost
+    modifiers:
+      - kind: play_cost_discount
+        adjustment: {resource: energy, amount: {kind: constant, value: 1}, floor: 1}
+        active_turn_only: false
+        first_matching_play_each_turn: false
+      - kind: play_cost_discount
+        adjustment: {resource: power_wild, amount: {kind: constant, value: 1}, floor: 0}
+        active_turn_only: false
+        first_matching_play_each_turn: false

@@ -10,6 +10,7 @@ pub struct OrderedTargetPairRef<'a> {
     pub first: TextRef<'a>,
     pub second: TextRef<'a>,
     pub distinct_locations: bool,
+    pub same_controller: bool,
 }
 
 impl OrderedTargetPairRef<'_> {
@@ -68,10 +69,13 @@ pub(super) fn read_ordered_pair<'a>(
     let fields = reader
         .node(value, "ordered_pair")?
         .expect_tag("ordered_pair")?
-        .shape(&["first", "second", "distinct_locations"])?;
+        .shape(&["first", "second", "distinct_locations", "same_controller"])?;
     let pair = OrderedTargetPairRef {
         first: fields.text("first")?,
         second: fields.text("second")?,
+        same_controller: fields
+            .optional_extension("same_controller", |_| fields.boolean("same_controller"))?
+            .unwrap_or(false),
         distinct_locations: fields
             .optional_extension("distinct_locations", |_| {
                 fields.boolean("distinct_locations")
@@ -105,6 +109,7 @@ mod tests {
         };
         let pair = OrderedTargetPairRef {
             distinct_locations: false,
+            same_controller: false,
             first: TextRef {
                 index: 1,
                 value: "first",

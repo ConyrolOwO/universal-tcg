@@ -1,0 +1,54 @@
+card: riftbound:jax-unmatched
+static_abilities:
+  - id: rules-quick-draw
+    active_zones: [base, battlefield]
+    layer: play_keywords
+    filter: &equipment
+      kind: all
+      filters:
+        - {kind: card_type, card_type: gear}
+        - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+        - {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - {kind: add_keyword, keyword: Quick-Draw}
+      - {kind: add_keyword, keyword: Reaction}
+effects:
+  - kind: triggered
+    id: rules-granted-attach
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject:
+        kind: all
+        filters:
+          - *equipment
+          - kind: not
+            filter: {kind: printed_list_contains, field: keywords, item_field: name, value: Quick-Draw}
+      completed_play: {card_type: gear}
+    capture: subject_as_source
+    keyword: Quick-Draw
+    targets:
+      - bind: host
+        count: [1, 1]
+        item_filter: &host
+          kind: all
+          filters:
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: card_type, card_type: unit}
+            - &board
+              kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+    body:
+      - op: emit_intent
+        intent:
+          kind: attach
+          relation: attached
+          attachment: {kind: self}
+          host: {kind: target, bind: host}
+          attachment_filter:
+            kind: all
+            filters: [*board, *equipment]
+          host_filter: *host

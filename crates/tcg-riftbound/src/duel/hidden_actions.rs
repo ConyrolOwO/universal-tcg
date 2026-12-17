@@ -84,14 +84,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
-        let mut actions = self.rules.deployment.legend_resources().options(
-            self.world(),
-            self.turn.priority(),
-            actor,
-            &board,
-            None,
-        )?;
-        actions.retain(|action| action.scope == SpendingScope::Board);
+        let legends = self.rules.deployment.legend_resources();
+        let actions = legends.options(self.world(), self.turn.priority(), actor, &board, None)?;
+        let mut actions =
+            legends.expand_amounts(self.world(), &self.resources, actor, false, actions, false);
+        actions.retain(|&action| {
+            action.scope == SpendingScope::Board
+                && legends.useful(self.world(), action, false, true)
+        });
         Ok(actions)
     }
 
@@ -106,17 +106,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let sites = self.hidden_sites();
         let sites = &sites[..self.field_count()];
-        let mut preview = None;
         let legends = self.rules.deployment.legend_resources();
-        for action in self.hide_resource_activations(actor)? {
-            if let Some(resource) = legends.action_resource(self.world(), action) {
-                let pools = preview.get_or_insert_with(|| self.resources.clone());
-                if let Some(amount) = pools
-                    .amount(actor, resource)
-                    .and_then(|amount| amount.checked_add(1))
-                {
-                    pools.set(actor, resource, amount)?;
-                }
+        let actions = self.hide_resource_activations(actor)?;
+        let mut preview =
+            legends.preview_credits(self.world(), &self.resources, actor, &actions)?;
+        if let Some(pools) = &mut preview
+            && actions.iter().any(|a| {
+                matches!(
+                    a.credit,
+                    crate::legend_resources::ActivationCredit::Exchange(1)
+                )
+            })
+        {
+            // The placement requires one flexible resource. A quoted one-unit
+            // conversion witnesses affordability, but still needs election.
+            let wild = self.rules.runes.wild();
+            if pools.amount(actor, wild) == Some(0) {
+                pools.set(actor, wild, 1)?;
             }
         }
         Ok(self.hidden.options(
@@ -216,7 +222,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let zone = match spell.origin() {
             crate::spells::SpellOrigin::Hand => self.zones().owned(origin.actor, SeatZone::Hand),
-            crate::spells::SpellOrigin::InstructedBanish => {
+            crate::spells::SpellOrigin::InstructedBanish | crate::spells::SpellOrigin::Banish => {
                 self.zones().owned(origin.actor, SeatZone::Banish)
             }
             crate::spells::SpellOrigin::Trash | crate::spells::SpellOrigin::InstructedTrash => {

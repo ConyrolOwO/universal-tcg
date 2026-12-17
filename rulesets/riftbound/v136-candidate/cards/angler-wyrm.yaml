@@ -1,0 +1,35 @@
+card: riftbound:angler-wyrm
+effects:
+  - kind: activated
+    id: rules-lure
+    active_zones: [battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    body:
+      - op: branch
+        condition: {kind: matches, entity: {kind: self}, filter: {kind: zone_kind, zone: battlefield}}
+        then:
+          - op: select_cards
+            player: {kind: opponent, player: {kind: actor}}
+            filter:
+              kind: all
+              filters:
+                - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+                - {kind: card_type, card_type: unit}
+                - {kind: not, filter: {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}}
+            count: [1, 1]
+            visibility: public
+            bind: moving
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: register, name: moving}
+              to: {kind: entity_zone, entity: {kind: self}}
+              reason: relocate
+              preserve_orientation: true
+        else: []

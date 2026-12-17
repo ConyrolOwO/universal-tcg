@@ -72,6 +72,7 @@ pub struct Committed<'a> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CapturedTrigger {
+    pub(crate) text_instance: u16,
     pub event: EventKind,
     pub donor: EntityRef,
     pub donor_definition: CardDefId,
@@ -114,6 +115,7 @@ impl CapturedTrigger {
     ) -> Self {
         Self {
             event: Self::REFLEXIVE,
+            text_instance: 0,
             donor,
             donor_definition: definition,
             origin: ready.origin,
@@ -142,6 +144,7 @@ impl CapturedTrigger {
         Self {
             event,
             donor: hunt.origin.source,
+            text_instance: 0,
             donor_definition: definition,
             origin: hunt.origin,
             chooser: hunt.origin.actor,
@@ -587,6 +590,35 @@ impl<'p> Triggers<'p> {
         )
     }
 
+    pub(crate) fn mirrors_score(
+        &self,
+        view: &crate::board_view::BoardView<'_, '_>,
+        object: EntityRef,
+    ) -> Result<bool, TriggerError> {
+        let Some(grant) = crate::pack_symbol(self.pack, "trait", "mirrored_scoring") else {
+            return Ok(false);
+        };
+        for gear in view.attachments_for(object) {
+            let Some(rules) = view
+                .card_definition(gear)
+                .and_then(|card| self.conquer_rules.get(&card))
+            else {
+                continue;
+            };
+            for rule in rules {
+                if rule
+                    .modifiers_for(view, gear, object)
+                    .map_err(|_| TriggerError::InvalidCapture)?
+                    .iter()
+                    .any(|change| matches!(change, VmModifier::AddTrait(id) if *id == grant))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn additional_conquests(
         &self,
         view: &impl ExprHost,
@@ -673,13 +705,27 @@ impl<'p> Triggers<'p> {
         let host = view.host;
         let mut collected = Vec::new();
         let interested = event_observers.flags & current_mask != 0;
-        let donors = if interested {
+        let mut donors = if interested {
             host.entities()
         } else {
             Vec::new()
         };
+        // A simultaneous departure can remove a grant's donor as well as
+        // its recipient. Only the granted death ability reads both snapshots.
+        if interested && self.death_events[0] == Some(event.kind) {
+            donors.extend(
+                event
+                    .lki
+                    .iter()
+                    .map(|prior| prior.entity)
+                    .filter(|&id| !host.is_live(id)),
+            );
+        }
         for donor in donors.into_iter().filter(|&donor| observes(donor)) {
-            let Some(card) = host.card_definition(donor) else {
+            let Some(card) = host
+                .card_definition(donor)
+                .or_else(|| view.get(donor).map(|prior| prior.card_definition()))
+            else {
                 continue;
             };
             if event_observers.card_flags(card) & current_mask == 0 {
@@ -690,7 +736,14 @@ impl<'p> Triggers<'p> {
                 .iter()
                 .filter(|spec| !spec.capture.uses_last_known() && dispatches(spec, event))
             {
-                if !host.is_live(donor) || !active_source(host, spec, donor) {
+                let granted_death = self.death_events[0] == Some(event.kind)
+                    && spec.capture == TriggerCapture::SubjectAsSourceWithDonor;
+                let active_donor = if granted_death {
+                    active_source(view, spec, donor)
+                } else {
+                    host.is_live(donor) && active_source(host, spec, donor)
+                };
+                if !active_donor {
                     continue;
                 }
                 let controller = if spec.capture.uses_event_actor() {
@@ -702,6 +755,7 @@ impl<'p> Triggers<'p> {
                         .filter(|subject| subject.object == donor)
                         .map(|subject| subject.controller)
                         .or_else(|| host.controller(donor))
+                        .or_else(|| view.controller(donor))
                 };
                 let Some(controller) = controller else {
                     continue;
@@ -711,7 +765,23 @@ impl<'p> Triggers<'p> {
                     source: donor,
                     chain_item: None,
                 };
+                let index = collected.len();
                 self.capture_current(world, spec, view, event, origin, &mut collected)?;
+                if granted_death
+                    && let Some(capture) = collected.get_mut(index)
+                    && let Some(snapshot) = view.get(capture.origin.source)
+                {
+                    capture.last_known = Some(Box::new(*snapshot));
+                    capture.total = self
+                        .deathknell
+                        .map_or(0, |keyword| extra(keyword, snapshot))
+                        .saturating_add(1);
+                    let original = capture.clone();
+                    collected.extend((2..=original.total).map(|ordinal| CapturedTrigger {
+                        ordinal,
+                        ..original.clone()
+                    }));
+                }
             }
         }
         // Death events carry neighbouring snapshots for predicates. Only the
@@ -852,6 +922,17 @@ impl<'p> Triggers<'p> {
         }
         let source_context = context(self.pack, spec, host, origin, &inputs);
         if condition_matches(spec, &source_context)? {
+            // CR 819. Multiple grants of Quick-Draw on one card are redundant.
+            if spec.capture.uses_subject_source()
+                && spec
+                    .keyword
+                    .is_some_and(|keyword| keyword.name == "Quick-Draw")
+                && collected.iter().any(|prior| {
+                    prior.origin.source == origin.source && prior.slot == spec.slot_index
+                })
+            {
+                return Ok(());
+            }
             let chooser = choose(spec, &source_context)?;
             let mut capture = record(spec, event, donor.source, origin, chooser, captures, None);
             if let Some(lock) = spec
@@ -1364,6 +1445,7 @@ fn record(
 ) -> CapturedTrigger {
     CapturedTrigger {
         event: event.kind,
+        text_instance: 0,
         donor,
         donor_definition: spec.card,
         origin,

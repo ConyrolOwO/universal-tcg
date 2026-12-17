@@ -1,0 +1,49 @@
+card: riftbound:gutter-palace
+effects:
+  - kind: triggered
+    id: rules-win
+    active_zones: [base, battlefield]
+    event:
+      event: beginning_phase_start
+      player: {kind: actor}
+      condition:
+        kind: all
+        conditions:
+          - kind: compare
+            comparison: {kind: equal}
+            left: {kind: count, entities: {kind: zone_members, zone: {kind: owned, zone: hand, owner: {kind: actor}}, filter: {kind: any}}}
+            right: {kind: constant, value: 4}
+          - kind: compare
+            comparison: {kind: equal}
+            left:
+              kind: count
+              entities:
+                kind: matching
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: actor}}
+                    - {kind: zone_kind, zone: battlefield}
+            right: {kind: constant, value: 4}
+    body:
+      - op: emit_intent
+        intent: {kind: win_game, player: {kind: actor}}
+  - kind: activated
+    id: rules-bird
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: object, action: {kind: discard}, candidates: {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}, count: [1, 1]}
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:bird
+          count: {kind: constant, value: 1}
+          ready: false

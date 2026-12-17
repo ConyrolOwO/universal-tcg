@@ -140,7 +140,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.start_private_prediction(origin, u32::from(count))
     }
 
-    fn start_private_prediction(
+    pub(in crate::duel) fn start_private_prediction(
         &mut self,
         origin: Origin,
         count: u32,

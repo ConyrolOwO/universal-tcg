@@ -129,6 +129,7 @@ pub(super) fn lower(
             first: FIRST.into(),
             second: SECOND.into(),
             distinct_locations: false,
+            same_controller: false,
         }),
         repeat_costs: pin.profile.repeat().into_iter().collect(),
         ..PlaySpec::default()

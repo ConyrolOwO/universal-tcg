@@ -122,25 +122,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let equipment = &self.rules.gear_activations;
         let board = self.view();
         let zones = self.zones();
+        // CR 107.1.c.1, 149.3 and 718.5.e–g. Control of the host and
+        // equipment are independent. An attached card follows its host even
+        // into the other base. Only an unattached card is recalled at cleanup.
+        let bases = (0..self.world().seat_count())
+            .filter_map(SeatId::new)
+            .filter_map(|seat| zones.owned(seat, SeatZone::Base));
         let returning: Vec<_> = self
             .fields
             .iter()
             .take(self.field_count())
-            .flat_map(|field| self.world().members(field.site).into_iter().flatten())
+            .map(|field| field.site)
+            .chain(bases)
+            .flat_map(|zone| self.world().members(zone).into_iter().flatten())
             .filter_map(|&id| {
                 let gear = self.world().bind_entity(id)?;
                 if !equipment.is_equipment(board.card_definition(gear)?) {
                     return None;
                 }
                 let host = self.facts.relation_target(relation, gear);
-                if host.is_some_and(|host| {
-                    self.entity_zone(host) == self.entity_zone(gear)
-                        && self.controller(host) == self.controller(gear)
-                }) {
+                if host.is_some_and(|host| self.attachment_live(gear, host)) {
                     return None;
                 }
                 let base = zones.owned(board.controller(gear)?, SeatZone::Base)?;
-                Some((gear, host, base))
+                (self.entity_zone(gear) != Some(base)).then_some((gear, host, base))
             })
             .collect();
         if returning.is_empty() {
@@ -453,7 +458,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .and_then(|subject| observer.resolve_handle(self.world(), subject))
             .filter(|&host| Some(host) == action.subject)
             .ok_or(BallotError::StaleProjection)?;
-        if let Some(donors) = self.activation_exhaust_donors(choice)? {
+        if let Some(mut donors) = self.activation_exhaust_donors(choice)? {
+            if self.requires_distinct_donor(choice) {
+                donors.retain(|&donor| donor != host);
+            }
             return self.publish_activation_exhaust_cost(choice, Some(host), donors);
         }
         let ballot = if let Some(prices) = self.equip_prices(choice, host, false)? {
@@ -512,16 +520,29 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         response: crate::spells::SpellTargetResponse<'_>,
     ) -> Result<ChainId> {
+        match self.submit_equipment_cost_choice(actor, response)? {
+            PrioritySubmission::Activation(id) => Ok(id),
+            _ => Err(BallotError::InvalidOption.into()),
+        }
+    }
+
+    pub(super) fn submit_equipment_cost_choice(
+        &mut self,
+        actor: SeatId,
+        response: crate::spells::SpellTargetResponse<'_>,
+    ) -> Result<PrioritySubmission> {
         let EquipmentCostSelection {
             choice,
             target,
             selected,
             price,
         } = self.bind_equipment_cost(actor, response)?;
-        let id = self.activate_equipment_payment(choice, target, None, &selected, price)?;
-        self.invalidate_priority_ballot();
-        self.capture_announced_targets(id, actor)?;
-        Ok(id)
+        let payment = self.activate_equipment_payment(choice, target, None, &selected, price)?;
+        if let PrioritySubmission::Activation(id) = payment {
+            self.invalidate_priority_ballot();
+            self.capture_announced_targets(id, actor)?;
+        }
+        Ok(payment)
     }
 
     pub(super) fn bind_equipment_cost(
@@ -602,7 +623,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && self.entity_zone(gear).is_some_and(|zone| {
                 self.is_board_zone(zone) && self.entity_zone(host) == Some(zone)
             })
-            && self.controller(gear) == self.controller(host)
     }
 
     pub(super) fn capture_attached_ending(&mut self, actor: SeatId) -> Result<()> {
@@ -703,6 +723,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         self.equipment_copies.forget_gear(gear);
         self.facts.set_relation(relation, gear, host, true);
+        self.snapshot_host_text(gear, host)?;
         self.facts.attached_this_turn.insert(gear);
         self.refresh_witness_layers()?;
         self.board_resolution.affects_lethality(actor);

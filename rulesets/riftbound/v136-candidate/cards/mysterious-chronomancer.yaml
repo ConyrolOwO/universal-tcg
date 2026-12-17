@@ -1,0 +1,37 @@
+card: riftbound:mysterious-chronomancer
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event: {event: completed_play, subject: {kind: entity, entity: {kind: self}}, completed_play: {card_type: unit}}
+    body:
+      - op: emit_intent
+        intent: {kind: inspect_reorder, player: {kind: actor}, zone: {kind: owned, zone: deck, owner: {kind: actor}}, max_count: 2}
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event:
+      event: attack
+      subject: {kind: entity, entity: {kind: self}}
+    keyword: Disarm
+    targets:
+      - bind: enemy
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: enemy}
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount: {kind: constant, value: -2}
+          duration: {kind: until_end_of_turn}

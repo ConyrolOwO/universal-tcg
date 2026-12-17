@@ -137,6 +137,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             });
         }
         self.facts.set_counter(target, buff, 0);
+        if let Some(actor) = self.controller(target)
+            && let Some(kind) = self.event_kind("buff_spent")
+        {
+            self.capture_event(&board_event(kind, actor, Some(target)), |_, _| 0)?;
+        }
         self.refresh_witness_layers()
     }
 }

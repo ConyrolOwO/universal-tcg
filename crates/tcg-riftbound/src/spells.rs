@@ -133,6 +133,10 @@ pub trait SpellState {
         None
     }
 
+    fn permits_banished(&self, _actor: SeatId, _source: EntityRef) -> bool {
+        false
+    }
+
     fn has_temporary_flow(&self, _actor: SeatId, _source: EntityRef) -> bool {
         false
     }
@@ -230,6 +234,7 @@ pub struct SpellChoice<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpellOrigin {
+    Banish,
     Hand,
     Trash,
     InstructedTrash,
@@ -891,7 +896,7 @@ impl<'p> Spells<'p> {
             return Ok(discovery);
         }
         let world = &*context.world;
-        for origin in [SeatZone::Hand, SeatZone::Trash] {
+        for origin in [SeatZone::Hand, SeatZone::Trash, SeatZone::Banish] {
             let zone = self
                 .zones
                 .owned(actor, origin)
@@ -908,6 +913,9 @@ impl<'p> Spells<'p> {
                     continue;
                 }
                 let source = world.bind_entity(id).ok_or(SpellError::InvalidSource)?;
+                if origin == SeatZone::Banish && !context.board.permits_banished(actor, source) {
+                    continue;
+                }
                 match self.preview_spell(context, priority, actor, source) {
                     Ok(preview) => {
                         let play = resource_choice::SpellResourcePlay::new(preview.option, None);
@@ -1489,7 +1497,8 @@ impl<'p> Spells<'p> {
             .chain(self.zones.active_battlefields(world))
             .filter(|_| explicit_zone.is_none());
         let mut targets = Vec::new();
-        let mut bound = TargetBindings::new();
+        // A later role may constrain its candidates by an earlier selection.
+        let mut bound = eval.targets.clone();
         for zone in explicit_zone.into_iter().chain(board_zones) {
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
             for &id in members {
@@ -2272,6 +2281,13 @@ impl<'p> Spells<'p> {
                 permission.origin,
                 world.zone(origin).ok_or(SpellError::InvalidSource)?.kind,
             )
+        } else if self.zones.owned(actor, SeatZone::Banish) == Some(origin)
+            && context.board.permits_banished(actor, source)
+        {
+            (
+                SpellOrigin::Banish,
+                world.zone(origin).ok_or(SpellError::InvalidSource)?.kind,
+            )
         } else if self.zones.owned(actor, SeatZone::Hand) == Some(origin) {
             (SpellOrigin::Hand, self.hand_kind)
         } else if self.zones.owned(actor, SeatZone::Trash) == Some(origin) {
@@ -2289,7 +2305,7 @@ impl<'p> Spells<'p> {
             return Err(SpellError::Unsupported(card));
         }
         let spec = self.cached_play(card)?.ok_or(match origin {
-            SpellOrigin::Hand => SpellError::Unsupported(card),
+            SpellOrigin::Hand | SpellOrigin::Banish => SpellError::Unsupported(card),
             SpellOrigin::Trash
             | SpellOrigin::InstructedTrash
             | SpellOrigin::InstructedBanish
@@ -2304,7 +2320,7 @@ impl<'p> Spells<'p> {
                     .any(|zone| zone.id == u32::from(self.trash_kind))
             });
         let (alt_index, route, exit_replacement) = match origin {
-            SpellOrigin::Hand | SpellOrigin::InstructedBanish => {
+            SpellOrigin::Hand | SpellOrigin::Banish | SpellOrigin::InstructedBanish => {
                 let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
                 if route.condition.is_some()
                     || !matches!(
@@ -2354,7 +2370,7 @@ impl<'p> Spells<'p> {
         let modal = spec.modes.is_some();
         if (spec.declared_zone.is_some() && !ordered_strikes::has_ordered_targets(spec))
             || (modal
-                && (origin != SpellOrigin::Hand
+                && (!matches!(origin, SpellOrigin::Hand | SpellOrigin::Banish)
                     || !spec.targets.is_empty()
                     || !spec.alt_routes.is_empty()
                     || spec.additional_cost.is_some()
@@ -2367,6 +2383,7 @@ impl<'p> Spells<'p> {
             || route.target_filter.is_some()
             || !matches!(route.duration, GrantDurationRef::Static)
             || (permission.is_none()
+                && origin != SpellOrigin::Banish
                 && !temporary_flow
                 && !route
                     .origin_zones
@@ -2421,7 +2438,7 @@ impl<'p> Spells<'p> {
             .ok_or(SpellError::InvalidSource)?;
         let (resolve_slot, opponent) = self.spell_effect(card, definition, modal)?;
         if opponent
-            && (origin != SpellOrigin::Hand
+            && (!matches!(origin, SpellOrigin::Hand | SpellOrigin::Banish)
                 || !spec.targets.is_empty()
                 || !spec.repeat_costs.is_empty()
                 || spec.chain_target.is_some()

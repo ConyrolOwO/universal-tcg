@@ -730,12 +730,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::Malformed("battlefield Gear token arguments"));
         };
         let count = u16::try_from(*count).map_err(|_| VmError::InvalidChoice)?;
-        let request =
-            TokenChoiceRequest::battlefield_gear(origin.actor, CardDefId(*definition), count);
+        self.choose_deployed_tokens(origin, CardDefId(*definition), count)?;
+        Ok(HostStep::Complete(()))
+    }
+
+    fn choose_deployed_tokens(
+        &mut self,
+        origin: Origin,
+        definition: CardDefId,
+        count: u16,
+    ) -> std::result::Result<VmOutcome, VmError> {
+        let request = TokenChoiceRequest::battlefield_gear(origin.actor, definition, count);
         let (kind, _) = template(self.pack, request.0)
             .map_err(|error| VmError::HostFailure(error.to_string()))?;
         let deploy = pack_symbol(self.pack, "keyword", "Deploy").ok_or(VmError::InvalidChoice)?;
-        let is_deploy = self.pack.cards[*definition as usize]
+        let is_deploy = self.pack.cards[definition.0 as usize]
             .keyword_mask
             .get((deploy / 64) as usize)
             .is_some_and(|mask| mask.to_native() & (1 << (deploy % 64)) != 0);
@@ -743,8 +752,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice);
         }
         self.emit_choose_legal_token_play(origin, request)
-            .map_err(|error| VmError::HostFailure(error.to_string()))?;
-        Ok(HostStep::Complete(()))
+            .map_err(|error| VmError::HostFailure(error.to_string()))
     }
 
     pub(super) fn token_destination(&self) -> Option<&TokenDestinationBallot> {
@@ -891,6 +899,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         origin: Origin,
         intent: &VmIntent,
     ) -> Result<VmOutcome> {
+        if let VmIntent::QueueTokenPlaysInKind {
+            player,
+            token_card,
+            count,
+            zone_kind,
+            ready,
+        } = *intent
+        {
+            if player != origin.actor
+                || !ready
+                || pack_symbol(self.pack, "zone", "battlefield") != Some(zone_kind)
+            {
+                return Err(VmError::InvalidChoice.into());
+            }
+            return Ok(self.choose_deployed_tokens(origin, token_card, count)?);
+        }
         let locked_zone = self
             .turn
             .priority()

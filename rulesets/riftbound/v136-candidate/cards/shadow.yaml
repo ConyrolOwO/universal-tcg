@@ -1,0 +1,57 @@
+card: riftbound:shadow
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-ready
+    active_zones: [chain]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted_at_battlefield}}
+effects:
+  - kind: activated
+    id: rules-stun
+    active_zones: [battlefield]
+    timing: {kind: named, timing: action}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - {kind: any_resource, resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order], amount: {kind: constant, value: 1}}
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    targets:
+      - bind: attacker
+        count: [1, 1]
+        item_filter: &attacking
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+            - kind: compare
+              comparison: {kind: greater}
+              left: {kind: counter, counter: attacking, entity: {kind: current_target}}
+              right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: &stun_target
+            kind: matching
+            filter: {kind: all, filters: [*attacking, {kind: in_set, entities: {kind: target, bind: attacker}}]}
+          grants: [{keyword: Stun}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: *stun_target
+          layer: restrictions
+          modifier: {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}
+          duration: {kind: until_end_of_turn}

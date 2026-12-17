@@ -57,6 +57,7 @@ const PER_INCARNATION_ON_CAPTURE: u32 = symbol_tag("per_incarnation_on_capture")
 const PER_ENTITY: u32 = symbol_tag("per_entity");
 const PER_ENTITY_ON_CAPTURE: u32 = symbol_tag("per_entity_on_capture");
 const PER_CARD_DEF_PER_PLAYER: u32 = symbol_tag("per_card_def_per_player");
+const PER_ENTITY_PER_PLAYER: u32 = symbol_tag("per_entity_per_player");
 const PER_ENTITY_PER_PLAYER_ON_CAPTURE: u32 = symbol_tag("per_entity_per_player_on_capture");
 const NEVER: u32 = symbol_tag("never");
 const PER_TURN: u32 = symbol_tag("per_turn");
@@ -162,6 +163,7 @@ pub(crate) fn read_usage_rule(
         PER_ENTITY => UsageScope::PerEntity,
         PER_ENTITY_ON_CAPTURE if root.tag.to_native() == TRIGGERED => UsageScope::PerEntity,
         PER_CARD_DEF_PER_PLAYER => UsageScope::PerCardDefPerPlayer,
+        PER_ENTITY_PER_PLAYER => UsageScope::PerEntityPerPlayer,
         PER_ENTITY_PER_PLAYER_ON_CAPTURE if root.tag.to_native() == TRIGGERED => {
             UsageScope::PerEntityPerPlayer
         }

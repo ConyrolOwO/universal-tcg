@@ -1,0 +1,27 @@
+card: riftbound:hexplosives-expert
+effects:
+  - kind: activated
+    id: rules-bomb
+    active_zones: [legend]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: orientation, orientation: ready}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: {kind: actor}
+          token_card: riftbound:bomb
+          count: {kind: constant, value: 1}
+          destination: {kind: zone_kind, zone: battlefield}
+          ready: true

@@ -300,6 +300,7 @@ impl OrderedStrikeBallot {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct StrikePick {
+    controller: Option<SeatId>,
     object: EntityRef,
     deflect: u16,
     waives: bool,
@@ -321,7 +322,10 @@ struct StrikeRole<'p> {
 
 struct StrikeRoles<'p> {
     roles: Vec<StrikeRole<'p>>,
+    /// Complete legal paths when later filters refer to earlier target roles.
+    triples: Vec<[StrikePick; 3]>,
     distinct_pair: bool,
+    same_controller: bool,
     distinct_locations: bool,
     group_caps: Option<BTreeMap<EntityRef, u16>>,
 }
@@ -449,11 +453,16 @@ impl StrikeRoles<'_> {
 
     fn distinct(&self, left: &StrikePick, right: &StrikePick) -> bool {
         left.object.entity != right.object.entity
+            && (!self.same_controller
+                || (left.controller.is_some() && left.controller == right.controller))
             && (!self.distinct_locations
                 || (left.location.is_some() && left.location != right.location))
     }
 
     fn revalidate(&self, chosen: &[StrikePick]) -> Result<(), SpellError> {
+        if !self.triples.is_empty() && !self.triples.iter().any(|path| path.starts_with(chosen)) {
+            return Err(SpellError::StaleDeclaration);
+        }
         if let Some(caps) = &self.group_caps {
             let [dealer, targets @ ..] = chosen else {
                 return Ok(());
@@ -483,6 +492,20 @@ impl StrikeRoles<'_> {
     }
 
     fn minimum_tax(&self, chosen: &[StrikePick]) -> Option<u32> {
+        if !self.triples.is_empty() {
+            return self
+                .triples
+                .iter()
+                .filter(|path| path.starts_with(chosen))
+                .map(|path| {
+                    if path.iter().any(|pick| pick.waives) {
+                        0
+                    } else {
+                        path.iter().map(|pick| u32::from(pick.deflect)).sum()
+                    }
+                })
+                .min();
+        }
         if self.distinct_pair {
             let [first, second] = self.roles.as_slice() else {
                 return None;
@@ -530,6 +553,13 @@ impl StrikeRoles<'_> {
         prices: &StrikePrices<'_>,
         mut quote: impl FnMut(TargetPrice) -> Option<CostBundle>,
     ) -> Option<CostBundle> {
+        if !self.triples.is_empty() {
+            return self
+                .triples
+                .iter()
+                .filter(|path| path.starts_with(chosen))
+                .find_map(|&path| quote(prices.combined(path)));
+        }
         if let Some(caps) = &self.group_caps {
             let mut quote_set =
                 |picks: &[StrikePick]| quote(prices.combined(picks.iter().copied()));
@@ -670,6 +700,14 @@ fn count_group<'p>(spec: &PlaySpecRef<'p>) -> Option<tcg_ir::play_spec::CountAtM
         .then_some(group)
 }
 
+fn three_required_roles(spec: &PlaySpecRef<'_>) -> bool {
+    spec.targets.len() == 3
+        && spec
+            .targets
+            .iter()
+            .all(|role| role.count == [1, 1] && role.group_constraint.is_none())
+}
+
 /// Signed pairs require distinct objects. The archived strike roles allow reuse.
 pub(super) fn has_ordered_targets(spec: &PlaySpecRef<'_>) -> bool {
     const ROLES: [&str; 6] = [
@@ -683,6 +721,7 @@ pub(super) fn has_ordered_targets(spec: &PlaySpecRef<'_>) -> bool {
                 .iter()
                 .all(|role| role.group_constraint.is_none())
                 && (spec.ordered_pair.is_some()
+                    || three_required_roles(spec)
                     || (spec.declared_zone.is_some()
                         && spec
                             .targets
@@ -1442,6 +1481,56 @@ impl<'p> Spells<'p> {
         origin: SpellOrigin,
     ) -> Result<StrikeRoles<'p>, SpellError> {
         let mut roles = Vec::with_capacity(spec.targets.len());
+        if three_required_roles(spec) {
+            // Do not form a cross product of independently legal candidates.
+            // A role can reference any earlier binding, including an attachment
+            // whose host was selected before the intervening damage target.
+            let options = |prefix: &[StrikePick]| -> Result<Vec<StrikePick>, SpellError> {
+                let bound = ordered_target_bindings(spec, prefix);
+                let ctx = EvalContext {
+                    targets: &bound,
+                    ..*eval
+                };
+                self.matching_targets(context.world, &ctx, &spec.targets[prefix.len()], None)?
+                    .into_iter()
+                    .map(|object| self.strike_pick(context, &ctx, object, false))
+                    .collect()
+            };
+            let mut triples = Vec::new();
+            for first in options(&[])? {
+                for second in options(&[first])? {
+                    for third in options(&[first, second])? {
+                        triples.push([first, second, third]);
+                    }
+                }
+            }
+            if triples.is_empty() {
+                return Err(SpellError::WrongTargetShape);
+            }
+            for (i, rule) in spec.targets.iter().enumerate() {
+                let mut seen = std::collections::BTreeSet::new();
+                let candidates = triples
+                    .iter()
+                    .map(|path| path[i])
+                    .filter(|pick| seen.insert(pick.object))
+                    .collect::<Vec<_>>();
+                if candidates.len() > usize::from(u16::MAX) {
+                    return Err(SpellError::WrongTargetShape);
+                }
+                roles.push(StrikeRole {
+                    name: rule.bind.value,
+                    candidates,
+                });
+            }
+            return Ok(StrikeRoles {
+                roles,
+                triples,
+                distinct_pair: false,
+                same_controller: false,
+                distinct_locations: false,
+                group_caps: None,
+            });
+        }
         let distinct_locations = spec
             .ordered_pair
             .is_some_and(|pair| pair.distinct_locations);
@@ -1460,6 +1549,7 @@ impl<'p> Spells<'p> {
                 .collect::<Result<Vec<_>, _>>()?;
             if rule.count == [0, 1] && spec.declared_zone.is_some() {
                 candidates.push(StrikePick {
+                    controller: None,
                     object: eval.source,
                     deflect: 0,
                     waives: false,
@@ -1503,7 +1593,9 @@ impl<'p> Spells<'p> {
         };
         Ok(StrikeRoles {
             roles,
+            triples: Vec::new(),
             distinct_pair: spec.ordered_pair.is_some(),
+            same_controller: spec.ordered_pair.is_some_and(|pair| pair.same_controller),
             distinct_locations,
             group_caps,
         })
@@ -1518,6 +1610,7 @@ impl<'p> Spells<'p> {
     ) -> Result<StrikePick, SpellError> {
         let (deflect, waives) = self.target_deflect(context, eval, object)?;
         Ok(StrikePick {
+            controller: eval.host.controller(object),
             object,
             deflect,
             waives,

@@ -1,4 +1,4 @@
-//! A controlled Battlefield can grant its typed attachment activation to the actor's Legend.
+//! Dual-target attachment abilities on a Legend or granted by a controlled Battlefield.
 
 use tcg_core::{
     observation::ActionSpec,
@@ -14,7 +14,11 @@ use tcg_ir::{
 use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, Opcode, symbol_tag};
 
 use super::*;
-use crate::priority::Timing;
+use crate::{
+    legend_resources::{SpendContext, SpendPurpose},
+    priority::Timing,
+    resources::{BoxCost, PowerRequirement},
+};
 
 pub const CHOOSE_GRANTED_ATTACHMENT_HOST: u16 = 0x2c3;
 pub const CHOOSE_GRANTED_ATTACHMENT_GEAR: u16 = 0x2c4;
@@ -28,14 +32,18 @@ fn attachment_cost(spec: &ActivationSpecRef<'_>) -> Option<u32> {
     let [stage] = spec.cost.stages.as_slice() else {
         return None;
     };
-    let [
-        PaymentRef::Object {
-            action: ObjectCostActionRef::Exhaust,
-            candidates,
-            count: [1, 1],
-            bind: None,
-        },
-    ] = stage.payments.as_slice()
+    let (last, resources) = stage.payments.split_last()?;
+    if !resources.is_empty()
+        && !matches!(resources, [PaymentRef::Resource { resource, payer: None, .. }] if resource.name == "energy")
+    {
+        return None;
+    }
+    let PaymentRef::Object {
+        action: ObjectCostActionRef::Exhaust,
+        candidates,
+        count: [1, 1],
+        bind: None,
+    } = last
     else {
         return None;
     };
@@ -57,16 +65,14 @@ fn is_single_attachment(spec: &ActivationSpecRef<'_>) -> bool {
 
 impl<'p> GrantedEquipment<'p> {
     pub(super) fn read(pack: &'p ArchivedGamePack) -> Result<Self> {
-        let Some(battlefield) = pack_symbol(pack, "card_type", "battlefield") else {
-            return Ok(Self { specs: Vec::new() });
-        };
+        let providers = ["battlefield", "legend"].map(|kind| pack_symbol(pack, "card_type", kind));
         let mut specs = Vec::new();
-        for (index, card) in pack
-            .cards
-            .iter()
-            .enumerate()
-            .filter(|(_, card)| crate::has_type(card, battlefield))
-        {
+        for (index, card) in pack.cards.iter().enumerate().filter(|(_, card)| {
+            providers
+                .into_iter()
+                .flatten()
+                .any(|kind| crate::has_type(card, kind))
+        }) {
             let definition = CardDefId(u32::try_from(index)?);
             let start = card.slots.start.to_native();
             for slot in start..start + card.slots.len.to_native() {
@@ -150,11 +156,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let mut options = Vec::new();
         for (slot, spec) in &self.rules.granted_equipment.specs {
+            let Some(energy) = self.attachment_energy(spec) else {
+                continue;
+            };
             let choice = GearActivationOption {
                 actor,
                 source: legend,
                 slot: *slot,
-                energy: 0,
+                energy,
                 power: 0,
             };
             if self.grant_is_live(choice, spec)?
@@ -167,12 +176,34 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(options)
     }
 
+    fn attachment_energy(&self, spec: &ActivationSpecRef<'_>) -> Option<u32> {
+        let energy = u32::from(self.rules.runes.energy().0);
+        u32::try_from(super::activation_receipts::printed_activation_energy(
+            spec, energy,
+        )?)
+        .ok()
+    }
+
+    fn attachment_quote(&self, choice: GearActivationOption) -> Option<CostBundle> {
+        self.rules.deployment.legend_resources().quote_box(
+            &self.rules.runes,
+            self.world(),
+            &self.resources,
+            choice.actor,
+            &BoxCost {
+                energy: choice.energy,
+                power: PowerRequirement::None,
+            },
+            SpendContext::from_priority(SpendPurpose::Other, self.turn.priority()),
+        )
+    }
+
     fn grant_is_live(
         &self,
         choice: GearActivationOption,
         spec: &ActivationSpecRef<'_>,
     ) -> Result<bool> {
-        if choice.energy != 0
+        if self.attachment_energy(spec) != Some(choice.energy)
             || choice.power != 0
             || self.turn.priority().window() != Window::Main(choice.actor)
             || self.entity_zone(choice.source) != self.zones().owned(choice.actor, SeatZone::Legend)
@@ -181,9 +212,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .world()
                 .resolve_entity(choice.source)
                 .is_none_or(|entity| entity.orientation != READY)
-            || !self.battlefield_sources().any(|site| {
-                site.definition == spec.card && self.controller(site.card) == Some(choice.actor)
-            })
+            || (self.card_definition(choice.source) != Some(spec.card)
+                && !self.battlefield_sources().any(|site| {
+                    site.definition == spec.card && self.controller(site.card) == Some(choice.actor)
+                }))
+            || self.attachment_quote(choice).is_none()
         {
             return Ok(false);
         }
@@ -381,30 +414,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 objects: vec![target],
             })
             .collect();
+        let mut costs = self
+            .attachment_quote(choice)
+            .ok_or(BallotError::StaleRequest)?;
+        costs.stages[0].push(Payment::Objects {
+            action: gear_activations::SELF_EXHAUST,
+            selection: TargetSelection {
+                spec: TargetSpec {
+                    count: [1, 1],
+                    filter: attachment_cost(spec).ok_or(BallotError::StaleRequest)?,
+                    group_constraint: None,
+                },
+                objects: vec![choice.source],
+            },
+        });
         let request = PlayRequest {
             actor: choice.actor,
             source: choice.source,
             grant: spec.payment_grant(0)?,
             modes: Vec::new(),
             targets: declared_targets,
-            costs: CostBundle {
-                stages: vec![vec![Payment::Objects {
-                    action: gear_activations::SELF_EXHAUST,
-                    selection: TargetSelection {
-                        spec: TargetSpec {
-                            count: [1, 1],
-                            filter: attachment_cost(spec).ok_or(BallotError::StaleRequest)?,
-                            group_constraint: None,
-                        },
-                        objects: vec![choice.source],
-                    },
-                }]],
-            },
+            costs,
         };
         let definition = spec.card;
         let paid = self.pay_granted_legend_exhaust(&request, &selected)?;
-        let activation =
+        let mut activation =
             ActivatedGear::granted(paid, definition, choice.slot, targets, selected.to_vec());
+        activation.base_energy = i32::try_from(choice.energy).ok();
         let id = self.turn.priority_mut().announce(
             choice.actor,
             Timing::Main,
@@ -412,6 +448,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )?;
         self.invalidate_priority_ballot();
         self.capture_orientation_change(choice.actor, choice.source)?;
+        self.capture_gear_activation(choice.actor, choice.source)?;
         self.capture_announced_targets(id, choice.actor)?;
         Ok(id)
     }

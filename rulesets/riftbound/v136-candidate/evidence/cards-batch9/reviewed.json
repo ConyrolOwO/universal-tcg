@@ -1,0 +1,1203 @@
+{
+  "source_release": "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9",
+  "snapshot": "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f",
+  "baseline_commit": "6a2d6eb",
+  "baseline_pack_sha256": "fa5fbbfe93cb69611461cc2a52ae6f0a890a6e2eaf873c1ff98fcb13dd8f2522",
+  "baseline_schema_sha256": "9c11cafbc2c5f7d9c98bb503b9fbfe5b360523afa8a4fc97b13b81ba1f734bba",
+  "pack_sha256": "361a8644a8b20ce2968a44aa4e626add0ec279c020297149fed3b49136b37241",
+  "schema_sha256": "136d5fe07163babe7b5122904fa861607294adb4de9d5f49d4581ac06d58e00d",
+  "baseline_exported_cards": 811,
+  "exported_cards": 855,
+  "baseline_exported_slots": 839,
+  "exported_slots": 889,
+  "exported_dialect_ops": 37,
+  "dialect_op_budget": 40,
+  "claims": [
+    {
+      "card": "riftbound:ambessa-respected-and-feared",
+      "gameplay_sha256": "edc9a38a26a424a1fd204126ef46ad78804d0462535781f7379c173c90858fa2",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "442c222496dc83e96735b4b4db5f099b0e403c0df52fff4b3d4eaaa34d3229ba",
+          "program_sha256": "e711285f209a68e7d92ac16dfa512a25c8879491e29f6e3cf80050300cfb480c"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-attack",
+          "ast_sha256": "c4ebf389fb1acd7102afb048f483a472e9b47f08179b6ffbaf13f08a14338f17"
+        },
+        {
+          "slot": "effect:rules-empower",
+          "ast_sha256": "df8912b0e869128b0e7735960bf2c251ccec90a3f739b4537bf648c9426fc048"
+        },
+        {
+          "slot": "static:rules-assault",
+          "ast_sha256": "b3cf2cf5522a8badeff86d42cf09f7582f275ab11bf8f21790c238e2224ebd74"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:ancient-henge",
+      "gameplay_sha256": "40b351c89f6c1c39a3edfd9fa6a959a099c1831b5ae0567820b42f3aa5fbd08e",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "2c289df297d715b1182548a32516fa547f32f912ae51f6507f313781e87d5200",
+          "program_sha256": "6234b9b6f1df4a77185160839b6ba4be74b81a05e1b024f2b3db6b1acd565e66"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-0",
+          "ast_sha256": "6c484d7f343d8a08a77178dd7d55a46e6f3df648859828598a6fc5cc0dddc234"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:angle-shot",
+      "gameplay_sha256": "8a78649941a2233cb09f1b97f1f956b6c5e2d397e255232a312b537f63a380ac",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "fed1ed966228a84ca81b3cb76f2b075cf0a7c29dcf0af8c6eb016c72f3acb120",
+          "program_sha256": "79b9efd5a93fc61db107d0ad7af3d648f42f2cca7275f2003c028ed5bb70b9ea"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules",
+          "ast_sha256": "ba118ab0e978a3778b19ee32ff9cfea092f05fb93c37a4c6b346e978b77b724e"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "7c8f7bdbb8ad44e61c75b8f6d914f1cb7e83889ad7e826a0ed38bfb2ee096131"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:angler-wyrm",
+      "gameplay_sha256": "a75c612d6633fe8d866172ae59d1dc98398da68ab9891a06681edbe6d687e3c2",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "ce47a265e8db3d48ae7a2bc77e7527275f1dd8af1a3704e6cdc265954c3c5b9e",
+          "program_sha256": "506658f2547ad78a868ac6b84fc11c141f944809487f0ea2877216f0ce8f1844"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-lure",
+          "ast_sha256": "ebb109a0d166e2893b7a2759907364b956603e59073daf83e2e18619f4950e48"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:applied-researchers",
+      "gameplay_sha256": "1dac60b6f52b1dfdaaac96806a1b05614692d317126df455a63f9f8a900e31ca",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "00dc475a8a552e8590dde2587d9c1e74cc2910e7afbce58a1171efb2a7954766",
+          "program_sha256": "03be9aad59283fa3134acd6cfde5bf3f815859197509be08d3acc30228a3189e"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-empower",
+          "ast_sha256": "af3b44e0531dd48a8e599b3cbe4dad4d4969ca4dc2042eedb64d98e7b346ed59"
+        },
+        {
+          "slot": "static:rules-discount",
+          "ast_sha256": "58bb970c53b705db2e5880086c8a4f3960b1d1736d724c7590ed9795aecf5aad"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:baccai-witherclaw",
+      "gameplay_sha256": "885baae019606269eeecf4190d31b448c9d105358e8bd41007352add28c65d35",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "030caad8c70820362779b920e32c3fbcecf2cb1fa8001038158973c17df880f8",
+          "program_sha256": "aaf972252da1076736e40b9970db7269f21f25a54eab199b600002286ddea0e8"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-deathknell",
+          "ast_sha256": "6e462dc2d739b3efd6c406814a75e8d9800efd65748fa8d0c2a1d55a00e8ed91"
+        },
+        {
+          "slot": "effect:rules-empower",
+          "ast_sha256": "325f4469bf31307bced76aa79e58969d9a55a6ea23a03e91c3effdea61d6da09"
+        },
+        {
+          "slot": "static:rules-empowered-might",
+          "ast_sha256": "1cb1a18a4d8224528db256669a519a6df0910a2017ad1396d9d030d3e938dd24"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:battle-mistress",
+      "gameplay_sha256": "483900bfaa3665ccf031d999045e6ddfe8aac92999e5e7e2a2f469e12cf9011f",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "497ff40662bd8f224d2355af2bbd5f6c340095c7948ded0410fc331a4f903dd7",
+          "program_sha256": "8d025bc12288727e6570632b939a5ae7bf2bd73a2749e988288d51477da056cd"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-ready",
+          "ast_sha256": "cb244ee9a03d39c8b4b7bf63fe605ea74d775beddb257269cac3bb61f5a74e88"
+        },
+        {
+          "slot": "effect:rules-recycle",
+          "ast_sha256": "62f45f1475d6fb0d692ab6e3e580acd08adcb9d27b82e1e7bb2ce14efc6a85cd"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:battlefield-armorer",
+      "gameplay_sha256": "e368503578fec7503683c72a8fc4f26953c15e842b2a0ce3bf355a9b5a0708d0",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "0835cbed3737e54ac603b461ed1e9d9f190770488264af5f6646d6a106a8aef2",
+          "program_sha256": "7439f21bef7b9c50350ff17bd982f47a66779cfe523b534ada9cc61f1005e190"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-recover",
+          "ast_sha256": "e82c161591ae4d7fd9bf72137a5e3309c49c8a6f4f4c03483de0afe55eeccbf3"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:black-market",
+      "gameplay_sha256": "2ad6ee85cf19ffdcfdfca305dd78c03322055cc5f55aa7338aaeca4e7d0ba0b2",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "82df4fd801eebaf06aec89e1bb82641463d722b67542298337796653565ebb11",
+          "program_sha256": "773b0c9b9b3d8ee414eb2884852f7d4c86c4a2f2695768e756ef69dfc9e4f7da"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-draw",
+          "ast_sha256": "6aa2c7df94b33611b46e18d7de4748782370c35920941947baf00edef49603db"
+        },
+        {
+          "slot": "static:rules-public-access",
+          "ast_sha256": "335fd7cb7cfe5e5908ce79ef4efaec21fc58fa1d60afe26f122392ae7d183599"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:blade-of-the-ruined-king",
+      "gameplay_sha256": "60e6bde96432d92ded1d807b983b892ef05f3b930e980e8834d39a67bf66de6c",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "c28490c6db3a8742d177d7961b23fd8ca2c4a6139bc37e6406566330e8010060",
+          "program_sha256": "b814f18e66a3c98655b959184a63b1c017bae2464778833f41f1f44dbbd06159"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-equip",
+          "ast_sha256": "7bbb3cb4218cdac5443302ce3f2fdce792140e1426ec78fc41a0c4a35d9aeae7"
+        },
+        {
+          "slot": "static:rules-attached-might",
+          "ast_sha256": "fbba1e2d707236af20c7716767bb1cc3735f47fce8cce1e47c4b78d1f0ea0e04"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:chem-baroness",
+      "gameplay_sha256": "a8e7d69869cc91eaad488b31022e091a78ab079e1d7e1e79c686ec24e96c20f4",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "129f935bbcf6ddfabf16a61e33d40710c0a5ac6daa876f676778ffe2553ee484",
+          "program_sha256": "aec3286662669d54304f7518741cd32c911dfc613d89bf93149e55876ff90c16"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-hold",
+          "ast_sha256": "651899d971c3a8200ad0e7323b30b5d77de6a63ee252b9ada81d29cff07474bf"
+        },
+        {
+          "slot": "static:rules-gold-energy",
+          "ast_sha256": "59d38ef78bb5ad8a01b9ce0a4fa32b45d6b09c272489d8f0af778ee08e1a4fd6"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:dunebreaker",
+      "gameplay_sha256": "8aa4edf1f2b2721500bf135e8d7f9f0031f91f635be182bd2219ee3495c710cf",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "ef75d0056d77f9287272c972049e3ac718541cc56df3e4669f3540bdf13a2176",
+          "program_sha256": "e8663f4bf1da1d78b95af314bd900965f9b26c2f0f1d73ae75ff79cc9b2c5e8e"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-hold",
+          "ast_sha256": "94177bc90fdc6d754213556d1b99323d86fc520b8d820ea7f4b27678a7643a03"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "9c69c4137d9eebe378c7b63c6e9c71650198a0224d0c1f936ca9ae91924b17d9"
+        },
+        {
+          "slot": "static:rules-ready",
+          "ast_sha256": "a87f88fdda5c5991a3d44ff3446310fd8f407ebbc9a3b2bc94bb5e867482c05b"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:evelynn-in-control",
+      "gameplay_sha256": "a4df0813020ce67a61da048138d510b047d541f649f3177871e81c59a2bc7717",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "7f67e79ad3ce57ddefeb744758f77cfef5bf7c13d71f8477a1f3d0312b5c0de5",
+          "program_sha256": "aaab93e52a4f4ca23f5df50958f302f67c8f45bcd0baab57e8eda6e6297b9c78"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-attack",
+          "ast_sha256": "ec7954c8efc331edba71f10920ae611d2ebfbfe611d8887cdf1de4b8036f894f"
+        },
+        {
+          "slot": "effect:rules-hold",
+          "ast_sha256": "6b01a615f6ab09e07562dc14e4e61cb92d978a962fffaab8b2e43b659f06e413"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:ezreal-dashing",
+      "gameplay_sha256": "d6778ad0d6205cc8b59c56b92edf228ee2aef77d1d4b808280aa213ecfa85da8",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "6566f0307ff6d351217b8fcf4cb7250a99326a4470f8217f0609e5f745063afa",
+          "program_sha256": "06c22b72882540bbb749f7f3c28cb61f41bc4b18959d24b133b303819d3cfcdd"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-attack",
+          "ast_sha256": "9d0fda03735857b69d6f2894531ef8d5fe49540f7501c2578a671a3d77fdce56"
+        },
+        {
+          "slot": "effect:rules-defend",
+          "ast_sha256": "979760f3e1b0be3f31d137032a102543e7113e8eae93e65bfc85bc58cd7c7d0e"
+        },
+        {
+          "slot": "effect:rules-retreat",
+          "ast_sha256": "a1f614210665f036a5e62d5bfb1985d73032fe2b594f98a02cf7903831e61caf"
+        },
+        {
+          "slot": "static:rules-no-combat-damage",
+          "ast_sha256": "8c40e6f07924d28a794a80c9849f553a762a3d79f6280e68a083c62b1ef36c99"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:fae-dragon",
+      "gameplay_sha256": "e2777ef0ce27d5d13cb8968ccf899f217dde1c9c072cecef41b633f5519ac841",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "4f5d631c936d16db583258a61887b0d30223d4300676252a0acae09de79f6a0f",
+          "program_sha256": "f9d804d4b4ba854601c71667c6af3b8b384de3b329ec5788a8bf5425ffd502e8"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-play",
+          "ast_sha256": "86e61908b8bedaae289b98e88422184c1d047444f0b0d131c2d4f128ef0803a2"
+        },
+        {
+          "slot": "effect:rules-spend",
+          "ast_sha256": "1fad925ceb9830fd01a7a0e21beb6ab1849be7b8e476e59b79e28ec3c3319e45"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:forgotten-signpost",
+      "gameplay_sha256": "340c30aa5bc2f17487ab82b39c98ebb3f653df186f610d3fba521a795a2b0c70",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "36daf74bd05ff26fbb798ec0d3e4edc9db44356e00f51cf7d3d5a9b95c466b75",
+          "program_sha256": "f57d8d38cd352459f24c9cfc782bd4bf6702baca7d5c1b730e2b33eb754f6a3e"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-relocate",
+          "ast_sha256": "4cfb6d441adfbb24ef245aa53b6c30f51507d912152202fa03fb1fbe2acf4713"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:gardens-of-becoming",
+      "gameplay_sha256": "a23dc29093a8db3c461f41de464239d77b82c81f3247bdea77691616843c6d2b",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "6cd65dc441b9ce938de82f6b2315a912c6bda2b816d4a890e2e422bb62b0b70e",
+          "program_sha256": "6230ce7c0e8d6646a3e1c3dd64d5ba3995a53a4462d44baad5812bd1a1723682"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-learn",
+          "ast_sha256": "34c19fe0e5a45c814f13a63411af4eff2fe6a8a75f32dd97b04b02a5d2d22534"
+        },
+        {
+          "slot": "static:rules-local-units",
+          "ast_sha256": "d292bb8bd5984ab5617d4a3897f04365a9ad4f91d7d5493e624ba6e6b2f5e931"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:grandmaster-at-arms",
+      "gameplay_sha256": "4cea4c5adb72ecfab3d0fcc83ec8377d51f1f2681a6dd542e39ee89802a57dd5",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "bcd47527f2f283c42b2a1d06c7f23b749d754510325fb29bbde36493e6bda8a5",
+          "program_sha256": "a71492e4311ca08da98719f7d54453cc1aa54aa1f789cc463ca9088ef166432c"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-equip-attached",
+          "ast_sha256": "60bf5e7c6865704bd9817bf41a754b72bb0f5802c2109e875613f671aa9a2d10"
+        },
+        {
+          "slot": "effect:rules-equip-detached",
+          "ast_sha256": "ff001c56d19751d8f2fb3db37087e29a5850e00eabf5363958d9fe8fd59f0f0d"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:gutter-palace",
+      "gameplay_sha256": "7cb1c3cd2730670922bfb6f8cec56fbd51ddae472d4979c30d74580ad7f78d36",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "bb78b6978389d16503babc4a74ad97f0d4dfee945b07f39aa37baeb1fac770a0",
+          "program_sha256": "a24da27fb1cbf80b230fb098723af243bfd92dd3a6a35a8dd18cd2b8c529a13e"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-bird",
+          "ast_sha256": "045a6651dbab6b871208a3d8a958e8d1f15e3ccb4d1dd5e4df21a9b276760093"
+        },
+        {
+          "slot": "effect:rules-win",
+          "ast_sha256": "2dd48d5642b34f7d7b0d1d84d2ec3114ff32a036f881046c5b86a58d56692857"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:heartening-soul",
+      "gameplay_sha256": "a68205750466f76c5f545d34cde5e499bedabc1978d82a542ddaa18760cfebc5",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "30cde8bcc623c36fc1922015c6c6de4ce2c4a6ecc5ecbd250c5678167fb5b401",
+          "program_sha256": "6fb1fba4dad3e7c0e21271ad97c00cdbac42b5283492d554690636f0b68394e3"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-ready",
+          "ast_sha256": "314a1328071e9b4c01f393efa58b36dc3c936227a19f9c0dde85ec91d6cd69a0"
+        },
+        {
+          "slot": "effect:rules-strength",
+          "ast_sha256": "9e97dbd4bf25b16a10ddefae44af9624959fe3554e977f13f03010d25d311164"
+        },
+        {
+          "slot": "static:rules-legend-grant",
+          "ast_sha256": "5c4c3b5d6c2e786dd989d84f26a1a6e3afa79558cb773b50da575cd6b78f63f2"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:hexplosives-expert",
+      "gameplay_sha256": "d9353e2fe817571dfa62f7610b319358bcb6e5dbf760a696b3095fed49b2c695",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "9ff04dbe3dd7d6be18653c515bde74eb4fdaf0243293450ab7e0a5d0f17a17d1",
+          "program_sha256": "50fe76f459674c1ca2635bb7a312377a23098a05f62bf5aae0f7a6032e02903d"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-bomb",
+          "ast_sha256": "adda7ad733f80529bf7d5f1056e39433543a1835db569cd06b46c6c291a56a60"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:hextech-anomaly",
+      "gameplay_sha256": "6cfe589feb184e3179d49d3b8a39d78c271f0a8c16c2274e4f62569cee88a8b9",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "8daa7c000678946bd7ee826cb4388f2252d334903c025cec584a94b2ab45c8c2",
+          "program_sha256": "9f3571c65c1356561600417a70630967cac8f1878d5d8abce615b5c0c992f160"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-0",
+          "ast_sha256": "6407d193ee14ecf047f07280a92027589fe96689c7c653ef6e17ac8110644edb"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:hextech-gauntlets",
+      "gameplay_sha256": "709c8a668c85061eadc91944a745446fd509065688a70cec533bf62a12f1f0ea",
+      "source_slots": [
+        {
+          "slot": "effect",
+          "revision": "15e038dd96c764d65a19f4c285ac54ab65fd4857574b5f6944c0ba1bf9424e17",
+          "program_sha256": "70eb69c0e109963006de01eea68e647bf3c7059cf3d4123af28477e510260ee6"
+        },
+        {
+          "slot": "rules",
+          "revision": "15e038dd96c764d65a19f4c285ac54ab65fd4857574b5f6944c0ba1bf9424e17",
+          "program_sha256": "413ceeaa4a2681d26a181ee8bb989b59830015b7bd0df44df78c34aa546302e9"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:effect-excess-conquer",
+          "ast_sha256": "fc9fabd77f177a5b66708dbee3f66b1b58ae66222865af6edae3ecb94d2a3f28"
+        },
+        {
+          "slot": "effect:rules-equip",
+          "ast_sha256": "5e4c1a8169151794a39534e0bae3d8d60aafc56e019a61f625c0a763d7a00a54"
+        },
+        {
+          "slot": "static:effect-attached-might",
+          "ast_sha256": "158cd2d952666d1966e804ab50d88ad8d596366b3f2d792d7d875e9cc2158105"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:jagged-cutlass",
+      "gameplay_sha256": "52ef26984aebf65b80b63f273eccd23c81f22fe6b71c1f441ad072e3f92b097c",
+      "source_slots": [
+        {
+          "slot": "effect",
+          "revision": "238bea1ca66bc34a35c5d375b0084d66fcf7d74ce1525fdb06d10fe72beec957",
+          "program_sha256": "78e11c8676bb305cf879bf04f389f4069795512f8c6a06bca40b9801ce19d505"
+        },
+        {
+          "slot": "rules",
+          "revision": "238bea1ca66bc34a35c5d375b0084d66fcf7d74ce1525fdb06d10fe72beec957",
+          "program_sha256": "f6da9dcb0f237d91d1dd50659129df7c1097710b4ad621f0e8baa98d6c78152e"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-equip",
+          "ast_sha256": "12a5c34dd77546d4251c43d7500d5f58f904cea2bc1732d51c0ee9d6dab0c27b"
+        },
+        {
+          "slot": "static:effect-attached-might",
+          "ast_sha256": "e2f8dbf19f6cebd1bb8abb38a0b18e8a66a0853055201fbe025fbeb25d650f88"
+        },
+        {
+          "slot": "static:effect-resist-opposing-moves",
+          "ast_sha256": "d684452f5017cdb5a0b432ed4211e2b391dcd1442de38b73de99a60b4f4d28a1"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:jarvan-iv-martial-paragon",
+      "gameplay_sha256": "adc4776cbd35a72b686dfafe352e15a451b6bb9d15ae4aaa1a1d55080cc48c48",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "9c7f2148f81e0b3aad6f1107b4910a23d5160ee5e36edbbffb4217fd923a5893",
+          "program_sha256": "25c5423339e1083981d283c3e016f93ffa2040238ca5a0f2434bacbc179198e0"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-channel",
+          "ast_sha256": "73ec785193bab4e65442225887f7e398ed1b01beffb7d3b005fbc2c8092bf360"
+        },
+        {
+          "slot": "static:rules-deploy-action",
+          "ast_sha256": "9bd25ec90bf9ee50ed8dab8142322fb32e011f9ea15384e058640720a56c8c39"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:jax-unmatched",
+      "gameplay_sha256": "de3787fcc89c9fe6371a3a39858609189e3af63bf8515702b5df6f8edfb7f6db",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "87404b199b90258eff52718b05f2e74162c13b187a9bdc6a769078be337fe5e5",
+          "program_sha256": "16aa41c69b487b1f9548d01a074edfd9e209b08521194e31f830ca75f4b02b83"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-granted-attach",
+          "ast_sha256": "c21e9539c4507caadcd7dced6282144fda2cafb3f2da2a4641b81ec1e050f717"
+        },
+        {
+          "slot": "static:rules-quick-draw",
+          "ast_sha256": "219f1b62c90d25fb47ade7c9be445be391fa1a6bb313973c8502a442e1713c03"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:matriarch-of-war",
+      "gameplay_sha256": "1509373c69afbab85081506eac873fa925954360d5ff064533e28f4788f4203d",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "cf9475e3c9d165be161ac4fe49bb5bbc54c6af77d260d71426cf5893690ce7df",
+          "program_sha256": "c34f297812b6637c0a91b7a5fe1b09e3386e81f0da4dd48dd894708efe9d3852"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-disempower",
+          "ast_sha256": "3abdf550bdb32e03daaf558bd6c4801b46a70f2592bc6e35760e52af9b880bbb"
+        },
+        {
+          "slot": "effect:rules-empower",
+          "ast_sha256": "17b31cb75fb19aea33de4e63efc510eb67c3bb111cb48eedcb815b4d261578a9"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:mel-defiant-soul",
+      "gameplay_sha256": "c1dbb0fd9a35831e15c7db482db931f48f27221164fd69786703d2e46b993e23",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "6435226ac97b8c3747d84b71c4d4f69ec0d21b01e541477b03cae5aac156c74d",
+          "program_sha256": "8771d72074bc315a19320eb3129f3ed3c522ab192d859b1ef4b3a0a316f8e016"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-banish",
+          "ast_sha256": "19cc6469c4acd3394f4b52675a7a13d41118993aa4dc2d80eb6dd5ccca0a74a2"
+        },
+        {
+          "slot": "effect:rules-empower",
+          "ast_sha256": "629c43630eb72f658da0facd776024aa5cdb257e9ce9b59980defa3fb4a099bf"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:mysterious-chronomancer",
+      "gameplay_sha256": "21e2812a10f0ef7c46ab0773a45ba2009d6abacb3e5368a574e09edd8642faa8",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "e393599fc11ce61862d9781657b3fa2821d56f274e199627ae32f3ed5ae73b54",
+          "program_sha256": "0648e3298a990801ad7350d6713b0f9e7e212bcb106c76f0099bfd7ee8e1a935"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-attack",
+          "ast_sha256": "689de3c143d160cdc7e16c9525acdea3caa469fc071edbdcf1f43a3563b781cf"
+        },
+        {
+          "slot": "effect:rules-play",
+          "ast_sha256": "f5725bcb35f0e7a727045a10b85fdd255ec440cdfa23ab422625aaf33e9bee07"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:platewyrm-egg",
+      "gameplay_sha256": "1636a49ce2bda1d53fd15dbe19bd5a8b589ae6ca9e290f2f65517ee5df156307",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "fc674e7e761f8e85b05f1951066b77a295bf869ccd88c3de18036cf45a7f2717",
+          "program_sha256": "85f4ad7c1eb6b02160e3588cb1f51926f57c1441464fc2ac683d34c7961bcae5"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-0",
+          "ast_sha256": "984ce801ba9c3a4ddcde2ba066a0a9d0e09803064482a464c10f76988f0e3412"
+        },
+        {
+          "slot": "effect:rules-empower",
+          "ast_sha256": "5b6a23e63ff1fbb718478bb5ca11ec092b8ec74d3e5d7a98b9275b7e5448955a"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "0efe9a934f85f470f4a5ff4cc791c0ea795ae86f6e44a8b6a3607df671720f56"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:prize-of-progress",
+      "gameplay_sha256": "4abe9f06a1d4990a227b29bd101185f43f5fb5d95dc465085a2482e25c334769",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "516a50d3db90413167333ca5fc4d54f6cfee7bb392d1aac44b59476342d44a18",
+          "program_sha256": "2719a8abd30f29a6596a1835ad8b295fd7068d858a5d41e146e5a07595c420f4"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-growth",
+          "ast_sha256": "5422f4347b6c75fc53bfd5f002e1b9eb47364eb59c488d2d1ace018de4238fe0"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:rabadon-s-deathcrown",
+      "gameplay_sha256": "c6a623fe9868ff320cf6f311896a78e52591bb42c4c93b569aeb8245a4e38fdc",
+      "source_slots": [
+        {
+          "slot": "effect",
+          "revision": "f3a389a67803a526e857f88fcdfa451cb30ce40be00f13ff030fac43d6195633",
+          "program_sha256": "5687a39af73272c72f90eb43b88fd2a6f858877c7fb49f26eb01b4f3fd1291dd"
+        },
+        {
+          "slot": "rules",
+          "revision": "f3a389a67803a526e857f88fcdfa451cb30ce40be00f13ff030fac43d6195633",
+          "program_sha256": "e6af52a03bfed83e83776b1f6edabc8827d416b699ae53aebc55e9e7781d9121"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-equip",
+          "ast_sha256": "8a8b3e3454cf5f2413ccc906fb8909b2895b5096c99e0371e3c6d6c447c8f62f"
+        },
+        {
+          "slot": "static:effect-attached-might",
+          "ast_sha256": "158cd2d952666d1966e804ab50d88ad8d596366b3f2d792d7d875e9cc2158105"
+        },
+        {
+          "slot": "static:effect-bonus-damage",
+          "ast_sha256": "34047277e7e0c8820b109e5fdd3cdf87948b4910f26df05a36aceb3b409b5719"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:relentless-storm",
+      "gameplay_sha256": "0a6ab9e56f73a3017297353268ad624be6b59cff3f9e1be07834dac33043cc7d",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "3e7d21d2cf16b3145652247e5d7e855be9174f4c4c2c73f473afaedc1caa7d71",
+          "program_sha256": "a7765e90177c7709c41d9d6ec9402f1eddbec6cd344427846c1a80eba79de287"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-channel",
+          "ast_sha256": "f561c0dd6b502bec19ec3b608601d93207fa9d9c1d26bda3257a91d2b469a942"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:riven-shattered",
+      "gameplay_sha256": "a2f3ec97c1c377ffd50942a645863270732fad1aeed26baab42b0c4c1887d0d5",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "cd3a27f93d076bdfd307418bd6fde865f465d69f76664d46395561125e6a2d9b",
+          "program_sha256": "cd77219410f6b31dacfdaf78eb89f19755d8afe80227f035e9a3eefb52bb4dd0"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-attack",
+          "ast_sha256": "cf3d1a0b244762ef43e6c367dc5ea3d360ef858365383f5505689c30fc42ea50"
+        },
+        {
+          "slot": "effect:rules-weaponmaster",
+          "ast_sha256": "3dd33ea9edc1e7eb766d17624c27ef0b0554435ea49e8f85c16cc387d48de5c5"
+        }
+      ],
+      "dialect_ops": [
+        "resolve_weaponmaster"
+      ]
+    },
+    {
+      "card": "riftbound:runeblade-anvil",
+      "gameplay_sha256": "c14681e9befecf0c327b623ee20c97aa8808b97e5ac54868d3eb1d4e8ef8bc5b",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "0f612f6182c8f6067e068bc15ebd15f0909a5613df09713f085f64916aa5eac8",
+          "program_sha256": "939d27c00550213cb1f99b41ffe531d93bf8f889d84cce32cdcc4988c015cb79"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-kill",
+          "ast_sha256": "45a9a5a5ab62189c5e5787e7ad8dbc9e9c78346538bdf316c23eada34bd4bd22"
+        },
+        {
+          "slot": "effect:rules-leave",
+          "ast_sha256": "b4fac516bf4f28f007d649a02f85212b961ea006bccf697fe10f8e2fb36f9b6c"
+        },
+        {
+          "slot": "effect:rules-play",
+          "ast_sha256": "0915670e50c4ea4d5013c24d69377f81f356d2c620004fd246b42b09c5ed66ac"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:sacred-shears",
+      "gameplay_sha256": "1c495d0f34f65e08d24220c210cc83bf927a84ab47c25b279458a2f5425f567c",
+      "source_slots": [
+        {
+          "slot": "effect",
+          "revision": "979f9cf24ebc322a5c02216222d4bae0778641ce89b1062ec1de5fd917340fa9",
+          "program_sha256": "ac7a4505f1cb216f11411218c78e777a20a23b4b67ac67729b74df334f08d959"
+        },
+        {
+          "slot": "rules",
+          "revision": "979f9cf24ebc322a5c02216222d4bae0778641ce89b1062ec1de5fd917340fa9",
+          "program_sha256": "f8a273b1a5ff1a096eedd85d935ad77965c63ff8190642c967b1b19615e7cad1"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:effect-deathknell",
+          "ast_sha256": "fa839d8a3766a06766a70f3465968dba8a3bf40b7de41745f2f09201f49f652f"
+        },
+        {
+          "slot": "effect:rules-equip",
+          "ast_sha256": "50dc078b4a1e03115582e11ba88ff79d2a8d027d97f225e23ebd3ae4c65d329a"
+        },
+        {
+          "slot": "static:effect-attached-might",
+          "ast_sha256": "47bb884cdb3cc3b8785c4e7ababa41e24e1f2fedad04b15002b62e7a6759ab06"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:scryer-s-bloom",
+      "gameplay_sha256": "f0d6030d5e2763ff8583f87cf373d9a75dd25b98a330431c0b5ce43ddb18617a",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "d808a03f26b7662c1fc535fcf8d6c1f09ed296f2ef7043ef72d48ebc734daf59",
+          "program_sha256": "b7781f7c6a2d1c92a0499691ae814621cc2d3a1d1194eaeadf83e1fca5e51511"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-inspect",
+          "ast_sha256": "e6e7ec01b55592fea058d760c8e366bb0349a3d512dc297c01b42db09217df10"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "0efe9a934f85f470f4a5ff4cc791c0ea795ae86f6e44a8b6a3607df671720f56"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:shadow",
+      "gameplay_sha256": "03ef889117f093dedba6bf9b1c6f10318c620ce97d46b0e54244ee1008135e4a",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "488d91ff50cf4745d6935a99da40eeebfd20f8e3aae6336d2b5fa97470144730",
+          "program_sha256": "22d882fc33a81d82ef19b50b34ab286919a4f4aeb24cbdac6e4777f9cf4bbd70"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-stun",
+          "ast_sha256": "6fc77162ab6f012ce746ff1812159dd2bda4bd8d09436132a9b146fc809ccfb6"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "9c69c4137d9eebe378c7b63c6e9c71650198a0224d0c1f936ca9ae91924b17d9"
+        },
+        {
+          "slot": "static:rules-ready",
+          "ast_sha256": "69d0656fa2366f3e3e06ef62dcdb5aaa0d4c0eb23f877e057f6a7deaf02cedd1"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:skyfall-of-areion",
+      "gameplay_sha256": "1a5bac36e1ae72cb4490612b03b1a009bcd6ef8dc0ba29e0606d3c190dad0bba",
+      "source_slots": [
+        {
+          "slot": "effect",
+          "revision": "bf22767e123db40402f830b741bfca22bec05d16bdc45d918d4769cd0159c05a",
+          "program_sha256": "0c5d8cc931e8133378589186b831a01fbf11dfdb280fa52062125e83b2623399"
+        },
+        {
+          "slot": "rules",
+          "revision": "bf22767e123db40402f830b741bfca22bec05d16bdc45d918d4769cd0159c05a",
+          "program_sha256": "d1def6df8ff1ad15fd0cb4e8f1dd0abc1a073671a88023081ab722d9db8c1c61"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-equip",
+          "ast_sha256": "30e44e0449f49c4fb1bc2843949c7294abe2a0e32097500ad9ffc6697e47eee0"
+        },
+        {
+          "slot": "static:effect-attached-might",
+          "ast_sha256": "e2f8dbf19f6cebd1bb8abb38a0b18e8a66a0853055201fbe025fbeb25d650f88"
+        },
+        {
+          "slot": "static:effect-mirror-scoring",
+          "ast_sha256": "a888b3a48223cb023e6745e994520f1f545720a6c5ac12a29f69f5e937aa2f91"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:soul-s-reflection",
+      "gameplay_sha256": "e6935f06587bb55fe3a881a1c0105c8f68b1374630020d338b868403d5be89b3",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "cd6251c08ea1442486167c6028ea17a33508df02e57b91b71a61406f98b7f97c",
+          "program_sha256": "af14341f093d582552e81883c17c89660d4e996d0697ba59fc0971e580e0f879"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-disempower",
+          "ast_sha256": "2ee944c1c1cd64fef65bd73729f387c481cd3baacc099cfb3a69891aa6b36e32"
+        },
+        {
+          "slot": "effect:rules-empower",
+          "ast_sha256": "17b31cb75fb19aea33de4e63efc510eb67c3bb111cb48eedcb815b4d261578a9"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:strike-down",
+      "gameplay_sha256": "5bc092d5ff9c9dfa15a235c3554a6d7c8ca58eb16710a05aea4bec85cf56ab32",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "08fc5acf4666e85cfcfad7453effefff9ab8fb7f55a191719cf3177145b1c2ac",
+          "program_sha256": "0cc50cb4dd07d4c89688e5c71a63f32e7724c7b213a1e1f8b5519e504635059f"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules",
+          "ast_sha256": "684aa5d901e5ce879ec0d4309f27997982de3f3bc8f9b0100fedd975e502931e"
+        },
+        {
+          "slot": "play",
+          "ast_sha256": "8fa7291f63df4c2aabf1d8455038ca8e7f46a0d79ecbdd40358c673f222b52fe"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:svellsongur",
+      "gameplay_sha256": "3758fd3a0638edecaf0ffaf381f965a7de42c164626dd176654b179460ec78ee",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "797dc0d275d07566504d4592a8f855ad5ec0c3878817bacf27b86931b2db3efb",
+          "program_sha256": "0054a8deffb31cbefe78c001305c4c34eb738d44fef698aade0c6449afcaade1"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-equip",
+          "ast_sha256": "437c1937af0ebd7ba7e6580c295d1183065f4998beb412699b1d52826f439516"
+        },
+        {
+          "slot": "static:rules-copy-host-text",
+          "ast_sha256": "abdf07a1a2cfa8e658bd92ef2badae0f59f9b70d61d0259d57fde05a46bab927"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:the-zero-drive",
+      "gameplay_sha256": "7c74e1563bcf8fbb1d9c4b2cd21467f2a5f4c6f3af937612d7b1397b150db690",
+      "source_slots": [
+        {
+          "slot": "effect",
+          "revision": "4c93f7a0ce1d6931b7036f43657c6ee25ab931ef58c9bd011d3cfbbd17321903",
+          "program_sha256": "4b2292d3a7118fc214be3dcc7cdfc519c4747d7fd848d02d5ff27a2d30cd23aa"
+        },
+        {
+          "slot": "rules",
+          "revision": "4c93f7a0ce1d6931b7036f43657c6ee25ab931ef58c9bd011d3cfbbd17321903",
+          "program_sha256": "c21b439ceddf8e060cf692b4bc90d9cabe4081122c40b1540796560e9ede71c3"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:effect-deathknell",
+          "ast_sha256": "f04c76d64b9e95064c9315cffc5167a0386e5c20ca237ed457527be724b63187"
+        },
+        {
+          "slot": "effect:rules-equip",
+          "ast_sha256": "e775eb585079625a95c8b687f90e965873848d27913b74d2f26aa845657d33d3"
+        },
+        {
+          "slot": "effect:rules-replay-bound-units",
+          "ast_sha256": "7d2fe0504d24873a9ff35caa4c4bca8fa4c932e0fd9a86c903679723f05eaf5c"
+        },
+        {
+          "slot": "static:effect-attached-might",
+          "ast_sha256": "e2f8dbf19f6cebd1bb8abb38a0b18e8a66a0853055201fbe025fbeb25d650f88"
+        }
+      ],
+      "dialect_ops": []
+    },
+    {
+      "card": "riftbound:yone-blademaster",
+      "gameplay_sha256": "ed521d008a279385f6ece4e7bc791452c5d753c7830daa330264451d91941b56",
+      "source_slots": [
+        {
+          "slot": "rules",
+          "revision": "d557e7ac7fcaf2a456bfb8599d0f21f470c29e86fb57dbe4c5010fea7475b235",
+          "program_sha256": "c5265a5f7b733fcb93105592606704665f48812ed08cb84b60074bd6b039831c"
+        }
+      ],
+      "declarations": [
+        {
+          "slot": "effect:rules-uncontrolled_conquer",
+          "ast_sha256": "598263e7159c6e13b543f9bcf5dbc7bf7ad3288d65e8c771e26ef3d72ec1ca8b"
+        },
+        {
+          "slot": "effect:rules-weaponmaster",
+          "ast_sha256": "3dd33ea9edc1e7eb766d17624c27ef0b0554435ea49e8f85c16cc387d48de5c5"
+        }
+      ],
+      "dialect_ops": [
+        "resolve_weaponmaster"
+      ]
+    }
+  ],
+  "verification": {
+    "validated_cards": 855,
+    "ir_schema_byte_identical": true,
+    "ir_schema_file_sha256": "7e497df33b105c99cbf42fa504e9bf54ccd439233e7258428a94e84c146b4421",
+    "pack_build_sha256": "361a8644a8b20ce2968a44aa4e626add0ec279c020297149fed3b49136b37241",
+    "pack_bytes": 3225956,
+    "pack_byte_identical": true,
+    "inspect_pack": {
+      "catalog_cards": 1106,
+      "bytecode_slots": 1712,
+      "full_validation": true
+    },
+    "baseline_cards_with_unchanged_declarations": 811,
+    "new_source_slots": 50,
+    "new_declarations": 96,
+    "new_dialect_ops": 0,
+    "new_pure_generic_cards": 42,
+    "matching_target_cards": 44,
+    "baseline_overlaps": 0,
+    "double_slot_cards": 6,
+    "double_slot_cards_with_both_texts_verified": 6,
+    "remaining_double_slot_cards": 0,
+    "remaining_single_slot_cards": 251,
+    "fmt_diff": 0,
+    "bridge_fmt_diff": 0,
+    "workspace_clippy_warnings": 0,
+    "wasm32_wasip1": [
+      "tcg-core",
+      "tcg-ir",
+      "tcg-pack"
+    ],
+    "wasm_warnings": 0,
+    "workspace": {
+      "passed": 392,
+      "failed": 0,
+      "ignored": 622
+    },
+    "real_pack": {
+      "batch1_passed": 13,
+      "batch2_passed": 25,
+      "batch3_passed": 17,
+      "batch4_passed": 35,
+      "batch5a_passed": 15,
+      "batch5b_passed": 14,
+      "batch6_passed": 18,
+      "batch7a_passed": 24,
+      "batch8_passed": 53,
+      "batch1_through_8_passed": 214,
+      "batch9_passed": 51,
+      "batch9_test_files": 5,
+      "batch9_session_cards": 44,
+      "batch9_suites": {
+        "empower": 9,
+        "equipment": 13,
+        "grants": 11,
+        "misc": 13,
+        "weapons": 5
+      },
+      "extended_suite_passed": 390,
+      "failed": 0
+    },
+    "python_bridge": {
+      "python": "3.14",
+      "clippy_warnings": 0,
+      "passed": 108,
+      "failed": 0,
+      "ignored": 31,
+      "feat4_extra": {
+        "passed": 29,
+        "failed": 0,
+        "tournament_matches": 36
+      },
+      "frozen_keyword_count": 35,
+      "frozen_resource_count": 12
+    },
+    "ood": {
+      "bo1_main_decks": {
+        "covered": 94,
+        "total": 94
+      },
+      "bo3_with_sideboards": {
+        "covered": 94,
+        "total": 94,
+        "sideboard_copies": 940
+      },
+      "missing_slots": 0,
+      "random_main_games": 94,
+      "random_main_decisions": 19490,
+      "failures": 0
+    },
+    "ir_audit": {
+      "check_doc_exit_code": 0,
+      "added_intents": [
+        "inspect_reorder",
+        "win_game"
+      ],
+      "added_modifiers": [
+        "grant_activation"
+      ],
+      "added_costs": [
+        "variable_resource"
+      ],
+      "added_grant_durations": [
+        "until_end_of_next_turn"
+      ],
+      "added_usage_limits": [
+        "per_entity_per_player"
+      ],
+      "games": {
+        "riftbound": {
+          "total_cards": 855,
+          "pure_generic_cards": 798,
+          "dialect_cards": 57,
+          "registered_dialect_ops": 37,
+          "max_dialect_op_id": 58,
+          "single_use_dialect_ops": 30
+        },
+        "mtg": {
+          "total_cards": 15,
+          "pure_generic_cards": 15,
+          "dialect_cards": 0,
+          "registered_dialect_ops": 0,
+          "max_dialect_op_id": 0,
+          "single_use_dialect_ops": 0
+        },
+        "ptcg": {
+          "total_cards": 9,
+          "pure_generic_cards": 9,
+          "dialect_cards": 0,
+          "registered_dialect_ops": 0,
+          "max_dialect_op_id": 0,
+          "single_use_dialect_ops": 0
+        },
+        "ygo": {
+          "total_cards": 0,
+          "pure_generic_cards": 0,
+          "dialect_cards": 0,
+          "registered_dialect_ops": 0,
+          "max_dialect_op_id": 0,
+          "single_use_dialect_ops": 0
+        },
+        "opcg": {
+          "total_cards": 0,
+          "pure_generic_cards": 0,
+          "dialect_cards": 0,
+          "registered_dialect_ops": 0,
+          "max_dialect_op_id": 0,
+          "single_use_dialect_ops": 0
+        }
+      }
+    }
+  }
+}

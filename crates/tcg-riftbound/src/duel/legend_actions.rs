@@ -100,6 +100,8 @@ impl DeploymentResourceBallot {
             .is_some_and(|card| cache.resolve_handle(world, card.handle).is_some());
         if !current
             || candidate.kind != action.kind
+            || candidate.flags != action.flags
+            || candidate.cost_ref != action.cost_ref
             || candidate.aux != action.aux
             || subject != action.subject
             || candidate.subject.is_some() != action.subject.is_some()
@@ -113,6 +115,50 @@ impl DeploymentResourceBallot {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    // Digits are local to each new authenticated ballot. Each subdivision
+    // covers its entire parent interval and holds priority without committing.
+    pub(super) fn select_resource_amount(
+        &mut self,
+        actor: SeatId,
+        action: LegendResourceAction,
+        first: u32,
+        last: u32,
+    ) -> Result<PrioritySubmission> {
+        use crate::legend_resources::{ActivationCredit, DIRECT_AMOUNTS};
+        let request = self.next_priority_request()?;
+        let mut ballot = PriorityBallot::new(
+            request,
+            actor,
+            self.turn.priority().window(),
+            std::mem::take(&mut self.priority_buffers),
+        );
+        let step = (last - first + 1).div_ceil(DIRECT_AMOUNTS);
+        for (index, start) in (first..=last).step_by(step as usize).enumerate() {
+            let end = last.min(start + step - 1);
+            let credit = if step == 1 {
+                ActivationCredit::Exchange(start)
+            } else {
+                ActivationCredit::AmountRange {
+                    first: start,
+                    last: end,
+                    index: u16::try_from(index)?,
+                }
+            };
+            ballot.push(PriorityAction::LegendResource(LegendResourceAction {
+                credit,
+                ..action
+            }))?;
+        }
+        self.rebuild_observers(Some(ballot.projection()))?;
+        self.priority_sequence = request.get();
+        self.replace_priority_projection(ProjectedChoice::Priority {
+            turn: self.turn.turn(),
+            ballot,
+            spell_gaps: Vec::new(),
+        });
+        Ok(PrioritySubmission::ResourceAmount(request))
+    }
+
     pub(super) fn activate_legend_resource(
         &mut self,
         actor: SeatId,
@@ -145,7 +191,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         added: &AddedLegendResource,
     ) -> Result<()> {
+        let during_payment = matches!(
+            self.projected_choice,
+            ProjectedChoice::DeploymentResources(_) | ProjectedChoice::SpellResources { .. }
+        );
+        let start = self.pending_triggers.len();
+        self.capture_immediate_events(added)?;
+        // CR 430.2a: the interrupted declaration resumes before triggered
+        // abilities may be placed. Retain their capture-time facts and LKI.
+        if during_payment {
+            self.payment_triggers
+                .extend(self.pending_triggers.drain(start..));
+        }
+        Ok(())
+    }
+
+    fn capture_immediate_events(&mut self, added: &AddedLegendResource) -> Result<()> {
         let Some((mut state, location)) = added.consumed else {
+            self.capture_gear_activation(added.actor, added.source)?;
             return self.capture_orientation_change(added.actor, added.source);
         };
         state.orientation = crate::turn::EXHAUSTED;
@@ -155,6 +218,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             location,
             derived: None,
         };
+        self.capture_gear_use(added.actor, added.source, Some(before))?;
         let trash = self
             .zones()
             .owned(state.owner, SeatZone::Trash)
@@ -183,6 +247,41 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     traits: 0,
                 },
             )?;
+        }
+        Ok(())
+    }
+
+    // Activation is observed at finalization, even if a cost consumed the
+    // source or the resulting ability will later be countered.
+    pub(super) fn capture_gear_activation(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<()> {
+        self.capture_gear_use(actor, source, None)
+    }
+
+    fn capture_gear_use(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+        before: Option<LkiSnapshot>,
+    ) -> Result<()> {
+        if let Some(kind) = self.event_kind("gear_activated")
+            && let Some(gear) = pack_symbol(self.pack, "card_type", "gear")
+            && let Some(state) = before
+                .as_ref()
+                .map(|s| &s.state)
+                .or_else(|| self.world().entity(source.entity))
+            && crate::has_type(&self.pack.cards[state.definition.0 as usize], gear)
+        {
+            let mut event = board_event(kind, actor, None);
+            event.lki.extend(before);
+            event.payload.subject = Some(TriggerSubject {
+                object: source,
+                controller: actor,
+            });
+            self.capture_event(&event, |_, _| 0)?;
         }
         Ok(())
     }

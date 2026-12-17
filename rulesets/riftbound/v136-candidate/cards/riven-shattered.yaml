@@ -1,0 +1,61 @@
+card: riftbound:riven-shattered
+effects:
+  - kind: triggered
+    id: rules-weaponmaster
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit}
+    optional: true
+    targets:
+      - bind: equipment
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: gear}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+    body:
+      - op: dialect_op
+        op_id: resolve_weaponmaster
+        imm_args: [{kind: text, value: equipment}]
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event: {event: attack, subject: {kind: entity, entity: {kind: self}}}
+    targets:
+      - bind: enemy
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: enemy}
+        bind: victim
+        body:
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              source: {kind: self}
+              target: {kind: entity, entity: {kind: register, name: victim}}
+              amount:
+                kind: multiply
+                left: {kind: constant, value: 2}
+                right:
+                  kind: count
+                  entities:
+                    kind: matching
+                    filter:
+                      kind: all
+                      filters:
+                        - {kind: related_to, relation: attached, entity: {kind: self}}
+                        - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}

@@ -1,0 +1,32 @@
+card: riftbound:gardens-of-becoming
+static_abilities:
+  - id: rules-local-units
+    active_zones: [battlefields]
+    layer: activation_policy
+    filter:
+      kind: all
+      filters:
+        - {kind: controlled_by, player: {kind: actor}}
+        - {kind: card_type, card_type: unit}
+        - {kind: in_zone, zone: {kind: associated, entity: {kind: self}, relation: site}}
+    modifiers:
+      - {kind: grant_activation, ability_id: rules-learn}
+effects:
+  - kind: activated
+    id: rules-learn
+    active_zones: [battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_resource
+          player: {kind: actor}
+          resource: experience
+          count: {kind: constant, value: 1}

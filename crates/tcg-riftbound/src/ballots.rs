@@ -45,6 +45,7 @@ pub const REVEALED_UNIT: u16 = 2;
 pub const GEAR_REACTION: u16 = 1;
 pub const GEAR_CONCEALED: u16 = 1 << 1;
 pub const GEAR_WAIVE_ENERGY: u16 = 1 << 2;
+pub const GEAR_ACTION: u16 = 1 << 3;
 pub const SPELL_FLOW: u16 = 1 << 2;
 pub const SPELL_CONCEALED: u16 = 1 << 3;
 pub const NO_ZONE: u16 = u16::MAX;
@@ -149,7 +150,14 @@ impl PriorityBallot {
         self.buffers
     }
 
-    fn push(&mut self, action: PriorityAction) -> Result<(), BallotError> {
+    pub(crate) fn amount_page(&self) -> bool {
+        use crate::legend_resources::{ActivationCredit, DIRECT_AMOUNTS};
+        matches!(self.buffers.actions.first(), Some(PriorityAction::LegendResource(action))
+            if matches!(action.credit, ActivationCredit::Exchange(n) if n >= DIRECT_AMOUNTS)
+            || matches!(action.credit, ActivationCredit::AmountRange { .. }))
+    }
+
+    pub(crate) fn push(&mut self, action: PriorityAction) -> Result<(), BallotError> {
         let buffers = &mut self.buffers;
         u16::try_from(buffers.actions.len()).map_err(|_| BallotError::TooManyChoices)?;
         let mut projected = action.spec();
@@ -269,6 +277,7 @@ impl PriorityAction {
                     DeploymentKind::Unit => option.acceleration as u16,
                     DeploymentKind::Gear => {
                         (u16::from(option.timing == Timing::Reaction) * GEAR_REACTION)
+                            | (u16::from(option.timing == Timing::Action) * GEAR_ACTION)
                             | (u16::from(option.choice.accelerate) * GEAR_WAIVE_ENERGY)
                     }
                 },
@@ -283,7 +292,7 @@ impl PriorityAction {
                     Timing::Reaction => 2,
                     Timing::Resource => 3,
                 }) | match option.origin {
-                    SpellOrigin::Hand => 0,
+                    SpellOrigin::Hand | SpellOrigin::Banish => 0,
                     SpellOrigin::Trash => SPELL_FLOW,
                     SpellOrigin::InstructedTrash | SpellOrigin::InstructedBanish => 0,
                     SpellOrigin::Concealed { .. } => SPELL_CONCEALED,
@@ -563,7 +572,14 @@ impl PriorityChoices<'_, '_> {
         let legend_actions = self
             .deployments
             .legend_resources()
-            .options(deployment.world, priority, actor, deployment.board, None)
+            .funded_options(
+                deployment.world,
+                deployment.pools,
+                priority,
+                actor,
+                deployment.board,
+                None,
+            )
             .map_err(|error| BallotError::Resource(error.to_string()))?;
         for action in legend_actions {
             ballot.push(PriorityAction::LegendResource(action))?;

@@ -221,6 +221,14 @@ pub enum VmIntent {
         player: SeatId,
         zone: ZoneId,
     },
+    InspectReorder {
+        player: SeatId,
+        zone: ZoneId,
+        max_count: u16,
+    },
+    WinGame {
+        player: SeatId,
+    },
     /// Resolve one ordered-prefix inspection. The host uses the policy to
     /// place the public reveal and its replacements before or after selection.
     InspectPrefix {
@@ -252,6 +260,13 @@ pub enum VmIntent {
         token_card: CardDefId,
         count: u16,
         destination: ZoneId,
+        ready: bool,
+    },
+    QueueTokenPlaysInKind {
+        player: SeatId,
+        token_card: CardDefId,
+        count: u16,
+        zone_kind: u32,
         ready: bool,
     },
     Move {
@@ -550,6 +565,17 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                     card_type: self.symbol(args, "card_type", "card_type")?,
                 }
             }
+            t if t == symbol_tag("win_game") => VmIntent::WinGame {
+                player: self.context.player(args.node_id("player")?)?,
+            },
+            t if t == symbol_tag("inspect_reorder") => VmIntent::InspectReorder {
+                player: self.context.player(args.node_id("player")?)?,
+                zone: self.context.zone(args.node_id("zone")?)?,
+                max_count: u16::try_from(integer(args.value("max_count")?)?)
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or(VmError::Malformed("invalid inspection limit"))?,
+            },
             t if t == symbol_tag("inspect_top") => VmIntent::InspectTop {
                 player: self.context.player(args.node_id("player")?)?,
                 zone: self.context.zone(args.node_id("zone")?)?,
@@ -572,6 +598,15 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                         count,
                         destination: self.token_destination(args)?,
                         ready,
+                    }
+                } else if self.tag(args.node_id("destination")?)? == symbol_tag("zone_kind") {
+                    let destination = Fields::node(self.program, args.node_id("destination")?)?;
+                    VmIntent::QueueTokenPlaysInKind {
+                        player,
+                        token_card,
+                        count,
+                        ready,
+                        zone_kind: self.symbol(destination, "zone", "zone")?,
                     }
                 } else {
                     VmIntent::QueueTokenPlays {

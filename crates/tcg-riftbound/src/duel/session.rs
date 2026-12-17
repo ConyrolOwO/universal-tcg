@@ -598,6 +598,8 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
         let result = self.apply_choice(actor, &mut decision, input);
         if result.is_err() {
             self.pending = Some((offered, decision));
+        } else {
+            self.duel.capture_recycled_runes()?;
         }
         result
     }

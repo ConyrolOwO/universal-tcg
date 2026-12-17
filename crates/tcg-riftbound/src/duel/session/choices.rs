@@ -490,7 +490,7 @@ pub(super) fn submit<R: RngSource + Clone>(
             .submit_equipment_host_choice(actor, single()?)
             .map(Some),
         PriorityPrompt::EquipmentCost { .. } => {
-            duel.submit_equipment_cost(actor, target).map(|_| None)
+            duel.submit_equipment_cost_choice(actor, target).map(Some)
         }
         PriorityPrompt::EmpowerCost { .. } => {
             duel.submit_empower_cost(actor, single()?).map(|_| None)

@@ -1,0 +1,43 @@
+card: riftbound:forgotten-signpost
+effects:
+  - kind: activated
+    id: rules-relocate
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: action}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: &friend
+                kind: all
+                filters:
+                  - {kind: card_type, card_type: unit}
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+              count: [1, 1]
+              bind: donor
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    targets:
+      - bind: moving
+        count: [1, 1]
+        item_filter: *friend
+    body:
+      - op: for_each
+        entities: {kind: register, name: donor}
+        bind: anchor
+        body:
+          - op: branch
+            condition: {kind: matches, entity: {kind: register, name: anchor}, filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: move
+                  cards:
+                    kind: matching
+                    filter: {kind: all, filters: [*friend, {kind: in_set, entities: {kind: target, bind: moving}}]}
+                  to: {kind: entity_zone, entity: {kind: register, name: anchor}}
+                  reason: relocate
+                  preserve_orientation: true
+            else: []

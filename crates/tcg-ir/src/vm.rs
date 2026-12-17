@@ -663,6 +663,34 @@ impl<'p> Vm<'p> {
         Ok(Self::from_frame(pack, card, card_slots, origin, frame))
     }
 
+    /// Bind an activated ability's mandatory object payment to the signed cost
+    /// register. The receipt records original references, independent of targets.
+    pub fn with_activation_payment(mut self, objects: Vec<EntityRef>) -> Result<Self, VmError> {
+        let slot = self.current().0.slot;
+        let spec = crate::activation_spec::read_activation_spec(self.pack, self.card, slot)
+            .map_err(|_| VmError::InvalidArguments(slot))?
+            .ok_or(VmError::InvalidArguments(slot))?;
+        let mut bindings = spec
+            .cost
+            .stages
+            .iter()
+            .flat_map(|stage| &stage.payments)
+            .filter_map(|payment| match payment {
+                crate::play_spec::PaymentRef::Object {
+                    count: [1, 1],
+                    bind: Some(bind),
+                    ..
+                } => Some(bind.index),
+                _ => None,
+            });
+        let name = bindings.next().ok_or(VmError::InvalidArguments(slot))?;
+        if bindings.next().is_some() || objects.len() != 1 {
+            return Err(VmError::InvalidArguments(slot));
+        }
+        self.store(Some(name), VmValue::EntitySet(objects));
+        Ok(self)
+    }
+
     /// Populate the register of a single declared object cost with its paid
     /// selection. These are payment facts, independent of target revalidation.
     pub fn new_with_object_payment(

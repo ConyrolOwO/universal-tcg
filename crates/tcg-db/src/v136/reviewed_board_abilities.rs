@@ -449,6 +449,7 @@ fn public_execution(card: &mut CardBehaviorIR, slot: &str) -> Result<(), Unsuppo
                 first: FIRST.into(),
                 second: SECOND.into(),
                 distinct_locations: false,
+                same_controller: false,
             }),
             alt_routes: vec![flow(vec![resource("energy", 5), resource("power_wild", 2)])],
             ..PlaySpec::default()

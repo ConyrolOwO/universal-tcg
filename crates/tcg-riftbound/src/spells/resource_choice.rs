@@ -176,8 +176,8 @@ impl SpellResourceBallot {
                     && source == expected.subject
                     && selected.subject.is_some() == expected.subject.is_some()
                     && selected.target.is_none()
-                    && selected.cost_ref == 0
-                    && selected.flags == 0
+                    && selected.cost_ref == expected.cost_ref
+                    && selected.flags == expected.flags
             });
         if !valid {
             return Err(SpellError::StaleDeclaration);
@@ -257,6 +257,7 @@ impl Spells<'_> {
             play.option.actor,
             action,
             &ScopedSpellBoard(context.board),
+            priority.showdown().is_some(),
         ) {
             Ok(_) => (),
             Err(LegendResourceError::Payment(PlayError::ResourceOverflow { .. })) => {
@@ -414,39 +415,41 @@ impl Spells<'_> {
         can_quote: impl Fn(&ResourcePools) -> bool,
     ) -> Result<SpellPaymentPreview, SpellError> {
         let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
-        let activations = self.legends.options(
+        let activations = self.legends.funded_options(
             context.world,
+            context.pools,
             priority,
             actor,
             &ScopedSpellBoard(context.board),
             Some(spending),
         )?;
-        let relevant = activations.iter().any(|activation| match activation.scope {
-            SpendingScope::Spell | SpendingScope::Board => power_decision,
-            SpendingScope::Showdown => cost.energy > 0,
-            SpendingScope::Gear | SpendingScope::UnitOrGear => false,
+        let relevant = activations.iter().any(|&action| {
+            self.legends
+                .useful(context.world, action, cost.energy > 0, power_decision)
         });
         let payable = can_quote(context.pools);
         if !payable {
             if !relevant {
                 return Err(SpellError::Unaffordable);
             }
-            let mut preview = context.pools.clone();
-            for activation in &activations {
-                let resource = self
+            let preview = self
+                .legends
+                .preview_credits(context.world, context.pools, actor, &activations)?
+                .ok_or(SpellError::Unaffordable)?;
+            if !can_quote(&preview)
+                && self
                     .legends
-                    .action_resource(context.world, *activation)
-                    .ok_or(SpellError::MissingSymbol(activation.scope.resource()))?;
-                let amount = preview
-                    .amount(actor, resource)
-                    .ok_or(SpellError::Unaffordable)?;
-                preview.set(
-                    actor,
-                    resource,
-                    amount.checked_add(1).ok_or(SpellError::Unaffordable)?,
-                )?;
-            }
-            if !can_quote(&preview) {
+                    .preview_exchange(
+                        context.world,
+                        &preview,
+                        actor,
+                        &ScopedSpellBoard(context.board),
+                        spending.during_showdown,
+                        &activations,
+                        |_, pools| can_quote(pools).then_some(()),
+                    )?
+                    .is_none()
+            {
                 return Err(SpellError::Unaffordable);
             }
         }

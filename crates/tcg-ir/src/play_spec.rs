@@ -631,6 +631,7 @@ impl EvaluatedDiscount {
 
 #[derive(Debug)]
 pub enum GrantDurationRef<'a> {
+    UntilEndOfNextTurn,
     Static,
     UntilEndOfTurn,
     UntilEvent(Box<EventFilterRef<'a>>),
@@ -682,6 +683,10 @@ pub enum PaymentRef<'a> {
         payer: Option<ExprRef>,
         resources: Vec<SymbolRef<'a>>,
         amount: ExprRef,
+    },
+    VariableResource {
+        resources: Vec<SymbolRef<'a>>,
+        bind: TextRef<'a>,
     },
     Credit {
         player: ExprRef,
@@ -1425,10 +1430,12 @@ impl<'a> Reader<'a> {
                 "until_end_of_turn",
                 "until_event",
                 "one_shot_immediate",
+                "until_end_of_next_turn",
             ],
         )? {
             "static" => fields.empty(GrantDurationRef::Static),
             "until_end_of_turn" => fields.empty(GrantDurationRef::UntilEndOfTurn),
+            "until_end_of_next_turn" => fields.empty(GrantDurationRef::UntilEndOfNextTurn),
             "until_event" => Ok(GrantDurationRef::UntilEvent(Box::new(
                 self.event(fields.shape(&["event"])?.value("event")?)?,
             ))),
@@ -1499,7 +1506,13 @@ impl<'a> Reader<'a> {
         let fields = self.node(value, "payments")?;
         match fields.variant(
             "payments",
-            &["resource", "any_resource", "credit", "object"],
+            &[
+                "resource",
+                "any_resource",
+                "variable_resource",
+                "credit",
+                "object",
+            ],
         )? {
             "resource" => {
                 let fields = fields.shape(&["payer", "resource", "amount"])?;
@@ -1509,12 +1522,22 @@ impl<'a> Reader<'a> {
                     amount: fields.expr("amount", ExprKind::Integer)?,
                 })
             }
-            "any_resource" => {
-                let fields = fields.shape(&["payer", "resources", "amount"])?;
+            kind @ ("any_resource" | "variable_resource") => {
+                let fields = if kind == "variable_resource" {
+                    fields.shape(&["resources", "bind"])?
+                } else {
+                    fields.shape(&["payer", "resources", "amount"])?
+                };
                 let resources = fields.list("resources", |value| self.symbol(value, "resource"))?;
                 let distinct: BTreeSet<_> = resources.iter().map(|resource| resource.id).collect();
                 if resources.is_empty() || resources.len() != distinct.len() {
                     return Err(invalid("resources"));
+                }
+                if kind == "variable_resource" {
+                    return Ok(PaymentRef::VariableResource {
+                        resources,
+                        bind: fields.text("bind")?,
+                    });
                 }
                 Ok(PaymentRef::AnyResource {
                     payer: fields.optional_expr("payer", ExprKind::Player)?,

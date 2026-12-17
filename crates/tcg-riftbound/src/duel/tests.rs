@@ -82,6 +82,16 @@ mod batch8_entry;
 mod batch8_hidden;
 #[path = "batch8_triggers.rs"]
 mod batch8_triggers;
+#[path = "batch9_empower.rs"]
+mod batch9_empower;
+#[path = "batch9_equipment.rs"]
+mod batch9_equipment;
+#[path = "batch9_grants.rs"]
+mod batch9_grants;
+#[path = "batch9_misc.rs"]
+mod batch9_misc;
+#[path = "batch9_weapons.rs"]
+mod batch9_weapons;
 #[path = "battlefield_exchange_tests.rs"]
 mod battlefield_exchange_tests;
 #[path = "cards_batch1_cost_recall_tests.rs"]

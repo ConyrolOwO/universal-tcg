@@ -1,0 +1,29 @@
+card: riftbound:hextech-anomaly
+effects:
+  - kind: activated
+    id: rules-0
+    active_zones: [base, battlefield]
+    timing: {kind: immediate_named, timing: resource_ability}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: actor}}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+            - kind: variable_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order, power_wild]
+              bind: paid
+            - kind: credit
+              player: {kind: actor}
+              resource: energy
+              amount: {kind: register, name: paid}
+    body: []

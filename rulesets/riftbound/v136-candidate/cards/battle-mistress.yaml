@@ -1,0 +1,29 @@
+card: riftbound:battle-mistress
+effects:
+  - kind: triggered
+    id: rules-recycle
+    active_zones: [legend]
+    event: {event: rune_recycled, player: {kind: actor}}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: {kind: actor}
+          token_card: riftbound:gold
+          count: {kind: constant, value: 1}
+          destination: {kind: owned, zone: base, owner: {kind: actor}}
+  - kind: triggered
+    id: rules-ready
+    active_zones: [legend]
+    event: {event: unit_deaths, player: {kind: opponent, player: {kind: actor}}}
+    body:
+      - op: emit_intent
+        intent: {kind: set_orientation, target: {kind: self}, orientation: ready}

@@ -29,6 +29,36 @@ fn rejects(yaml: &str, message: &str) {
 }
 
 #[test]
+fn static_activation_grants_require_a_local_activated_effect() {
+    let valid = r#"card: example:sample
+static_abilities:
+  - id: lender
+    active_zones: [board]
+    filter: {kind: controlled_by, player: {kind: actor}}
+    layer: modifiers
+    modifiers: [{kind: grant_activation, ability_id: use}]
+effects:
+  - kind: activated
+    id: use
+    active_zones: [board]
+    timing: {kind: inherit}
+    usage_limit: {kind: per_entity_per_player, count: 1, reset: {kind: per_turn}}
+    body: []
+"#;
+    check(valid).unwrap();
+    rejects(
+        &valid.replace("ability_id: use", "ability_id: missing"),
+        "local activated effect",
+    );
+    rejects(
+        &valid
+            .replace("kind: activated", "kind: resolve")
+            .replace("    timing: {kind: inherit}\n", ""),
+        "local activated effect",
+    );
+}
+
+#[test]
 fn validate_directory_resolves_sibling_cards_without_accepting_unknown_references() {
     use std::{fs, process::Command};
 

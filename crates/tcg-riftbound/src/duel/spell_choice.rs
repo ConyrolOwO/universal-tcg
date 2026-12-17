@@ -130,7 +130,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub(super) fn select_spell(&mut self, option: SpellOption) -> Result<PrioritySubmission> {
-        if option.origin == SpellOrigin::Hand
+        if matches!(option.origin, SpellOrigin::Hand | SpellOrigin::Banish)
             && let Some(result) = self.open_spell_buff(option)?
         {
             return Ok(result);

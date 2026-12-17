@@ -1,0 +1,71 @@
+card: riftbound:strike-down
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: own_main_priority}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: first
+      count: [1, 1]
+      item_filter: &first
+        kind: all
+        filters:
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - kind: compare
+            comparison: {kind: greater}
+            left: {kind: counter, entity: {kind: current_target}, counter: equipped}
+            right: {kind: constant, value: 0}
+    - bind: second
+      count: [1, 1]
+      item_filter: &second
+        kind: all
+        filters:
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    - bind: equipment
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: gear}
+          - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+          - {kind: related_to, relation: attached, entity: {kind: target, bind: first}}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: first}
+        bind: host
+        body:
+          - op: for_each
+            entities: {kind: target, bind: second}
+            bind: other
+            body:
+              - op: emit_intent
+                intent:
+                  kind: deal_damage
+                  source: &host {kind: register, name: host}
+                  target: {kind: entity, entity: {kind: register, name: other}}
+                  amount:
+                    kind: max
+                    left: {kind: constant, value: 0}
+                    right:
+                      kind: if
+                      condition:
+                        kind: compare
+                        comparison: {kind: greater}
+                        left: {kind: counter, entity: *host, counter: in_combat}
+                        right: {kind: constant, value: 0}
+                      then: {kind: derived_stat, entity: *host, stat: combat_might}
+                      else: {kind: derived_stat, entity: *host, stat: might}
+          - op: for_each
+            entities: {kind: target, bind: equipment}
+            bind: gear
+            body:
+              - op: emit_intent
+                intent: {kind: detach, relation: attached, attachment: {kind: register, name: gear}, host: *host}

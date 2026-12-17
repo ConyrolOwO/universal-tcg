@@ -1,0 +1,39 @@
+card: riftbound:jarvan-iv-martial-paragon
+static_abilities:
+  - id: rules-deploy-action
+    active_zones: [base, battlefield]
+    layer: play_keywords
+    filter: &deploy
+      kind: all
+      filters:
+        - {kind: card_type, card_type: gear}
+        - {kind: keyword, keyword: Deploy}
+        - {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - {kind: add_keyword, keyword: Action}
+effects:
+  - kind: triggered
+    id: rules-channel
+    active_zones: [battlefield]
+    event:
+      event: conquer
+      subject: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left:
+        kind: count
+        entities:
+          kind: zone_members
+          zone: {kind: entity_zone, entity: {kind: self}}
+          filter: *deploy
+      right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player: {kind: actor}
+          from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+          to: {kind: owned, zone: runes, owner: {kind: actor}}
+          count: {kind: constant, value: 1}
+          orientation: exhausted

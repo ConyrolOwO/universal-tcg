@@ -20,6 +20,17 @@ pub(super) struct CombatLayers<'p> {
 }
 
 impl<'p> CombatLayers<'p> {
+    pub(super) fn printed_amount(&self, definition: CardDefId, keyword: u32) -> Option<u32> {
+        let printed = self.printed.as_ref()?.read(definition).ok()?;
+        Some(if self.assault == Some(keyword) {
+            printed.assault
+        } else if self.shield == Some(keyword) {
+            printed.shield
+        } else {
+            0
+        })
+    }
+
     pub(super) fn might_index(&self) -> Option<usize> {
         usize::try_from(self.might?).ok()
     }
@@ -210,15 +221,16 @@ impl<'p> BoardView<'_, 'p> {
             return Some(());
         }
         for (id, state) in self.world.entities() {
-            let Some(declarations) = layers.stats.get(&state.definition) else {
-                continue;
-            };
             let source = EntityRef {
                 entity: id,
                 incarnation: state.incarnation,
             };
             let actor = self.controller(source).unwrap_or(attacker);
-            for declaration in declarations {
+            for declaration in self
+                .text_definitions(source, state.definition)
+                .filter_map(|id| layers.stats.get(&id))
+                .flatten()
+            {
                 for modifier in declaration
                     .modifiers_for_actor(self, source, target, actor)
                     .ok()?

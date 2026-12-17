@@ -917,6 +917,31 @@
           ]
         },
         {
+          "description": "Pay any affordable nonnegative amount, binding the total actually spent.",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "variable_resource"
+            },
+            "resources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "resources",
+            "bind"
+          ]
+        },
+        {
           "description": "Credit a resource as part of an atomic payment or production transaction.",
           "type": "object",
           "properties": {
@@ -2391,6 +2416,19 @@
             "kind": {
               "type": "string",
               "const": "static"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "until_end_of_next_turn"
             }
           },
           "additionalProperties": false,
@@ -4041,6 +4079,52 @@
           ]
         },
         {
+          "description": "私下查看有序区域前若干张，任选置底，余下自行排序。",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inspect_reorder"
+            },
+            "max_count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "zone",
+            "max_count"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "win_game"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player"
+          ]
+        },
+        {
           "description": "从同一区域有序取得最多四张，按印刷条件选至多一张并移动，其余按指定规则放回。",
           "type": "object",
           "properties": {
@@ -4118,7 +4202,7 @@
           ]
         },
         {
-          "description": "Register virtual token plays in order with a fixed destination.",
+          "description": "Queue token plays at a fixed destination or let the player choose\na legal destination of the specified zone kind for each token.",
           "type": "object",
           "properties": {
             "count": {
@@ -5192,6 +5276,24 @@
           ]
         },
         {
+          "description": "Make the named activated effect available on each matching object.\nThe static filter is evaluated for the player requesting activation.",
+          "type": "object",
+          "properties": {
+            "ability_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "grant_activation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "ability_id"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "active_turn_only": {
@@ -5620,6 +5722,9 @@
         },
         "first": {
           "type": "string"
+        },
+        "same_controller": {
+          "type": "boolean"
         },
         "second": {
           "type": "string"
@@ -7440,6 +7545,30 @@
             "kind": {
               "type": "string",
               "const": "per_card_def_per_player"
+            },
+            "reset": {
+              "$ref": "#/$defs/UsageReset"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "reset"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "per_entity_per_player"
             },
             "reset": {
               "$ref": "#/$defs/UsageReset"

@@ -174,6 +174,8 @@ pub struct OrderedTargetPair {
     pub second: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub distinct_locations: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_controller: bool,
 }
 
 /// A finalized item declared before commitment and revalidated for resolution.
@@ -326,6 +328,7 @@ pub struct ResourceDiscount {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GrantDuration {
     Static {},
+    UntilEndOfNextTurn {},
     UntilEndOfTurn {},
     UntilEvent { event: Box<EventFilter> },
     OneShotImmediate {},
@@ -367,6 +370,11 @@ pub enum Cost {
         payer: Option<PlayerExpr>,
         resources: Vec<String>,
         amount: IntExpr,
+    },
+    /// Pay any affordable nonnegative amount, binding the total actually spent.
+    VariableResource {
+        resources: Vec<String>,
+        bind: String,
     },
     /// Credit a resource as part of an atomic payment or production transaction.
     Credit {
@@ -517,6 +525,11 @@ pub enum Modifier {
     },
     GrantPlay {
         grant: Box<PlayGrant>,
+    },
+    /// Make the named activated effect available on each matching object.
+    /// The static filter is evaluated for the player requesting activation.
+    GrantActivation {
+        ability_id: String,
     },
     PlayCostDiscount {
         adjustment: ResourceDiscount,
@@ -800,6 +813,10 @@ pub enum UsageLimit {
         reset: UsageReset,
     },
     PerCardDefPerPlayer {
+        count: u16,
+        reset: UsageReset,
+    },
+    PerEntityPerPlayer {
         count: u16,
         reset: UsageReset,
     },

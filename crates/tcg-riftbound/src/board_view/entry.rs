@@ -76,13 +76,11 @@ impl BoardView<'_, '_> {
         }
         let might = catalog.combat.might_index()?;
         for source in self.public_permanents() {
-            let Some(rules) = self
-                .card_definition(source)
-                .and_then(|card| catalog.unit_stats.get(&card))
-            else {
-                continue;
-            };
-            for rule in rules {
+            for rule in self
+                .text_definitions(source, self.card_definition(source)?)
+                .filter_map(|id| catalog.unit_stats.get(&id))
+                .flatten()
+            {
                 // Each floor is evaluated against the already accumulated stat.
                 let lower = Self {
                     partial_might: Some((target, might, entry.stats[might])),

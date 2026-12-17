@@ -105,11 +105,20 @@ struct Printed<'p> {
     domains: Vec<&'p str>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct TextCopy {
+    pub gear: EntityRef,
+    pub host: EntityRef,
+    pub definition: CardDefId,
+    pub instance: u16,
+}
+
 /// Mutable rule facts owned by the host. All keys bind exact incarnations, so
 /// moving through an identity boundary cannot grant an old object's counters
 /// or attachments to a later incarnation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BoardFacts {
+    pub(crate) play_permissions: BTreeSet<(SeatId, EntityRef)>,
     pub(crate) named_tags: BTreeMap<EntityRef, String>,
     pub(crate) spell_locks: [bool; 2],
     pub(crate) fury_spell_targets: BTreeMap<u32, (SeatId, Vec<EntityRef>)>,
@@ -118,6 +127,10 @@ pub struct BoardFacts {
     site_controllers: BTreeMap<EntityRef, Option<SeatId>>,
     // Attachments follow their host in the order the relations were created.
     related: Vec<(u32, EntityRef, EntityRef)>,
+    // The old endpoint remains addressable only by the death event or
+    // consumed-source instruction that carries its exact incarnation.
+    departed_links: Vec<(u32, EntityRef, EntityRef)>,
+    pub(crate) text_copies: Vec<TextCopy>,
     runtime_stats: BTreeSet<(EntityRef, u32)>,
     traits: BTreeMap<(EntityRef, u32), bool>,
     keyword_grants: Vec<ActiveKeywordGrant>,
@@ -336,6 +349,10 @@ impl BoardFacts {
         present: bool,
     ) {
         let entry = (relation, source, target);
+        if present {
+            self.departed_links
+                .retain(|&(kind, from, _)| kind != relation || from != source);
+        }
         if !present {
             self.related.retain(|&existing| existing != entry);
         } else if !self.related.contains(&entry) {
@@ -387,7 +404,14 @@ impl BoardFacts {
         self.associated
             .retain(|&(entity, _), &mut zone| live(entity) && world.zone(zone).is_some());
         self.site_controllers.retain(|&site, _| live(site));
-        self.related.retain(|&(_, from, to)| live(from) && live(to));
+        self.departed_links.retain(|&(_, from, _)| live(from));
+        self.text_copies.retain(|copy| live(copy.gear));
+        self.related.retain(|&link @ (_, from, to)| {
+            if !live(to) {
+                self.departed_links.push(link);
+            }
+            live(from) && live(to)
+        });
         self.runtime_stats.retain(|&(entity, _)| live(entity));
         self.traits.retain(|&(entity, _), _| live(entity));
         self.keyword_grants.retain(|grant| live(grant.target));
@@ -436,6 +460,8 @@ pub(crate) struct BoardCatalog<'p> {
     experience: Option<ResourceId>,
     power_resources: Vec<ResourceId>,
     entry_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    resource_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    extra_energy: Option<u32>,
     unit_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     showdown_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     self_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -449,6 +475,7 @@ pub(crate) struct BoardCatalog<'p> {
     spell_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     base_kind: Option<u32>,
     reaction_keyword: Option<u32>,
+    gear_permissions: Option<(u32, [Option<u32>; 3])>,
     flow_keyword: Option<u32>,
     in_showdown: Option<u32>,
     optional_cost_rebate: Option<u32>,
@@ -459,6 +486,7 @@ pub(crate) struct BoardCatalog<'p> {
     site_relation: Option<u32>,
     own_beginning: Option<u32>,
     attached_this_turn: Option<u32>,
+    equipped: Option<u32>,
     stunned: Option<(u32, u128)>,
     fury_threat: Option<u32>,
 }
@@ -518,6 +546,7 @@ impl<'p> BoardCatalog<'p> {
         let mut unit_stats = BTreeMap::<_, Vec<_>>::new();
         let mut unit_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut entry_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut resource_rules = BTreeMap::<_, Vec<_>>::new();
         let mut unit_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut showdown_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut self_keywords = BTreeMap::<_, Vec<_>>::new();
@@ -548,6 +577,7 @@ impl<'p> BoardCatalog<'p> {
                         "unit_stats" => &mut unit_stats,
                         "unit_keywords" => &mut unit_keywords,
                         "entry_rules" => &mut entry_rules,
+                        "resource_policy" => &mut resource_rules,
                         "unit_cost" => &mut unit_cost_rules,
                         "showdown_cost" => &mut showdown_cost_rules,
                         "self_keywords" => &mut self_keywords,
@@ -626,6 +656,8 @@ impl<'p> BoardCatalog<'p> {
                 })
                 .collect(),
             entry_rules,
+            resource_rules,
+            extra_energy: crate::pack_symbol(pack, "trait", "golden_income"),
             unit_cost_rules,
             showdown_cost_rules,
             self_keywords,
@@ -639,6 +671,11 @@ impl<'p> BoardCatalog<'p> {
             spell_cost_rules,
             base_kind: crate::pack_symbol(pack, "zone", "base"),
             reaction_keyword: crate::pack_symbol(pack, "keyword", "Reaction"),
+            gear_permissions: crate::pack_symbol(pack, "card_type", "gear").map(|gear| {
+                let ids = ["Quick-Draw", "Reaction", "Action"]
+                    .map(|name| crate::pack_symbol(pack, "keyword", name));
+                (gear, ids)
+            }),
             flow_keyword: crate::pack_symbol(pack, "keyword", "Flow"),
             in_showdown: crate::pack_symbol(pack, "counter", "in_showdown"),
             optional_cost_rebate: crate::pack_symbol(pack, "trait", "optional_cost_rebate"),
@@ -649,6 +686,7 @@ impl<'p> BoardCatalog<'p> {
             site_relation,
             own_beginning: crate::pack_symbol(pack, "metric", "in_own_beginning"),
             attached_this_turn: crate::pack_symbol(pack, "counter", "attached_this_turn"),
+            equipped: crate::pack_symbol(pack, "counter", "equipped"),
             stunned: crate::pack_symbol(pack, "counter", "stunned").zip(
                 crate::pack_symbol(pack, "action", "assign_combat_damage")
                     .and_then(|action| 1u128.checked_shl(action)),
@@ -702,6 +740,8 @@ impl<'p> BoardModel<'p> {
             play_snapshot: None,
             play_reaction: None,
             play_card_type: None,
+            link_snapshot: None,
+            combat_snapshot: None,
             staged_origin: None,
         }
     }
@@ -850,6 +890,13 @@ impl SpellState for SpellBoard<'_, '_> {
             .filter(|permission| permission.actor == actor && permission.source == source)
     }
 
+    fn permits_banished(&self, actor: SeatId, source: EntityRef) -> bool {
+        self.services
+            .facts
+            .play_permissions
+            .contains(&(actor, source))
+    }
+
     fn has_temporary_flow(&self, actor: SeatId, source: EntityRef) -> bool {
         self.services
             .facts
@@ -943,10 +990,66 @@ pub struct BoardView<'a, 'p> {
     play_snapshot: Option<[PlayerReading; 2]>,
     play_reaction: Option<EntityRef>,
     play_card_type: Option<(EntityRef, u32)>,
+    link_snapshot: Option<EntityRef>,
+    combat_snapshot: Option<bool>,
     staged_origin: Option<(EntityRef, ZoneId)>,
 }
 
 impl<'p> BoardView<'_, 'p> {
+    pub(crate) fn text_copies(&self, host: EntityRef) -> impl Iterator<Item = TextCopy> + '_ {
+        self.services
+            .facts
+            .text_copies
+            .iter()
+            .copied()
+            .filter(move |copy| {
+                copy.host == host
+                    && self.is_live(copy.gear)
+                    && crate::pack_symbol(self.model.catalog.pack, "relation", "attached")
+                        .is_some_and(|id| self.related(id, copy.gear, host) == Some(true))
+                    && (self.link_snapshot == Some(host)
+                        || self.entity_zone(host) == self.entity_zone(copy.gear))
+            })
+    }
+
+    fn text_definitions(
+        &self,
+        source: EntityRef,
+        current: CardDefId,
+    ) -> impl Iterator<Item = CardDefId> + '_ {
+        std::iter::once(current).chain(self.text_copies(source).map(|copy| copy.definition))
+    }
+
+    pub(crate) fn with_link_snapshot(mut self, source: EntityRef) -> Self {
+        self.link_snapshot = Some(source);
+        self
+    }
+
+    pub(crate) fn with_death_snapshot(mut self, source: EntityRef, in_combat: bool) -> Self {
+        self.combat_snapshot = Some(in_combat);
+        self.with_link_snapshot(source)
+    }
+
+    pub(crate) fn attachments(&self) -> impl Iterator<Item = (EntityRef, EntityRef)> + '_ {
+        let relation = crate::pack_symbol(self.model.catalog.pack, "relation", "attached");
+        self.services
+            .facts
+            .related
+            .iter()
+            .filter_map(move |&(kind, gear, target)| {
+                (Some(kind) == relation
+                    && self.is_live(gear)
+                    && self.is_live(target)
+                    && self.entity_zone(gear) == self.entity_zone(target))
+                .then_some((gear, target))
+            })
+    }
+
+    pub(crate) fn attachments_for(&self, host: EntityRef) -> impl Iterator<Item = EntityRef> + '_ {
+        self.attachments()
+            .filter_map(move |(gear, target)| (target == host).then_some(gear))
+    }
+
     pub(crate) fn with_staged_origin(mut self, source: EntityRef, origin: Option<ZoneId>) -> Self {
         self.staged_origin = origin.map(|zone| (source, zone));
         self
@@ -1224,14 +1327,16 @@ impl<'p> BoardView<'_, 'p> {
             let might = self.model.catalog.combat.might_index()?;
             entry.stats[might] = entry.stats[might].checked_add(bonus)?;
         }
-        if self.self_layers
-            && let Some(rules) = self.model.catalog.self_stats.get(&entry.definition)
-        {
+        if self.self_layers {
             let lower = Self {
                 self_layers: false,
                 ..*self
             };
-            for spec in rules {
+            for spec in self
+                .text_definitions(entity, entry.definition)
+                .filter_map(|id| self.model.catalog.self_stats.get(&id))
+                .flatten()
+            {
                 for modifier in spec.modifiers_for(&lower, entity, entity).ok()? {
                     match modifier {
                         VmModifier::SetStat { stat, amount } => {
@@ -1263,14 +1368,16 @@ impl<'p> BoardView<'_, 'p> {
 
     fn live_keywords(&self, entity: EntityRef, entry: DerivedEntity) -> Option<Vec<(u32, u32)>> {
         let mut result = Vec::new();
-        if self.self_layers
-            && let Some(rules) = self.model.catalog.self_keywords.get(&entry.definition)
-        {
+        if self.self_layers {
             let lower = Self {
                 self_layers: false,
                 ..*self
             };
-            for spec in rules {
+            for spec in self
+                .text_definitions(entity, entry.definition)
+                .filter_map(|id| self.model.catalog.self_keywords.get(&id))
+                .flatten()
+            {
                 for modifier in spec.modifiers_for(&lower, entity, entity).ok()? {
                     let VmModifier::AddKeyword { keyword, argument } = modifier else {
                         return None;
@@ -1297,10 +1404,11 @@ impl<'p> BoardView<'_, 'p> {
                 ..*self
             };
             for source in lower.public_permanents() {
-                let Some(rules) = catalog.unit_keywords.get(&lower.card_definition(source)?) else {
-                    continue;
-                };
-                for rule in rules {
+                for rule in lower
+                    .text_definitions(source, lower.card_definition(source)?)
+                    .filter_map(|id| catalog.unit_keywords.get(&id))
+                    .flatten()
+                {
                     for modifier in rule.modifiers_for(&lower, source, entity).ok()? {
                         let VmModifier::AddKeyword { keyword, argument } = modifier else {
                             return None;
@@ -1391,10 +1499,40 @@ impl<'p> BoardView<'_, 'p> {
 
     pub(crate) fn extra_keyword_amount(&self, entity: EntityRef, keyword: u32) -> Option<u32> {
         let entry = self.model.derived(self.world, entity)?;
+        let mut copied = 0u32;
+        for grant in self.text_copies(entity) {
+            if !self
+                .model
+                .printed_keywords(grant.definition)?
+                .contains(u8::try_from(keyword).ok()?)
+            {
+                continue;
+            }
+            let pack = self.model.catalog.pack;
+            let amount = if crate::pack_symbol(pack, "keyword", "Deflect") == Some(keyword) {
+                u32::from(crate::spells::printed_deflect(
+                    pack,
+                    pack.cards.get(grant.definition.0 as usize)?,
+                )?)
+            } else if crate::pack_symbol(pack, "keyword", "Hunt") == Some(keyword) {
+                u32::from(
+                    crate::scoring::HuntRules::from_pack(pack)
+                        .ok()?
+                        .printed_amount(pack, grant.definition)
+                        .ok()?,
+                )
+            } else {
+                self.model
+                    .catalog
+                    .combat
+                    .printed_amount(grant.definition, keyword)?
+            };
+            copied = copied.checked_add(amount)?;
+        }
         self.live_keywords(entity, entry)?
             .into_iter()
             .filter(|&(id, _)| id == keyword)
-            .try_fold(0u32, |sum, (_, amount)| sum.checked_add(amount))
+            .try_fold(copied, |sum, (_, amount)| sum.checked_add(amount))
     }
 
     /// A battlefield can waive the entire declaration's surcharge without
@@ -1592,6 +1730,12 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn counter(&self, entity: EntityRef, counter: u32) -> Option<i32> {
+        if self.link_snapshot == Some(entity)
+            && self.model.catalog.combat.in_combat == Some(counter)
+            && let Some(in_combat) = self.combat_snapshot
+        {
+            return Some(i32::from(in_combat));
+        }
         if self.model.catalog.fury_threat == Some(counter) {
             return self.enemy_fury_threat(entity).map(i32::from);
         }
@@ -1602,6 +1746,9 @@ impl ExprHost for BoardView<'_, '_> {
                 .model
                 .derived(self.world, entity)
                 .map(|state| i32::from(state.restrictions & mask != 0));
+        }
+        if self.model.catalog.equipped == Some(counter) {
+            return Some(i32::from(self.attachments_for(entity).next().is_some()));
         }
         if self.model.catalog.attached_this_turn == Some(counter) {
             return self
@@ -1733,6 +1880,20 @@ impl ExprHost for BoardView<'_, '_> {
         if !self.model.catalog.traits.contains(&trait_id) {
             return None;
         }
+        if self.self_layers && self.model.catalog.extra_energy == Some(trait_id) {
+            let lower = Self {
+                self_layers: false,
+                ..*self
+            };
+            if self.public_permanents().any(|source| {
+                self.card_definition(source)
+                    .and_then(|card| self.model.catalog.resource_rules.get(&card))
+                    .into_iter().flatten().any(|spec| {
+                        spec.modifiers_for(&lower,source,entity).is_ok_and(|changes|
+                            changes.into_iter().any(|change| matches!(change, VmModifier::AddTrait(id) if id==trait_id)))
+                    })
+            }) { return Some(true); }
+        }
         let card = self.model.card(self.card_definition(entity)?)?;
         Some(
             self.services
@@ -1762,12 +1923,37 @@ impl ExprHost for BoardView<'_, '_> {
         if !self.model.catalog.keywords.contains(&keyword) {
             return None;
         }
+        // CR 819.3 makes granted Quick-Draw a characteristic in every zone.
+        // Evaluate grant predicates on the lower layer to avoid a cycle.
+        if self.self_layers
+            && let Some((gear, permissions)) = self.model.catalog.gear_permissions
+            && permissions.contains(&Some(keyword))
+            && self.has_card_type(entity, gear) == Some(true)
+            && let Some(actor) = self.controller(entity)
+        {
+            let lower = Self {
+                self_layers: false,
+                ..*self
+            };
+            if lower.grants_play_keyword(actor, entity, keyword) {
+                return Some(true);
+            }
+        }
         Some(self.effective(entity)?.keywords.contains(keyword as u8))
     }
 
     fn related(&self, relation: u32, from: EntityRef, to: EntityRef) -> Option<bool> {
         if !self.model.catalog.relations.contains(&relation) {
             return None;
+        }
+        if self.link_snapshot == Some(to)
+            && self
+                .services
+                .facts
+                .departed_links
+                .contains(&(relation, from, to))
+        {
+            return Some(true);
         }
         Some(
             self.is_live(from)

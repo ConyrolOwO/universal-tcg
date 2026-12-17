@@ -61,6 +61,9 @@ const CLOCKWORK_GAMEPLAY: [u8; 32] = [
 
 /// Live rules state used for the default route and continuous play modifiers.
 pub trait DeploymentState {
+    fn permits_banished(&self, _actor: SeatId, _source: EntityRef) -> bool {
+        false
+    }
     fn next_unit_accelerate(&self, _actor: SeatId) -> bool {
         false
     }
@@ -663,7 +666,7 @@ impl<'p> Deployments<'p> {
             rebates,
         };
         // V136 presents the non-accelerated destinations before the accelerated ones.
-        for origin in [SeatZone::Hand, SeatZone::Champion] {
+        for origin in [SeatZone::Hand, SeatZone::Champion, SeatZone::Banish] {
             let Some(cards) = self
                 .zones
                 .owned(actor, origin)
@@ -679,6 +682,9 @@ impl<'p> Deployments<'p> {
                 let Some(source) = context.world.bind_entity(entity) else {
                     continue;
                 };
+                if origin == SeatZone::Banish && !context.board.permits_banished(actor, source) {
+                    continue;
+                }
                 let Some(profile) = self.profile(definition) else {
                     continue;
                 };
@@ -701,8 +707,7 @@ impl<'p> Deployments<'p> {
                         &destinations[1..]
                     }
                     DeploymentKind::Unit => continue,
-                    DeploymentKind::Gear if profile.deploy_gear && main => &destinations[1..],
-                    DeploymentKind::Gear if profile.deploy_gear => continue,
+                    DeploymentKind::Gear if profile.deploy_gear => &destinations[1..],
                     DeploymentKind::Gear => &destinations[..1],
                 };
                 let can_waive = profile.kind == DeploymentKind::Gear
@@ -871,18 +876,53 @@ impl<'p> Deployments<'p> {
             return Ok(Vec::new());
         }
         self.check_resource_pending(context, priority, pending, viewer)?;
-        let mut options = self
-            .legends
-            .options(
-                context.world,
-                priority,
-                viewer,
-                context.board,
-                Some(deployment_scope(pending.kind, priority)),
-            )?
-            .into_iter()
-            .map(DeploymentResourceOption::Activate)
-            .collect::<Vec<_>>();
+        let actions = self.legends.funded_options(
+            context.world,
+            context.pools,
+            priority,
+            viewer,
+            context.board,
+            Some(deployment_scope(pending.kind, priority)),
+        )?;
+        let mut options = Vec::with_capacity(actions.len() + 1);
+        for action in actions {
+            // A conversion can spend the resources reserved by the original
+            // play. Offer it only if this declaration still has a legal price.
+            if matches!(
+                action.credit,
+                crate::legend_resources::ActivationCredit::Exchange(_)
+            ) {
+                let mut world = context.world.clone();
+                let mut pools = context.pools.clone();
+                self.legends.commit_activation(
+                    &mut world,
+                    &mut pools,
+                    viewer,
+                    action,
+                    context.board,
+                    priority.showdown().is_some(),
+                )?;
+                let projected = DeploymentContext {
+                    world: &mut world,
+                    pools: &mut pools,
+                    runes: context.runes,
+                    board: context.board,
+                };
+                if self
+                    .prepare_scoped(
+                        &projected,
+                        priority,
+                        pending.choice,
+                        false,
+                        ScopedQuote::selected(true, pending.acceleration),
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+            }
+            options.push(DeploymentResourceOption::Activate(action));
+        }
         match self.prepare_scoped(
             context,
             priority,
@@ -1340,6 +1380,8 @@ impl<'p> Deployments<'p> {
             },
             |profile| profile.kind,
         );
+        let permitted = Some(origin) == self.zones.owned(actor, SeatZone::Banish)
+            && context.board.permits_banished(actor, source);
         let (owns_origin, owner, controller) = if let Some((instruction, staged)) = instruction {
             let intended_origin = if staged {
                 self.zones.owned(actor, SeatZone::Chain)
@@ -1361,6 +1403,7 @@ impl<'p> Deployments<'p> {
         } else {
             (
                 Some(origin) == self.zones.owned(actor, SeatZone::Hand)
+                    || permitted
                     || (kind == DeploymentKind::Unit
                         && Some(origin) == self.zones.owned(actor, SeatZone::Champion)),
                 Some(actor),
@@ -1528,12 +1571,13 @@ impl<'p> Deployments<'p> {
                 actor,
                 source,
             };
-            timing = validate_default(spec, origin_kind, &eval, instructed)?;
+            timing = validate_default(spec, origin_kind, &eval, instructed || permitted)?;
             let grant = spec.default.as_ref().expect("validated default route");
             if spec.additional_cost.is_some() {
                 if kind != DeploymentKind::Unit
                     || elect_optional
                     || !instructed
+                        && !permitted
                         && ![SeatZone::Hand, SeatZone::Champion]
                             .into_iter()
                             .any(|zone| Some(origin) == self.zones.owned(actor, zone))
@@ -1664,17 +1708,32 @@ impl<'p> Deployments<'p> {
         context.board.adjust_next_card_box(world, actor, &mut cost);
         if kind == DeploymentKind::Unit {
             timing = unit_timing;
-        }
-        if deploy_gear && timing != Timing::Main {
-            return Err(DeploymentError::Unsupported(id));
+        } else if !instructed {
+            // Static permissions can disappear between listing and payment.
+            // Reevaluate against the actual card in its origin zone both times.
+            let granted = |name| {
+                pack_symbol(self.pack, "keyword", name).is_some_and(|keyword| {
+                    context
+                        .board
+                        .grants_play_keyword(world, actor, source, keyword)
+                })
+            };
+            if granted("Reaction") {
+                timing = Timing::Reaction;
+            } else if timing == Timing::Main && granted("Action") {
+                timing = Timing::Action;
+            }
         }
         if !instructed {
             priority.check_announcement(actor, timing)?;
         }
-        let timing_id = if timing == Timing::Reaction {
-            self.reaction_timing
-        } else {
-            self.main_timing
+        let timing_id = match timing {
+            Timing::Reaction => self.reaction_timing,
+            Timing::Action => pack_symbol(self.pack, "timing", "action")
+                .and_then(|id| u16::try_from(id).ok())
+                .ok_or(DeploymentError::MissingSymbol("action"))?,
+            Timing::Main => self.main_timing,
+            Timing::Resource => return Err(DeploymentError::Unsupported(id)),
         };
         let mut optional_payment = if elect_optional {
             let elected = optional_fee.ok_or(DeploymentError::InvalidOptionalPayment)?;
@@ -1706,7 +1765,7 @@ impl<'p> Deployments<'p> {
                 price.energy,
                 |battlefield| context.board.has_played_permanent_at(actor, battlefield),
             )?;
-            let ordinary = |pools| {
+            let ordinary = |world: &WorldState, pools: &ResourcePools| {
                 self.legends.quote_box_for(
                     context.runes,
                     world,
@@ -1729,7 +1788,29 @@ impl<'p> Deployments<'p> {
                     scratch.as_ref()
                 }
             };
-            let paid = ordinary(context.pools).or_else(|| preview.and_then(ordinary));
+            let mut paid = ordinary(world, context.pools)
+                .or_else(|| preview.and_then(|pools| ordinary(world, pools)));
+            if paid.is_none()
+                && let Some(pools) = preview
+            {
+                let choices = self.legends.funded_options(
+                    world,
+                    pools,
+                    priority,
+                    actor,
+                    context.board,
+                    Some(scope),
+                )?;
+                paid = self.legends.preview_exchange(
+                    world,
+                    pools,
+                    actor,
+                    context.board,
+                    scope.during_showdown,
+                    &choices,
+                    ordinary,
+                )?;
+            }
             Ok::<_, DeploymentError>(paid.map(|paid| (price, paid, preview.is_some())))
         };
         let (cost, mut costs, scoped_payment, object_cost) =
@@ -1814,33 +1895,19 @@ impl<'p> Deployments<'p> {
         cost: &BoxCost,
     ) -> Result<Option<ResourcePools>, DeploymentError> {
         let (needs_energy, needs_power) = scoped_credit_needs(cost);
-        let mut preview: Option<ResourcePools> = None;
         if !needs_energy && !needs_power {
-            return Ok(preview);
+            return Ok(None);
         }
         let mut actions =
             self.legends
                 .options(context.world, priority, actor, context.board, Some(scope))?;
-        // Multiple legal cards to banish still represent a single exhaust.
-        actions.dedup_by_key(|action| action.source);
-        for action in actions {
-            let useful = match action.scope {
-                SpendingScope::Showdown => needs_energy,
-                _ => needs_power,
-            };
-            if useful && let Some(id) = self.legends.action_resource(context.world, action) {
-                let pools = preview.as_ref().unwrap_or(context.pools);
-                if let Some(next) = pools
-                    .amount(actor, id)
-                    .and_then(|amount| amount.checked_add(1))
-                {
-                    preview
-                        .get_or_insert_with(|| context.pools.clone())
-                        .set(actor, id, next)?;
-                }
-            }
-        }
-        Ok(preview)
+        actions.retain(|&action| {
+            self.legends
+                .useful(context.world, action, needs_energy, needs_power)
+        });
+        Ok(self
+            .legends
+            .preview_credits(context.world, context.pools, actor, &actions)?)
     }
 
     /// Reject unimplemented or executable resolution bodies. Ambient abilities

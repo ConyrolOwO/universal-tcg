@@ -1,0 +1,59 @@
+card: riftbound:heartening-soul
+static_abilities:
+  - id: rules-legend-grant
+    active_zones: [base, battlefield]
+    layer: activation_policy
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: actor}}
+    filter: &legend
+      kind: all
+      filters:
+        - {kind: card_type, card_type: legend}
+        - {kind: zone_kind, zone: legend}
+        - {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - {kind: grant_activation, ability_id: rules-strength}
+effects:
+  - kind: triggered
+    id: rules-ready
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      subject: {kind: entity, entity: {kind: self}}
+    targets:
+      - bind: legend
+        count: [1, 1]
+        item_filter: *legend
+    body:
+      - op: emit_intent
+        intent: {kind: set_orientation, target: {kind: target, bind: legend}, orientation: ready}
+  - kind: activated
+    id: rules-strength
+    active_zones: [legend]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    targets:
+      - bind: unit
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: unit}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 3}}
+          duration: {kind: until_end_of_turn}

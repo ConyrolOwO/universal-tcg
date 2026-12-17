@@ -2,9 +2,6 @@
 
 use std::{collections::BTreeMap, fmt};
 
-#[cfg(test)]
-use crate::resources::PowerRequirement;
-
 use tcg_core::{
     CardDefId, EntityRef, SeatId, WorldState, ZoneId,
     observation::ActionSpec,
@@ -15,9 +12,9 @@ use tcg_core::{
 };
 use tcg_ir::{
     activation_spec::{ActivationSpecError, ActivationSpecRef, read_activation_spec},
-    eval::{EvalContext, EvalError},
+    eval::{EvalContext, EvalError, ExprHost},
     play_spec::{ObjectCostActionRef, PaymentRef, PlaySpecError, TimingRef},
-    vm::{Bindings, TargetBindings},
+    vm::{Bindings, TargetBindings, VmValue},
 };
 use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus};
 
@@ -25,7 +22,7 @@ use crate::{
     deployment::DeploymentState,
     pack_symbol,
     priority::{Priority, ResourcePasses, Timing},
-    resources::{BoxCost, RuneRules},
+    resources::{BoxCost, PowerRequirement, RuneDomain, RuneRules},
     setup::{READY, SeatZone, Zones},
     turn::EXHAUSTED,
 };
@@ -35,6 +32,7 @@ use crate::{
 mod tests;
 
 pub const LEGEND_RESOURCE_ACTION: u16 = 0x260;
+pub(crate) const DIRECT_AMOUNTS: u32 = 64;
 const CONSUME_RESOURCE_SOURCE: u16 = 0x267;
 const BANISH_RESOURCE_COST: u16 = 0x268;
 
@@ -119,9 +117,18 @@ impl SpendContext {
 pub struct LegendResourceAction {
     pub source: EntityRef,
     pub scope: SpendingScope,
+    pub credit: ActivationCredit,
     /// Additional object alongside Exhaust. The signed action selects a
     /// card to banish from trash or a permanent to destroy.
     pub banish: Option<EntityRef>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActivationCredit {
+    Fixed(u32),
+    WithEnergy,
+    Exchange(u32),
+    AmountRange { first: u32, last: u32, index: u16 },
 }
 
 impl LegendResourceAction {
@@ -130,7 +137,15 @@ impl LegendResourceAction {
             kind: LEGEND_RESOURCE_ACTION,
             subject: Some(self.source),
             target: self.banish,
-            aux: self.scope as u16,
+            flags: u16::from(matches!(
+                self.credit,
+                ActivationCredit::Exchange(_) | ActivationCredit::AmountRange { .. }
+            )),
+            aux: match self.credit {
+                ActivationCredit::Exchange(amount) => amount as u16,
+                ActivationCredit::AmountRange { index, .. } => index,
+                _ => self.scope as u16,
+            },
             ..ActionSpec::default()
         }
     }
@@ -187,6 +202,7 @@ impl From<EvalError> for LegendResourceError {
 
 #[derive(Clone)]
 struct SignedActivation<'p> {
+    exchange: Option<Exchange>,
     destroy: Option<u32>,
     spec: ActivationSpecRef<'p>,
     scope: SpendingScope,
@@ -196,6 +212,28 @@ struct SignedActivation<'p> {
     banish: Option<BanishCost>,
     credit_player: u32,
     credit_amount: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Exchange {
+    register: u32,
+    energy: bool,
+}
+
+impl Exchange {
+    fn price(self, amount: u32) -> BoxCost {
+        BoxCost {
+            energy: if self.energy { amount } else { 0 },
+            power: if self.energy {
+                PowerRequirement::None
+            } else {
+                PowerRequirement::OneOf {
+                    amount,
+                    domains: RuneDomain::ALL.to_vec(),
+                }
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -237,17 +275,30 @@ impl SignedActivation<'_> {
         {
             return Ok(Vec::new());
         }
-        let amount = eval.int(self.credit_amount)?;
-        if eval.player(self.credit_player)? != actor
-            || amount <= 0
-            || self.destroy.is_none() && amount != 1
-        {
+        if eval.player(self.credit_player)? != actor {
             return Err(LegendResourceError::InvalidActivation(self.spec.card));
         }
+        let credit = if self.exchange.is_some() {
+            ActivationCredit::Exchange(0)
+        } else {
+            let amount = eval.int(self.credit_amount)?;
+            if amount <= 0 || self.scope != SpendingScope::Board && amount != 1 {
+                return Err(LegendResourceError::InvalidActivation(self.spec.card));
+            }
+            if self.consume.is_some()
+                && pack_symbol(pack, "trait", "golden_income")
+                    .is_some_and(|key| view.has_trait(source, key) == Some(true))
+            {
+                ActivationCredit::WithEnergy
+            } else {
+                ActivationCredit::Fixed(amount as u32)
+            }
+        };
         let action = |banish| LegendResourceAction {
             source,
             scope: self.scope,
             banish,
+            credit,
         };
         if let Some(filter) = self.destroy {
             let mut options = Vec::new();
@@ -291,6 +342,7 @@ impl SignedActivation<'_> {
 
 #[derive(Clone)]
 pub struct LegendResources<'p> {
+    runes: RuneRules,
     pack: &'p ArchivedGamePack,
     zones: Zones,
     timing: u16,
@@ -393,6 +445,8 @@ impl<'p> LegendResources<'p> {
             }
         }
         Ok(Self {
+            runes: RuneRules::read_archived(pack, zones)
+                .map_err(|_| LegendResourceError::MissingSymbol("energy"))?,
             pack,
             zones,
             timing,
@@ -417,6 +471,98 @@ impl<'p> LegendResources<'p> {
             actions.retain(|action| self.destroy_cost(world, *action).is_none());
         }
         Ok(actions)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn funded_options<T>(
+        &self,
+        world: &WorldState,
+        pools: &ResourcePools,
+        priority: &Priority<T>,
+        actor: SeatId,
+        board: &impl DeploymentState,
+        payment: Option<SpendContext>,
+    ) -> Result<Vec<LegendResourceAction>, LegendResourceError> {
+        let actions = self.options(world, priority, actor, board, payment)?;
+        Ok(self.expand_amounts(
+            world,
+            pools,
+            actor,
+            priority.showdown().is_some(),
+            actions,
+            payment.is_none(),
+        ))
+    }
+
+    pub(crate) fn expand_amounts(
+        &self,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        showdown: bool,
+        actions: Vec<LegendResourceAction>,
+        paged: bool,
+    ) -> Vec<LegendResourceAction> {
+        let mut result = Vec::with_capacity(actions.len());
+        for action in actions {
+            let Some(exchange) = self
+                .live_activation(world, action.source)
+                .and_then(|a| a.exchange)
+            else {
+                result.push(action);
+                continue;
+            };
+            let output = self.action_resource(world, action).expect("live credit");
+            let capacity =
+                (u32::MAX - pools.amount(actor, output).unwrap_or_default()).min(i32::MAX as u32);
+            let affordable = |amount| {
+                self.quote_box(
+                    &self.runes,
+                    world,
+                    pools,
+                    actor,
+                    &exchange.price(amount),
+                    SpendContext {
+                        purpose: SpendPurpose::GearAbility,
+                        during_showdown: showdown,
+                    },
+                )
+                .is_some()
+            };
+            for amount in 0..=capacity.min(DIRECT_AMOUNTS) {
+                if amount > 0 && !affordable(amount) {
+                    break;
+                }
+                if paged && amount == DIRECT_AMOUNTS && capacity > amount && affordable(amount + 1)
+                {
+                    // The payment planner is monotone in this single price.
+                    // Never allocate one candidate per point of a large pool.
+                    let (mut low, mut high) = (amount + 1, capacity);
+                    while low < high {
+                        let middle = low + (high - low).div_ceil(2);
+                        if affordable(middle) {
+                            low = middle;
+                        } else {
+                            high = middle - 1;
+                        }
+                    }
+                    result.push(LegendResourceAction {
+                        credit: ActivationCredit::AmountRange {
+                            first: amount,
+                            last: low,
+                            index: amount as u16,
+                        },
+                        ..action
+                    });
+                    break;
+                }
+                result.push(LegendResourceAction {
+                    credit: ActivationCredit::Exchange(amount),
+                    ..action
+                });
+            }
+        }
+        result
     }
 
     pub(crate) fn destroy_cost(
@@ -475,7 +621,14 @@ impl<'p> LegendResources<'p> {
         {
             return Err(PlayError::Timing.into());
         }
-        let added = self.commit_activation(world, pools, actor, action, board)?;
+        let added = self.commit_activation(
+            world,
+            pools,
+            actor,
+            action,
+            board,
+            priority.showdown().is_some(),
+        )?;
         priority
             .resource_committed(actor, ResourcePasses::Preserve)
             .expect("the immediate activation keeps the already verified window");
@@ -489,14 +642,19 @@ impl<'p> LegendResources<'p> {
         actor: SeatId,
         action: LegendResourceAction,
         board: &impl DeploymentState,
+        showdown: bool,
     ) -> Result<AddedLegendResource, LegendResourceError> {
         let activation = self
             .live_activation(world, action.source)
             .filter(|activation| activation.scope == action.scope)
             .ok_or(PlayError::IllegalTarget(action.source))?;
+        let mut base = action;
+        if activation.exchange.is_some() {
+            base.credit = ActivationCredit::Exchange(0);
+        }
         if !activation
             .actions(self.pack, board, world, self.zones, actor, action.source)?
-            .contains(&action)
+            .contains(&base)
         {
             return Err(PlayError::IllegalTarget(action.source).into());
         }
@@ -549,15 +707,35 @@ impl<'p> LegendResources<'p> {
         } else {
             self.timing
         };
-        let amount = if activation.destroy.is_none() {
-            1
-        } else {
+        let amount = if let Some(exchange) = activation.exchange {
+            let ActivationCredit::Exchange(amount) = action.credit else {
+                return Err(PlayError::IllegalTarget(action.source).into());
+            };
+            if amount != 0 {
+                let quote = self
+                    .quote_box(
+                        &self.runes,
+                        world,
+                        pools,
+                        actor,
+                        &exchange.price(amount),
+                        SpendContext {
+                            purpose: SpendPurpose::GearAbility,
+                            during_showdown: showdown,
+                        },
+                    )
+                    .ok_or(PlayError::IllegalTarget(action.source))?;
+                stage.extend(quote.stages.into_iter().flatten());
+            }
+            let paid =
+                i32::try_from(amount).map_err(|_| PlayError::IllegalTarget(action.source))?;
+            let registers = [(exchange.register, VmValue::Int(paid))].into();
             let host = board.expressions(world);
             let eval = EvalContext {
                 program: activation.spec.program(),
                 pack: self.pack,
                 host: &host,
-                registers: &EMPTY_BINDINGS,
+                registers: &registers,
                 inputs: &EMPTY_BINDINGS,
                 targets: &EMPTY_TARGETS,
                 actor,
@@ -565,12 +743,23 @@ impl<'p> LegendResources<'p> {
             };
             u32::try_from(eval.int(activation.credit_amount)?)
                 .map_err(|_| LegendResourceError::InvalidActivation(activation.spec.card))?
+        } else if let ActivationCredit::Fixed(amount) = action.credit {
+            amount
+        } else {
+            stage.push(Payment::Credit {
+                seat: actor,
+                resource: self.runes.energy(),
+                amount: 1,
+            });
+            1
         };
-        stage.push(Payment::Credit {
-            seat: actor,
-            resource: activation.resource,
-            amount,
-        });
+        if amount != 0 {
+            stage.push(Payment::Credit {
+                seat: actor,
+                resource: activation.resource,
+                amount,
+            });
+        }
         let request = PlayRequest {
             actor,
             source: action.source,
@@ -585,6 +774,7 @@ impl<'p> LegendResources<'p> {
             },
         };
         let policy = ExhaustLegend {
+            runes: &self.runes,
             timing,
             source: action.source,
             actor,
@@ -627,6 +817,96 @@ impl<'p> LegendResources<'p> {
         self.live_activation(world, action.source)
             .filter(|activation| activation.scope == action.scope)
             .map(|activation| activation.resource)
+    }
+
+    pub(crate) fn useful(
+        &self,
+        world: &WorldState,
+        action: LegendResourceAction,
+        energy: bool,
+        power: bool,
+    ) -> bool {
+        let grants_energy = action.scope == SpendingScope::Showdown
+            || self.action_resource(world, action) == Some(self.runes.energy());
+        if action.credit == ActivationCredit::WithEnergy {
+            energy || power
+        } else if grants_energy {
+            energy
+        } else {
+            power
+        }
+    }
+
+    /// Keep instant Add choices separate from the credit preview. A conversion
+    /// has no free output, and multiple amounts or object costs still exhaust
+    /// the same permanent only once.
+    pub(crate) fn preview_credits(
+        &self,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        actions: &[LegendResourceAction],
+    ) -> Result<Option<ResourcePools>, PlayError> {
+        if actions.is_empty() {
+            return Ok(None);
+        }
+        let mut preview = pools.clone();
+        let mut previous = None;
+        for &action in actions {
+            if previous == Some(action.source) {
+                continue;
+            }
+            previous = Some(action.source);
+            let amount = match action.credit {
+                ActivationCredit::Exchange(_) | ActivationCredit::AmountRange { .. } => continue,
+                ActivationCredit::Fixed(n) => n,
+                ActivationCredit::WithEnergy => {
+                    let energy = self.runes.energy();
+                    let held = preview
+                        .amount(actor, energy)
+                        .ok_or(PlayError::UnknownResource(energy))?;
+                    preview.set(actor, energy, held.saturating_add(1))?;
+                    1
+                }
+            };
+            if let Some(id) = self.action_resource(world, action) {
+                let held = preview
+                    .amount(actor, id)
+                    .ok_or(PlayError::UnknownResource(id))?;
+                preview.set(actor, id, held.saturating_add(amount))?;
+            }
+        }
+        Ok(Some(preview))
+    }
+
+    /// Quote the source payment and its matching credit on an isolated world,
+    /// so a tapped / recycled object cannot pay the subsequent price twice.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn preview_exchange<T>(
+        &self,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        board: &impl DeploymentState,
+        showdown: bool,
+        actions: &[LegendResourceAction],
+        can_pay: impl Fn(&WorldState, &ResourcePools) -> Option<T>,
+    ) -> Result<Option<T>, LegendResourceError> {
+        for &action in actions {
+            if !matches!(action.credit, ActivationCredit::Exchange(1..)) {
+                continue;
+            }
+            let mut world = world.clone();
+            let mut pools = pools.clone();
+            if self
+                .commit_activation(&mut world, &mut pools, actor, action, board, showdown)
+                .is_ok()
+                && let Some(quote) = can_pay(&world, &pools)
+            {
+                return Ok(Some(quote));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn handles_activation(&self, card: CardDefId, slot: u32) -> bool {
@@ -810,6 +1090,14 @@ fn board_credit(
                 action: ObjectCostActionRef::Exhaust,
                 ..
             },
+            PaymentRef::VariableResource { .. },
+            PaymentRef::Credit { resource, .. },
+        ] if !spec.allow_consumed_source => resource,
+        [
+            PaymentRef::Object {
+                action: ObjectCostActionRef::Exhaust,
+                ..
+            },
             PaymentRef::Credit { resource, .. },
         ] if !spec.allow_consumed_source => resource,
         [
@@ -827,7 +1115,8 @@ fn board_credit(
     };
     if !matches!(
         resource.name,
-        "power_body"
+        "energy"
+            | "power_body"
             | "power_calm"
             | "power_chaos"
             | "power_fury"
@@ -886,7 +1175,34 @@ fn checked_activation(
     else {
         return Err(invalid);
     };
+    let mut exchange = None;
     let (consume, banish) = match middle {
+        [PaymentRef::VariableResource { resources, bind }]
+            if !spec.allow_consumed_source && scope == SpendingScope::Board =>
+        {
+            let energy = matches!(resources.as_slice(), [r] if r.name == "energy");
+            let all = [
+                "power_body",
+                "power_calm",
+                "power_chaos",
+                "power_fury",
+                "power_mind",
+                "power_order",
+                "power_wild",
+            ];
+            if !(energy && credit.name == "power_wild"
+                || credit.name == "energy"
+                    && resources.len() == all.len()
+                    && resources.iter().all(|r| all.contains(&r.name)))
+            {
+                return Err(invalid);
+            }
+            exchange = Some(Exchange {
+                register: bind.index,
+                energy,
+            });
+            (None, None)
+        }
         [] if !spec.allow_consumed_source => (None, None),
         [
             PaymentRef::Object {
@@ -921,6 +1237,7 @@ fn checked_activation(
     }
     let (candidates, credit_player, credit_amount) = (candidates.index, player.index, amount.index);
     Ok(SignedActivation {
+        exchange,
         destroy: None,
         spec,
         scope,
@@ -933,7 +1250,8 @@ fn checked_activation(
     })
 }
 
-struct ExhaustLegend {
+struct ExhaustLegend<'a> {
+    runes: &'a RuneRules,
     timing: u16,
     source: EntityRef,
     actor: SeatId,
@@ -941,7 +1259,18 @@ struct ExhaustLegend {
     banish: Option<(u32, EntityRef, ZoneId)>,
 }
 
-impl PlayPolicy for ExhaustLegend {
+impl PlayPolicy for ExhaustLegend<'_> {
+    fn produce(
+        &self,
+        context: &mut PaymentContext<'_>,
+        actor: SeatId,
+        ability: u16,
+        source: EntityRef,
+    ) -> Result<(), PlayError> {
+        self.runes
+            .produce(context, actor, ability, source)
+            .unwrap_or(Err(PlayError::UnsupportedPayment(ability)))
+    }
     fn timing_allows(&self, _: &WorldState, actor: SeatId, source: EntityRef, timing: u16) -> bool {
         (actor, source, timing) == (self.actor, self.source, self.timing)
     }

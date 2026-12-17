@@ -2,7 +2,7 @@
 
 use tcg_core::{
     observation::{ActionSpec, entity_visible_to},
-    play::{CostBundle, PaymentFact, PlayError},
+    play::{CostBundle, PaymentFact},
 };
 use tcg_ir::{
     eval::EvalContext,
@@ -12,7 +12,7 @@ use tcg_ir::{
 
 use super::*;
 use crate::{
-    legend_resources::{LegendResourceAction, SpendContext, SpendPurpose, SpendingScope},
+    legend_resources::{LegendResourceAction, SpendContext, SpendPurpose},
     resources::{BoxCost, PowerRequirement, RuneDomain},
     setup::READY,
     spells::{CONTINUE_SPELL_PAYMENT, SpellResourceOption},
@@ -269,6 +269,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .ok_or(BallotError::StaleProjection)?;
             if !observer.is_current(self.world())
                 || actual.kind != expected.kind
+                || actual.flags != expected.flags
+                || actual.cost_ref != expected.cost_ref
                 || actual.aux != expected.aux
                 || actual
                     .subject
@@ -354,18 +356,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             },
         };
         let spending = SpendContext::from_priority(SpendPurpose::Other, self.turn.priority());
-        Ok(self
-            .rules
-            .deployment
-            .legend_resources()
-            .payment_options(self.world(), actor, &board, Some(spending))?
-            .into_iter()
-            .filter(|action| match action.scope {
-                SpendingScope::Showdown => fee.price.energy > 0,
-                SpendingScope::Board => fee.price.power != PowerRequirement::None,
-                SpendingScope::Spell | SpendingScope::Gear | SpendingScope::UnitOrGear => false,
-            })
-            .collect())
+        let legends = self.rules.deployment.legend_resources();
+        let mut actions = legends.payment_options(self.world(), actor, &board, Some(spending))?;
+        actions.retain(|&action| {
+            legends.useful(
+                self.world(),
+                action,
+                fee.price.energy > 0,
+                fee.price.power != PowerRequirement::None,
+            )
+        });
+        Ok(legends.expand_amounts(
+            self.world(),
+            &self.resources,
+            actor,
+            spending.during_showdown,
+            actions,
+            false,
+        ))
     }
 
     fn can_fund_trigger_fee(&self, capture: &CapturedTrigger, fee: &TriggerFee) -> Result<bool> {
@@ -384,17 +392,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let actor = capture.origin.actor;
         let legends = self.rules.deployment.legend_resources();
-        let mut preview = self.resources.clone();
-        for action in activations {
-            let resource = legends
-                .action_resource(self.world(), action)
-                .ok_or(MatchError::MissingSymbol(action.scope.resource()))?;
-            let current = preview
-                .amount(actor, resource)
-                .ok_or(PlayError::UnknownResource(resource))?;
-            preview.set(actor, resource, current.saturating_add(1))?;
-        }
-        Ok(self.quote_trigger_fee(capture, fee, &preview).is_some())
+        let Some(preview) =
+            legends.preview_credits(self.world(), &self.resources, actor, &activations)?
+        else {
+            return Ok(false);
+        };
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: self.battlefield_control(),
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        Ok(self.quote_trigger_fee(capture, fee, &preview).is_some()
+            || legends
+                .preview_exchange(
+                    self.world(),
+                    &preview,
+                    actor,
+                    &board,
+                    self.turn.priority().showdown().is_some(),
+                    &activations,
+                    |_, pools| self.quote_trigger_fee(capture, fee, pools),
+                )?
+                .is_some())
     }
 
     fn publish_trigger_resources(
@@ -470,6 +493,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             actor,
             action,
             &board,
+            next.turn.priority().showdown().is_some(),
         )?;
         next.capture_resource_activation(&added)?;
         let prompt = next

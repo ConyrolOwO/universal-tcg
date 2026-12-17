@@ -1,0 +1,88 @@
+card: riftbound:grandmaster-at-arms
+effects:
+  - kind: activated
+    id: rules-equip-detached
+    active_zones: [legend]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    targets:
+      - bind: host
+        count: [1, 1]
+        item_filter: &host
+          kind: all
+          filters:
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: card_type, card_type: unit}
+            - &board
+              kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+      - bind: equipment
+        count: [1, 1]
+        item_filter: &detached
+          kind: all
+          filters:
+            - &friendly_equipment
+              kind: all
+              filters:
+                - {kind: controlled_by, player: {kind: actor}}
+                - {kind: card_type, card_type: gear}
+                - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+                - *board
+            - &no_host
+              kind: compare
+              comparison: {kind: equal}
+              left:
+                kind: count
+                entities:
+                  kind: matching
+                  filter: {kind: related_from, relation: attached, entity: {kind: root_candidate}}
+              right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: attach
+          relation: attached
+          attachment: {kind: target, bind: equipment}
+          host: {kind: target, bind: host}
+          attachment_filter: *detached
+          host_filter: *host
+  - kind: activated
+    id: rules-equip-attached
+    active_zones: [legend]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+    targets:
+      - bind: host
+        count: [1, 1]
+        item_filter: *host
+      - bind: equipment
+        count: [1, 1]
+        item_filter: &attached
+          kind: all
+          filters:
+            - *friendly_equipment
+            - {kind: not, filter: *no_host}
+    body:
+      - op: emit_intent
+        intent:
+          kind: attach
+          relation: attached
+          attachment: {kind: target, bind: equipment}
+          host: {kind: target, bind: host}
+          attachment_filter: *attached
+          host_filter: *host

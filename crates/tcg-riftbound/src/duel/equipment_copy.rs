@@ -79,10 +79,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         eligibility: AttachmentEligibility,
     ) -> Result<HostStep<VmOutcome>> {
         if pack_symbol(self.pack, "relation", "bound_card") == Some(relation) {
-            let legal = eligibility == AttachmentEligibility::Eligible
-                && self.entity_zone(gear) == self.zones().owned(origin.actor, SeatZone::Banish)
-                && self.entity_zone(host) == self.zones().owned(origin.actor, SeatZone::Legend)
+            let legend = self.entity_zone(host)
+                == self.zones().owned(origin.actor, SeatZone::Legend)
                 && host == origin.source;
+            let donor = self.turn.priority().chain().last().is_some_and(|entry| {
+                origin.chain_item == Some(entry.id.get())
+                    && matches!(&entry.payload, Item::Trigger { prepared, .. }
+                        if prepared.capture.donor == host && prepared.capture.origin.source == origin.source)
+            });
+            let legal = eligibility == AttachmentEligibility::Eligible
+                && self.owner(gear).is_some_and(|owner| {
+                    self.entity_zone(gear) == self.zones().owned(owner, SeatZone::Banish)
+                })
+                && (legend || donor);
             if legal {
                 self.facts.set_relation(relation, gear, host, true);
             }
@@ -119,6 +128,39 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             },
             payload: CHOOSE_COPY,
         })
+    }
+
+    // Copy only the unit's printed rules as of attachment. A text grant is
+    // never itself a donor, so attaching several copies stays linear.
+    pub(super) fn snapshot_host_text(&mut self, gear: EntityRef, host: EntityRef) -> Result<()> {
+        self.facts.text_copies.retain(|copy| copy.gear != gear);
+        let Some(marker) = pack_symbol(self.pack, "trait", "copy_host_text") else {
+            return Ok(());
+        };
+        let Some(id) = self.card_definition(gear) else {
+            return Ok(());
+        };
+        let slots = &self.pack.cards[id.0 as usize].slots;
+        for slot in slots.start.to_native()..slots.start.to_native() + slots.len.to_native() {
+            let entry = &self.pack.bytecode.slots[slot as usize];
+            if !matches!(entry.kind, ArchivedSlotKind::StaticAbility)
+                || !matches!(entry.status, ArchivedSlotStatus::Executable)
+            {
+                continue;
+            }
+            let spec = read_static_spec(self.pack, id, slot)?;
+            if spec.layer.name == "traits" && spec.modifiers_for(&self.view(), gear, host)?.iter()
+                .any(|modifier| matches!(modifier, tcg_ir::vm::VmModifier::AddTrait(id) if *id == marker))
+            {
+                let definition = self.card_definition(host).ok_or(BallotError::StaleRequest)?;
+                let instance = self.equipment_copies.sequence.checked_add(1)
+                    .ok_or(VmError::Malformed("attachment copy sequence exhausted"))?;
+                self.equipment_copies.sequence = instance;
+                self.facts.text_copies.push(crate::board_view::TextCopy { gear, host, definition, instance });
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn copy_when_attached(&self, gear: EntityRef, host: EntityRef) -> Result<bool> {

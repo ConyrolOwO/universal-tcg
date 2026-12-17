@@ -52,6 +52,7 @@ impl CombatChoice {
 #[derive(Clone)]
 pub(super) enum PaidCardDestroy {
     Resource(AddedLegendResource, EntityRef),
+    Equipment(Box<ActivatedGear>, crate::priority::Timing, EntityRef),
     Spell(PendingSpellDestroy),
     Deployment(Box<PendingDeploymentDestroy>),
 }
@@ -60,6 +61,7 @@ impl PaidCardDestroy {
     fn source_and_target(&self) -> (SeatId, EntityRef, EntityRef) {
         match self {
             Self::Resource(added, object) => (added.actor, added.source, *object),
+            Self::Equipment(item, _, victim) => (item.paid.actor, item.paid.source, *victim),
             Self::Spell(paid) => {
                 let option = paid.option();
                 (option.actor, option.source, paid.target())
@@ -139,7 +141,11 @@ impl Resolution {
     pub(super) fn waiting_deployment_cost(&self) -> bool {
         matches!(
             self.card_cost,
-            Some(PaidCardDestroy::Deployment(_) | PaidCardDestroy::Resource(_, _))
+            Some(
+                PaidCardDestroy::Deployment(_)
+                    | PaidCardDestroy::Resource(_, _)
+                    | PaidCardDestroy::Equipment(..)
+            )
         )
     }
 
@@ -397,7 +403,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .card_cost
             .take()
             .expect("active card cost");
-        self.continue_card_cost_death(paid, next)
+        let submission = self.continue_card_cost_death(paid, next)?;
+        if let PrioritySubmission::Activation(id) = submission {
+            let actor = self
+                .turn
+                .priority()
+                .chain()
+                .last()
+                .ok_or(BallotError::StaleRequest)?
+                .controller;
+            self.capture_announced_targets(id, actor)?;
+        }
+        Ok(submission)
     }
 
     fn check_death_response(
@@ -441,6 +458,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             DeathProgress::Applied(receipt) => {
                 self.commit_death_receipt(&receipt)?;
                 let submission = match paid {
+                    PaidCardDestroy::Equipment(item, timing, _) => {
+                        let actor = item.paid.actor;
+                        let source = item.paid.source;
+                        let id = self.turn.priority_mut().announce(
+                            actor,
+                            timing,
+                            Item::Activation(*item),
+                        )?;
+                        self.capture_gear_activation(actor, source)?;
+                        PrioritySubmission::Activation(id)
+                    }
                     PaidCardDestroy::Resource(mut added, object) => {
                         added
                             .receipt
