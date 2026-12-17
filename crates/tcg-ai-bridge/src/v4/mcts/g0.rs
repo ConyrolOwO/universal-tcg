@@ -70,6 +70,7 @@ struct Landing<A> {
 pub(super) struct Frontier<A> {
     pub split: bool,
     pub scout: bool,
+    pub proposal: bool,
     adaptation: Adaptation,
     responses: Vec<Response>,
     pub elapsed: Duration,
@@ -118,6 +119,7 @@ impl<A> Frontier<A> {
         Self {
             split: false,
             scout: false,
+            proposal: false,
             adaptation: Adaptation::default(),
             responses: vec![],
             elapsed: Duration::ZERO,
@@ -196,7 +198,8 @@ impl<P: Position> Tree<P> {
             && self.path.last().is_some_and(|(id, _)| *id != self.cursor)
             && self.nodes[self.cursor].state.actor() == self.nodes[0].state.actor()
             && (self.nodes[self.cursor].state.main_turn() == self.nodes[0].state.main_turn()
-                || self.nodes[self.cursor].state.review_parameter())
+                || self.nodes[self.cursor].state.review_parameter()
+                || (g.proposal && self.nodes[self.cursor].state.proposal_parameter()))
             && self.nodes[self.cursor].policy.exhausted
             && self.path.iter().all(|(id, a)| {
                 let s = &self.nodes[*id].state;
@@ -269,6 +272,7 @@ impl<P: Position> Tree<P> {
         g.changed = false;
         g.trial = false;
         g.split = b.split_visits;
+        g.proposal = b.synergy_dfs_proposal;
         g.scout = false;
         g.adaptation = Adaptation::default();
         if let Some(a) = g.paired.pop_front() {
@@ -313,36 +317,94 @@ impl<P: Position> Tree<P> {
             if node.policy.edges.values().all(|e| e.traversals() > 0) {
                 continue;
             }
+            let acted = if b.synergy_continuation && !t.pending {
+                Self::acted_on_path(&self.nodes, &t.path, t.at)
+            } else {
+                Vec::new()
+            };
+            let mut visited_syn_keys = Vec::new();
+            if b.synergy_continuation && !t.pending {
+                for (a, e) in &node.policy.edges {
+                    if e.traversals() > 0
+                        && let Some(dkey) = node.state.synergy_dedup_key(a)
+                        && !visited_syn_keys.contains(&dkey)
+                    {
+                        visited_syn_keys.push(dkey);
+                    }
+                }
+            }
             let mut reps = BTreeMap::new();
             for (i, (a, e)) in node.policy.edges.iter().enumerate() {
                 if e.traversals() > 0 {
                     continue;
                 }
+                let dedup = if b.synergy_continuation && !t.pending {
+                    node.state.synergy_dedup_key(a)
+                } else {
+                    None
+                };
                 let Some(src) = (if t.pending {
                     Some((0, i))
+                } else if let Some((v, def)) = dedup {
+                    Some((v, (1usize << 31) | (def as usize)))
                 } else {
                     node.state.tactical_key(a)
                 }) else {
                     continue;
                 };
-                let rank =
+                let already_tried_card = dedup.is_some_and(|d| visited_syn_keys.contains(&d));
+                let (tier, is_loop) = if b.synergy_continuation && !t.pending && !already_tried_card
+                {
+                    node.state.synergy_continuation_tier(&acted, a)
+                } else {
+                    (0, false)
+                };
+                let base_rank =
                     0.08 * e.log_pi.max(-12.) + if node.state.mobility(a) { 0.52 } else { 0. };
-                let v = reps.entry(src).or_insert((a, rank));
-                if rank > v.1 {
-                    *v = (a, rank);
+                let cand = (a, base_rank, tier, is_loop);
+                let v = reps.entry(src).or_insert(cand);
+                if (tier, is_loop) > (v.2, v.3)
+                    || ((tier, is_loop) == (v.2, v.3) && base_rank > v.1)
+                {
+                    *v = cand;
                 }
             }
             if reps.is_empty() {
                 continue;
             }
             let mut pool: Vec<_> = reps.into_values().collect();
-            pool.sort_by(|a, b| b.1.total_cmp(&a.1));
+            pool.sort_by(|a, b| {
+                b.2.cmp(&a.2)
+                    .then_with(|| b.3.cmp(&a.3))
+                    .then_with(|| b.1.total_cmp(&a.1))
+            });
+            let active_span = if b.synergy_continuation {
+                let high = pool.iter().take_while(|x| x.2 >= 2).count();
+                if high > 0 {
+                    high
+                } else {
+                    let any_syn = pool.iter().take_while(|x| x.2 >= 1).count();
+                    if any_syn > 0 { any_syn } else { pool.len() }
+                }
+            } else {
+                pool.len()
+            };
             let offset = if g.salt.is_multiple_of(3) {
                 0
             } else {
-                (g.salt + t.effort) % pool.len()
+                (g.salt + t.effort) % active_span
             };
-            let (choice, rank) = pool[offset];
+            let (choice, rank, choice_tier, _) = pool[offset];
+            let proposal_bonus = if b.synergy_continuation
+                && b.synergy_dfs_proposal
+                && choice_tier > 0
+                && t.path.first().is_some_and(|(_, root_a)| {
+                    self.nodes[0].state.synergy_root_proposal_depth(root_a) >= 2
+                }) {
+                0.12
+            } else {
+                0.0
+            };
             // A non-Pass choice ends the probe. Re-enter the evaluated ballot
             // as a separately charged tree simulation, without declaring it forced.
             let score = if preferred == t.depth || (t.pending && t.effort == 0) {
@@ -352,6 +414,7 @@ impl<P: Position> Tree<P> {
             } + if t.pending && t.effort == 0 { 0.35 } else { 0. }
                 + t.hint.clamp(-1., 1.) * 0.55
                 + rank * 0.22
+                + proposal_bonus
                 - t.effort as f32 * 0.55
                 + 0.15 / (1. + node.visits as f32).sqrt();
             if best.as_ref().is_none_or(|&(_, _, s)| score > s) {

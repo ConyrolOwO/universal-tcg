@@ -40,6 +40,7 @@ fn sampled(pool: &EnvPool, budget: V4SearchBudget, count: usize) -> RiftSearch {
             hypotheses: None,
             weights: None,
             elapsed: Duration::ZERO,
+            synergy: None,
         },
     )
     .unwrap()
@@ -161,6 +162,7 @@ fn sampled_and_explicit_share_root_and_weight_actor_relative_values() {
                 hypotheses: None,
                 seed: 123,
                 elapsed: Duration::ZERO,
+                synergy: None,
             },
         )
         .unwrap()
@@ -179,7 +181,8 @@ fn sampled_and_explicit_share_root_and_weight_actor_relative_values() {
                     deadline_ms: 0,
                     ..settings()
                 },
-                elapsed: Duration::ZERO
+                elapsed: Duration::ZERO,
+                synergy: None,
             }
         )
         .is_err()
@@ -369,6 +372,8 @@ fn quiescence_follows_real_priority_and_preserves_forced_denominator() {
         first: Some(request.actor),
         pack,
         decks: None,
+        synergy: None,
+        synergy_cache: OnceLock::new(),
     };
     let pass = vec![Symbol::Verb(Verb::Pass), Symbol::Verb(Verb::Stop)];
     let Successor::Play(forced) = root().advance(&pass).unwrap() else {
@@ -460,4 +465,302 @@ fn quiescence_follows_real_priority_and_preserves_forced_denominator() {
         let i = out.actions.iter().position(|a| a == &pass).unwrap();
         assert_eq!(out.q_means[i], if expected_steps > 0 { 0.75 } else { 0.25 });
     }
+}
+
+fn synthetic_pack_sidecar(pack: &LoadedPack) -> Arc<LoadedSynergySidecar> {
+    use crate::synergy::{
+        sidecar::{SYNERGY_SIDECAR_MAGIC, SYNERGY_SIDECAR_VERSION, SynergySidecarMeta, hex_lower},
+        syn_bits,
+    };
+    let n = pack.card_ids.len();
+    let mut matrix = vec![0u16; n * n];
+    // Populate deterministic sparse non-trivial same-seat and answer edges across non-rune cards
+    // using card slot parity only (zero card-name hardcoding).
+    for a in 0..n {
+        if pack.quick_meta(CardDefId(a as u32)).is_rune {
+            continue;
+        }
+        for b in (a + 1)..n {
+            if pack.quick_meta(CardDefId(b as u32)).is_rune {
+                continue;
+            }
+            if (a * 131 + b * 17) % 19 == 0 {
+                matrix[a * n + b] |=
+                    syn_bits::TRIGGERS_FWD | syn_bits::SPECIFIC | syn_bits::LOOP;
+                matrix[b * n + a] |=
+                    syn_bits::TRIGGERS_REV | syn_bits::SPECIFIC | syn_bits::LOOP;
+            } else if (a * 73 + b * 29) % 11 == 0 {
+                matrix[a * n + b] |= syn_bits::ANSWERS_FWD;
+                matrix[b * n + a] |= syn_bits::ANSWERS_REV;
+            }
+        }
+    }
+    let meta = SynergySidecarMeta {
+        game_id: "riftbound".to_owned(),
+        pack_sha256: hex_lower(&pack.sha256),
+        card_count: n as u32,
+        card_ids: pack.card_ids.clone(),
+        suppressed_rules_mask: vec![0; n],
+        has_escape_hatch: vec![false; n],
+    };
+    let meta_bytes = serde_json::to_vec(&meta).unwrap();
+    let mut bytes = Vec::with_capacity(52 + meta_bytes.len() + matrix.len() * 2);
+    bytes.extend_from_slice(SYNERGY_SIDECAR_MAGIC);
+    bytes.extend_from_slice(&SYNERGY_SIDECAR_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&pack.sha256);
+    bytes.extend_from_slice(&(n as u32).to_le_bytes());
+    bytes.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&meta_bytes);
+    for &c in &matrix {
+        bytes.extend_from_slice(&c.to_le_bytes());
+    }
+    Arc::new(LoadedSynergySidecar::from_bytes(&bytes).unwrap())
+}
+
+#[test]
+fn stage1a2_off_mode_bit_exact_and_zero_q_logpi_contamination() {
+    let Some((pack_path, decks_dir)) = crate::tests::real_pack_and_decks() else {
+        return;
+    };
+    let mut env =
+        EnvPool::new(&pack_path, &decks_dir, 1, OppDecklistVisibility::KnownToViewer).unwrap();
+    env.reset(&[(14, 31, 3001)]).unwrap();
+    for _ in 0..2 {
+        let p = env
+            .decision(0)
+            .unwrap()
+            .encode(&BridgeAction::Set(vec![]))
+            .unwrap();
+        env.step(&[(0, p)]).unwrap();
+    }
+    let root_actor = env.root(0).unwrap().request.actor.index();
+    let sidecar = synthetic_pack_sidecar(env.root(0).unwrap().pack);
+
+    let run_with = |budget: V4SearchBudget, syn: Option<Arc<LoadedSynergySidecar>>| {
+        let mut s = start(
+            env.root(0).unwrap(),
+            SearchInput {
+                budget,
+                worlds: Worlds::Sampled(2),
+                seed: 20261218,
+                hypotheses: None,
+                weights: None,
+                elapsed: Duration::ZERO,
+                synergy: syn,
+            },
+        )
+        .unwrap();
+        while !s.check_stop() {
+            let evals: Vec<_> = s
+                .leaves()
+                .map(|q| {
+                    let n = q.sequences.len();
+                    let raw_weights: Vec<f64> = (0..n)
+                        .map(|idx| (-0.35 * (idx as f64)).exp())
+                        .collect();
+                    let sum: f64 = raw_weights.iter().sum();
+                    let scores = q
+                        .sequences
+                        .iter()
+                        .zip(raw_weights)
+                        .map(|(a, w)| (a.clone(), ((w / sum) as f32).ln()))
+                        .collect();
+                    let v = if q.world.viewer == root_actor {
+                        0.25
+                    } else {
+                        -0.25
+                    };
+                    Evaluation {
+                        id: q.id,
+                        value: v,
+                        scores,
+                    }
+                })
+                .collect();
+            s.apply(evals).unwrap();
+        }
+        s.finish().unwrap()
+    };
+
+    let base_budget = V4SearchBudget {
+        deadline_ms: 30000,
+        sims_per_world: 12,
+        exploration: "first_visit".into(),
+        first_budget: 8,
+        unified_fold: true,
+        skip_forced: true,
+        local_parameters: true,
+        fast_pass: 4,
+        ..Default::default()
+    };
+
+    let out_off_none = run_with(base_budget.clone(), None);
+    let out_off_with_sidecar = run_with(base_budget.clone(), Some(Arc::clone(&sidecar)));
+
+    // 1. Off-mode bit-exact equivalence (with or without sidecar loaded):
+    assert_eq!(out_off_none.actions, out_off_with_sidecar.actions);
+    assert_eq!(out_off_none.best_action, out_off_with_sidecar.best_action);
+    assert_eq!(out_off_none.log_pi, out_off_with_sidecar.log_pi);
+    assert_eq!(out_off_none.prior, out_off_with_sidecar.prior);
+    assert_eq!(
+        out_off_none.per_world_visits,
+        out_off_with_sidecar.per_world_visits
+    );
+    assert_eq!(out_off_none.per_world_q, out_off_with_sidecar.per_world_q);
+    assert_eq!(
+        out_off_none.improved_policy,
+        out_off_with_sidecar.improved_policy
+    );
+
+    // 2. Enabled mode zero log_pi / prior / Q contamination:
+    let on_budget = V4SearchBudget {
+        synergy_continuation: true,
+        synergy_quota: 4,
+        ..base_budget
+    };
+    let out_on = run_with(on_budget, Some(sidecar));
+    assert_eq!(out_on.actions, out_off_none.actions);
+    assert_eq!(
+        out_on.log_pi, out_off_none.log_pi,
+        "synergy_continuation must never alter raw model log_pi"
+    );
+    assert_eq!(
+        out_on.prior, out_off_none.prior,
+        "synergy_continuation must never alter normalized model priors"
+    );
+    for (w_visits, w_qs) in out_on.per_world_visits.iter().zip(&out_on.per_world_q) {
+        for (&v, &q) in w_visits.iter().zip(w_qs) {
+            // Every leaf returned +0.25 from root_actor's perspective -> every visited edge must have exact Q = 0.25!
+            assert!(
+                (q - 0.25).abs() < 1e-6,
+                "visited={v} edge Q must equal exact backed-up value 0.25 without synergy bias, got {q}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stage1a2_hidden_zone_permutation_zero_diff() {
+    let Some((pack_path, decks_dir)) = crate::tests::real_pack_and_decks() else {
+        return;
+    };
+    let mut env =
+        EnvPool::new(&pack_path, &decks_dir, 1, OppDecklistVisibility::KnownToViewer).unwrap();
+    env.reset(&[(14, 31, 4242)]).unwrap();
+    for _ in 0..2 {
+        let p = env
+            .decision(0)
+            .unwrap()
+            .encode(&BridgeAction::Set(vec![]))
+            .unwrap();
+        env.step(&[(0, p)]).unwrap();
+    }
+    let r = env.root(0).unwrap();
+    let actor = r.request.actor;
+    let opp_deck = r.decks.unwrap()[1 - usize::from(actor.index())];
+    let sidecar = synthetic_pack_sidecar(r.pack);
+
+    let plan = WorldPlan::new(
+        r.session,
+        r.request,
+        r.pack,
+        r.first,
+        r.history.for_viewer(actor),
+        r.own,
+        OpponentDeck::KnownToViewer(opp_deck),
+    )
+    .unwrap();
+
+    // Sample two distinct hidden opponent hand + hidden deck assignments sharing the exact same public state:
+    let assign_a = plan.sample(10001).unwrap();
+    let assign_b = plan.sample(99999).unwrap();
+    assert_ne!(
+        assign_a, assign_b,
+        "distinct seeds must permute hidden hand/deck assignments"
+    );
+
+    let make_pos = |assign: &WorldAssignment, world_seed: u64| {
+        let session = plan.submit(assign, world_seed).unwrap();
+        let history = r.history.for_search(&session, actor);
+        RiftPosition {
+            fold_equivalent_runes: true,
+            suppress_basic_runes: r.suppress_basic_runes,
+            session,
+            request: r.request,
+            history,
+            first: r.first,
+            pack: r.pack,
+            decks: r.decks.map(|pair| Arc::new(pair.map(Clone::clone))),
+            synergy: Some(Arc::clone(&sidecar)),
+            synergy_cache: OnceLock::new(),
+        }
+    };
+
+    let pos_a = make_pos(&assign_a, 777);
+    let pos_b = make_pos(&assign_b, 888);
+    let proj_a = pos_a.project(4096, false, Instant::now() + Duration::from_secs(10)).unwrap();
+    let proj_b = pos_b.project(4096, false, Instant::now() + Duration::from_secs(10)).unwrap();
+    assert_eq!(proj_a.actions, proj_b.actions);
+
+    let acted_sample: Vec<u32> = (0..12).collect();
+    for act in &proj_a.actions {
+        assert_eq!(
+            pos_a.action_public_card_defs(act),
+            pos_b.action_public_card_defs(act),
+            "action_public_card_defs leaked hidden opponent zone state"
+        );
+        assert_eq!(
+            pos_a.synergy_continuation_tier(&acted_sample, act),
+            pos_b.synergy_continuation_tier(&acted_sample, act),
+            "synergy_continuation_tier leaked hidden opponent zone state"
+        );
+        assert_eq!(
+            pos_a.synergy_root_proposal_depth(act),
+            pos_b.synergy_root_proposal_depth(act),
+            "synergy_root_proposal_depth leaked hidden opponent zone state"
+        );
+    }
+
+    // Run 1-turn root exploration across both hidden-permuted worlds (sims_per_world = 8, max_depth = 1 so no random draw diverges):
+    let run_single_world = |assign: &WorldAssignment| {
+        let mut s = start(
+            env.root(0).unwrap(),
+            SearchInput {
+                budget: V4SearchBudget {
+                    deadline_ms: 30000,
+                    sims_per_world: 8,
+                    max_depth: 1,
+                    exploration: "first_visit".into(),
+                    first_budget: 8,
+                    synergy_continuation: true,
+                    synergy_quota: 4,
+                    synergy_dfs_proposal: true,
+                    unified_fold: true,
+                    skip_forced: true,
+                    ..Default::default()
+                },
+                worlds: Worlds::Explicit(std::slice::from_ref(assign)),
+                seed: 555,
+                hypotheses: None,
+                weights: None,
+                elapsed: Duration::ZERO,
+                synergy: Some(Arc::clone(&sidecar)),
+            },
+        )
+        .unwrap();
+        while !s.check_stop() {
+            let evals = fixed_scores(&s, actor.index());
+            s.apply(evals).unwrap();
+        }
+        s.finish().unwrap()
+    };
+
+    let out_a = run_single_world(&assign_a);
+    let out_b = run_single_world(&assign_b);
+    assert_eq!(
+        out_a.per_world_visits, out_b.per_world_visits,
+        "hidden zone permutation must produce 0 visit diff"
+    );
+    assert_eq!(out_a.best_action, out_b.best_action);
+    assert_eq!(out_a.improved_policy, out_b.improved_policy);
 }

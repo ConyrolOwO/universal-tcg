@@ -13,12 +13,14 @@ use crate::{
         },
         pack_store::LoadedDeck,
     },
+    synergy::LoadedSynergySidecar,
     v4::mcts::{Evaluation, EvaluationKind, V4SearchBudget},
 };
 use numpy::IntoPyArray;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::{
     collections::BTreeSet,
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -72,7 +74,10 @@ fn budget(options: Option<&Bound<'_, PyDict>>) -> PyResult<V4SearchBudget> {
             protect_responses,
             c_puct,
             risk_lambda,
-            root_gumbel_scale
+            root_gumbel_scale,
+            synergy_continuation,
+            synergy_quota,
+            synergy_dfs_proposal
         );
     }
     b.validate().map_err(bad)?;
@@ -121,7 +126,7 @@ impl PySearch {
 #[pymethods]
 impl PySearch {
     #[new]
-    #[pyo3(signature=(pool,slots,*,num_worlds=16,seed=0,options=None,assignments=None,weights=None,hypotheses=None,elapsed_us=0))]
+    #[pyo3(signature=(pool,slots,*,num_worlds=16,seed=0,options=None,assignments=None,weights=None,hypotheses=None,elapsed_us=0,synergy_sidecar=None,synergy_permute_seed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pool: &Feat4EnvPool,
@@ -133,9 +138,14 @@ impl PySearch {
         weights: Option<Vec<Vec<f32>>>,
         hypotheses: Option<Vec<Vec<usize>>>,
         elapsed_us: u64,
+        synergy_sidecar: Option<String>,
+        synergy_permute_seed: Option<u64>,
     ) -> PyResult<Self> {
         let started = Instant::now();
         let mut budget = budget(options)?;
+        if synergy_permute_seed.is_some() && synergy_sidecar.is_none() {
+            return Err(bad("synergy_permute_seed requires synergy_sidecar"));
+        }
         if slots.is_empty()
             || slots.iter().collect::<BTreeSet<_>>().len() != slots.len()
             || [
@@ -168,8 +178,21 @@ impl PySearch {
             }
         }
         let mut searches = Vec::new();
+        let mut loaded_synergy = None;
         for (i, slot) in slots.into_iter().enumerate() {
             let root = pool.root(slot)?;
+            if loaded_synergy.is_none()
+                && let Some(ref sidecar_path) = synergy_sidecar
+            {
+                loaded_synergy = Some(
+                    LoadedSynergySidecar::load_cached_for_pack(
+                        Path::new(sidecar_path),
+                        root.pack,
+                        synergy_permute_seed,
+                    )
+                    .map_err(bad)?,
+                );
+            }
             let decks: Option<Vec<&LoadedDeck>> = hypotheses
                 .as_ref()
                 .map(|rows| {
@@ -188,6 +211,7 @@ impl PySearch {
                 seed: seed.wrapping_add(slot as u64),
                 hypotheses: decks.as_deref(),
                 elapsed: Duration::from_micros(elapsed_us).saturating_add(started.elapsed()),
+                synergy: loaded_synergy.clone(),
             };
             searches.push((slot, mcts::start(root, input).map_err(bad)?));
         }
