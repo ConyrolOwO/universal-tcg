@@ -43,7 +43,7 @@ def _decks(folder: Path, expected: int) -> list[dict]:
     return decks
 
 
-def _pool(ext, pack, decks, envs, deck_summary):
+def _pool(ext, pack, decks, envs, deck_summary, *, enable_transition=False):
     # 原生桥只读目录第一层。临时文件前缀固定索引，不改写赛事源文件。
     with tempfile.TemporaryDirectory(prefix="v7-ood-") as folder:
         for index, deck in enumerate(decks):
@@ -54,6 +54,7 @@ def _pool(ext, pack, decks, envs, deck_summary):
             envs,
             known_to_viewer=True,
             use_deck_summary=deck_summary,
+            **({"enable_transition": True} if enable_transition else {}),
             **common.RULES.pool_kwargs(),
         )
     common.RULES.check_pool(pool)
@@ -257,8 +258,16 @@ def main(argv: list[str] | None = None) -> None:
     args.num_envs = min(args.num_envs, len(games))
     device, files, ext, record = common._setup(args, ood=True)
     roles = (*_ARMS, "rival")
-    deck_summary = any(read_v4_config_from_safetensors(files[k]).use_deck_summary for k in roles)
-    pool = _pool(ext, files["ood_pack"], ood + rivals, args.num_envs, deck_summary)
+    configs = {k: read_v4_config_from_safetensors(files[k]) for k in roles}
+    record.update(common.arena._decode_report("step_greedy", **configs))
+    pool = _pool(
+        ext,
+        files["ood_pack"],
+        ood + rivals,
+        args.num_envs,
+        any(c.use_deck_summary for c in configs.values()),
+        enable_transition=any(c.transition_dim for c in configs.values()),
+    )
     table = common._table(pool, files, record)
     models = {role: common._controller(role, pool, files, table, device, record, cross_pack=True) for role in roles}
 

@@ -32,9 +32,12 @@ pub(crate) mod consequence;
 mod g1_cases;
 #[path = "restricted.rs"]
 mod restricted;
+#[path = "transition.rs"]
+mod transition;
+pub use transition::{TransitionBatch, TransitionBudget};
 
 type Rng = Xoshiro256PlusPlus;
-type Session = RiftboundSession<'static, Rng>;
+pub(super) type Session = RiftboundSession<'static, Rng>;
 /// A row is [kind, value, viewer, request]. Nonpointers have zero scope.
 pub type WirePath = Vec<[u64; 4]>;
 const VERBS: [Verb; 32] = {
@@ -205,6 +208,7 @@ pub struct TacticalBatch {
 }
 
 pub struct ObserveLegalBatch {
+    pub transition: Option<TransitionBatch>,
     pub forced_slots: Vec<u64>,
     pub forced_paths: Vec<Vec<Symbol>>,
     pub model_slots: Vec<u64>,
@@ -303,6 +307,7 @@ pub struct EnvPool {
     slots: Vec<Option<Slot>>,
     visibility: OppDecklistVisibility,
     enable_privileged: bool,
+    transition: Option<transition::Config>,
     fold_equivalent_runes: bool,
     skip_forced: bool,
     suppress_basic_runes: bool,
@@ -351,6 +356,7 @@ impl EnvPool {
             slots: vec![None; size],
             visibility,
             enable_privileged: false,
+            transition: None,
             fold_equivalent_runes: false,
             skip_forced: false,
             suppress_basic_runes: payment_version == PaymentVersion::Auto,
@@ -363,6 +369,11 @@ impl EnvPool {
     pub fn with_privileged(mut self, enabled: bool) -> Self {
         self.enable_privileged = enabled;
         self
+    }
+    /// Enable the separate public action sidecar, without changing the world or policy ballot.
+    pub fn with_transition(mut self, budget: TransitionBudget) -> Result<Self, String> {
+        self.transition = Some(transition::Config::new(self.pack, budget)?);
+        Ok(self)
     }
     /// Collapse strictly equivalent public basic rune actions to canonical representatives.
     pub fn with_fold_equivalent_runes(mut self, enabled: bool) -> Self {
@@ -1078,6 +1089,16 @@ impl EnvPool {
         slots: &[usize],
         limit: usize,
     ) -> Result<ObserveLegalBatch, String> {
+        self.observe_and_legal_batch_with_transition(slots, limit, true)
+    }
+
+    /// One-pass Rayon observation + legal action enumeration with per-call transition summary control.
+    pub fn observe_and_legal_batch_with_transition(
+        &mut self,
+        slots: &[usize],
+        limit: usize,
+        compute_transition: bool,
+    ) -> Result<ObserveLegalBatch, String> {
         let mut selected = BTreeSet::new();
         for &id in slots {
             if !selected.insert(id) {
@@ -1093,6 +1114,7 @@ impl EnvPool {
                 id: usize,
                 world: Box<UniversalWorldIr>,
                 exhaustive: bool,
+                transition: Option<Vec<transition::Features>>,
                 paths: Vec<Vec<Symbol>>,
                 masks: Vec<Vec<Symbol>>,
             },
@@ -1102,6 +1124,11 @@ impl EnvPool {
         let catalog = &self.catalog;
         let visibility = self.visibility;
         let fold_runes = self.fold_equivalent_runes;
+        let transition_cfg = if compute_transition {
+            self.transition
+        } else {
+            None
+        };
         let mut work: Vec<(usize, &mut Slot)> = self
             .slots
             .iter_mut()
@@ -1130,10 +1157,20 @@ impl EnvPool {
                     id,
                     world: Box::new(codec.into_world()),
                     exhaustive: false,
+                    transition: None,
                     paths: Vec::new(),
                     masks: Vec::new(),
                 };
             }
+            let transition = match (&transition_cfg, &slot.state) {
+                (Some(config), State::Main(session, req)) if config.accepts(paths.len()) => {
+                    match config.evaluate(pack, session, *req, &codec, &paths) {
+                        Ok(rows) => Some(rows),
+                        Err(e) => return SlotOutcome::Err(id, format!("transition: {e}")),
+                    }
+                }
+                _ => None,
+            };
             let mut cache: BTreeMap<&[Symbol], Vec<Symbol>> = BTreeMap::new();
             let total_syms: usize = paths.iter().map(Vec::len).sum();
             let mut slot_masks = Vec::with_capacity(total_syms);
@@ -1151,6 +1188,7 @@ impl EnvPool {
                 id,
                 world: Box::new(codec.into_world()),
                 exhaustive: true,
+                transition,
                 paths,
                 masks: slot_masks,
             }
@@ -1166,6 +1204,7 @@ impl EnvPool {
         let mut worlds = Vec::new();
         let mut exhaustive = Vec::new();
         let mut frame_offsets = vec![0u64];
+        let mut transition = transition_cfg.map(|_| TransitionBatch::default());
         let mut paths = Vec::new();
         let mut masks = Vec::new();
         let mut errors = Vec::new();
@@ -1179,9 +1218,13 @@ impl EnvPool {
                     id,
                     world,
                     exhaustive: ex,
+                    transition: rows,
                     paths: slot_paths,
                     masks: slot_masks,
                 } => {
+                    if let Some(batch) = &mut transition {
+                        batch.push(rows, slot_paths.len());
+                    }
                     model_slots.push(id as u64);
                     worlds.push(*world);
                     exhaustive.push(ex);
@@ -1193,6 +1236,7 @@ impl EnvPool {
             }
         }
         Ok(ObserveLegalBatch {
+            transition,
             forced_slots,
             forced_paths,
             model_slots,

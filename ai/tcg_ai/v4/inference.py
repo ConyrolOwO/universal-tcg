@@ -27,6 +27,24 @@ _Packed = dict[str, np.ndarray]
 _Reply = tuple[int, int, float, list[float], list[list[list[int]]]]
 
 
+def transition_inputs(model: V4Model, batch: dict) -> dict:
+    """按当前控制器提取重排输入，异构换席时不给旧策略传入旁路
+
+    Args:
+        model: 本轮执行评分的控制器。
+        batch: 环境返回的动作批次。
+
+    Returns:
+        可直接传给路径评分接口的关键字参数。
+
+    Raises:
+        KeyError: 启用重排的控制器缺少环境过渡特征或有效位。
+    """
+    if not model.config.transition_dim:
+        return {}
+    return {"transition_feat": batch["transition_feat"], "trans_valid": batch["trans_valid"]}
+
+
 def enumerate_actions(pool: Any, observation: dict, *, limit: int = 4096) -> tuple[_Packed, np.ndarray, _Packed]:
     """枚举当前活动帧的完整动作并一次批查对应的原生前缀掩码
 
@@ -132,8 +150,12 @@ def evaluate_mcts_wave(
             source = dict(_tables(source, columns), abi=source["abi"])
         source = dict(source, slot_ids=np.arange(len(rows)))
     offsets = wave["sequence_offsets"]
+    extra = {}
+    if "transition_feat" in wave and model.config.transition_dim:
+        extra = transition_inputs(model, wave)
+        extra["trans_valid"] = np.asarray(extra["trans_valid"]) & np.array([r[2] == "enumerate" for r in rows])
     # 普通枚举行保持原批量策略与验证。加宽时其他行数、页长均可能变化，不能沿用批内表征。
-    if buffers is not None and offsets[-1] and all(r[2] == "enumerate" for r in rows):
+    if buffers is not None and not extra and offsets[-1] and all(r[2] == "enumerate" for r in rows):
         host = adapt_batch(source, columns=columns, device="cpu", paged=paged, config=model.config)
         batch = buffers._world(host, device)
         mark("pack_h2d_us")
@@ -150,7 +172,7 @@ def evaluate_mcts_wave(
         mark("encoder_us")
         log_pi_gpu: torch.Tensor | None = None
         if offsets[-1]:
-            log_pi_gpu = model.decoder.score_log_probs(encoded, wave["sequences"], offsets, wave["masks"])
+            log_pi_gpu = model.decoder.score_log_probs(encoded, wave["sequences"], offsets, wave["masks"], **extra)
             mark("teacher_forcing_us")
         values = encoded.value.tolist()
         teacher = log_pi_gpu.tolist() if log_pi_gpu is not None else []

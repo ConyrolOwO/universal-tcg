@@ -19,6 +19,7 @@ from torch.nn import functional as F
 
 from tcg_ai.v4.model import V4Model
 from tcg_ai.v4.privileged import PrivilegedCritic
+from tcg_ai.v4.reranker import TransitionReranker
 
 if TYPE_CHECKING:
     from torch.optim import Optimizer
@@ -112,6 +113,11 @@ def target_projection_names(model: _Model, *, top_encoder_layers: int | None = N
         raise ValueError("expected shared verb embedding and disabled deck summary")
     if set(model._modules) != {"encoder", "decoder"} or any(isinstance(m, PrivilegedCritic) for m in model.modules()):
         raise ValueError("unexpected auxiliary module in public model")
+    if model.config.transition_dim:
+        if type(model.decoder.reranker) is not TransitionReranker:
+            raise ValueError("expected decoder.reranker for trans28.v1")
+    elif model.decoder.reranker is not None:
+        raise ValueError("unexpected decoder.reranker without transition features")
 
     depth = len(model.encoder.layers)
     n_enc = default_top_encoder_layers(depth) if top_encoder_layers is None else top_encoder_layers
@@ -180,10 +186,18 @@ def _layers(model: _Model) -> dict[str, _LoraLinear]:
     return ordered
 
 
+def _reranker_params(model: _Model) -> dict[str, nn.Parameter]:
+    if type(model) is V4Model and model.config.transition_dim:
+        return dict(model.decoder.reranker.named_parameters(prefix="decoder.reranker"))
+    return {}
+
+
 def _params(model: _Model) -> dict[str, nn.Parameter]:
-    return {
+    params = {
         f"{name}.{key}": getattr(layer, key) for name, layer in _layers(model).items() for key in ("lora_a", "lora_b")
     }
+    params.update(_reranker_params(model))
+    return params
 
 
 def inject(
@@ -193,7 +207,7 @@ def inject(
     seed: int = 0,
     top_encoder_layers: int | None = None,
 ) -> _Model:
-    """冻结原有全部主干参数并原地注入初始增量为零的低秩旁路
+    """冻结主干，原地注入零增量低秩旁路，启用过渡特征时整块微调重排头
 
     Args:
         model: 已加载基础权重的公开模型或独立特权评论器（参数保持 FP32）。
@@ -216,9 +230,13 @@ def inject(
         raise ValueError("expected unadapted FP32 linear projections")
 
     # 被适配的权重存储必须全局唯一，避免合并导出时共享别名互相覆盖。
+    reranker = _reranker_params(model)
+    if any(p.dtype != torch.float32 for p in reranker.values()):
+        raise ValueError("expected FP32 reranker parameters")
     weights = {_storage_key(mod.weight) for mod in targets.values()}
+    weights.update(_storage_key(p) for p in reranker.values())
     total_refs = sum(_storage_key(p) in weights for _, p in model.named_parameters(remove_duplicate=False))
-    if len(weights) != len(targets) or total_refs != len(weights):
+    if len(weights) != len(targets) + len(reranker) or total_refs != len(weights):
         raise ValueError("cannot adapt tied projections")
 
     rng = torch.Generator(device="cpu").manual_seed(seed)
@@ -226,6 +244,8 @@ def inject(
         layers = {name: _LoraLinear(layer, rank, rng) for name, layer in targets.items()}
     model.requires_grad_(False)
     model.zero_grad(set_to_none=True)
+    for param in reranker.values():
+        param.requires_grad_(True)
     for name, layer in layers.items():
         _replace_submodule(model, name, layer)
     assert_isolated(model)
@@ -237,10 +257,10 @@ def assert_isolated(model: _Model, optimizer: Optimizer | None = None) -> int:
 
     Args:
         model: 已注入 LoRA 旁路的模型。
-        optimizer: 可选的仅管理该模型 LoRA 参数的优化器。
+        optimizer: 可选的仅管理该模型低秩旁路及重排头参数的优化器。
 
     Returns:
-        可训练 LoRA 标量总数。
+        可训练增量标量总数。
 
     Raises:
         ValueError: 旁路缺失、冻结主干出现梯度、参数存储别名或优化器越界。
@@ -262,7 +282,7 @@ def assert_isolated(model: _Model, optimizer: Optimizer | None = None) -> int:
 
 
 def trainable_parameters(model: _Model) -> list[nn.Parameter]:
-    """按模块注册顺序返回仅含 LoRA 旁路的可训练参数列表
+    """按模块注册顺序返回低秩旁路与可选重排头的可训练参数列表
 
     Args:
         model: 已注入 LoRA 旁路的模型。
@@ -275,13 +295,13 @@ def trainable_parameters(model: _Model) -> list[nn.Parameter]:
 
 
 def adapter_state_dict(model: _Model) -> dict[str, Tensor]:
-    """提取仅含 LoRA 参数且与原存储完全解耦的 CPU 状态字典
+    """提取与原存储完全解耦的专精增量 CPU 状态字典
 
     Args:
         model: 已注入 LoRA 旁路的公开模型或独立特权评论器。
 
     Returns:
-        键为 `<layer>.lora_a` / `<layer>.lora_b` 的连续 CPU 张量字典。
+        键为 `<layer>.lora_a`、`<layer>.lora_b` 和可选 `decoder.reranker.*` 的连续 CPU 张量字典。
     """
     return {name: p.detach().to(device="cpu", copy=True).contiguous() for name, p in _params(model).items()}
 
@@ -302,11 +322,11 @@ def _validate_adapter_tensors(state: Mapping[str, Tensor], params: Mapping[str, 
 
 @torch.no_grad()
 def load_adapter_state_dict(model: _Model, state: Mapping[str, Tensor]) -> _Model:
-    """校验整份快照后原位恢复 LoRA 权重并保留优化器参数引用
+    """校验整份快照后原位恢复低秩旁路和重排头权重，保留优化器参数引用
 
     Args:
         model: 已注入 LoRA 旁路的目标模型。
-        state: 仅含低秩旁路参数的字典。
+        state: 仅含专精增量参数的字典。
 
     Returns:
         原模型对象。
@@ -343,7 +363,7 @@ def merged_state_dict(model: _Model) -> dict[str, Tensor]:
 def merge_into_plain(adapted: _Model, plain: _Model) -> _Model:
     """在卡内 HBM 原位将已适配模型的合并权重刷新至同构常规推理副本
 
-    仅更新挂载了 LoRA 的线性层 `.weight`（零主机往返、零新字典全量拷贝）。
+    仅更新挂载了 LoRA 的线性层 `.weight` 和可选重排头（零主机往返）。
 
     Args:
         adapted: 已注入 LoRA 旁路的训练模型。
@@ -357,11 +377,16 @@ def merge_into_plain(adapted: _Model, plain: _Model) -> _Model:
     """
     if any(isinstance(m, _LoraLinear) for m in plain.modules()):
         raise ValueError("plain target model must not contain _LoraLinear modules")
+    source, target = _reranker_params(adapted), _reranker_params(plain)
+    if source.keys() != target.keys() or any(p.shape != target[k].shape for k, p in source.items()):
+        raise ValueError("plain reranker mismatch")
     for name, layer in _layers(adapted).items():
         dst_mod = plain.get_submodule(name)
         if type(dst_mod) is not nn.Linear or dst_mod.weight.shape != layer.weight.shape:
             raise ValueError(f"plain submodule mismatch at {name}")
         dst_mod.weight.copy_(layer._effective())
+    for name, param in source.items():
+        target[name].copy_(param)
     return plain
 
 
@@ -403,19 +428,20 @@ def adapter_movement_metrics(model: V4Model, base_state: Mapping[str, Tensor]) -
     changed_bf16 = 0
     total_elems = 0
 
-    for name, layer in layers.items():
-        key = f"{name}.weight"
-        base_w = base_state[key].detach().to(device=layer.weight.device, dtype=torch.float32)
-        eff_w = layer._effective().detach().float()
+    weights = {f"{name}.weight": layer._effective() for name, layer in layers.items()}
+    weights.update(_reranker_params(model))
+    for key, weight in weights.items():
+        base_w = base_state[key].detach().to(device=weight.device, dtype=torch.float32)
+        eff_w = weight.detach().float()
         diff = eff_w - base_w
         d2 = float(diff.double().square().sum().item())
         b2 = float(base_w.double().square().sum().item())
         sq_delta_all += d2
         sq_base_all += b2
-        if name.startswith("decoder."):
+        if key.startswith("decoder."):
             sq_delta_dec += d2
             sq_base_dec += b2
-        elif name.startswith("encoder.value_head."):
+        elif key.startswith("encoder.value_head."):
             sq_delta_val += d2
             sq_base_val += b2
         else:
@@ -455,6 +481,8 @@ def _metadata(model: _Model, base_sha256: str, deck_id: str | int) -> dict[str, 
     if type(model) is V4Model:
         meta["d_model"] = str(model.config.d_model)
         meta["encoder_layers"] = str(model.config.encoder_layers)
+        if model.config.transition_dim:
+            meta["transition_dim"] = str(model.config.transition_dim)
     return meta
 
 

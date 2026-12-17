@@ -4,6 +4,7 @@ mod codec;
 pub mod env;
 mod history;
 pub mod mcts;
+mod sandbox;
 pub use history::{HistoryView, PublicHistory};
 mod world;
 pub use codec::{CandidateClass, RequestCodec, Symbol, classify};

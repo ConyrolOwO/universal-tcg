@@ -46,6 +46,7 @@ from tcg_ai.v4.checkpoint import (
     load_v4_inference_safetensors,
     read_v4_config_from_safetensors,
     save_v4_inference_safetensors,
+    warm_start_with_new_modules,
 )
 from tcg_ai.v4.decoder import beam_search
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
@@ -446,18 +447,30 @@ def _reset_and_fold_slots(
     return err_cnt, done_cnt
 
 
+def _model_has_active_reranker(model: V4Model) -> bool:
+    reranker = model.decoder.reranker
+    if not model.config.transition_dim or reranker is None:
+        return False
+    return bool(reranker.out.weight.count_nonzero().item())
+
+
 def _prefetch_group_cpu(
     pool,
     slots: list[int],
     *,
     limit: int,
     config: V4ModelConfig,
+    compute_transition: bool = True,
     timing: Stage2Timing | None = None,
 ) -> tuple[dict[str, Any], Any, np.ndarray | None]:
     """为指定槽位组预执行 Rust 公开观察枚举与 CPU `PreparedBatch` 分桶（供 `pipe0` 重叠使用）"""
     if timing is not None:
         timing.start()
-    batch = pool.observe_and_legal_batch(slots, limit=limit)
+    batch = (
+        pool.observe_and_legal_batch(slots, limit=limit)
+        if compute_transition
+        else pool.observe_and_legal_batch(slots, limit=limit, compute_transition=False)
+    )
     if timing is not None:
         timing.stop("rollout_rust")
     if len(batch["model_slots"]) == 0:
@@ -494,6 +507,7 @@ def _select_group_actions(
     next_prefetch_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None,
     rare_slots: set[int] | None = None,
     response_slots: set[int] | None = None,
+    compute_transition: bool = True,
 ) -> tuple[dict[int, tuple[FrameRecord, float, float, bool]], list[int]]:
     """对同策略槽位组执行一次 Rust 批量观察枚举与 GPU 前向，返回逐槽决策记录与异常槽"""
     out: dict[int, tuple[FrameRecord, float, float, bool]] = {}
@@ -503,12 +517,17 @@ def _select_group_actions(
             next_prefetch_box.append(next_group_prefetch_fn())
         return out, errored
 
+    need_transition = bool(runner.config.transition_dim) and (is_learner_group or compute_transition)
     if prefetched_cpu is not None:
         batch, prepared_world, crit_flags = prefetched_cpu
     else:
         if timing is not None:
             timing.start()
-        batch = pool.observe_and_legal_batch(slots, limit=limit)
+        batch = (
+            pool.observe_and_legal_batch(slots, limit=limit)
+            if need_transition
+            else pool.observe_and_legal_batch(slots, limit=limit, compute_transition=False)
+        )
         if timing is not None:
             timing.stop("rollout_rust")
         prepared_world = None
@@ -561,6 +580,7 @@ def _select_group_actions(
 
     dec_ev_start: torch.cuda.Event | None = None
     dec_ev_end: torch.cuda.Event | None = None
+    use_transition = need_transition and ("transition_feat" in batch)
     with torch.inference_mode(), torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
         encoded = runner.encode(world_batch)
         v_probs_gpu = encoded.v_pub_logit.float().sigmoid()
@@ -575,7 +595,17 @@ def _select_group_actions(
                 dec_ev_start = torch.cuda.Event(enable_timing=True)
                 dec_ev_end = torch.cuda.Event(enable_timing=True)
                 dec_ev_start.record(cur_s)
-            log_pi_gpu = runner.decoder.score_log_probs(encoded, seqs, frame_offs, masks)
+            if use_transition:
+                log_pi_gpu = runner.decoder.score_log_probs(
+                    encoded,
+                    seqs,
+                    frame_offs,
+                    masks,
+                    transition_feat=batch["transition_feat"],
+                    trans_valid=batch["trans_valid"],
+                )
+            else:
+                log_pi_gpu = runner.decoder.score_log_probs(encoded, seqs, frame_offs, masks)
             if dec_ev_end is not None:
                 dec_ev_end.record(torch.cuda.current_stream(device))
 
@@ -603,6 +633,7 @@ def _select_group_actions(
     chosen_paths: list[np.ndarray] = []
     chosen_masks: list[tuple[np.ndarray, np.ndarray]] = []
     chosen_logp: list[float] = []
+    replay_picks: dict[int, int] = {}
 
     for i, slot in enumerate(m_slots):
         if exhaustive[i]:
@@ -642,7 +673,12 @@ def _select_group_actions(
             # 沿用本步现成的完整公开枚举。强制步和 Beam 子集均不进入后果监督。
             if consequence_rows is not None:
                 consequence_rows[int(slot)] = (batch, i, pick)
-            s0, s1 = int(path_offs[p_idx]), int(path_offs[p_idx + 1])
+            if use_transition and is_learner_group:
+                # 仅学习者帧参与策略损失与参考网重算，对手帧无需保存多路径与过渡摘要。
+                replay_picks[i] = pick
+                s0, s1 = int(path_offs[a]), int(path_offs[b])
+            else:
+                s0, s1 = int(path_offs[p_idx]), int(path_offs[p_idx + 1])
             m0, m1 = int(mask_offs[s0]), int(mask_offs[s1])
             chosen_paths.append(path_syms[s0:s1])
             chosen_masks.append((mask_syms[m0:m1], np.diff(mask_offs[s0 : s1 + 1]).astype(np.uint64)))
@@ -685,6 +721,18 @@ def _select_group_actions(
     if timing is not None:
         timing.start()
     records = split_obs_to_frame_records(obs, chosen_paths, chosen_masks)
+    for i, pick in replay_picks.items():
+        a, b = int(frame_offs[i]), int(frame_offs[i + 1])
+        start = int(path_offs[a + pick] - path_offs[a])
+        end = int(path_offs[a + pick + 1] - path_offs[a])
+        records[i] = replace(
+            records[i],
+            path_lengths=np.diff(path_offs[a : b + 1]),
+            step_path=records[i].path_symbols[start:end],
+            transition_feat=batch["transition_feat"][a:b].astype(np.float16),
+            trans_valid=bool(batch["trans_valid"][i]),
+            selected_path_index=pick,
+        )
     if timing is not None:
         timing.stop("rollout_split_records")
     for i, slot in enumerate(m_slots):
@@ -871,6 +919,20 @@ def _collect_unroll(
     learner_model.eval()
     if main_frozen_model is not None:
         main_frozen_model.eval()
+    # 冻结旧基线（无重排头或输出投影权重全零）的前向与关闭 BFS 逐位一致，跳过无用前向模拟。
+    main_frozen_uses_reranker = (
+        _model_has_active_reranker(main_frozen_model) if main_frozen_model is not None else False
+    )
+
+    def _group_needs_transition(is_l: bool, s_id: str | None, s_path: str | None) -> bool:
+        if not learner_model.config.transition_dim:
+            return False
+        if is_l:
+            return True
+        if s_id == "main_frozen":
+            return main_frozen_uses_reranker
+        assert s_id is not None and s_path is not None
+        return snapshot_cache.snapshot_uses_reranker(s_id, s_path)
 
     for t in range(unroll_steps):
         if timing is not None:
@@ -917,11 +979,13 @@ def _collect_unroll(
 
         prefetched_next: tuple[dict[str, Any], Any, np.ndarray | None] | None = None
         if pipe0_prefetch and len(group_plan) > 1:
+            g0_is_l, g0_sid, g0_spath, g0_slots = group_plan[0]
             prefetched_next = _prefetch_group_cpu(
                 pool,
-                group_plan[0][3],
+                g0_slots,
                 limit=limit,
                 config=learner_model.config,
+                compute_transition=_group_needs_transition(g0_is_l, g0_sid, g0_spath),
                 timing=timing,
             )
 
@@ -931,15 +995,20 @@ def _collect_unroll(
             next_fn: Callable[[], tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
             next_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
             if pipe0_prefetch and g_idx + 1 < len(group_plan):
-                next_slots = group_plan[g_idx + 1][3]
+                n_is_l, n_sid, n_spath, next_slots = group_plan[g_idx + 1]
+                next_need_trans = _group_needs_transition(n_is_l, n_sid, n_spath)
                 next_box = []
 
-                def _run_next_prefetch(ns: list[int] = next_slots) -> tuple[dict[str, Any], Any, np.ndarray | None]:
+                def _run_next_prefetch(
+                    ns: list[int] = next_slots,
+                    need_t: bool = next_need_trans,
+                ) -> tuple[dict[str, Any], Any, np.ndarray | None]:
                     return _prefetch_group_cpu(
                         pool,
                         ns,
                         limit=limit,
                         config=learner_model.config,
+                        compute_transition=need_t,
                         timing=timing,
                     )
 
@@ -967,6 +1036,7 @@ def _collect_unroll(
                     next_prefetch_box=next_box,
                     rare_slots=step_rare_slots,
                     response_slots=step_resp_slots,
+                    compute_transition=True,
                 )
             elif snap_id == "main_frozen":
                 assert main_frozen_model is not None
@@ -988,9 +1058,11 @@ def _collect_unroll(
                     prefetched_cpu=cur_prefetch,
                     next_group_prefetch_fn=next_fn,
                     next_prefetch_box=next_box,
+                    compute_transition=main_frozen_uses_reranker,
                 )
             else:
                 assert snap_id is not None and snap_path is not None
+                opp_need_trans = _group_needs_transition(False, snap_id, snap_path)
                 if timing is not None:
                     timing.start()
                 lease_cm = snapshot_cache.lease_runner(snap_id, snap_path)
@@ -1016,6 +1088,7 @@ def _collect_unroll(
                         prefetched_cpu=cur_prefetch,
                         next_group_prefetch_fn=next_fn,
                         next_prefetch_box=next_box,
+                        compute_transition=opp_need_trans,
                     )
                 finally:
                     lease_cm.__exit__(None, None, None)
@@ -1102,7 +1175,7 @@ def _collect_unroll(
                 row_recs.append(rec)
                 row_priv.append(priv_by_slot.get(s, np.empty((0, 4), dtype=np.uint64)))
                 behavior_logp[t, s] = beh_lp
-                step_actions.append((s, rec.path_symbols.tolist()))
+                step_actions.append((s, (rec.step_path if rec.step_path is not None else rec.path_symbols).tolist()))
                 if role_scheduler:
                     opp_mgr.record_step_observations(
                         role=ep.role,
@@ -1111,7 +1184,9 @@ def _collect_unroll(
                     )
                 if not exploiter_mode:
                     # 长期蓄水池仅需公开观测字段，提前在入队时剥离路径/掩码负载避免整局持有冗余数组。
-                    ep.records.append(compact_public_record(rec) if stage_side_effects else rec)
+                    ep.records.append(
+                        compact_public_record(rec) if stage_side_effects or rec.transition_feat is not None else rec
+                    )
                     ep.predictions.append(v_prob)
                     ep.critical.append(is_crit)
             else:
@@ -1492,6 +1567,10 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--use-deck-summary", action="store_true", help="注入双方可见的剩余构筑摘要")
     cli.add_argument("--own-deck-only", action="store_true", help="仅向己方节点注入构筑摘要")
     cli.add_argument("--deck-gate-lr-mult", type=float, default=1.0, help="构筑门学习率相对主干的倍率")
+    cli.add_argument("--enable-transition", action="store_true", help="启用 trans28.v1 公开摘要和全路径重排回放")
+    cli.add_argument("--reranker-lr-mult", type=float, default=3.0, help="新重排头预热期相对主干的学习率倍率")
+    cli.add_argument("--reranker-warmup-updates", type=int, default=100, help="自挂载起保留倍率的策略更新数")
+    cli.add_argument("--reranker-detach-z-updates", type=int, default=50, help="自挂载起隔离 STOP 表征的策略更新数")
     cli.add_argument("--online-consequence", action="store_true", help="从本轮公开选择采集确定性后果监督")
     cli.add_argument("--consequence-aux-weight", type=float, default=0.0)
     cli.add_argument("--consequence-batch", type=int, default=16)
@@ -1540,6 +1619,7 @@ def parse_args() -> argparse.Namespace:
     league_grp = cli.add_mutually_exclusive_group()
     league_grp.add_argument("--enable-league", dest="enable_league", action="store_true", default=True)
     league_grp.add_argument("--disable-league", dest="enable_league", action="store_false")
+    cli.add_argument("--reset-league", action="store_true", help="续训时清空历史对手，只从本臂起点快照建立联赛")
     cli.add_argument("--exploiter-update-ratio", type=float, default=0.10)
     cli.add_argument("--exploiter-reset-interval", type=int, default=250)
     cli.add_argument("--exploiter-start-update", type=int, default=0, help="延迟至指定全局更新步后才启用在线 Exploiter")
@@ -1618,6 +1698,10 @@ def parse_args() -> argparse.Namespace:
         cli.error("--v5-stage requires a nonempty name and --resume only")
     if args.own_deck_only and not args.use_deck_summary:
         cli.error("--own-deck-only requires --use-deck-summary")
+    if not math.isfinite(args.reranker_lr_mult) or args.reranker_lr_mult <= 0:
+        cli.error("--reranker-lr-mult must be finite and positive")
+    if min(args.reranker_warmup_updates, args.reranker_detach_z_updates) < 0:
+        cli.error("reranker warmup and detach updates must be nonnegative")
     ramps = (args.relay_ramp_steps, args.consequence_head_only, args.consequence_ramp)
     if min(ramps) < 0 or (not args.v5_stage and any(ramps)):
         cli.error("relay ramps require a named V5 stage and nonnegative steps")
@@ -1741,6 +1825,8 @@ def _load_init_weights(path: Path, model: V4Model, metadata: dict[str, str]) -> 
     if ckpt.get("feat_abi_version") != "feat4" or ckpt.get("card_ids_sha256") != metadata["card_ids_sha256"]:
         raise ValueError("init checkpoint ABI or card_ids_sha256 mismatch")
     state = ckpt["model"]
+    if model.config.transition_dim and not ckpt["model_config"].get("transition_dim"):
+        state = _with_reranker(state, model)
     if model.config.use_deck_summary and not ckpt.get("model_config", {}).get("use_deck_summary", False):
         if "encoder.deck_gate" in state:
             raise ValueError("init checkpoint deck gate contradicts model_config")
@@ -1753,6 +1839,11 @@ def _learner_optimizer(
 ) -> torch.optim.AdamW:
     # 原训练配置保留单组和旧参数顺序，使已有 AdamW 动量仍按原索引恢复。
     params = [*model.parameters(), *critic.parameters()]
+    reranker = model.decoder.reranker
+    if reranker is not None:
+        new_params = list(reranker.parameters())
+        excluded = {id(p) for p in new_params}
+        params = [p for p in params if id(p) not in excluded]
     groups = [{"params": params}]
     if model.config.use_deck_summary:
         gate = model.encoder.deck_gate
@@ -1760,12 +1851,61 @@ def _learner_optimizer(
             {"params": [p for p in params if p is not gate]},
             {"params": [gate], "name": "deck_gate", "lr": args.lr * args.deck_gate_lr_mult},
         ]
+    if reranker is not None:
+        groups.append({"params": new_params, "name": "reranker", "lr": args.lr * args.reranker_lr_mult})
     return torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.weight_decay, fused=device.type == "cuda")
 
 
-def _schedule_learner(optimizer: torch.optim.Optimizer, lr: float, gate_multiplier: float) -> None:
+def _schedule_learner(
+    optimizer: torch.optim.Optimizer, lr: float, gate_multiplier: float, reranker_multiplier: float = 1.0
+) -> None:
+    multipliers = {"deck_gate": gate_multiplier, "reranker": reranker_multiplier}
     for group in optimizer.param_groups:
-        group["lr"] = lr * gate_multiplier if group.get("name") == "deck_gate" else lr
+        group["lr"] = lr * multipliers.get(group.get("name"), 1.0)
+
+
+def _with_reranker(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, torch.Tensor]:
+    # 同一份新参数用于主网、参考网和利用者。除白名单外，load_state_dict 仍严格核对所有旧键。
+    prefix = "decoder.reranker."
+    if any(k.startswith(prefix) for k in state):
+        raise ValueError("legacy checkpoint contains undeclared reranker parameters")
+    head = model.decoder.reranker
+    if head is None or torch.count_nonzero(head.out.weight):
+        raise ValueError("transition warm start requires an exactly zero output projection")
+    return {**state, **{prefix + k: v for k, v in head.state_dict().items()}}
+
+
+def _upgrade_transition(
+    ckpt: dict[str, Any],
+    model: V4Model,
+    optimizer: torch.optim.AdamW,
+    exploiter_optimizer: torch.optim.AdamW | None,
+) -> None:
+    # 旧参数仍按原组和原次序保存，新增组必须位于末尾且尚无任何动量。
+    for state, opt in ((ckpt, optimizer), (ckpt.get("exploiter"), exploiter_optimizer)):
+        if state is None or opt is None:
+            continue
+        for key in ("model", "reg_net", "target_net"):
+            if key in state:
+                state[key] = _with_reranker(state[key], model)
+        saved = state["optimizer"]
+        old = saved["param_groups"]
+        new = opt.state_dict()["param_groups"]
+        if new[-1].get("name") != "reranker" or len(old) + 1 != len(new):
+            raise ValueError("unexpected optimizer groups for transition warm start")
+        existing = set()
+        for source, target, actual in zip(old, new[:-1], opt.param_groups[:-1], strict=True):
+            if source["params"] != target["params"] or source.get("name") != target.get("name"):
+                raise ValueError("optimizer parameter order mismatch")
+            existing.update(source["params"])
+            for i, param in zip(source["params"], actual["params"], strict=True):
+                moments = saved["state"].get(i, {})
+                for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                    if key in moments and moments[key].shape != param.shape:
+                        raise ValueError(f"optimizer moment shape mismatch at {i}")
+        if set(saved["state"]) - existing:
+            raise ValueError("unexpected optimizer state for transition warm start")
+        saved["param_groups"] = [*old, new[-1]]
 
 
 def _consequence_state(
@@ -1885,6 +2025,8 @@ def main() -> None:
         pool_kwargs = rules.pool_kwargs()
         if args.use_deck_summary:
             pool_kwargs["use_deck_summary"] = True
+        if args.enable_transition:
+            pool_kwargs["enable_transition"] = True
         pool = ext.Feat4EnvPool(
             str(args.pack),
             str(args.decks),
@@ -1910,9 +2052,15 @@ def main() -> None:
             max_specialist_share=args.max_specialist_share,
         )
         resolved_tier = args.tier
-        if resolved_tier == "auto":
+        # 轨 B 只追加重排头，沿用旧网的 dropout 和辅助头。完整断点含分进程样本池，只读一次。
+        resume_payload = (
+            torch.load(args.resume, map_location="cpu", weights_only=False)
+            if args.enable_transition and args.resume is not None
+            else None
+        )
+        if resolved_tier == "auto" or resume_payload is not None:
             if args.resume is not None:
-                ckpt_meta = torch.load(args.resume, map_location="cpu", weights_only=False)
+                ckpt_meta = resume_payload or torch.load(args.resume, map_location="cpu", weights_only=False)
                 raw_cfg = dict(ckpt_meta["model_config"])
                 if "buckets" in raw_cfg and isinstance(raw_cfg["buckets"], list):
                     raw_cfg["buckets"] = tuple(raw_cfg["buckets"])
@@ -1929,6 +2077,8 @@ def main() -> None:
                 base_cfg = V4ModelConfig(**raw_cfg)
                 del ckpt_meta
             resolved_tier = _infer_tier_name(base_cfg)
+            if args.tier not in ("auto", resolved_tier):
+                raise ValueError(f"--tier {args.tier!r} does not match resume checkpoint tier {resolved_tier!r}")
             cfg = replace(
                 base_cfg,
                 card_id_dropout=base_cfg.card_id_dropout if args.resume is not None else 0.0,
@@ -1941,6 +2091,10 @@ def main() -> None:
                 use_deck_summary=args.use_deck_summary,
                 own_deck_only=args.own_deck_only,
             )
+        if args.enable_transition:
+            cfg = replace(cfg, transition_dim=28)
+        elif cfg.transition_dim:
+            raise ValueError("trans28.v1 checkpoint requires --enable-transition")
         args.tier = resolved_tier
 
         model = V4Model(cfg, table).to(device)
@@ -1952,7 +2106,13 @@ def main() -> None:
             args.init_checkpoint is not None and args.resume is None and args.init_checkpoint.suffix == ".safetensors"
         )
         if args.init_checkpoint is not None and args.resume is None:
-            if hotstart_from_safetensors and not args.use_deck_summary:
+            if hotstart_from_safetensors and cfg.transition_dim:
+                parent_cfg = read_v4_config_from_safetensors(args.init_checkpoint)
+                target = replace(cfg, card_id_dropout=parent_cfg.card_id_dropout)
+                loaded_public = warm_start_with_new_modules(args.init_checkpoint, target, table)
+                model.load_state_dict(loaded_public.state_dict())
+                del loaded_public
+            elif hotstart_from_safetensors and not args.use_deck_summary:
                 loaded_public = build_v4_model_from_safetensors(
                     args.init_checkpoint,
                     table,
@@ -2014,11 +2174,9 @@ def main() -> None:
             if (args.online_all_pass and args.all_pass_aux_weight > 0.0)
             else None
         )
-        all_pass_head = (
-            AllPassAuxHead(cfg).to(device)
-            if ((online_ap_pool is not None or chain_sup_ds is not None) and args.all_pass_aux_weight > 0.0)
-            else None
-        )
+        inherit_all_pass = resume_payload is not None and resume_payload.get("all_pass_aux") is not None
+        train_all_pass = (online_ap_pool is not None or chain_sup_ds is not None) and args.all_pass_aux_weight > 0.0
+        all_pass_head = AllPassAuxHead(cfg).to(device) if train_all_pass or inherit_all_pass else None
         if all_pass_head is not None and hotstart_from_safetensors:
             # 从小模型纯推理权重热启动时，将新建的全让过辅助头末层置零，防止首步随机预测冲击共享主干。
             torch.nn.init.zeros_(all_pass_head.mlp[-1].weight)
@@ -2066,6 +2224,8 @@ def main() -> None:
         )
         start_update = 0
         policy_version = 0
+        reranker_origin = 0
+        parent_sha256 = _sha256_file(args.init_checkpoint) if cfg.transition_dim and args.init_checkpoint else None
         critic_warmup_until = args.critic_warmup_updates if args.reset_priv_critic else 0
         exp_budget = 0.0
         g2_enabled = args.use_deck_summary or args.online_consequence
@@ -2073,7 +2233,8 @@ def main() -> None:
         counters = {"completed_games": 0, "error_games": 0, "cap_games": 0}
 
         if args.resume is not None:
-            ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
+            ckpt = resume_payload or torch.load(args.resume, map_location="cpu", weights_only=False)
+            del resume_payload
             if args.v5_stage:
                 relay = prepare_relay(
                     ckpt, args, cfg, rules, {**metadata, "pack_sha256": pack_sha256}, optimizer, exploiter_optimizer
@@ -2097,6 +2258,18 @@ def main() -> None:
             if relay is None and g2_enabled and saved_rules.fold_equivalent_runes != rules.fold_equivalent_runes:
                 raise ValueError("resume checkpoint fold_equivalent_runes mismatch")
             _check_resume_assets(ckpt, metadata, pack_sha256)
+            if cfg.transition_dim:
+                if replace(base_cfg, transition_dim=28) != cfg:
+                    raise ValueError("transition resume may only add decoder.reranker to the previous config")
+                if ckpt.get("feature_set", ["feat4"]) != base_cfg.feature_set:
+                    raise ValueError("resume checkpoint feature_set mismatch")
+                if not base_cfg.transition_dim:
+                    _upgrade_transition(ckpt, model, optimizer, exploiter_optimizer)
+                    reranker_origin = int(ckpt.get("policy_version", ckpt["update"]))
+                    parent_sha256 = _sha256_file(args.resume)
+                else:
+                    reranker_origin = int(ckpt["reranker_origin"])
+                    parent_sha256 = ckpt.get("parent_sha256")
             model.load_state_dict(ckpt["model"])
             critic.load_state_dict(ckpt["critic"])
             reg_net.load_state_dict(ckpt["reg_net"])
@@ -2111,7 +2284,7 @@ def main() -> None:
             critic_warmup_until = int(ckpt.get("critic_warmup_until", critic_warmup_until))
             exp_budget = float(ckpt.get("exploiter_budget", 0.0))
             counters.update({k: int(v) for k, v in ckpt.get("counters", {}).items()})
-            if league is not None and ckpt.get("league") is not None:
+            if league is not None and ckpt.get("league") is not None and not args.reset_league:
                 league = _league_from_dict(ckpt["league"])
             if use_exploiter and ckpt.get("exploiter") is not None:
                 exp_state = ckpt["exploiter"]
@@ -2154,6 +2327,19 @@ def main() -> None:
             broadcast_modules(bc_ref_net)
 
         stage2_compiler = Stage2Compiler(model, args.compile_scope) if args.compile_scope != "none" else None
+        export_metadata = {**metadata, "parent_sha256": parent_sha256} if parent_sha256 else metadata
+        transition_metadata = (
+            {
+                "feature_set": cfg.feature_set,
+                "parent_sha256": parent_sha256,
+                "reranker_origin": reranker_origin,
+                "reranker_lr_mult": args.reranker_lr_mult,
+                "reranker_warmup_updates": args.reranker_warmup_updates,
+                "reranker_detach_z_updates": args.reranker_detach_z_updates,
+            }
+            if cfg.transition_dim
+            else {}
+        )
         snapshot_cache = CompiledSnapshotCache(
             cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache, metadata=metadata
         )
@@ -2182,7 +2368,7 @@ def main() -> None:
         if league is not None and not league.snapshots:
             snap0 = args.out_dir / "snapshots" / f"rnad_u{start_update:06d}.inference.safetensors"
             if rank == 0:
-                save_v4_inference_safetensors(snap0, model, card_ids=card_ids, **metadata)
+                save_v4_inference_safetensors(snap0, model, card_ids=card_ids, **export_metadata)
             if world_size > 1:
                 dist.barrier()
             league.register(LeagueSnapshot(f"main_u{start_update:06d}", "main", start_update, str(snap0)))
@@ -2383,7 +2569,11 @@ def main() -> None:
                 else cosine_lr(update - 1, args.total_updates, args.lr, args.warmup_frac, args.min_lr_ratio)
             )
             shared_scale = relay.shared(update) if relay else 1.0
-            _schedule_learner(optimizer, lr, args.deck_gate_lr_mult)
+            # 策略版本只在公开网实际更新后递增，避免把父网训练和 Critic 预热计入新头预热。
+            age = policy_version - reranker_origin
+            reranker_mult = args.reranker_lr_mult if cfg.transition_dim and age < args.reranker_warmup_updates else 1.0
+            detach_z = bool(cfg.transition_dim and age < args.reranker_detach_z_updates)
+            _schedule_learner(optimizer, lr, args.deck_gate_lr_mult, reranker_mult)
             if all_pass_optimizer is not None:
                 for grp in all_pass_optimizer.param_groups:
                     grp["lr"] = lr
@@ -2411,7 +2601,7 @@ def main() -> None:
                     timing.start()
                 assert exp_pool is not None and exploiter_model is not None and exploiter_critic is not None
                 assert exploiter_reg_net is not None and exploiter_optimizer is not None and league is not None
-                _schedule_learner(exploiter_optimizer, lr, args.deck_gate_lr_mult)
+                _schedule_learner(exploiter_optimizer, lr, args.deck_gate_lr_mult, reranker_mult)
                 rollout_exp, r_stats_exp = _collect_unroll(
                     exp_pool,
                     exp_episodes,
@@ -2455,6 +2645,7 @@ def main() -> None:
                     vtrace_value_clip=args.vtrace_value_clip,
                     adv_clip=args.adv_clip,
                     neg_prob_floor=args.neg_prob_floor,
+                    detach_z=detach_z,
                     policy_card_id_dropout=args.policy_card_id_dropout,
                     entropy_coef=args.entropy_coef,
                     z_weight=args.z_loss_weight,
@@ -2505,7 +2696,7 @@ def main() -> None:
                         args.out_dir / "snapshots" / f"exploiter_gen{gen:03d}_u{update:06d}.inference.safetensors"
                     )
                     if rank == 0:
-                        save_v4_inference_safetensors(exp_path, exploiter_model, card_ids=card_ids, **metadata)
+                        save_v4_inference_safetensors(exp_path, exploiter_model, card_ids=card_ids, **export_metadata)
                     if world_size > 1:
                         dist.barrier()
                     with league_lock:
@@ -2714,6 +2905,7 @@ def main() -> None:
                 vtrace_value_clip=args.vtrace_value_clip,
                 adv_clip=args.adv_clip,
                 neg_prob_floor=args.neg_prob_floor,
+                detach_z=detach_z,
                 policy_card_id_dropout=args.policy_card_id_dropout,
                 entropy_coef=args.entropy_coef,
                 z_weight=args.z_loss_weight,
@@ -2800,6 +2992,10 @@ def main() -> None:
                 dec_ms = float(l_t.get("rollout_decoder_ms", 0.0))
                 denom_wall = float(l_t.get("step_overlapped_wall_ms", l_t["update_ms"]))
                 l_t["rollout_decoder_share_pct"] = round(100.0 * dec_ms / max(denom_wall, 1e-6), 3)
+                if "learner_decoder_ms" in l_t:
+                    l_t["learner_decoder_share_pct"] = round(
+                        100.0 * l_t["learner_decoder_ms"] / max(denom_wall, 1e-6), 3
+                    )
                 timing_row = {"update": update, "lag": segment_lag, **l_t}
                 if stage2_compiler is not None:
                     from torch._dynamo.utils import counters as dynamo_counters
@@ -2831,8 +3027,8 @@ def main() -> None:
             if update % args.snapshot_interval == 0 or is_final_update:
                 snap_path = args.out_dir / "snapshots" / f"rnad_u{update:06d}.inference.safetensors"
                 if rank == 0:
-                    save_v4_inference_safetensors(snap_path, model, card_ids=card_ids, **metadata)
-                    save_v4_inference_safetensors(latest_inf, model, card_ids=card_ids, **metadata)
+                    save_v4_inference_safetensors(snap_path, model, card_ids=card_ids, **export_metadata)
+                    save_v4_inference_safetensors(latest_inf, model, card_ids=card_ids, **export_metadata)
                 if world_size > 1:
                     dist.barrier()
                 if league is not None:
@@ -2859,6 +3055,7 @@ def main() -> None:
                 if rank == 0:
                     checkpoint_meta: dict[str, Any] = {
                         **metadata,
+                        **transition_metadata,
                         "pack_sha256": pack_sha256,
                         "world_size": world_size,
                         "rank_pools": rank_pools,
@@ -2937,6 +3134,7 @@ def main() -> None:
                         "lag": segment_lag,
                         "policy_version": policy_version,
                         "lr": lr,
+                        **({"reranker_lr": lr * reranker_mult, "detach_z": detach_z} if cfg.transition_dim else {}),
                         "eta": args.rnad_eta,
                         "samples_per_sec": round(sps, 1),
                         "peak_vram_gb": round(peak_vram, 2),
@@ -3021,6 +3219,7 @@ def main() -> None:
                 "pack_sha256": pack_sha256,
                 "action_rules": rules.metadata(),
                 **metadata,
+                **transition_metadata,
             }
             if relay is not None:
                 summary["v5_relay"] = asdict(relay)

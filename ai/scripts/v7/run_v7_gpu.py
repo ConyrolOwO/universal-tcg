@@ -60,17 +60,24 @@ def _run(index: int, uuid: str, folder: Path, panel: str, extension: Path, weigh
         CUDA_CACHE_PATH=str(folder / "cuda"),
         PYTHONDONTWRITEBYTECODE="1",
     )
-    script = Path(__file__).with_name(f"eval_v7_{panel}.py")
-    cmd = [sys.executable, str(script), "--device", "cuda", "--out-json", str(folder / f"{panel}.json")]
-    if weights is not None:
-        cmd.extend(["--weights", str(weights.resolve(strict=True))])
-
     _idle(index, uuid, folder / "preflight.log", attempts=1)
     start = time.monotonic()
     completed = False
     try:
-        with (folder / "eval.log").open("w", encoding="utf-8") as log:
-            subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+        if panel == "b1":
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+            from scripts.v7.bench_v7_b1 import run_pair
+
+            if weights is None:
+                raise ValueError("missing armB training checkpoint")
+            run_pair(folder, weights.resolve(strict=True), env)
+        else:
+            script = Path(__file__).with_name(f"eval_v7_{panel}.py")
+            cmd = [sys.executable, str(script), "--device", "cuda", "--out-json", str(folder / f"{panel}.json")]
+            if weights is not None:
+                cmd.extend(["--weights", str(weights.resolve(strict=True))])
+            with (folder / "eval.log").open("w", encoding="utf-8") as log:
+                subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         completed = True
     finally:
         elapsed = time.monotonic() - start
@@ -92,13 +99,15 @@ def main() -> None:
         FileExistsError: 实验目录已被占用。
     """
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("panel", choices=("ood", "anchors"))
+    cli.add_argument("panel", choices=("ood", "anchors", "b1"))
     cli.add_argument("--gpu", required=True, type=int, help="nvidia-smi 物理卡号")
     cli.add_argument("--uuid", required=True, help="已核准的 GPU-... 完整 UUID")
-    cli.add_argument("--extension", required=True, type=Path, help="隔离构建的锁定提交 Python 桥")
+    cli.add_argument("--extension", required=True, type=Path, help="与候选特征匹配的隔离 release Python 桥")
     cli.add_argument("--out-dir", required=True, type=Path, help="新的独立实验目录")
-    cli.add_argument("--weights", type=Path, help="候选推理权重，缺省使用锁定的 armB")
+    cli.add_argument("--weights", type=Path, help="评测候选推理权重。b1 必须传入受信任的 armB 完整 latest.pt")
     args = cli.parse_args()
+    if args.panel == "b1" and args.weights is None:
+        cli.error("b1 要求 --weights 指向 armB 完整断点")
     if not sys.platform.startswith("linux") or args.gpu < 0:
         cli.error("仅支持 Linux 主机的非负物理卡号")
 

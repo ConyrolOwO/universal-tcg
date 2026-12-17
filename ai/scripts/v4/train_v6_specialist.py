@@ -44,6 +44,7 @@ from tcg_ai.v4.checkpoint import (
     read_v4_config_from_safetensors,
     save_v4_inference_safetensors,
 )
+from tcg_ai.v4.inference import transition_inputs
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
 from tcg_ai.v4.training import ChainDiagnostics, ValueReservoir
 from tcg_ai.v4.training import v6_adapter as adapter
@@ -112,8 +113,10 @@ def verify_public_parity(
 
         def _forward(net: V4Model) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
             encoded = net.encode(wb)
-            seq_out = net.decoder.score_sequences(encoded, batch["sequences"], batch["frame_offsets"], batch["masks"])
-            d1_lp = net.decoder.score_log_probs(encoded, batch["sequences"], batch["frame_offsets"], batch["masks"])
+            args = encoded, batch["sequences"], batch["frame_offsets"], batch["masks"]
+            extra = transition_inputs(net, batch)
+            seq_out = net.decoder.score_sequences(*args, **extra)
+            d1_lp = net.decoder.score_log_probs(*args, **extra)
             return encoded.v_pub_logit, seq_out.log_pi, d1_lp
 
         with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
@@ -151,8 +154,9 @@ def _verify_frozen_backbone(
     for net, ref in ((model, frozen_model_cpu), (critic, frozen_critic_cpu)):
         adapter.assert_isolated(net)
         cur = net.state_dict()
+        trainable = {name for name, p in net.named_parameters() if p.requires_grad}
         for name, expected in ref.items():
-            if not torch.equal(expected, cur[name].detach().cpu()):
+            if name not in trainable and not torch.equal(expected, cur[name].detach().cpu()):
                 raise AssertionError(f"frozen backbone parameter mutated: {name}")
 
 
@@ -172,6 +176,8 @@ def _export_specialist_snapshot(
     folder.mkdir(parents=True, exist_ok=True)
     snap_path = folder / f"rnad_u{update:06d}.inference.safetensors"
     latest_inf = out_dir / "specialist_latest.inference.safetensors"
+    if plain.config.transition_dim:
+        metadata = dict(metadata, parent_sha256=base_sha256)
     save_v4_inference_safetensors(snap_path, plain, card_ids=card_ids, **metadata)
     save_v4_inference_safetensors(latest_inf, plain, card_ids=card_ids, **metadata)
 
@@ -340,6 +346,9 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
 
     ext = bridge(training=True)
     rules = Feat4Rules.from_args(args)
+    cfg_from_inf = read_v4_config_from_safetensors(args.parent_weights)
+    if cfg_from_inf.use_deck_summary:
+        raise ValueError("V6 specialist requires disabled use_deck_summary")
     pool = ext.Feat4EnvPool(
         str(args.pack),
         str(args.decks),
@@ -347,6 +356,7 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
         known_to_viewer=True,
         enable_privileged=True,
         use_deck_summary=False,
+        **({"enable_transition": True} if cfg_from_inf.transition_dim else {}),
         **rules.pool_kwargs(),
     )
     rules.check_pool(pool)
@@ -374,9 +384,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
     if parent_sha_arg is not None and actual_parent_sha != parent_sha_arg:
         raise ValueError(f"parent-weights SHA-256 mismatch: actual={actual_parent_sha} expected={parent_sha_arg}")
 
-    cfg_from_inf = read_v4_config_from_safetensors(args.parent_weights)
-    if cfg_from_inf.use_deck_summary:
-        raise ValueError("V6 specialist requires disabled use_deck_summary")
     # 保持 card_id_dropout=0.0 确保训练期与推理期配置一致，同时保留与推理 safetensors 元数据兼容。
     loaded_parent = build_v4_model_from_safetensors(
         args.parent_weights,

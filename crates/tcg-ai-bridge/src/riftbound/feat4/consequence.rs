@@ -1,5 +1,5 @@
-//! Privileged, read-only counterfactuals. Nothing in this module is used by
-//! the observation encoder, action sampler or search.
+//! Privileged, read-only counterfactuals. The event and quiet-window checks
+//! also serve the public simulator, exclusively on its sanitized branches.
 use super::*;
 use crate::riftbound::{
     adapter::to_session_input,
@@ -9,7 +9,7 @@ use serde::Serialize;
 use tcg_core::{EntityRef, SnapshotIdentity};
 use tcg_riftbound::{
     combat::CombatUnit,
-    duel::{PriorityPrompt, SessionPhase, checkpoint::observation_bytes},
+    duel::{DuelObservation, PriorityPrompt, SessionPhase, checkpoint::observation_bytes},
     priority::Window,
 };
 
@@ -27,6 +27,27 @@ fn seats() -> [SeatId; 2] {
     [0, 1].map(|i| SeatId::new(i).unwrap())
 }
 
+/// Hold the projections once. A public rollout can compare every continuation
+/// with the sanitized root until its first unknown event.
+struct EventFrame<'a> {
+    session: &'a Session,
+    views: [DuelObservation<'a>; 2],
+}
+
+impl<'a> EventFrame<'a> {
+    fn new(session: &'a Session) -> Result<Self, String> {
+        let [left, right] = seats().map(|s| session.observe(s).ok_or("missing observation"));
+        Ok(Self {
+            session,
+            views: [left?, right?],
+        })
+    }
+
+    fn view(&self, seat: SeatId) -> &DuelObservation<'a> {
+        &self.views[usize::from(seat.index())]
+    }
+}
+
 impl Events {
     fn observed(&self) -> bool {
         self.rng
@@ -37,24 +58,34 @@ impl Events {
             || self.known_positions
     }
 
-    fn between(before: &Session, after: &Session) -> Result<Self, String> {
-        let a = before.duel();
-        let b = after.duel();
+    fn between(before: &EventFrame<'_>, after: &EventFrame<'_>) -> Self {
+        let a = before.session.duel();
+        let b = after.session.duel();
         let mut events = Self {
             rng: a.rng() != b.rng(),
             deck_action: a.deck_actions().len() != b.deck_actions().len(),
             ..Default::default()
         };
+        let decks = seats().map(|s| a.zones().owned(s, SeatZone::Deck).unwrap());
         for s in seats() {
-            let x = before.observe(s).ok_or("missing previous observation")?;
-            let y = after.observe(s).ok_or("missing current observation")?;
+            let x = before.view(s);
+            let y = after.view(s);
             events.information |= x.information_events().ne(y.information_events());
             events.prediction |= x.predict_events().ne(y.predict_events());
-            events.known_positions |= x.known_deck_positions() != y.known_deck_positions();
-            let deck = a.zones().owned(s, SeatZone::Deck).ok_or("missing deck")?;
+            // known_deck_positions resolves every projected handle by linear
+            // scan. With no visible deck faces it is provably empty.
+            let visible = |v: &DuelObservation<'_>| {
+                decks
+                    .iter()
+                    .any(|&z| v.cards_in(z).is_some_and(|cards| !cards.is_empty()))
+            };
+            if visible(x) || visible(y) {
+                events.known_positions |= x.known_deck_positions() != y.known_deck_positions();
+            }
+            let deck = decks[usize::from(s.index())];
             events.deck_changed |= a.world().members(deck) != b.world().members(deck);
         }
-        Ok(events)
+        events
     }
 }
 
@@ -215,7 +246,7 @@ fn snapshot(session: &Session, pack: &LoadedPack) -> Result<Snapshot, String> {
     })
 }
 
-fn quiet(session: &Session, req: SessionRequest) -> bool {
+pub(super) fn quiet(session: &Session, req: SessionRequest) -> bool {
     let duel = session.duel();
     let p = duel.turn().priority();
     matches!(
@@ -326,7 +357,7 @@ impl EnvPool {
                 .map_err(|e| e.to_string())?;
             // Check event journals before branching on Finished. A winning
             // transition may also consume randomness or reveal a hidden card.
-            events = Events::between(&session, &next)?;
+            events = Events::between(&EventFrame::new(&session)?, &EventFrame::new(&next)?);
             // Once an actual damage-assignment roster was frozen on a clean
             // transition, subsequent unresolved choices cannot change its sum.
             // Events on that same transition conservatively invalidate it.
