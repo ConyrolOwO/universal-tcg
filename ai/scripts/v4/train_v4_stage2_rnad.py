@@ -454,6 +454,34 @@ def _model_has_active_reranker(model: V4Model) -> bool:
     return bool(reranker.out.weight.count_nonzero().item())
 
 
+def _model_has_active_synergy(model: V4Model) -> bool:
+    if not model.config.num_syn_bits:
+        return False
+    syn_film = model.encoder.tokens.syn_film
+    if syn_film is not None and bool(syn_film.weight.count_nonzero().item()):
+        return True
+    return any(
+        layer.syn_bias is not None and bool(layer.syn_bias.weight.count_nonzero().item())
+        for layer in model.encoder.layers
+    )
+
+
+def _call_observe_and_legal_batch(
+    pool,
+    slots: list[int],
+    *,
+    limit: int,
+    compute_transition: bool = True,
+    compute_synergy: bool = True,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {}
+    if not compute_transition:
+        kwargs["compute_transition"] = False
+    if not compute_synergy and bool(getattr(pool, "enable_synergy", False)):
+        kwargs["compute_synergy"] = False
+    return pool.observe_and_legal_batch(slots, limit=limit, **kwargs)
+
+
 def _prefetch_group_cpu(
     pool,
     slots: list[int],
@@ -461,15 +489,18 @@ def _prefetch_group_cpu(
     limit: int,
     config: V4ModelConfig,
     compute_transition: bool = True,
+    compute_synergy: bool = True,
     timing: Stage2Timing | None = None,
 ) -> tuple[dict[str, Any], Any, np.ndarray | None]:
     """为指定槽位组预执行 Rust 公开观察枚举与 CPU `PreparedBatch` 分桶（供 `pipe0` 重叠使用）"""
     if timing is not None:
         timing.start()
-    batch = (
-        pool.observe_and_legal_batch(slots, limit=limit)
-        if compute_transition
-        else pool.observe_and_legal_batch(slots, limit=limit, compute_transition=False)
+    batch = _call_observe_and_legal_batch(
+        pool,
+        slots,
+        limit=limit,
+        compute_transition=compute_transition,
+        compute_synergy=compute_synergy,
     )
     if timing is not None:
         timing.stop("rollout_rust")
@@ -479,7 +510,7 @@ def _prefetch_group_cpu(
     if timing is not None:
         timing.start()
     crit_flags = critical_frames(obs)
-    prepared = _prepare_batch(obs, None, config, True)
+    prepared = _prepare_batch(obs, None, config, True, require_synergy=compute_synergy)
     if timing is not None:
         timing.stop("rollout_adapt_h2d")
     return batch, prepared, crit_flags
@@ -508,6 +539,7 @@ def _select_group_actions(
     rare_slots: set[int] | None = None,
     response_slots: set[int] | None = None,
     compute_transition: bool = True,
+    compute_synergy: bool = True,
 ) -> tuple[dict[int, tuple[FrameRecord, float, float, bool]], list[int]]:
     """对同策略槽位组执行一次 Rust 批量观察枚举与 GPU 前向，返回逐槽决策记录与异常槽"""
     out: dict[int, tuple[FrameRecord, float, float, bool]] = {}
@@ -518,15 +550,18 @@ def _select_group_actions(
         return out, errored
 
     need_transition = bool(runner.config.transition_dim) and (is_learner_group or compute_transition)
+    need_synergy = bool(runner.config.num_syn_bits) and (is_learner_group or compute_synergy)
     if prefetched_cpu is not None:
         batch, prepared_world, crit_flags = prefetched_cpu
     else:
         if timing is not None:
             timing.start()
-        batch = (
-            pool.observe_and_legal_batch(slots, limit=limit)
-            if need_transition
-            else pool.observe_and_legal_batch(slots, limit=limit, compute_transition=False)
+        batch = _call_observe_and_legal_batch(
+            pool,
+            slots,
+            limit=limit,
+            compute_transition=need_transition,
+            compute_synergy=need_synergy,
         )
         if timing is not None:
             timing.stop("rollout_rust")
@@ -541,7 +576,14 @@ def _select_group_actions(
     if forced_slots:
         if timing is not None:
             timing.start()
-        forced_obs = pool.observe_for_slots(forced_slots) if hasattr(pool, "observe_for_slots") else pool.observe()
+        if hasattr(pool, "observe_for_slots"):
+            forced_obs = (
+                pool.observe_for_slots(forced_slots, compute_synergy=False)
+                if (not need_synergy and bool(getattr(pool, "enable_synergy", False)))
+                else pool.observe_for_slots(forced_slots)
+            )
+        else:
+            forced_obs = pool.observe()
         if timing is not None:
             timing.stop("rollout_rust")
             timing.start()
@@ -572,6 +614,8 @@ def _select_group_actions(
         crit_flags = critical_frames(obs)
     if prepared_world is not None:
         world_batch = prepared_world.world(device)
+    elif not need_synergy and runner.config.num_syn_bits:
+        world_batch = _prepare_batch(obs, None, runner.config, True, require_synergy=False).world(device)
     else:
         world_batch = adapt_batch(obs, device=device, config=runner.config)
     if timing is not None:
@@ -772,6 +816,9 @@ def _extract_single_slot_obs(obs: dict[str, Any], index: int) -> dict[str, Any]:
         "pages": p_slice,
         "page_keys": pk_slice,
     }
+    if "syn_bitmask_u16" in obs:
+        out["syn_bitmask_u16"] = obs["syn_bitmask_u16"][r0 : r0 + t_len * t_len].copy()
+        out["syn_entity_scalars"] = obs["syn_entity_scalars"][t0 : t0 + t_len].copy()
     for name in frame_tables(obs):
         arr = obs[name]
         sub = arr[arr[:, 0] == index].copy() if len(arr) else arr[:0].copy()
@@ -923,6 +970,7 @@ def _collect_unroll(
     main_frozen_uses_reranker = (
         _model_has_active_reranker(main_frozen_model) if main_frozen_model is not None else False
     )
+    main_frozen_uses_synergy = _model_has_active_synergy(main_frozen_model) if main_frozen_model is not None else False
 
     def _group_needs_transition(is_l: bool, s_id: str | None, s_path: str | None) -> bool:
         if not learner_model.config.transition_dim:
@@ -933,6 +981,16 @@ def _collect_unroll(
             return main_frozen_uses_reranker
         assert s_id is not None and s_path is not None
         return snapshot_cache.snapshot_uses_reranker(s_id, s_path)
+
+    def _group_needs_synergy(is_l: bool, s_id: str | None, s_path: str | None) -> bool:
+        if not learner_model.config.num_syn_bits:
+            return False
+        if is_l:
+            return True
+        if s_id == "main_frozen":
+            return main_frozen_uses_synergy
+        assert s_id is not None and s_path is not None
+        return snapshot_cache.snapshot_uses_synergy(s_id, s_path)
 
     for t in range(unroll_steps):
         if timing is not None:
@@ -986,6 +1044,7 @@ def _collect_unroll(
                 limit=limit,
                 config=learner_model.config,
                 compute_transition=_group_needs_transition(g0_is_l, g0_sid, g0_spath),
+                compute_synergy=_group_needs_synergy(g0_is_l, g0_sid, g0_spath),
                 timing=timing,
             )
 
@@ -997,11 +1056,13 @@ def _collect_unroll(
             if pipe0_prefetch and g_idx + 1 < len(group_plan):
                 n_is_l, n_sid, n_spath, next_slots = group_plan[g_idx + 1]
                 next_need_trans = _group_needs_transition(n_is_l, n_sid, n_spath)
+                next_need_syn = _group_needs_synergy(n_is_l, n_sid, n_spath)
                 next_box = []
 
                 def _run_next_prefetch(
                     ns: list[int] = next_slots,
                     need_t: bool = next_need_trans,
+                    need_s: bool = next_need_syn,
                 ) -> tuple[dict[str, Any], Any, np.ndarray | None]:
                     return _prefetch_group_cpu(
                         pool,
@@ -1009,6 +1070,7 @@ def _collect_unroll(
                         limit=limit,
                         config=learner_model.config,
                         compute_transition=need_t,
+                        compute_synergy=need_s,
                         timing=timing,
                     )
 
@@ -1037,6 +1099,7 @@ def _collect_unroll(
                     rare_slots=step_rare_slots,
                     response_slots=step_resp_slots,
                     compute_transition=True,
+                    compute_synergy=True,
                 )
             elif snap_id == "main_frozen":
                 assert main_frozen_model is not None
@@ -1059,10 +1122,12 @@ def _collect_unroll(
                     next_group_prefetch_fn=next_fn,
                     next_prefetch_box=next_box,
                     compute_transition=main_frozen_uses_reranker,
+                    compute_synergy=main_frozen_uses_synergy,
                 )
             else:
                 assert snap_id is not None and snap_path is not None
                 opp_need_trans = _group_needs_transition(False, snap_id, snap_path)
+                opp_need_syn = _group_needs_synergy(False, snap_id, snap_path)
                 if timing is not None:
                     timing.start()
                 lease_cm = snapshot_cache.lease_runner(snap_id, snap_path)
@@ -1089,6 +1154,7 @@ def _collect_unroll(
                         next_group_prefetch_fn=next_fn,
                         next_prefetch_box=next_box,
                         compute_transition=opp_need_trans,
+                        compute_synergy=opp_need_syn,
                     )
                 finally:
                     lease_cm.__exit__(None, None, None)
@@ -1144,7 +1210,9 @@ def _collect_unroll(
                         rec_s, _, vp_s, _ = step_decisions[s]
                         ap_kwargs = dict(
                             game_id=episodes[s].game_id,
-                            obs=lambda r=rec_s: merge_frame_records_to_obs([r]),
+                            obs=lambda r=rec_s, syn=bool(learner_model.config.num_syn_bits): merge_frame_records_to_obs(
+                                [r], include_synergy=syn
+                            ),
                             status=int(statuses[idx]),
                             opp_lethal=bool(opp_ls[idx]),
                             own_lethal=bool(own_ls[idx]),
@@ -1571,6 +1639,13 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--reranker-lr-mult", type=float, default=3.0, help="新重排头预热期相对主干的学习率倍率")
     cli.add_argument("--reranker-warmup-updates", type=int, default=100, help="自挂载起保留倍率的策略更新数")
     cli.add_argument("--reranker-detach-z-updates", type=int, default=50, help="自挂载起隔离 STOP 表征的策略更新数")
+    cli.add_argument("--enable-synergy", action="store_true", help="启用 feat4.1 公开动态协同矩阵与 5 维实体聚合标量")
+    cli.add_argument("--synergy-sidecar", type=Path, help="与 --pack 严格绑定的 TCGSYN01 .synergy.bin 文件路径")
+    cli.add_argument(
+        "--synergy-permute-seed", type=int, default=None, help="E3 对照臂：对协同图卡位施加同构随机置换种子"
+    )
+    cli.add_argument("--syn-lr-mult", type=float, default=3.0, help="新协同偏置与 FiLM 预热期相对主干的学习率倍率")
+    cli.add_argument("--syn-warmup-updates", type=int, default=100, help="自挂载起保留协同模块学习率倍率的策略更新数")
     cli.add_argument("--online-consequence", action="store_true", help="从本轮公开选择采集确定性后果监督")
     cli.add_argument("--consequence-aux-weight", type=float, default=0.0)
     cli.add_argument("--consequence-batch", type=int, default=16)
@@ -1702,6 +1777,14 @@ def parse_args() -> argparse.Namespace:
         cli.error("--reranker-lr-mult must be finite and positive")
     if min(args.reranker_warmup_updates, args.reranker_detach_z_updates) < 0:
         cli.error("reranker warmup and detach updates must be nonnegative")
+    if not math.isfinite(args.syn_lr_mult) or args.syn_lr_mult <= 0:
+        cli.error("--syn-lr-mult must be finite and positive")
+    if args.syn_warmup_updates < 0:
+        cli.error("--syn-warmup-updates must be nonnegative")
+    if not args.enable_synergy and (args.synergy_sidecar is not None or args.synergy_permute_seed is not None):
+        cli.error("--synergy-sidecar and --synergy-permute-seed require --enable-synergy")
+    if args.enable_synergy and args.synergy_sidecar is None:
+        cli.error("--enable-synergy requires --synergy-sidecar")
     ramps = (args.relay_ramp_steps, args.consequence_head_only, args.consequence_ramp)
     if min(ramps) < 0 or (not args.v5_stage and any(ramps)):
         cli.error("relay ramps require a named V5 stage and nonnegative steps")
@@ -1827,11 +1910,22 @@ def _load_init_weights(path: Path, model: V4Model, metadata: dict[str, str]) -> 
     state = ckpt["model"]
     if model.config.transition_dim and not ckpt["model_config"].get("transition_dim"):
         state = _with_reranker(state, model)
+    if model.config.num_syn_bits and not ckpt["model_config"].get("num_syn_bits"):
+        state = _with_synergy(state, model)
     if model.config.use_deck_summary and not ckpt.get("model_config", {}).get("use_deck_summary", False):
         if "encoder.deck_gate" in state:
             raise ValueError("init checkpoint deck gate contradicts model_config")
         state = {**state, "encoder.deck_gate": torch.zeros_like(model.encoder.deck_gate)}
     model.load_state_dict(state)
+
+
+def _synergy_param_list(model: V4Model) -> list[torch.nn.Parameter]:
+    if not model.config.num_syn_bits:
+        return []
+    params = [layer.syn_bias.weight for layer in model.encoder.layers if layer.syn_bias is not None]
+    if model.encoder.tokens.syn_film is not None:
+        params.append(model.encoder.tokens.syn_film.weight)
+    return params
 
 
 def _learner_optimizer(
@@ -1840,9 +1934,10 @@ def _learner_optimizer(
     # 原训练配置保留单组和旧参数顺序，使已有 AdamW 动量仍按原索引恢复。
     params = [*model.parameters(), *critic.parameters()]
     reranker = model.decoder.reranker
-    if reranker is not None:
-        new_params = list(reranker.parameters())
-        excluded = {id(p) for p in new_params}
+    reranker_params = list(reranker.parameters()) if reranker is not None else []
+    synergy_params = _synergy_param_list(model)
+    if reranker_params or synergy_params:
+        excluded = {id(p) for p in (*reranker_params, *synergy_params)}
         params = [p for p in params if id(p) not in excluded]
     groups = [{"params": params}]
     if model.config.use_deck_summary:
@@ -1851,15 +1946,21 @@ def _learner_optimizer(
             {"params": [p for p in params if p is not gate]},
             {"params": [gate], "name": "deck_gate", "lr": args.lr * args.deck_gate_lr_mult},
         ]
-    if reranker is not None:
-        groups.append({"params": new_params, "name": "reranker", "lr": args.lr * args.reranker_lr_mult})
+    if reranker_params:
+        groups.append({"params": reranker_params, "name": "reranker", "lr": args.lr * args.reranker_lr_mult})
+    if synergy_params:
+        groups.append({"params": synergy_params, "name": "synergy", "lr": args.lr * args.syn_lr_mult})
     return torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.weight_decay, fused=device.type == "cuda")
 
 
 def _schedule_learner(
-    optimizer: torch.optim.Optimizer, lr: float, gate_multiplier: float, reranker_multiplier: float = 1.0
+    optimizer: torch.optim.Optimizer,
+    lr: float,
+    gate_multiplier: float,
+    reranker_multiplier: float = 1.0,
+    synergy_multiplier: float = 1.0,
 ) -> None:
-    multipliers = {"deck_gate": gate_multiplier, "reranker": reranker_multiplier}
+    multipliers = {"deck_gate": gate_multiplier, "reranker": reranker_multiplier, "synergy": synergy_multiplier}
     for group in optimizer.param_groups:
         group["lr"] = lr * multipliers.get(group.get("name"), 1.0)
 
@@ -1875,37 +1976,84 @@ def _with_reranker(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, 
     return {**state, **{prefix + k: v for k, v in head.state_dict().items()}}
 
 
+def _with_synergy(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, torch.Tensor]:
+    syn_dict: dict[str, torch.Tensor] = {
+        f"encoder.layers.{i}.syn_bias.weight": layer.syn_bias.weight.detach().clone()
+        for i, layer in enumerate(model.encoder.layers)
+        if layer.syn_bias is not None
+    }
+    if model.encoder.tokens.syn_film is not None:
+        syn_dict["encoder.tokens.syn_film.weight"] = model.encoder.tokens.syn_film.weight.detach().clone()
+    if not syn_dict or any(k in state for k in syn_dict):
+        raise ValueError("legacy checkpoint contains undeclared synergy parameters")
+    if any(torch.count_nonzero(v) for v in syn_dict.values()):
+        raise ValueError("synergy warm start requires strictly zero-initialized syn_bias and syn_film")
+    return {**state, **syn_dict}
+
+
+def _append_optimizer_group(saved: dict[str, Any], opt: torch.optim.AdamW, group_name: str) -> None:
+    old = saved["param_groups"]
+    if any(g.get("name") == group_name for g in old):
+        raise ValueError(f"optimizer already contains {group_name} parameter group")
+    new = opt.state_dict()["param_groups"]
+    matches = [idx for idx, g in enumerate(new[: len(old) + 1]) if g.get("name") == group_name]
+    if len(matches) != 1:
+        raise ValueError(f"unexpected optimizer groups for {group_name} warm start")
+    insert_idx = matches[0]
+    target_existing = [*new[:insert_idx], *new[insert_idx + 1 : len(old) + 1]]
+    actual_existing = [*opt.param_groups[:insert_idx], *opt.param_groups[insert_idx + 1 : len(old) + 1]]
+    if len(target_existing) != len(old):
+        raise ValueError(f"unexpected optimizer group count for {group_name} warm start")
+
+    existing_old_ids: set[int] = set()
+    id_remap: dict[int, int] = {}
+    updated_old: list[dict[str, Any]] = []
+    for source, target, actual in zip(old, target_existing, actual_existing, strict=True):
+        if source.get("name") != target.get("name") or len(source["params"]) != len(target["params"]):
+            raise ValueError("optimizer parameter order mismatch")
+        existing_old_ids.update(source["params"])
+        for old_i, new_i, param in zip(source["params"], target["params"], actual["params"], strict=True):
+            id_remap[old_i] = new_i
+            moments = saved["state"].get(old_i, {})
+            for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                if key in moments and moments[key].shape != param.shape:
+                    raise ValueError(f"optimizer moment shape mismatch at {old_i}")
+        updated_old.append({**source, "params": list(target["params"])})
+    if set(saved["state"]) - existing_old_ids:
+        raise ValueError(f"unexpected optimizer state for {group_name} warm start")
+    saved["state"] = {id_remap[old_i]: moments for old_i, moments in saved["state"].items()}
+    saved["param_groups"] = [*updated_old[:insert_idx], new[insert_idx], *updated_old[insert_idx:]]
+
+
 def _upgrade_transition(
     ckpt: dict[str, Any],
     model: V4Model,
     optimizer: torch.optim.AdamW,
     exploiter_optimizer: torch.optim.AdamW | None,
 ) -> None:
-    # 旧参数仍按原组和原次序保存，新增组必须位于末尾且尚无任何动量。
+    # 旧参数仍按原组和原次序保存，新增组必须紧接已有组之后且尚无任何动量。
     for state, opt in ((ckpt, optimizer), (ckpt.get("exploiter"), exploiter_optimizer)):
         if state is None or opt is None:
             continue
         for key in ("model", "reg_net", "target_net"):
             if key in state:
                 state[key] = _with_reranker(state[key], model)
-        saved = state["optimizer"]
-        old = saved["param_groups"]
-        new = opt.state_dict()["param_groups"]
-        if new[-1].get("name") != "reranker" or len(old) + 1 != len(new):
-            raise ValueError("unexpected optimizer groups for transition warm start")
-        existing = set()
-        for source, target, actual in zip(old, new[:-1], opt.param_groups[:-1], strict=True):
-            if source["params"] != target["params"] or source.get("name") != target.get("name"):
-                raise ValueError("optimizer parameter order mismatch")
-            existing.update(source["params"])
-            for i, param in zip(source["params"], actual["params"], strict=True):
-                moments = saved["state"].get(i, {})
-                for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
-                    if key in moments and moments[key].shape != param.shape:
-                        raise ValueError(f"optimizer moment shape mismatch at {i}")
-        if set(saved["state"]) - existing:
-            raise ValueError("unexpected optimizer state for transition warm start")
-        saved["param_groups"] = [*old, new[-1]]
+        _append_optimizer_group(state["optimizer"], opt, "reranker")
+
+
+def _upgrade_synergy(
+    ckpt: dict[str, Any],
+    model: V4Model,
+    optimizer: torch.optim.AdamW,
+    exploiter_optimizer: torch.optim.AdamW | None,
+) -> None:
+    for state, opt in ((ckpt, optimizer), (ckpt.get("exploiter"), exploiter_optimizer)):
+        if state is None or opt is None:
+            continue
+        for key in ("model", "reg_net", "target_net"):
+            if key in state:
+                state[key] = _with_synergy(state[key], model)
+        _append_optimizer_group(state["optimizer"], opt, "synergy")
 
 
 def _consequence_state(
@@ -2027,6 +2175,12 @@ def main() -> None:
             pool_kwargs["use_deck_summary"] = True
         if args.enable_transition:
             pool_kwargs["enable_transition"] = True
+        if args.enable_synergy:
+            assert args.synergy_sidecar is not None
+            pool_kwargs["enable_synergy"] = True
+            pool_kwargs["synergy_sidecar"] = str(args.synergy_sidecar)
+            if args.synergy_permute_seed is not None:
+                pool_kwargs["synergy_permute_seed"] = int(args.synergy_permute_seed)
         pool = ext.Feat4EnvPool(
             str(args.pack),
             str(args.decks),
@@ -2052,10 +2206,10 @@ def main() -> None:
             max_specialist_share=args.max_specialist_share,
         )
         resolved_tier = args.tier
-        # 轨 B 只追加重排头，沿用旧网的 dropout 和辅助头。完整断点含分进程样本池，只读一次。
+        # 轨 A / 轨 B 仅追加白名单新模块，沿用旧网的 dropout 和辅助头。完整断点含分进程样本池，只读一次。
         resume_payload = (
             torch.load(args.resume, map_location="cpu", weights_only=False)
-            if args.enable_transition and args.resume is not None
+            if (args.enable_transition or args.enable_synergy) and args.resume is not None
             else None
         )
         if resolved_tier == "auto" or resume_payload is not None:
@@ -2095,6 +2249,10 @@ def main() -> None:
             cfg = replace(cfg, transition_dim=28)
         elif cfg.transition_dim:
             raise ValueError("trans28.v1 checkpoint requires --enable-transition")
+        if args.enable_synergy:
+            cfg = replace(cfg, num_syn_bits=16, syn_entity_scalars=5)
+        elif cfg.num_syn_bits:
+            raise ValueError("feat4.1 checkpoint requires --enable-synergy")
         args.tier = resolved_tier
 
         model = V4Model(cfg, table).to(device)
@@ -2106,7 +2264,7 @@ def main() -> None:
             args.init_checkpoint is not None and args.resume is None and args.init_checkpoint.suffix == ".safetensors"
         )
         if args.init_checkpoint is not None and args.resume is None:
-            if hotstart_from_safetensors and cfg.transition_dim:
+            if hotstart_from_safetensors and (cfg.transition_dim or cfg.num_syn_bits):
                 parent_cfg = read_v4_config_from_safetensors(args.init_checkpoint)
                 target = replace(cfg, card_id_dropout=parent_cfg.card_id_dropout)
                 loaded_public = warm_start_with_new_modules(args.init_checkpoint, target, table)
@@ -2225,7 +2383,15 @@ def main() -> None:
         start_update = 0
         policy_version = 0
         reranker_origin = 0
-        parent_sha256 = _sha256_file(args.init_checkpoint) if cfg.transition_dim and args.init_checkpoint else None
+        syn_origin = 0
+        synergy_sidecar_sha256 = (
+            _sha256_file(args.synergy_sidecar) if args.enable_synergy and args.synergy_sidecar is not None else None
+        )
+        parent_sha256 = (
+            _sha256_file(args.init_checkpoint)
+            if (cfg.transition_dim or cfg.num_syn_bits) and args.init_checkpoint
+            else None
+        )
         critic_warmup_until = args.critic_warmup_updates if args.reset_priv_critic else 0
         exp_budget = 0.0
         g2_enabled = args.use_deck_summary or args.online_consequence
@@ -2258,25 +2424,54 @@ def main() -> None:
             if relay is None and g2_enabled and saved_rules.fold_equivalent_runes != rules.fold_equivalent_runes:
                 raise ValueError("resume checkpoint fold_equivalent_runes mismatch")
             _check_resume_assets(ckpt, metadata, pack_sha256)
-            if cfg.transition_dim:
-                if replace(base_cfg, transition_dim=28) != cfg:
-                    raise ValueError("transition resume may only add decoder.reranker to the previous config")
+            saved_syn_bits = int(ckpt.get("model_config", {}).get("num_syn_bits", 0))
+            saved_trans_dim = int(ckpt.get("model_config", {}).get("transition_dim", 0))
+            if saved_trans_dim and not cfg.transition_dim:
+                raise ValueError("trans28.v1 checkpoint requires --enable-transition")
+            if saved_syn_bits and not cfg.num_syn_bits:
+                raise ValueError("feat4.1 checkpoint requires --enable-synergy")
+            if cfg.transition_dim or cfg.num_syn_bits:
+                expected_base = replace(
+                    cfg,
+                    transition_dim=base_cfg.transition_dim,
+                    num_syn_bits=base_cfg.num_syn_bits,
+                    syn_entity_scalars=base_cfg.syn_entity_scalars,
+                )
+                if expected_base != base_cfg:
+                    raise ValueError("additive resume may only enable feat4.1 and/or trans28.v1 on previous config")
                 if ckpt.get("feature_set", ["feat4"]) != base_cfg.feature_set:
                     raise ValueError("resume checkpoint feature_set mismatch")
-                if not base_cfg.transition_dim:
-                    _upgrade_transition(ckpt, model, optimizer, exploiter_optimizer)
-                    reranker_origin = int(ckpt.get("policy_version", ckpt["update"]))
-                    parent_sha256 = _sha256_file(args.resume)
-                else:
-                    reranker_origin = int(ckpt["reranker_origin"])
-                    parent_sha256 = ckpt.get("parent_sha256")
+                upgraded_here = False
+                if cfg.transition_dim:
+                    if not base_cfg.transition_dim:
+                        _upgrade_transition(ckpt, model, optimizer, exploiter_optimizer)
+                        reranker_origin = int(ckpt.get("policy_version", ckpt["update"]))
+                        upgraded_here = True
+                    else:
+                        reranker_origin = int(ckpt["reranker_origin"])
+                if cfg.num_syn_bits:
+                    if not base_cfg.num_syn_bits:
+                        _upgrade_synergy(ckpt, model, optimizer, exploiter_optimizer)
+                        syn_origin = int(ckpt.get("policy_version", ckpt["update"]))
+                        upgraded_here = True
+                    else:
+                        if ckpt.get("synergy_sidecar_sha256") not in (None, synergy_sidecar_sha256):
+                            raise ValueError("resume checkpoint synergy_sidecar_sha256 mismatch")
+                        if ckpt.get("synergy_permute_seed") != args.synergy_permute_seed:
+                            raise ValueError("resume checkpoint synergy_permute_seed mismatch")
+                        syn_origin = int(ckpt.get("syn_origin", 0))
+                parent_sha256 = _sha256_file(args.resume) if upgraded_here else ckpt.get("parent_sha256")
             model.load_state_dict(ckpt["model"])
             critic.load_state_dict(ckpt["critic"])
             reg_net.load_state_dict(ckpt["reg_net"])
             _load_optimizer_state(optimizer, ckpt["optimizer"])
             start_update = int(ckpt.get("update", 0))
             policy_version = int(ckpt.get("policy_version", start_update))
-            if saved_rules == rules and saved_deck == args.use_deck_summary:
+            if (
+                saved_rules == rules
+                and saved_deck == args.use_deck_summary
+                and bool(saved_syn_bits) == bool(cfg.num_syn_bits)
+            ):
                 reservoir, online_ap_pool = _restore_rank_pools(ckpt, rank, reservoir, online_ap_pool)
             elif rank == 0:
                 print("[V4-Stage2] observation or action rules changed, starting with empty pools", flush=True)
@@ -2328,18 +2523,25 @@ def main() -> None:
 
         stage2_compiler = Stage2Compiler(model, args.compile_scope) if args.compile_scope != "none" else None
         export_metadata = {**metadata, "parent_sha256": parent_sha256} if parent_sha256 else metadata
-        transition_metadata = (
-            {
-                "feature_set": cfg.feature_set,
-                "parent_sha256": parent_sha256,
-                "reranker_origin": reranker_origin,
-                "reranker_lr_mult": args.reranker_lr_mult,
-                "reranker_warmup_updates": args.reranker_warmup_updates,
-                "reranker_detach_z_updates": args.reranker_detach_z_updates,
-            }
-            if cfg.transition_dim
-            else {}
-        )
+        transition_metadata: dict[str, Any] = {}
+        if cfg.transition_dim or cfg.num_syn_bits:
+            transition_metadata["feature_set"] = cfg.feature_set
+            transition_metadata["parent_sha256"] = parent_sha256
+        if cfg.transition_dim:
+            transition_metadata.update(
+                reranker_origin=reranker_origin,
+                reranker_lr_mult=args.reranker_lr_mult,
+                reranker_warmup_updates=args.reranker_warmup_updates,
+                reranker_detach_z_updates=args.reranker_detach_z_updates,
+            )
+        if cfg.num_syn_bits:
+            transition_metadata.update(
+                syn_origin=syn_origin,
+                syn_lr_mult=args.syn_lr_mult,
+                syn_warmup_updates=args.syn_warmup_updates,
+                synergy_sidecar_sha256=synergy_sidecar_sha256,
+                synergy_permute_seed=args.synergy_permute_seed,
+            )
         snapshot_cache = CompiledSnapshotCache(
             cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache, metadata=metadata
         )
@@ -2573,7 +2775,9 @@ def main() -> None:
             age = policy_version - reranker_origin
             reranker_mult = args.reranker_lr_mult if cfg.transition_dim and age < args.reranker_warmup_updates else 1.0
             detach_z = bool(cfg.transition_dim and age < args.reranker_detach_z_updates)
-            _schedule_learner(optimizer, lr, args.deck_gate_lr_mult, reranker_mult)
+            syn_age = policy_version - syn_origin
+            syn_mult = args.syn_lr_mult if cfg.num_syn_bits and syn_age < args.syn_warmup_updates else 1.0
+            _schedule_learner(optimizer, lr, args.deck_gate_lr_mult, reranker_mult, syn_mult)
             if all_pass_optimizer is not None:
                 for grp in all_pass_optimizer.param_groups:
                     grp["lr"] = lr
@@ -2601,7 +2805,7 @@ def main() -> None:
                     timing.start()
                 assert exp_pool is not None and exploiter_model is not None and exploiter_critic is not None
                 assert exploiter_reg_net is not None and exploiter_optimizer is not None and league is not None
-                _schedule_learner(exploiter_optimizer, lr, args.deck_gate_lr_mult, reranker_mult)
+                _schedule_learner(exploiter_optimizer, lr, args.deck_gate_lr_mult, reranker_mult, syn_mult)
                 rollout_exp, r_stats_exp = _collect_unroll(
                     exp_pool,
                     exp_episodes,

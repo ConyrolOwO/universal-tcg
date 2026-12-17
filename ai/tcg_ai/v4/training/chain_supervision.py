@@ -20,7 +20,12 @@ from tcg_ai.v4.model import V4Model
 from tcg_ai.v4.training.aux_heads import AllPassAuxHead
 from tcg_ai.v4.training.trajectory import merge_observations
 
-_OBS_KEYS = (*[k for k in FEAT4_COLUMNS if k != "symbols"], "own_pool")
+_OBS_KEYS = (
+    *[k for k in FEAT4_COLUMNS if k != "symbols"],
+    "own_pool",
+    "syn_bitmask_u16",
+    "syn_entity_scalars",
+)
 
 
 @dataclass(frozen=True)

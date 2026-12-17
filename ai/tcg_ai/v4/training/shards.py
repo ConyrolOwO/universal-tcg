@@ -83,6 +83,8 @@ class FrameRecord:
         transition_feat: 在线重排回放的 `float16 [K, 28]` 公开摘要，顺序与路径一致。
         trans_valid: 本帧是否启用摘要重排。
         selected_path_index: 采样所选路径的帧内下标。
+        syn_bitmask_u16: 可选的 `feat4.1` `uint16 [L*L]` 动态协同邻接位图。
+        syn_entity_scalars: 可选的 `feat4.1` `float32 [L, 5]` 实体协同聚合标量。
     """
 
     frame: np.ndarray
@@ -107,6 +109,8 @@ class FrameRecord:
     transition_feat: np.ndarray | None = None
     trans_valid: bool = False
     selected_path_index: int = 0
+    syn_bitmask_u16: np.ndarray | None = None
+    syn_entity_scalars: np.ndarray | None = None
 
 
 def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]:
@@ -130,6 +134,8 @@ def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]
     token_header = np.asarray(obs["token_header"], dtype=np.int64)
     entity_dyn = np.asarray(obs["entity_dyn"], dtype=np.int64)
     rel = np.asarray(obs["rel_bitmask_u16"], dtype=np.uint16)
+    syn_rel = np.asarray(obs["syn_bitmask_u16"], dtype=np.uint16) if "syn_bitmask_u16" in obs else None
+    syn_sc = np.asarray(obs["syn_entity_scalars"], dtype=np.float32) if "syn_entity_scalars" in obs else None
     pages = np.asarray(obs["pages"], dtype=np.uint64)
     page_keys = np.asarray(obs["page_keys"], dtype=np.uint64)
 
@@ -243,6 +249,8 @@ def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]
                     teacher_probs=teacher_probs[k0:k1].copy(),
                     is_random_explore=bool(is_random_explore[i]),
                     step_path=step_arr,
+                    syn_bitmask_u16=syn_rel[r_start : r_start + t_len * t_len].copy() if syn_rel is not None else None,
+                    syn_entity_scalars=syn_sc[t_start : t_start + t_len].copy() if syn_sc is not None else None,
                 ),
             )
         )
@@ -327,6 +335,18 @@ def write_v4_shard(
         "is_random_explore": np.asarray([r.is_random_explore for r in records], dtype=np.bool_),
         "persona_ids": np.asarray([r.persona_id for r in records], dtype=np.uint8),
     }
+    has_syn = records[0].syn_bitmask_u16 is not None
+    if any(
+        (r.syn_bitmask_u16 is not None) != has_syn or (r.syn_entity_scalars is not None) != has_syn for r in records
+    ):
+        raise ValueError("mixed synergy modes across shard records")
+    if has_syn:
+        payload["syn_bitmask_u16"] = np.concatenate(
+            [r.syn_bitmask_u16 for r in records if r.syn_bitmask_u16 is not None], axis=0
+        ).astype(np.uint16, copy=False)
+        payload["syn_entity_scalars"] = _concat_rows(
+            [r.syn_entity_scalars for r in records if r.syn_entity_scalars is not None], 5, np.dtype(np.float32)
+        )
 
     for name in (*shared_frame_tables(r.side_tables for r in records), *TOKEN_TABLES):
         cols = 3 if name == "own_pool" else len(FEAT4_COLUMNS[name])
@@ -473,6 +493,12 @@ def merge_v4_shards(shards: Sequence[dict[str, np.ndarray]]) -> dict[str, np.nda
         ),
         "persona_ids": np.concatenate([s["persona_ids"] for s in shards], axis=0),
     }
+    has_syn = "syn_bitmask_u16" in shards[0]
+    if any(("syn_bitmask_u16" in s) != has_syn or ("syn_entity_scalars" in s) != has_syn for s in shards):
+        raise ValueError("mixed synergy modes across merged shards")
+    if has_syn:
+        merged["syn_bitmask_u16"] = np.concatenate([s["syn_bitmask_u16"] for s in shards], axis=0)
+        merged["syn_entity_scalars"] = _concat_rows([s["syn_entity_scalars"] for s in shards], 5, np.dtype(np.float32))
 
     for name in (*shared_frame_tables(shards), *TOKEN_TABLES):
         cols = 3 if name == "own_pool" else len(FEAT4_COLUMNS[name])
@@ -587,6 +613,11 @@ def slice_v4_shard(
         "pages": pages_arr,
         "page_keys": page_keys,
     }
+    if "syn_bitmask_u16" in shard:
+        syn_bits, _ = _gather_csr(shard["syn_bitmask_u16"], rel_starts, rel_starts + rel_lens)
+        syn_sc, _ = _gather_csr(shard["syn_entity_scalars"], tok_starts, tok_starts + tok_lens)
+        obs["syn_bitmask_u16"] = syn_bits
+        obs["syn_entity_scalars"] = syn_sc
 
     for name in frame_tables(shard):
         offs = shard[f"{name}_offsets"]
@@ -680,6 +711,10 @@ def _move_token_batch(group: TokenBatch, device: torch.device | str, *, non_bloc
         card_ids=group.card_ids.to(device, non_blocking=non_blocking),
         keywords=group.keywords.to(device, non_blocking=non_blocking),
         summary=group.summary.to(device, non_blocking=non_blocking),
+        syn_relations=(
+            group.syn_relations.to(device, non_blocking=non_blocking) if group.syn_relations is not None else None
+        ),
+        syn_scalars=group.syn_scalars.to(device, non_blocking=non_blocking) if group.syn_scalars is not None else None,
     )
 
 
@@ -708,6 +743,11 @@ def move_world_batch(batch: WorldBatch, device: torch.device | str, *, non_block
         known_deck_positions=batch.known_deck_positions.to(device, non_blocking=non_blocking),
         revealed_faces=batch.revealed_faces.to(device, non_blocking=non_blocking),
         host_keys=batch.host_keys,
+        cross_syn_relations=(
+            batch.cross_syn_relations.to(device, non_blocking=non_blocking)
+            if batch.cross_syn_relations is not None
+            else None
+        ),
     )
 
 

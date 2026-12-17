@@ -237,6 +237,9 @@ def _root_observation(obs, slot):
         "pages": pages,
         "page_keys": obs["page_keys"][first : first + int(pages[:, 2].sum())],
     }
+    if "syn_bitmask_u16" in obs:
+        root["syn_bitmask_u16"] = obs["syn_bitmask_u16"][relation : relation + n * n]
+        root["syn_entity_scalars"] = obs["syn_entity_scalars"][start : start + n]
     for name in ("opp_pool", "known_deck_positions", "revealed_faces", "ordered_targets", "own_pool"):
         if name == "own_pool" and name not in obs:
             continue

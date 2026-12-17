@@ -75,6 +75,9 @@ class GroupGraphs:
             raise ValueError("需要冻结的单页基础模型")
         args = []
         for name, x in vars(example).items():
+            if x is None:
+                args.append(None)
+                continue
             if name == "owners":
                 x = x.new_zeros((pages * example.valid.shape[1], 2))
             elif name == "links":

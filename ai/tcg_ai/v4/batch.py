@@ -83,6 +83,8 @@ class TokenBatch:
         card_ids: 合并公开历史牌面后，含两个保留槽的卡表下标。
         keywords: 解包后按低位到高位排列的 64 个指示量。
         summary: 五张实体侧表的分组摘要。
+        syn_relations: 可选的 `feat4.1` 页内 16 位动态协同关系矩阵。
+        syn_scalars: 可选的 `feat4.1` 页内 5 维实体池聚合与组合深度标量。
     """
 
     valid: Tensor
@@ -98,6 +100,8 @@ class TokenBatch:
     card_ids: Tensor
     keywords: Tensor
     summary: Tensor
+    syn_relations: Tensor | None = None
+    syn_scalars: Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +122,8 @@ class WorldBatch:
         known_deck_positions: 公开已知的牌库位置。
         revealed_faces: 已揭示牌面。
         host_keys: 加速器批次保留的只读 CPU 席位、请求号和有效长度，用于原生 CSR 校验。
+        own_pool: 启用构筑台账时该视角未见的己方注册副本。空表表示已耗尽。
+        cross_syn_relations: 可选的 `feat4.1` 跨页协同位图，与 `cross_relations` 行一一对齐。
     """
 
     groups: tuple[TokenBatch, ...]
@@ -133,6 +139,7 @@ class WorldBatch:
     revealed_faces: Tensor
     host_keys: Tensor | None = None
     own_pool: Tensor | None = None
+    cross_syn_relations: Tensor | None = None
 
 
 def _tables(obs, columns):
@@ -170,6 +177,24 @@ def _tables(obs, columns):
                 ordered = (frame[1:] > frame[:-1]) | ((frame[1:] == frame[:-1]) & (definition[1:] > definition[:-1]))
                 if not ordered.all():
                     raise ValueError(f"duplicate or unsorted registered copies in {name}")
+    has_syn_bits = "syn_bitmask_u16" in obs
+    has_syn_sc = "syn_entity_scalars" in obs
+    if has_syn_bits != has_syn_sc:
+        raise ValueError("feat4.1 requires both syn_bitmask_u16 and syn_entity_scalars")
+    if has_syn_bits:
+        syn_bits = np.asarray(obs["syn_bitmask_u16"])
+        if syn_bits.ndim != 1 or syn_bits.dtype != np.uint16 or len(syn_bits) != len(out["rel_bitmask_u16"]):
+            raise ValueError("syn_bitmask_u16 must be flat uint16 aligned with rel_bitmask_u16")
+        syn_sc = np.asarray(obs["syn_entity_scalars"])
+        if (
+            syn_sc.ndim != 2
+            or syn_sc.shape != (len(out["token_header"]), 5)
+            or syn_sc.dtype.kind != "f"
+            or not np.isfinite(syn_sc).all()
+        ):
+            raise ValueError("syn_entity_scalars must be finite float [num_tokens, 5]")
+        out["syn_bitmask_u16"] = syn_bits
+        out["syn_entity_scalars"] = syn_sc.astype(np.float32, copy=False)
     return out
 
 
@@ -248,15 +273,18 @@ class _Page:
     keys: np.ndarray
     relations: np.ndarray
     links: np.ndarray
+    syn_relations: np.ndarray | None = None
 
 
-def _split(tables, config, paged):
+def _split(tables, config, paged, *, use_synergy: bool = False):
     by_bucket = defaultdict(list)
     remote_links = []
     remote_rel = []
+    remote_syn_rel = [] if use_synergy else None
     targets = tables["ordered_targets"]
     frames = tables["frames"]
     all_rel = tables["rel_bitmask_u16"]
+    all_syn = tables["syn_bitmask_u16"] if use_synergy else None
     # Rust 已按帧分组。外部调用可以乱序，稳定排序以保留同帧边的累加顺序。
     target_frames = targets[:, 0]
     if (target_frames[1:] < target_frames[:-1]).any():
@@ -270,6 +298,7 @@ def _split(tables, config, paged):
         start += n
         rel_start += n * n
         matrix = all_rel[rel:rel_start].reshape(n, n)
+        syn_matrix = all_syn[rel:rel_start].reshape(n, n) if all_syn is not None else None
         links = targets[target_offsets[b] : target_offsets[b + 1]]
         if links.size and ((links < 0).any() or (links[:, [1, 4]] >= n).any() or (links[:, 2] > 255).any()):
             raise ValueError("invalid ordered target")
@@ -282,7 +311,7 @@ def _split(tables, config, paged):
             keys = np.empty((n, 4), dtype=np.int64)
             keys[:] = [viewer, request, 0, 1]
             keys[:, 2] = np.arange(n)
-            by_bucket[bucket].append(_Page(b, keys, matrix, links.copy()))
+            by_bucket[bucket].append(_Page(b, keys, matrix, links.copy(), syn_matrix))
             continue
 
         owners = np.zeros(n, dtype=np.int64)
@@ -312,16 +341,20 @@ def _split(tables, config, paged):
             here = links[together]
             here[:, [1, 4]] = ends[together]
             window = np.ix_(idx, idx)
-            by_bucket[k].append(_Page(b, keys, matrix[window], here))
+            by_bucket[k].append(
+                _Page(b, keys, matrix[window], here, syn_matrix[window] if syn_matrix is not None else None)
+            )
             missing[window] = 0
         if not np.all(owners == 1):
             raise ValueError("every token must have exactly one owner")
         remote_links.append(links[uncovered])
         src, tgt = missing.nonzero()
         remote_rel.append(np.column_stack((np.full_like(src, b), src, tgt, missing[src, tgt])))
+        if remote_syn_rel is not None and syn_matrix is not None:
+            remote_syn_rel.append(np.column_stack((np.full_like(src, b), src, tgt, syn_matrix[src, tgt])))
     if start != len(tables["token_header"]) or rel_start != len(all_rel):
         raise ValueError("feat4 flat buffers do not match frame lengths")
-    return by_bucket, remote_links, remote_rel
+    return by_bucket, remote_links, remote_rel, remote_syn_rel
 
 
 class _PinnedSlotRing:
@@ -374,6 +407,7 @@ class _HostGatherScratch:
         self.valid: dict[int, np.ndarray] = {}
         self.keys: dict[int, np.ndarray] = {}
         self.rel: dict[int, np.ndarray] = {}
+        self.syn_rel: dict[int, np.ndarray] = {}
         self.pinned = _PinnedSlotRing(ring_size=2)
 
     def acquire(self, length: int, size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -391,6 +425,16 @@ class _HostGatherScratch:
         k_slice.fill(0)
         r_slice.fill(0)
         return v_slice, k_slice, r_slice
+
+    def acquire_syn(self, length: int, size: int) -> np.ndarray:
+        """获取至少容纳 `size` 页的已清零协同关系矩阵切片"""
+        cur = self.syn_rel.get(length)
+        if cur is None or cur.shape[0] < size:
+            cap = max(16, 1 << (max(size, 1) - 1).bit_length())
+            self.syn_rel[length] = np.empty((cap, length, length), dtype=np.int32)
+        s_slice = self.syn_rel[length][:size]
+        s_slice.fill(0)
+        return s_slice
 
 
 _PACK_TLS = threading.local()
@@ -415,7 +459,18 @@ def _thread_scratch() -> _HostGatherScratch:
     return scratch
 
 
-def _gather(tables, columns, length, pages, width, tensor, frame_map, *, cuda_device: torch.device | None = None):
+def _gather(
+    tables,
+    columns,
+    length,
+    pages,
+    width,
+    tensor,
+    frame_map,
+    *,
+    cuda_device: torch.device | None = None,
+    use_synergy: bool = False,
+):
     size = len(pages)
     frames = tables["frames"]
     rows = np.array([p.frame for p in pages], dtype=np.int64)
@@ -423,16 +478,20 @@ def _gather(tables, columns, length, pages, width, tensor, frame_map, *, cuda_de
     if use_reuse:
         scratch = _thread_scratch()
         valid, keys, rel = scratch.acquire(length, size)
+        syn_rel = scratch.acquire_syn(length, size) if use_synergy else None
     else:
         scratch = None
         valid = np.zeros((size, length), dtype=bool)
         keys = np.zeros((size, length, 4), dtype=np.int64)
         rel = np.zeros((size, length, length), dtype=np.int32)
+        syn_rel = np.zeros((size, length, length), dtype=np.int32) if use_synergy else None
     for i, page in enumerate(pages):
         k = len(page.keys)
         keys[i, :k] = page.keys
         valid[i, :k] = True
         rel[i, :k, :k] = page.relations
+        if syn_rel is not None and page.syn_relations is not None:
+            syn_rel[i, :k, :k] = page.syn_relations
     link_counts = [len(page.links) for page in pages]
     links = _join([page.links for page in pages if len(page.links)], 5)
     if len(links):
@@ -442,6 +501,7 @@ def _gather(tables, columns, length, pages, width, tensor, frame_map, *, cuda_de
     destinations = rows if frame_map is None else frame_map[rows]
     owners = np.column_stack((np.flatnonzero(owned), (destinations[:, None] * width + indices)[owned]))
     tokens = frames[rows, 3, None] + indices
+    syn_sc_col = tables["syn_entity_scalars"] if use_synergy else None
     if use_reuse and scratch is not None and cuda_device is not None:
         up = scratch.pinned.upload
         return TokenBatch(
@@ -453,6 +513,8 @@ def _gather(tables, columns, length, pages, width, tensor, frame_map, *, cuda_de
             tensor(tables["global"][rows]),
             tensor(tables["global_player"].reshape(-1, 2, 33)[rows]),
             *(tensor(x[tokens]) for x in columns),
+            up(f"syn_rel_{length}", syn_rel, cuda_device) if syn_rel is not None else None,
+            tensor(syn_sc_col[tokens]) if syn_sc_col is not None else None,
         )
     return TokenBatch(
         tensor(valid),
@@ -463,6 +525,8 @@ def _gather(tables, columns, length, pages, width, tensor, frame_map, *, cuda_de
         tensor(tables["global"][rows]),
         tensor(tables["global_player"].reshape(-1, 2, 33)[rows]),
         *(tensor(x[tokens]) for x in columns),
+        tensor(syn_rel) if syn_rel is not None else None,
+        tensor(syn_sc_col[tokens]) if syn_sc_col is not None else None,
     )
 
 
@@ -477,6 +541,8 @@ class _PreparedBatch:
     bins: dict[int, list[_Page]]
     cross_links: np.ndarray
     cross_relations: np.ndarray
+    cross_syn_relations: np.ndarray | None = None
+    use_synergy: bool = False
 
     def world(self, device: str | torch.device, rows: np.ndarray | None = None) -> WorldBatch:
         # 子批沿用原词表宽度，以直接索引已校验的动作张量。页内源位置和帧内指针不变。
@@ -509,7 +575,17 @@ class _PreparedBatch:
         dev_obj = torch.device(device)
         cuda_dev = dev_obj if dev_obj.type == "cuda" else None
         groups = tuple(
-            _gather(self.tables, self.token_columns, k, bins[k], width, tensor, frame_map, cuda_device=cuda_dev)
+            _gather(
+                self.tables,
+                self.token_columns,
+                k,
+                bins[k],
+                width,
+                tensor,
+                frame_map,
+                cuda_device=cuda_dev,
+                use_synergy=self.use_synergy,
+            )
             for k in sorted(bins)
             if bins[k]
         )
@@ -527,13 +603,17 @@ class _PreparedBatch:
             frame_table(self.tables["revealed_faces"]),
             torch.from_numpy(frames[:, [0, 1, 4]]) if torch.device(device).type != "cpu" else None,
             frame_table(self.tables["own_pool"]) if "own_pool" in self.tables else None,
+            frame_table(self.cross_syn_relations) if self.cross_syn_relations is not None else None,
         )
 
 
-def _prepare_batch(observation, columns, config, paged) -> _PreparedBatch:
+def _prepare_batch(observation, columns, config, paged, *, require_synergy: bool = True) -> _PreparedBatch:
     tables = _tables(observation.get("observation", observation), columns)
     if config is not None and config.use_deck_summary and "own_pool" not in tables:
         raise ValueError("deck summaries require an explicit own_pool")
+    if config is not None and config.num_syn_bits and require_synergy and "syn_bitmask_u16" not in tables:
+        raise ValueError("feat4.1 model requires syn_bitmask_u16 and syn_entity_scalars")
+    use_synergy = ("syn_bitmask_u16" in tables) and (config is None or bool(config.num_syn_bits))
     frames = tables["frames"]
     if len(tables["global"]) != len(frames) or len(tables["global_player"]) != 2 * len(frames):
         raise ValueError("expected one game and two player rows per frame")
@@ -544,8 +624,18 @@ def _prepare_batch(observation, columns, config, paged) -> _PreparedBatch:
     if np.any(frames[tables["opp_pool"][:, 0], 2] != 0):
         raise ValueError("closed list contains opponent inventory")
     token_columns = _token_columns(tables)
-    bins, remote_links, remote_rel = _split(tables, config or V4ModelConfig(), paged)
-    return _PreparedBatch(tables, token_columns, bins, _join(remote_links, 5), _join(remote_rel, 4))
+    bins, remote_links, remote_rel, remote_syn_rel = _split(
+        tables, config or V4ModelConfig(), paged, use_synergy=use_synergy
+    )
+    return _PreparedBatch(
+        tables,
+        token_columns,
+        bins,
+        _join(remote_links, 5),
+        _join(remote_rel, 4),
+        _join(remote_syn_rel, 4) if remote_syn_rel is not None else None,
+        use_synergy,
+    )
 
 
 def adapt_batch(

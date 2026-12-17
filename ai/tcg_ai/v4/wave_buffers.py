@@ -69,10 +69,13 @@ class WaveBuffers:
         # 在 CPU 端用原生作用域校验所有动作，模型仅消费下列公开字段。
         names = [k for k, v in vars(world).items() if k != "host_keys" and torch.is_tensor(v)]
         items = [getattr(world, k) for k in names]
-        items.extend(t for group in world.groups for t in vars(group).values())
+        items.extend(t for group in world.groups for t in vars(group).values() if torch.is_tensor(t))
         data = self.worlds.copy(items, device)
         columns = {k: next(data) for k in names}
-        groups = tuple(TokenBatch(*(next(data) for _ in vars(group))) for group in world.groups)
+        groups = tuple(
+            TokenBatch(**{k: next(data) if torch.is_tensor(v) else None for k, v in vars(group).items()})
+            for group in world.groups
+        )
         return WorldBatch(groups=groups, **columns)
 
     def _score(self, decoder, encoded, world, wave):

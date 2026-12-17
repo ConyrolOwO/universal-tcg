@@ -176,7 +176,7 @@ def _export_specialist_snapshot(
     folder.mkdir(parents=True, exist_ok=True)
     snap_path = folder / f"rnad_u{update:06d}.inference.safetensors"
     latest_inf = out_dir / "specialist_latest.inference.safetensors"
-    if plain.config.transition_dim:
+    if plain.config.transition_dim or plain.config.num_syn_bits:
         metadata = dict(metadata, parent_sha256=base_sha256)
     save_v4_inference_safetensors(snap_path, plain, card_ids=card_ids, **metadata)
     save_v4_inference_safetensors(latest_inf, plain, card_ids=card_ids, **metadata)
@@ -238,6 +238,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     cli.add_argument("--schedule-block", type=int, default=64, help="单活跃对手整块轮换新局数（默认 64）")
     cli.add_argument("--allow-any-deck", action="store_true", help="允许 36 套内任意构筑作为专精目标")
+    cli.add_argument("--synergy-sidecar", type=Path, help="feat4.1 模型对应的 TCGSYN01 .synergy.bin 路径")
+    cli.add_argument("--synergy-permute-seed", type=int, default=None, help="E3 对照臂协同卡位置换种子")
     cli.add_argument("--resume-delta", type=Path, help="恢复已有增量断点 specialist.pt")
     cli.add_argument("--auto-resume", action="store_true", help="若 out-dir/specialist.pt 存在则自动恢复增量断点")
 
@@ -349,6 +351,21 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
     cfg_from_inf = read_v4_config_from_safetensors(args.parent_weights)
     if cfg_from_inf.use_deck_summary:
         raise ValueError("V6 specialist requires disabled use_deck_summary")
+    syn_kwargs: dict[str, Any] = {}
+    if cfg_from_inf.num_syn_bits:
+        sidecar_path = args.synergy_sidecar
+        if sidecar_path is None:
+            default_sc = ROOT / "target/v7-1a/riftbound_v136_tournament-validation.synergy.bin"
+            if default_sc.is_file():
+                sidecar_path = default_sc
+            else:
+                raise ValueError("feat4.1 parent-weights requires --synergy-sidecar")
+        syn_kwargs["enable_synergy"] = True
+        syn_kwargs["synergy_sidecar"] = str(sidecar_path)
+        if args.synergy_permute_seed is not None:
+            syn_kwargs["synergy_permute_seed"] = int(args.synergy_permute_seed)
+    elif args.synergy_permute_seed is not None:
+        raise ValueError("--synergy-permute-seed requires a feat4.1 parent model")
     pool = ext.Feat4EnvPool(
         str(args.pack),
         str(args.decks),
@@ -357,6 +374,7 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
         enable_privileged=True,
         use_deck_summary=False,
         **({"enable_transition": True} if cfg_from_inf.transition_dim else {}),
+        **syn_kwargs,
         **rules.pool_kwargs(),
     )
     rules.check_pool(pool)

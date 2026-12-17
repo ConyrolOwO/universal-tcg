@@ -680,6 +680,8 @@ def split_exhaustive_obs_to_records(
     token_header = np.asarray(obs["token_header"], dtype=np.int64)
     entity_dyn = np.asarray(obs["entity_dyn"], dtype=np.int64)
     rel = np.asarray(obs["rel_bitmask_u16"], dtype=np.uint16)
+    syn_bits = np.asarray(obs["syn_bitmask_u16"], dtype=np.uint16) if "syn_bitmask_u16" in obs else None
+    syn_sc = np.asarray(obs["syn_entity_scalars"], dtype=np.float32) if "syn_entity_scalars" in obs else None
     pages = np.asarray(obs["pages"], dtype=np.uint64)
     page_keys = np.asarray(obs["page_keys"], dtype=np.uint64)
 
@@ -768,6 +770,8 @@ def split_exhaustive_obs_to_records(
             persona_id=0,
             path_lengths=p_lens,
             teacher_probs=np.asarray(probs, dtype=np.float32).copy(),
+            syn_bitmask_u16=syn_bits[r_start : r_start + t_len * t_len].copy() if syn_bits is not None else None,
+            syn_entity_scalars=syn_sc[t_start : t_start + t_len].copy() if syn_sc is not None else None,
         )
     return out
 

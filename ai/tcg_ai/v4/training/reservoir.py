@@ -55,6 +55,8 @@ def compact_public_record(record: Any) -> Any:
         transition_feat=None,
         trans_valid=False,
         selected_path_index=0,
+        syn_bitmask_u16=_own_array(record.syn_bitmask_u16) if record.syn_bitmask_u16 is not None else None,
+        syn_entity_scalars=_own_array(record.syn_entity_scalars) if record.syn_entity_scalars is not None else None,
     )
 
 

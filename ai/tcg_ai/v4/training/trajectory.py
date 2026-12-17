@@ -63,6 +63,15 @@ def merge_observations(observations: list[dict]) -> dict:
             raise ValueError("mixed deck summary modes")
         out["own_pool"] = np.concatenate([o["own_pool"] for o in observations])
         out["own_pool"][:, 0] = np.repeat(np.arange(len(observations)), [len(o["own_pool"]) for o in observations])
+    if any("syn_bitmask_u16" in o or "syn_entity_scalars" in o for o in observations):
+        if not all("syn_bitmask_u16" in o and "syn_entity_scalars" in o for o in observations):
+            raise ValueError("mixed synergy modes")
+        out["syn_bitmask_u16"] = np.concatenate([o["syn_bitmask_u16"] for o in observations]).astype(
+            np.uint16, copy=False
+        )
+        out["syn_entity_scalars"] = np.concatenate([o["syn_entity_scalars"] for o in observations]).astype(
+            np.float32, copy=False
+        )
     out["abi"] = FEAT4_ABI_VERSION
     rows = out["frames"]
     tokens = rows[:, 4]

@@ -293,7 +293,7 @@ def consequence_loss(
     from tcg_ai.v4.training.stage2_runner import merge_frame_records_to_obs
 
     device = next(model.parameters()).device
-    obs = merge_frame_records_to_obs([x.record for x in samples])
+    obs = merge_frame_records_to_obs([x.record for x in samples], include_synergy=bool(model.config.num_syn_bits))
     batch = adapt_batch(obs, device=device, config=model.config)
     # STOP 隐状态只依赖当前路径和本帧。完整兄弟动作留作核验，训练无需重复解码未选分支。
     paths = []
