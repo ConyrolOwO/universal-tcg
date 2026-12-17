@@ -20,7 +20,9 @@ echo "B1 output $work/results"
 mkdir "$work/src"
 cd "$work/src"
 tar -xzf -
-export PATH="$base/omni-tcg/.venv/bin:$HOME/.cargo/bin:$PATH"
+export CARGO_HOME="$base/.toolchains/cargo"
+export RUSTUP_HOME="$base/.toolchains/rustup"
+export PATH="$base/omni-tcg/.venv/bin:$CARGO_HOME/bin:$base/.toolchains/bin:$HOME/.cargo/bin:$PATH"
 export PYO3_PYTHON="$base/omni-tcg/.venv/bin/python"
 export CARGO_TARGET_DIR="$work/target"
 export PYTHONPATH="$PWD/ai:$PWD/ai/scripts/v4"
@@ -29,7 +31,7 @@ stem=riftbound_2026-11-29_standard_v136_tournament-validation
 export TCG_PACK_PATH="$v6/tcg_database_v2/packs/stage4-validation/$stem.tcgpak"
 export TCG_EMB_PATH="$v6/tcg_database_v2/embeddings/${stem}_bge-m3-1024d.safetensors"
 export TCG_V7_ARMB="$s3/milestones/armB_15gpuh.inference.safetensors"
-cargo build --manifest-path crates/tcg-ai-bridge/Cargo.toml --release --features python --locked
+cargo build --manifest-path crates/tcg-ai-bridge/Cargo.toml --release --features python --locked --offline -j 16
 exec "$PYO3_PYTHON" ai/scripts/v7/run_v7_gpu.py b1 --gpu "$2" --uuid "$3" \\
     --extension "$CARGO_TARGET_DIR/release/lib_tcg_ai_bridge.so" \\
     --weights "$s3/armB_tiny_route/latest.pt" --out-dir "$work/results"
@@ -55,7 +57,21 @@ def main() -> None:
         ["git", "-c", "core.autocrlf=false", "archive", "--format=tar.gz", rev, "--", *_SOURCES], cwd=_ROOT
     )
     remote = shlex.join(["bash", "-c", _REMOTE, "v7-b1", rev, str(args.gpu), args.uuid])
-    command = ["ssh", "-o", "ProxyCommand=ssh -W %h:%p a800-2-public", "4090-2", remote]
+    command = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=120",
+        "-o",
+        "ProxyCommand=ssh -o ServerAliveInterval=30 -W %h:%p a800-2-public",
+        "4090-2",
+        remote,
+    ]
     print(f"HEAD {rev} ({len(archive)} bytes)", flush=True)
     if args.dry_run:
         print(shlex.join(command))
