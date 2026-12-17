@@ -11,10 +11,13 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import math
 import os
+import pickle
 import random
 import shutil
 import sys
@@ -1777,6 +1780,73 @@ def _consequence_state(
     return {"head": head.state_dict(), "optimizer": optimizer.state_dict(), "pools": pools}
 
 
+def _check_resume_assets(ckpt: dict[str, Any], metadata: dict[str, str], pack_sha256: str) -> None:
+    # V6 生产包与 Phase I OOD 包的有序卡号相同，不能据此认定池内观测可复用。
+    # 旧版常规断点未记录规则包指纹，仍须由启动方对照资产锁核验。
+    if ckpt.get("feat_abi_version") != "feat4":
+        raise ValueError("resume checkpoint ABI mismatch")
+    for name, digest in metadata.items():
+        if ckpt.get(name) != digest:
+            raise ValueError(f"resume checkpoint {name} mismatch")
+    if "pack_sha256" in ckpt and ckpt["pack_sha256"] != pack_sha256:
+        raise ValueError("resume checkpoint pack_sha256 mismatch")
+
+
+def _gather_rank_pools(
+    reservoir: ValueReservoir,
+    online_ap_pool: OnlineAllPassPool | None,
+    *,
+    update: int,
+    rank: int,
+    world_size: int,
+    group: dist.ProcessGroup | None,
+) -> list[bytes] | None:
+    # 样本含大量零填充的 NumPy 观测，逐 rank 流式压缩后只在 CPU 汇总到主进程。
+    # 只在采样流排空后调用，连同蓄水替换随机流、FIFO 游标与同局去重状态一起冻结。
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=1, mtime=0) as stream:
+        pickle.dump((rank, update, reservoir, online_ap_pool), stream, protocol=5)
+    if world_size == 1:
+        return [buffer.getvalue()]
+    shards = [b""] * world_size if rank == 0 else None
+    dist.gather_object(buffer.getvalue(), shards, dst=0, group=group)
+    return shards
+
+
+def _restore_rank_pools(
+    ckpt: dict[str, Any],
+    rank: int,
+    reservoir: ValueReservoir,
+    online_ap_pool: OnlineAllPassPool | None,
+) -> tuple[ValueReservoir, OnlineAllPassPool | None]:
+    # 缩容只接管同号分片，避免将退出 rank 的样本重复计权。扩容新增 rank 从空池起步。
+    if "rank_pools" not in ckpt:
+        if rank == 0:
+            print("[V4-Stage2] legacy checkpoint without rank_pools, starting with empty pools", flush=True)
+        return reservoir, online_ap_pool
+    shards = ckpt["rank_pools"]
+    if not shards or len(shards) != ckpt.get("world_size"):
+        raise ValueError("resume checkpoint rank_pools count mismatch")
+    if rank >= len(shards):
+        return reservoir, online_ap_pool
+    with gzip.GzipFile(fileobj=io.BytesIO(shards[rank]), mode="rb") as stream:
+        source_rank, update, saved, saved_ap = pickle.load(stream)
+    if source_rank != rank or update != ckpt["update"]:
+        raise ValueError("resume checkpoint rank_pools rank or update mismatch")
+    if not isinstance(saved, ValueReservoir) or (
+        saved._capacity != reservoir._capacity or saved._tau != reservoir._tau or saved._eviction != reservoir._eviction
+    ):
+        raise ValueError("resume checkpoint ValueReservoir configuration mismatch")
+    if online_ap_pool is not None and saved_ap is not None:
+        if not isinstance(saved_ap, OnlineAllPassPool) or (
+            saved_ap.capacity_per_cat != online_ap_pool.capacity_per_cat
+            or saved_ap.neutral_keep_prob != online_ap_pool.neutral_keep_prob
+        ):
+            raise ValueError("resume checkpoint OnlineAllPassPool configuration mismatch")
+        online_ap_pool = saved_ap
+    return saved, online_ap_pool
+
+
 def _load_optimizer_state(optimizer: torch.optim.AdamW, state: dict[str, Any]) -> None:
     # AdamW 使用载入的 param_groups 决定 step 张量设备，须在恢复之前选定融合路径。
     fused = optimizer.defaults["fused"]
@@ -1808,6 +1878,8 @@ def main() -> None:
         if world_size > 1:
             dist.barrier()
 
+        # NCCL 的对象集合通信会临时在显卡上拼出全部分片，样本池改走 CPU 进程组。
+        pool_group = dist.new_group(backend="gloo") if world_size > 1 and device.type == "cuda" else None
         ext = bridge(training=True)
         rules = Feat4Rules.from_args(args)
         pool_kwargs = rules.pool_kwargs()
@@ -1859,7 +1931,7 @@ def main() -> None:
             resolved_tier = _infer_tier_name(base_cfg)
             cfg = replace(
                 base_cfg,
-                card_id_dropout=0.0,
+                card_id_dropout=base_cfg.card_id_dropout if args.resume is not None else 0.0,
                 use_deck_summary=args.use_deck_summary,
                 own_deck_only=args.own_deck_only,
             )
@@ -1986,7 +2058,14 @@ def main() -> None:
         league: PFSPLeague | None = (
             PFSPLeague(exploiter_reset_interval=args.exploiter_reset_interval) if args.enable_league else None
         )
+        reservoir = ValueReservoir(
+            tau=args.reservoir_tau,
+            seed=args.seed + rank * 1337,
+            capacity_per_stratum=args.reservoir_capacity,
+            eviction=args.reservoir_eviction,
+        )
         start_update = 0
+        policy_version = 0
         critic_warmup_until = args.critic_warmup_updates if args.reset_priv_critic else 0
         exp_budget = 0.0
         g2_enabled = args.use_deck_summary or args.online_consequence
@@ -2017,13 +2096,17 @@ def main() -> None:
                 raise ValueError("resume checkpoint suppress_basic_runes mismatch")
             if relay is None and g2_enabled and saved_rules.fold_equivalent_runes != rules.fold_equivalent_runes:
                 raise ValueError("resume checkpoint fold_equivalent_runes mismatch")
-            if ckpt.get("feat_abi_version") != "feat4" or ckpt.get("card_ids_sha256") != card_ids_sha256:
-                raise ValueError("resume checkpoint ABI or card_ids_sha256 mismatch")
+            _check_resume_assets(ckpt, metadata, pack_sha256)
             model.load_state_dict(ckpt["model"])
             critic.load_state_dict(ckpt["critic"])
             reg_net.load_state_dict(ckpt["reg_net"])
             _load_optimizer_state(optimizer, ckpt["optimizer"])
             start_update = int(ckpt.get("update", 0))
+            policy_version = int(ckpt.get("policy_version", start_update))
+            if saved_rules == rules and saved_deck == args.use_deck_summary:
+                reservoir, online_ap_pool = _restore_rank_pools(ckpt, rank, reservoir, online_ap_pool)
+            elif rank == 0:
+                print("[V4-Stage2] observation or action rules changed, starting with empty pools", flush=True)
             # torchrun 从 latest.pt 重启时不会重复传初始参数，提前中断也要先跑完 Critic 预热。
             critic_warmup_until = int(ckpt.get("critic_warmup_until", critic_warmup_until))
             exp_budget = float(ckpt.get("exploiter_budget", 0.0))
@@ -2085,12 +2168,6 @@ def main() -> None:
             )
             if args.role_deficit_scheduler
             else _ActiveOpponentManager(args.active_history_opponents, args.active_opponent_refresh_games)
-        )
-        reservoir = ValueReservoir(
-            tau=args.reservoir_tau,
-            seed=args.seed + rank * 1337,
-            capacity_per_stratum=args.reservoir_capacity,
-            eviction=args.reservoir_eviction,
         )
         rng = random.Random(args.seed + rank * 100_003 + start_update)
         torch_rng = torch.Generator(device="cpu").manual_seed(args.seed + rank * 100_003 + start_update)
@@ -2162,7 +2239,6 @@ def main() -> None:
             logical_shards=args.logical_shards,
         )
         lag_reg_monitor = LagAndRegBoundaryMonitor(reg_update_interval=args.reg_update_interval)
-        policy_version = start_update
 
         if args.async_dual_stream:
             double_buffer = DoubleBufferedPublicPolicy(
@@ -2772,9 +2848,22 @@ def main() -> None:
                     f_state = _consequence_state(
                         online_consequence_pool, consequence_head, consequence_optimizer, world_size
                     )
+                rank_pools = _gather_rank_pools(
+                    reservoir,
+                    online_ap_pool,
+                    update=update,
+                    rank=rank,
+                    world_size=world_size,
+                    group=pool_group,
+                )
                 if rank == 0:
                     checkpoint_meta: dict[str, Any] = {
                         **metadata,
+                        "pack_sha256": pack_sha256,
+                        "world_size": world_size,
+                        "rank_pools": rank_pools,
+                        "critic_warmup_until": critic_warmup_until,
+                        "exploiter_budget": exp_budget,
                         "action_rules": rules.metadata(),
                         "denominator_mode": args.denominator_mode,
                         "denominator_version": denom_version,
@@ -2786,13 +2875,9 @@ def main() -> None:
                     if isinstance(opp_mgr, RoleDeficitScheduler):
                         checkpoint_meta["role_scheduler"] = opp_mgr.metrics()
                     if relay is not None:
-                        checkpoint_meta.update(v5_relay=asdict(relay), pack_sha256=pack_sha256)
+                        checkpoint_meta["v5_relay"] = asdict(relay)
                     if g2_enabled or relay is not None:
-                        checkpoint_meta.update(
-                            use_deck_summary=cfg.use_deck_summary,
-                            critic_warmup_until=critic_warmup_until,
-                            exploiter_budget=exp_budget,
-                        )
+                        checkpoint_meta["use_deck_summary"] = cfg.use_deck_summary
                     ckpt_kwargs = dict(
                         update=update,
                         tier=args.tier,
@@ -2823,6 +2908,8 @@ def main() -> None:
                             os.replace(archive_tmp, archive_path)
                         else:
                             _save_stage2_checkpoint(archive_path, **ckpt_kwargs)
+                    del ckpt_kwargs, checkpoint_meta
+                del rank_pools
                 if world_size > 1:
                     dist.barrier()
 
