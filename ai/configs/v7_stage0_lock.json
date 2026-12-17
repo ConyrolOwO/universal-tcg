@@ -41,9 +41,9 @@
     "abi": "feat3"
   },
   "windows_bridge": {
-    "path": "target/v7-stage0/_tcg_ai_bridge_8aaee93.dll",
-    "sha256": "c3bfeab71c315814951b8e400162e0ac73930eee67633851311ae6bbb7fa5a56",
-    "commit": "8aaee9325ad164e7bbb50ac9675131624906bae9",
+    "path": "target/v7-stage0/_tcg_ai_bridge_1e7be3c.dll",
+    "sha256": "533c99885d151538231b745d633684bf516fe3ebec459d3a6d0cb4b1f2c8a872",
+    "commit": "1e7be3cfebe4effef2fed7dc7a8140fbe01efe48",
     "usage": "Local reference only. Set TCG_FEAT4_EXTENSION to a release build from this commit with feature python on each platform."
   },
   "v5_50k": {
