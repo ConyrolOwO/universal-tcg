@@ -11,6 +11,7 @@ pub enum NumericBuffer {
     I64(Vec<i64>),
     U64(Vec<u64>),
     U16(Vec<u16>),
+    F32(Vec<f32>),
 }
 
 pub type NamedBuffer = (&'static str, &'static [&'static str], NumericBuffer);
@@ -18,16 +19,23 @@ pub type NamedBuffer = (&'static str, &'static [&'static str], NumericBuffer);
 /// Column names define the wire order and also give each Rust row its static width.
 macro_rules! buffers {
     ($($name:ident: $ty:ty => $variant:ident [$($col:ident),+]),+ $(,)?) => {
-        #[derive(Debug, PartialEq, Eq)]
+        #[derive(Debug, PartialEq)]
         pub struct PackedWorldBatch {
             pub abi: &'static str,
             pub own_pool: Option<Vec<[i64; 3]>>,
+            pub syn_bitmask_u16: Option<Vec<u16>>,
+            pub syn_entity_scalars: Option<Vec<[f32; 5]>>,
             $(pub $name: Vec<[$ty; {[$(stringify!($col)),+].len()}]>,)+
             pub rel_bitmask_u16:Vec<u16>,
         }
         impl Default for PackedWorldBatch {
             fn default() -> Self { Self {
-                abi: FEAT_ABI_VERSION, own_pool: None, $($name:Vec::new(),)+ rel_bitmask_u16:Vec::new(),
+                abi: FEAT_ABI_VERSION,
+                own_pool: None,
+                syn_bitmask_u16: None,
+                syn_entity_scalars: None,
+                $($name:Vec::new(),)+
+                rel_bitmask_u16:Vec::new(),
             } }
         }
         impl PackedWorldBatch {
@@ -41,6 +49,16 @@ macro_rules! buffers {
                     ("rel_bitmask_u16",&["bits"],NumericBuffer::U16(self.rel_bitmask_u16))];
                 if let Some(rows) = self.own_pool {
                     buffers.push(("own_pool", &["frame","definition","count"],NumericBuffer::I64(rows.into_flattened())));
+                }
+                if let Some(bits) = self.syn_bitmask_u16 {
+                    buffers.push(("syn_bitmask_u16", &["bits"], NumericBuffer::U16(bits)));
+                }
+                if let Some(rows) = self.syn_entity_scalars {
+                    buffers.push((
+                        "syn_entity_scalars",
+                        &["partner_visible", "partner_deck_mass", "exposure", "combo_depth", "on_loop"],
+                        NumericBuffer::F32(rows.into_flattened()),
+                    ));
                 }
                 buffers
             }
@@ -94,10 +112,25 @@ impl PackedWorldBatch {
             if w.own_pool.is_some() != worlds[0].own_pool.is_some() {
                 return Err("mixed deck summary modes".into());
             }
+            if w.syn_bitmask_u16.is_some() != worlds[0].syn_bitmask_u16.is_some()
+                || w.syn_entity_scalars.is_some() != worlds[0].syn_entity_scalars.is_some()
+            {
+                return Err("mixed synergy modes".into());
+            }
             if let Some(pool) = &w.own_pool {
                 out.own_pool
                     .get_or_insert_with(Vec::new)
                     .extend(pool.iter().map(|(&d, &n)| [frame, d.into(), n.into()]));
+            }
+            if let Some(syn) = &w.syn_bitmask_u16 {
+                out.syn_bitmask_u16
+                    .get_or_insert_with(Vec::new)
+                    .extend_from_slice(syn);
+            }
+            if let Some(scalars) = &w.syn_entity_scalars {
+                out.syn_entity_scalars
+                    .get_or_insert_with(Vec::new)
+                    .extend_from_slice(scalars);
             }
             let bucket = w.bucket_or_exact() as u64;
             *buckets.entry(bucket).or_default() += 1;

@@ -49,6 +49,43 @@ impl EnvPool {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_replace_closed_opponent_world(
+        &mut self,
+        slot_id: usize,
+        alt_deck_idx: usize,
+        sample_seed: u64,
+        world_seed: u64,
+    ) -> Result<(), String> {
+        let alt_deck = self
+            .catalog
+            .get(alt_deck_idx)
+            .ok_or("alt_deck_idx out of bounds")?
+            .clone();
+        let (replaced_session, req, actor, history) = {
+            let r = self.root(slot_id)?;
+            let plan = WorldPlan::new(
+                r.session,
+                r.request,
+                r.pack,
+                r.first,
+                r.history.for_viewer(r.request.actor),
+                r.own,
+                OpponentDeck::UnknownToViewer(Some(&alt_deck)),
+            )?;
+            let assignment = plan.sample(sample_seed)?;
+            let fork = plan.submit(&assignment, world_seed)?;
+            let hist = r.history.for_search(&fork, r.request.actor);
+            (fork, r.request, r.request.actor, hist)
+        };
+        let slot = self.slots[slot_id].as_mut().ok_or("empty slot")?;
+        slot.decks[1 - usize::from(actor.index())] = alt_deck_idx;
+        slot.history = history;
+        slot.state = State::Main(Box::new(replaced_session), req);
+        slot.seed = world_seed;
+        Ok(())
+    }
+
     /// Synthetic board interventions for a held-out diagnostic, not a replay
     /// of a naturally dealt game. Extra units are generated, never registered.
     pub fn diagnostic_combat(

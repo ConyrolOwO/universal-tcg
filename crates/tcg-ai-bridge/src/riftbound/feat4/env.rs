@@ -6,6 +6,7 @@ use super::{
 use crate::{
     common::schema::BridgeAction,
     riftbound::pack_store::{LoadedDeck, LoadedPack, load_pack_and_decks},
+    synergy::{LoadedSynergySidecar, populate_world_synergy, sidecar::hex_lower},
     tactical_bot::{
         PersonaSuite, TacticalPersona, baseline, select_mulligan_handles,
         select_tactical_action_with_policy,
@@ -132,6 +133,7 @@ pub struct SearchRoot<'a> {
     pub own: &'a LoadedDeck,
     /// Only public lists, in absolute seat order. None for a closed-list request.
     pub decks: Option<[&'a LoadedDeck; 2]>,
+    pub world_synergy: Option<SynergyRuntime>,
 }
 
 #[derive(Clone)]
@@ -300,6 +302,58 @@ impl Decision<'_> {
     }
 }
 
+#[derive(Clone)]
+pub struct SynergyRuntime {
+    pub sidecar: Arc<LoadedSynergySidecar>,
+    pub rune_mask: Arc<[bool]>,
+}
+
+impl SynergyRuntime {
+    pub fn new(
+        pack: &'static LoadedPack,
+        sidecar: Arc<LoadedSynergySidecar>,
+    ) -> Result<Self, String> {
+        if sidecar.raw_sha256 != pack.sha256 {
+            return Err(format!(
+                "synergy sidecar pack_sha256 mismatch: sidecar={} vs pack={}",
+                hex_lower(&sidecar.raw_sha256),
+                hex_lower(&pack.sha256)
+            ));
+        }
+        if sidecar.card_count != pack.card_ids.len() {
+            return Err(format!(
+                "synergy sidecar card_count {} != pack card_ids.len() {}",
+                sidecar.card_count,
+                pack.card_ids.len()
+            ));
+        }
+        if sidecar.meta.card_ids != pack.card_ids {
+            return Err("synergy sidecar card_ids ordering does not match LoadedPack".into());
+        }
+        let rune_mask: Arc<[bool]> = (0..sidecar.card_count)
+            .map(|i| pack.quick_meta(tcg_core::CardDefId(i as u32)).is_rune)
+            .collect::<Vec<_>>()
+            .into();
+        Ok(Self { sidecar, rune_mask })
+    }
+
+    #[inline]
+    pub fn populate(
+        &self,
+        world: &mut UniversalWorldIr,
+        own_main_counts: Option<&BTreeMap<tcg_core::CardDefId, u16>>,
+        legal_paths: Option<&[Vec<Symbol>]>,
+    ) {
+        populate_world_synergy(
+            world,
+            &self.sidecar,
+            &self.rune_mask,
+            own_main_counts,
+            legal_paths,
+        );
+    }
+}
+
 pub struct EnvPool {
     pub pack: &'static LoadedPack,
     /// Public catalog of permitted deck templates, not slot-to-deck mappings.
@@ -308,6 +362,7 @@ pub struct EnvPool {
     visibility: OppDecklistVisibility,
     enable_privileged: bool,
     transition: Option<transition::Config>,
+    synergy: Option<SynergyRuntime>,
     fold_equivalent_runes: bool,
     skip_forced: bool,
     suppress_basic_runes: bool,
@@ -357,6 +412,7 @@ impl EnvPool {
             visibility,
             enable_privileged: false,
             transition: None,
+            synergy: None,
             fold_equivalent_runes: false,
             skip_forced: false,
             suppress_basic_runes: payment_version == PaymentVersion::Auto,
@@ -374,6 +430,38 @@ impl EnvPool {
     pub fn with_transition(mut self, budget: TransitionBudget) -> Result<Self, String> {
         self.transition = Some(transition::Config::new(self.pack, budget)?);
         Ok(self)
+    }
+    pub fn transition_enabled(&self) -> bool {
+        self.transition.is_some()
+    }
+    /// Enable the `feat4.1` public dynamic synergy matrix and 5-dim entity summary scalars.
+    pub fn with_synergy(mut self, sidecar: Arc<LoadedSynergySidecar>) -> Result<Self, String> {
+        self.synergy = Some(SynergyRuntime::new(self.pack, sidecar)?);
+        Ok(self)
+    }
+    /// Load and cache a `TCGSYN01` sidecar strictly verified against `self.pack` (with optional E3 permutation).
+    pub fn with_synergy_path(
+        self,
+        sidecar_path: &Path,
+        permute_seed: Option<u64>,
+    ) -> Result<Self, String> {
+        let loaded =
+            LoadedSynergySidecar::load_cached_for_pack(sidecar_path, self.pack, permute_seed)?;
+        self.with_synergy(loaded)
+    }
+    pub fn synergy(&self) -> Option<&SynergyRuntime> {
+        self.synergy.as_ref()
+    }
+    #[inline]
+    fn own_main_counts_for<'a>(
+        catalog: &'a [LoadedDeck],
+        slot: &Slot,
+        viewer: u8,
+    ) -> Option<&'a BTreeMap<tcg_core::CardDefId, u16>> {
+        slot.decks
+            .get(usize::from(viewer))
+            .and_then(|&idx| catalog.get(idx))
+            .map(|d| &d.main_counts)
     }
     /// Collapse strictly equivalent public basic rune actions to canonical representatives.
     pub fn with_fold_equivalent_runes(mut self, enabled: bool) -> Self {
@@ -904,6 +992,14 @@ impl EnvPool {
 
     /// Parallel active-slot observation preserving strict ascending slot order.
     pub fn observe_active(&mut self) -> Result<ObservedActive, String> {
+        self.observe_active_with_synergy(true)
+    }
+
+    /// Parallel active-slot observation with per-call `feat4.1` synergy computation toggle.
+    pub fn observe_active_with_synergy(
+        &mut self,
+        compute_synergy: bool,
+    ) -> Result<ObservedActive, String> {
         let mut winners = Vec::with_capacity(self.num_envs());
         for id in 0..self.num_envs() {
             winners.push(self.slot_winner_code(id)?);
@@ -912,6 +1008,11 @@ impl EnvPool {
         let catalog = &self.catalog;
         let visibility = self.visibility;
         let fold_runes = self.fold_equivalent_runes;
+        let synergy_cfg = if compute_synergy {
+            self.synergy.as_ref()
+        } else {
+            None
+        };
         let mut active: Vec<(usize, &mut Slot)> = self
             .slots
             .iter_mut()
@@ -921,8 +1022,12 @@ impl EnvPool {
             })
             .collect();
         let build = |item: &mut (usize, &mut Slot)| -> Result<(u64, UniversalWorldIr), String> {
-            let world =
+            let mut world =
                 Self::decision_for(pack, catalog, visibility, fold_runes, item.1)?.into_world();
+            if let Some(syn) = synergy_cfg {
+                let own_counts = Self::own_main_counts_for(catalog, item.1, world.viewer);
+                syn.populate(&mut world, own_counts, None);
+            }
             Ok((item.0 as u64, world))
         };
         let pairs: Vec<(u64, UniversalWorldIr)> = if active.len() >= 8 {
@@ -968,6 +1073,7 @@ impl EnvPool {
         let visibility = self.visibility;
         let fold_runes = self.fold_equivalent_runes;
         let personas = &self.personas;
+        let synergy_cfg = self.synergy.as_ref();
         let mut active: Vec<(usize, &mut Slot)> = self
             .slots
             .iter_mut()
@@ -1021,9 +1127,14 @@ impl EnvPool {
             }
             let forced =
                 choice.soft_paths.len() == 1 && slot_masks.iter().all(|mask| mask.len() == 1);
+            let mut world = codec.into_world();
+            if let Some(syn) = synergy_cfg {
+                let own_counts = Self::own_main_counts_for(catalog, slot, world.viewer);
+                syn.populate(&mut world, own_counts, Some(&choice.soft_paths));
+            }
             Ok(SlotRow {
                 id,
-                world: Box::new(codec.into_world()),
+                world: Box::new(world),
                 step_path: choice.step_path,
                 soft_paths: choice.soft_paths,
                 teacher_probs: choice.teacher_probs,
@@ -1099,6 +1210,17 @@ impl EnvPool {
         limit: usize,
         compute_transition: bool,
     ) -> Result<ObserveLegalBatch, String> {
+        self.observe_and_legal_batch_with_options(slots, limit, compute_transition, true)
+    }
+
+    /// One-pass Rayon observation + legal action enumeration with independent per-call transition and synergy toggles.
+    pub fn observe_and_legal_batch_with_options(
+        &mut self,
+        slots: &[usize],
+        limit: usize,
+        compute_transition: bool,
+        compute_synergy: bool,
+    ) -> Result<ObserveLegalBatch, String> {
         let mut selected = BTreeSet::new();
         for &id in slots {
             if !selected.insert(id) {
@@ -1129,6 +1251,11 @@ impl EnvPool {
         } else {
             None
         };
+        let synergy_cfg = if compute_synergy {
+            self.synergy.as_ref()
+        } else {
+            None
+        };
         let mut work: Vec<(usize, &mut Slot)> = self
             .slots
             .iter_mut()
@@ -1153,9 +1280,14 @@ impl EnvPool {
                 return SlotOutcome::Err(id, "no legal complete action".into());
             }
             if !exhaustive {
+                let mut world = codec.into_world();
+                if let Some(syn) = synergy_cfg {
+                    let own_counts = Self::own_main_counts_for(catalog, slot, world.viewer);
+                    syn.populate(&mut world, own_counts, None);
+                }
                 return SlotOutcome::Model {
                     id,
-                    world: Box::new(codec.into_world()),
+                    world: Box::new(world),
                     exhaustive: false,
                     transition: None,
                     paths: Vec::new(),
@@ -1184,9 +1316,14 @@ impl EnvPool {
                     slot_masks.push(allowed);
                 }
             }
+            let mut world = codec.into_world();
+            if let Some(syn) = synergy_cfg {
+                let own_counts = Self::own_main_counts_for(catalog, slot, world.viewer);
+                syn.populate(&mut world, own_counts, Some(&paths));
+            }
             SlotOutcome::Model {
                 id,
-                world: Box::new(codec.into_world()),
+                world: Box::new(world),
                 exhaustive: true,
                 transition,
                 paths,
@@ -1334,6 +1471,15 @@ impl EnvPool {
 
     /// Encode exact feat4 world observations for a selected subset of active slots in caller order.
     pub fn observe_for_slots(&mut self, slots: &[usize]) -> Result<Vec<UniversalWorldIr>, String> {
+        self.observe_for_slots_with_synergy(slots, true)
+    }
+
+    /// Encode exact world observations for a selected subset of active slots with per-call synergy toggle.
+    pub fn observe_for_slots_with_synergy(
+        &mut self,
+        slots: &[usize],
+        compute_synergy: bool,
+    ) -> Result<Vec<UniversalWorldIr>, String> {
         let mut order_pos = BTreeMap::new();
         for (pos, &id) in slots.iter().enumerate() {
             if order_pos.insert(id, pos).is_some() {
@@ -1347,6 +1493,11 @@ impl EnvPool {
         let catalog = &self.catalog;
         let visibility = self.visibility;
         let fold_runes = self.fold_equivalent_runes;
+        let synergy_cfg = if compute_synergy {
+            self.synergy.as_ref()
+        } else {
+            None
+        };
         let mut work: Vec<(usize, &mut Slot)> = self
             .slots
             .iter_mut()
@@ -1359,8 +1510,12 @@ impl EnvPool {
             .collect();
         let encode = |item: &mut (usize, &mut Slot)| -> Result<(usize, UniversalWorldIr), String> {
             let (pos, ref slot) = *item;
-            let world =
+            let mut world =
                 Self::decision_for(pack, catalog, visibility, fold_runes, slot)?.into_world();
+            if let Some(syn) = synergy_cfg {
+                let own_counts = Self::own_main_counts_for(catalog, slot, world.viewer);
+                syn.populate(&mut world, own_counts, None);
+            }
             Ok((pos, world))
         };
         let mut keyed: Vec<(usize, UniversalWorldIr)> = if work.len() >= 8 {
@@ -1712,6 +1867,7 @@ impl EnvPool {
             pack: self.pack,
             own: &self.catalog[slot.decks[usize::from(request.actor.index())]],
             decks,
+            world_synergy: self.synergy.clone(),
         })
     }
     pub fn decision(&self, id: usize) -> Result<Decision<'_>, String> {

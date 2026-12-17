@@ -229,6 +229,8 @@ pub(crate) fn encode_opening_with_inventory<R: RngSource + Clone>(
         ordered_targets: vec![],
         decklist_visibility: visibility,
         own_pool,
+        syn_bitmask_u16: None,
+        syn_entity_scalars: None,
         opp_pool: pool,
         known_deck_positions: vec![],
         revealed_faces: vec![],

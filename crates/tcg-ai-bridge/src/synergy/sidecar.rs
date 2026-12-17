@@ -57,6 +57,20 @@ pub mod syn_bits {
         | ENABLES_REV
         | FETCHES_FWD
         | FETCHES_REV;
+
+    /// Union of all static directional relation bits (excluding dynamic `NOW` and flags `SPECIFIC`/`LOOP`).
+    pub const ANY_STATIC_RELATION: u16 = TRIGGERS_FWD
+        | TRIGGERS_REV
+        | ENABLES_FWD
+        | ENABLES_REV
+        | MODIFIES_FWD
+        | MODIFIES_REV
+        | FETCHES_FWD
+        | FETCHES_REV
+        | ANSWERS_FWD
+        | ANSWERS_REV
+        | SUPPRESSES_FWD
+        | SUPPRESSES_REV;
 }
 
 /// JSON metadata header embedded inside a `TCGSYN01` binary sidecar.

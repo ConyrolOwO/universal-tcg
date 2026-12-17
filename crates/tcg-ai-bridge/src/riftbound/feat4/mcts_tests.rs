@@ -372,6 +372,11 @@ fn quiescence_follows_real_priority_and_preserves_forced_denominator() {
         first: Some(request.actor),
         pack,
         decks: None,
+        seat_main_counts: [
+            Arc::new(BTreeMap::new()),
+            Arc::new(BTreeMap::new()),
+        ],
+        world_synergy: None,
         synergy: None,
         synergy_cache: OnceLock::new(),
     };
@@ -691,6 +696,11 @@ fn stage1a2_hidden_zone_permutation_zero_diff() {
             first: r.first,
             pack: r.pack,
             decks: r.decks.map(|pair| Arc::new(pair.map(Clone::clone))),
+            seat_main_counts: [
+                Arc::new(BTreeMap::new()),
+                Arc::new(BTreeMap::new()),
+            ],
+            world_synergy: None,
             synergy: Some(Arc::clone(&sidecar)),
             synergy_cache: OnceLock::new(),
         }

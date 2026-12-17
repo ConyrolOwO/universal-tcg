@@ -58,6 +58,8 @@ impl Position for Toy {
             ordered_targets: vec![],
             decklist_visibility: OppDecklistVisibility::UnknownToViewer,
             own_pool: None,
+            syn_bitmask_u16: None,
+            syn_entity_scalars: None,
             opp_pool: BTreeMap::new(),
             known_deck_positions: vec![],
             revealed_faces: vec![],
