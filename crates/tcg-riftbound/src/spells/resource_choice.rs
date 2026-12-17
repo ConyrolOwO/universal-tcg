@@ -65,7 +65,7 @@ pub(super) struct SpellResourcePlay {
 #[derive(Clone, Copy)]
 pub(super) enum SpellResourceStage {
     Ordinary,
-    Object(PaidSpellObject),
+    Object(Option<PaidSpellObject>),
     Ordered(Option<OrderedFee>),
 }
 

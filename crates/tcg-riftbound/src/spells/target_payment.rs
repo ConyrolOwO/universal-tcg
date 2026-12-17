@@ -97,13 +97,8 @@ pub(super) fn ordinary_target<'a, 'p>(spec: &'a PlaySpecRef<'p>) -> Option<&'a T
     .then_some(target)
 }
 
-pub(super) fn is_same_zone_pair(spec: &PlaySpecRef<'_>, target: &TargetSpecRef<'_>) -> bool {
-    target.count == [2, 2]
-        && target.group_constraint.is_some_and(|group| {
-            spec.program()
-                .node(group.index)
-                .is_ok_and(|node| node.tag.to_native() == tcg_pack::symbol_tag("same_zone"))
-        })
+pub(super) fn is_constrained_pair(target: &TargetSpecRef<'_>) -> bool {
+    target.count == [2, 2] && target.group_constraint.is_some()
 }
 
 impl<'p> Spells<'p> {
@@ -213,7 +208,11 @@ impl<'p> Spells<'p> {
             for (i, &(first, _)) in targets.iter().enumerate() {
                 if pair {
                     for (j, &(second, _)) in targets.iter().enumerate().skip(i + 1) {
-                        if eval.host.entity_zone(first) == eval.host.entity_zone(second) {
+                        let group = rule.group_constraint.ok_or(SpellError::WrongTargetShape)?;
+                        if eval
+                            .group(group.index, &[first, second])
+                            .map_err(VmError::from)?
+                        {
                             options.push(prices[i].combine(prices[j]));
                             indices.push((i, j));
                         }

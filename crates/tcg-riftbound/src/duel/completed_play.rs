@@ -167,6 +167,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let route_card_type =
             deployment_kind.map(|kind| self.rules.deployment.play_card_type(kind));
+        // Snapshot the printed cost once. Discounts, alternative payments and
+        // later zone changes must not change a completed play's event amount.
+        let printed_energy = pack_symbol(self.pack, "stat", "energy")
+            .and_then(|stat| self.view().printed_stat(play.object, stat));
         let mut captured = Vec::new();
         for name in [
             "immediate_completed_play",
@@ -196,7 +200,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         facts,
                         route_card_type,
                     }),
-                    amount: None,
+                    amount: printed_energy,
                 },
                 ..basis
             };

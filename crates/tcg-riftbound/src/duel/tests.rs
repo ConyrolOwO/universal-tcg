@@ -34,6 +34,30 @@ mod batch4_revealed_spell;
 mod batch4_revenant;
 #[path = "batch4_token.rs"]
 mod batch4_token;
+#[path = "batch5a_battlefields.rs"]
+mod batch5a_battlefields;
+#[path = "batch5a_lucian.rs"]
+mod batch5a_lucian;
+#[path = "batch5a_mindsplitter.rs"]
+mod batch5a_mindsplitter;
+#[path = "batch5a_spells.rs"]
+mod batch5a_spells;
+#[path = "batch5a_units.rs"]
+mod batch5a_units;
+#[path = "batch5b_ezreal.rs"]
+mod batch5b_ezreal;
+#[path = "batch5b_flow.rs"]
+mod batch5b_flow;
+#[path = "batch5b_zed.rs"]
+mod batch5b_zed;
+#[path = "batch6_recycle.rs"]
+mod batch6_recycle;
+#[path = "batch6_replay.rs"]
+mod batch6_replay;
+#[path = "batch6_spells.rs"]
+mod batch6_spells;
+#[path = "batch6_units.rs"]
+mod batch6_units;
 #[path = "battlefield_exchange_tests.rs"]
 mod battlefield_exchange_tests;
 #[path = "cards_batch1_cost_recall_tests.rs"]

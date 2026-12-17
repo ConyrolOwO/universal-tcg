@@ -141,9 +141,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.invalidate_priority_ballot();
             return Ok(PrioritySubmission::Deployment(id));
         };
-        if let Some(destination) = prepared.return_destination() {
+        if let Some(destination) = prepared.move_destination() {
             let mut next = self.clone();
-            let id = next.pay_deployment_return(prepared, destination, ordinal)?;
+            let id = next.pay_deployment_move(prepared, destination, ordinal)?;
             *self = next;
             return Ok(PrioritySubmission::Deployment(id));
         }
@@ -155,7 +155,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.begin_card_cost_death(PaidCardDestroy::Deployment(Box::new(paid)), pools_before)
     }
 
-    fn pay_deployment_return(
+    fn pay_deployment_move(
         &mut self,
         prepared: PreparedDeploymentObject,
         destination: ZoneId,
@@ -188,17 +188,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.turn.priority(),
             prepared,
         )?;
-        let returned = self.apply_board_intent(
-            Origin {
-                source: choice.source,
-                actor: choice.actor,
-                chain_item: None,
-            },
-            &VmIntent::ReturnToOwner {
-                cards: vec![target],
-                zone_kind,
-            },
-        )?;
+        let returned = if self.zones().owned(choice.actor, SeatZone::Trash) == Some(destination) {
+            self.discard_hand_cards(choice.actor, &[target], destination)?;
+            None
+        } else {
+            Some(self.apply_board_intent(
+                Origin {
+                    source: choice.source,
+                    actor: choice.actor,
+                    chain_item: None,
+                },
+                &VmIntent::ReturnToOwner {
+                    cards: vec![target],
+                    zone_kind,
+                },
+            )?)
+        };
         let (history, priority) = self.turn.history_and_priority();
         let board = DeploymentBoard {
             board: &self.board,
@@ -209,7 +214,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
-        let id = self.rules.deployment.complete_deployment_return(
+        let id = self.rules.deployment.complete_deployment_move(
             &mut DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,

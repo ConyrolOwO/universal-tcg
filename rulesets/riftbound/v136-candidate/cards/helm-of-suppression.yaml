@@ -1,0 +1,56 @@
+card: riftbound:helm-of-suppression
+static_abilities:
+  - id: rules-opposing-spells
+    active_zones: &board [base, battlefield]
+    filter: &spell {kind: card_type, card_type: spell}
+    condition: &enemy
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    layer: spell_cost
+    modifiers:
+      - {kind: play_cost_increase, resource: energy, amount: {kind: constant, value: 1}}
+  - id: rules-empowered-power
+    active_zones: *board
+    filter: *spell
+    condition:
+      kind: all
+      conditions:
+        - *enemy
+        - kind: compare
+          comparison: {kind: greater}
+          left: &empowered {kind: counter, entity: {kind: self}, counter: empowered}
+          right: &zero {kind: constant, value: 0}
+    layer: spell_cost
+    modifiers:
+      - {kind: play_cost_increase, resource: power_wild, amount: {kind: constant, value: 1}}
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: *board
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 4}}
+            - {kind: resource, resource: power_calm, amount: {kind: constant, value: 1}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: *empowered
+      right: *zero
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: entity, entity: {kind: self}}
+                - {kind: card_type, card_type: gear}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          counter: empowered
+          amount: {kind: constant, value: 1}

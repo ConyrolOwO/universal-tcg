@@ -175,7 +175,7 @@ fn forgotten_library_checks_controller_and_spent_energy_after_spell_resolution()
     }
 }
 
-fn held<'p>(pack: &PackView<'p>) -> Duel<'p, Xoshiro256PlusPlus> {
+pub(super) fn held<'p>(pack: &PackView<'p>) -> Duel<'p, Xoshiro256PlusPlus> {
     let mut duel = at_site(pack, "riftbound:the-academy", Some(A));
     duel.begin_ending(A).unwrap();
     assert_eq!(duel.finish_ending().unwrap(), B);

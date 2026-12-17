@@ -38,13 +38,13 @@ keywords:
   - Vision
   - Weaponmaster
   - OpenRoutes
-traits: [Mech, champion, Dragon, Poro, Bird, Cat, Dog, Recruit, Ivern, spell_damage_bonus, lethal_opposing_damage, optional_cost_rebate, empower_cost_rebate, additional_deathknell, Bomb]
+traits: [Mech, champion, Dragon, Poro, Bird, Cat, Dog, Recruit, Ivern, spell_damage_bonus, lethal_opposing_damage, optional_cost_rebate, empower_cost_rebate, additional_deathknell, Bomb, prevent_damage, chosen_might_penalty]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # Completion passes share the same play receipt and ordering ballot.
-events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers, local_battlefield_conquer, local_battlefield_hold, local_battlefield_combat_win, local_battlefield_ending_step, gear_dies, second_card_drawn, battlefield_score, board_departure, combat_role_alone, immediate_move, target_declared, battlefield_unit_departed, scheduled_ending_ability, combat_started_here, attacking_combat_conquer, showdown_began_here, unit_returned_to_hand, hide_at_battlefield, scheduled_ending_empower, immediate_completed_play, became_empowered, completed_activation, unit_copy_token_entered, might_threshold_up, immediate_deck_reveal, unit_damaged, unit_killed]
+events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers, local_battlefield_conquer, local_battlefield_hold, local_battlefield_combat_win, local_battlefield_ending_step, gear_dies, second_card_drawn, battlefield_score, board_departure, combat_role_alone, immediate_move, target_declared, battlefield_unit_departed, scheduled_ending_ability, combat_started_here, attacking_combat_conquer, showdown_began_here, unit_returned_to_hand, hide_at_battlefield, scheduled_ending_empower, immediate_completed_play, became_empowered, completed_activation, unit_copy_token_entered, might_threshold_up, immediate_deck_reveal, unit_damaged, unit_killed, combat_end, owned_card_banished]
 intents: [destroy]
-actions: [move, assign_combat_damage, move_to_base, play_unit, enter_exhausted, score, capture_temporary, reveal_hidden, counter_spell, charge_deflect]
+actions: [move, assign_combat_damage, move_to_base, play_unit, enter_exhausted, score, capture_temporary, reveal_hidden, counter_spell, charge_deflect, counter_friendly]
 # Power entries are requirements in the named domain. The Riftbound payment
 # planner can satisfy them using matching sources and applicable flexible Power.
 resources: [energy, experience, power_body, power_calm, power_chaos, power_fury, power_mind, power_order, power_wild, power_spell, power_gear, energy_showdown]
@@ -56,9 +56,9 @@ stats:
   might_bonus: {payload_pointer: /stats/might_bonus}
   hidden_capacity_bonus: {}
   empower_limit: {}
-layers: [set_might, add_might, keywords, traits, restrictions, play_cost, self_stats, self_keywords, damage_policy, combat_stats, combat_restrictions, optional_cost_policy, activation_cost_policy, deathknell_policy, combat_spell_cost, play_keywords]
-counters: [buff, damage, empowered, in_combat, defending_alone, attacking_excess, attached_this_turn, stunned, attacking, enemy_fury_threat]
-metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash, turn_hold_points, turn_finalized_non_token_spells, turn_finalized_non_token_gears, turns_started, nearest_opponent_victory_gap, in_own_beginning, turn_played_equipment, turn_friendly_deaths]
+layers: [set_might, add_might, keywords, traits, restrictions, play_cost, self_stats, self_keywords, damage_policy, combat_stats, combat_restrictions, optional_cost_policy, activation_cost_policy, deathknell_policy, combat_spell_cost, play_keywords, spell_cost]
+counters: [buff, damage, empowered, in_combat, defending_alone, attacking_excess, attached_this_turn, stunned, attacking, enemy_fury_threat, in_showdown]
+metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash, turn_hold_points, turn_finalized_non_token_spells, turn_finalized_non_token_gears, turns_started, nearest_opponent_victory_gap, in_own_beginning, turn_played_equipment, turn_friendly_deaths, turn_enemy_spell_unit_targets]
 histories: [turn_finalized_physical_plays]
 play_facts: [another_card_played_this_turn, during_showdown, object_disclosed, played_outside_hand]
 relations: [attached, site]
@@ -181,6 +181,29 @@ pack_projection:
     exclude:
       - payload_pointer: /card_types
         equals: [unit]
+        card_ids: ['riftbound:shadow-clone', 'riftbound:zed-from-the-shadows']
+        names: [Assault]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "4", parameters: {kind: amount, value: 4}}]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:death-mark']
+        names: [Assault]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:turn-to-dust']
+        names: [Temporary]
+      - payload_pointer: /card_types
+        equals: [battlefield]
+        card_ids: ['riftbound:fortified-position']
+        names: [Shield]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:lucian-merciless']
+        names: [Equip]
+      - payload_pointer: /card_types
+        equals: [unit]
         card_ids: ['riftbound:kayle-justified']
         names: [Empowered, Deflect, Ganking]
       - payload_pointer: /card_types
@@ -199,7 +222,7 @@ pack_projection:
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:kennen-storm-of-shuriken']
+        card_ids: ['riftbound:kennen-storm-of-shuriken', 'riftbound:stargazer']
         names: [Flow]
         item_matches:
           pointer: /occurrences
@@ -248,7 +271,7 @@ pack_projection:
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [legend]
-        card_ids: ['riftbound:defender-of-tomorrow']
+        card_ids: ['riftbound:defender-of-tomorrow', 'riftbound:master-of-shadows']
         names: [Empowered]
         item_matches:
           pointer: /occurrences
@@ -317,6 +340,13 @@ pack_projection:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:kai-sa-rebel']
+        names: [Reaction]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
         equals: [spell]
         card_ids: ['riftbound:for-demacia']
         names: [Shield]
@@ -381,14 +411,14 @@ pack_projection:
           equals: [{slot: effect, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:punching-poro', 'riftbound:escaped-grayback', 'riftbound:baccai-sandspinner', 'riftbound:frostcoat-mother', 'riftbound:grumpy-rockbear', 'riftbound:brutal-hunter', 'riftbound:covert-informant', 'riftbound:kinkou-lifeblade', 'riftbound:mournful-witness', 'riftbound:nasus-ascended', 'riftbound:serene-ascetic', 'riftbound:shadow-fiend', 'riftbound:solari-sunhawk', 'riftbound:steel-paws', 'riftbound:noxian-emissary']
+        card_ids: ['riftbound:punching-poro', 'riftbound:escaped-grayback', 'riftbound:baccai-sandspinner', 'riftbound:frostcoat-mother', 'riftbound:grumpy-rockbear', 'riftbound:brutal-hunter', 'riftbound:covert-informant', 'riftbound:kinkou-lifeblade', 'riftbound:mournful-witness', 'riftbound:nasus-ascended', 'riftbound:serene-ascetic', 'riftbound:shadow-fiend', 'riftbound:solari-sunhawk', 'riftbound:steel-paws', 'riftbound:noxian-emissary', 'riftbound:legion-marauder', 'riftbound:mel-newly-awakened', 'riftbound:ambessa-the-wolf']
         names: [Empowered]
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [gear]
-        card_ids: ['riftbound:tools-of-empire']
+        card_ids: ['riftbound:tools-of-empire', 'riftbound:helm-of-suppression']
         names: [Empowered]
         item_matches:
           pointer: /occurrences
@@ -402,7 +432,7 @@ pack_projection:
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [unit]
-        card_ids: ['riftbound:baccai-sandspinner']
+        card_ids: ['riftbound:baccai-sandspinner', 'riftbound:gust-monk']
         names: [Assault]
         item_matches:
           pointer: /occurrences
@@ -598,7 +628,7 @@ pack_projection:
           equals: [{slot: rules, argument: "", parameters: null}]
       - payload_pointer: /card_types
         equals: [battlefield]
-        card_ids: ['riftbound:kinkou-temple']
+        card_ids: ['riftbound:kinkou-temple', 'riftbound:durand-memorial']
         names: [Tank]
         item_matches:
           pointer: /occurrences

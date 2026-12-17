@@ -1,0 +1,28 @@
+card: riftbound:cannon-barrage
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: deal_group_damage
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: unit}
+                - {kind: zone_kind, zone: battlefield}
+                - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+                - kind: compare
+                  comparison: {kind: equal}
+                  left: {kind: counter, entity: {kind: current_target}, counter: in_combat}
+                  right: {kind: constant, value: 1}
+          amount: {kind: constant, value: 2}
+          source: {kind: self}

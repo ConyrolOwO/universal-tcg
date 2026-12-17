@@ -1,0 +1,33 @@
+card: riftbound:zed-from-the-shadows
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: object
+            action: {kind: discard}
+            candidates:
+              kind: all
+              filters:
+                - {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+                - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+            count: [0, 1]
+            bind: discard
+effects:
+  - kind: triggered
+    id: rules-paid-entry
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit, paid_components: [discard]}
+    body:
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:shadow-clone
+          count: {kind: constant, value: 1}

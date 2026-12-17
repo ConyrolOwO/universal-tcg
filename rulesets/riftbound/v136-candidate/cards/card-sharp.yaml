@@ -1,0 +1,38 @@
+card: riftbound:card-sharp
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: choose_mode
+        player: &me {kind: actor}
+        modes:
+          - id: play-gold
+            body:
+              - &gold
+                op: emit_intent
+                intent:
+                  kind: queue_token_plays
+                  player: *me
+                  token_card: riftbound:gold
+                  count: {kind: constant, value: 1}
+                  destination: {kind: owned, zone: base, owner: *me}
+          - {id: decline, body: []}
+      - op: choose_mode
+        player: &opponent {kind: opponent, player: *me}
+        modes:
+          - id: play-gold
+            body:
+              - op: emit_intent
+                intent:
+                  kind: queue_token_plays
+                  player: *opponent
+                  token_card: riftbound:gold
+                  count: {kind: constant, value: 1}
+                  destination: {kind: owned, zone: base, owner: *opponent}
+              - *gold
+          - {id: decline, body: []}

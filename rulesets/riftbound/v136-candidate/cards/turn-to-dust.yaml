@@ -1,0 +1,55 @@
+card: riftbound:turn-to-dust
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: gear
+      count: [1, 1]
+      item_filter: &gear
+        kind: all
+        filters:
+          - {kind: card_type, card_type: gear}
+          - kind: any_of
+            filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: {kind: target, bind: gear}
+          grants: [{keyword: Temporary}]
+          active_zones: [base, battlefield]
+          card_type: gear
+          duration: {kind: static}
+  - kind: triggered
+    id: rules-temporary-expiry
+    active_zones: [base, battlefield]
+    event:
+      event: beginning_phase_start
+      player: {kind: actor}
+      condition:
+        kind: matches
+        entity: {kind: self}
+        filter:
+          kind: all
+          filters:
+            - *gear
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: keyword, keyword: Temporary}
+    keyword: Temporary
+    body:
+      - op: emit_intent
+        intent:
+          kind: destroy
+          cards:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - *gear
+                - {kind: entity, entity: {kind: self}}

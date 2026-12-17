@@ -1,0 +1,181 @@
+card: riftbound:divine-judgment
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: call_subroutine
+        name: keep-pairs
+        args: [&caster {kind: player, value: {kind: actor}}]
+        bind: mine
+      - op: call_subroutine
+        name: keep-pairs
+        args: [&opponent {kind: player, value: {kind: opponent, player: {kind: actor}}}]
+        bind: theirs
+      # Recycle all remaining Main Deck cards as one batch per owner.
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          zone: deck
+          cards:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - kind: any_of
+                  filters:
+                    - {kind: zone_kind, zone: hand}
+                    - kind: all
+                      filters:
+                        - &on_board
+                          kind: any_of
+                          filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+                        - kind: any_of
+                          filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]
+                - kind: not
+                  filter: {kind: in_set, entities: {kind: register, name: mine}}
+                - kind: not
+                  filter: {kind: in_set, entities: {kind: register, name: theirs}}
+      - op: call_subroutine
+        name: order-runes
+        args: [*caster, {kind: entity_set, value: {kind: register, name: mine}}]
+      - op: call_subroutine
+        name: order-runes
+        args: [*opponent, {kind: entity_set, value: {kind: register, name: theirs}}]
+subroutines:
+  - id: keep-pairs
+    parameters: [{name: chooser, register_type: player}]
+    return_type: entity_set
+    body:
+      - op: call_subroutine
+        name: keep-public
+        args:
+          - &player {kind: player, value: &seat {kind: input, name: chooser}}
+          - kind: entity_set
+            value:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                  - *on_board
+                  - {kind: card_type, card_type: unit}
+                  - {kind: controlled_by, player: *seat}
+        bind: keep_unit
+      - op: call_subroutine
+        name: keep-public
+        args:
+          - *player
+          - kind: entity_set
+            value:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                  - *on_board
+                  - {kind: card_type, card_type: gear}
+                  - {kind: controlled_by, player: *seat}
+        bind: keep_gear
+      - op: call_subroutine
+        name: keep-public
+        args:
+          - *player
+          - kind: entity_set
+            value:
+              kind: zone_members
+              zone: {kind: owned, zone: runes, owner: *seat}
+              filter: {kind: any}
+        bind: keep_runes
+      - op: call_subroutine
+        name: keep-private
+        args:
+          - *player
+          - kind: entity_set
+            value:
+              kind: zone_members
+              zone: {kind: owned, zone: hand, owner: *seat}
+              filter: {kind: any}
+        bind: keep_hand
+      - op: return
+        value:
+          kind: entity_set
+          value:
+            kind: matching
+            filter:
+              kind: any_of
+              filters:
+                - {kind: in_set, entities: {kind: register, name: keep_unit}}
+                - {kind: in_set, entities: {kind: register, name: keep_gear}}
+                - {kind: in_set, entities: {kind: register, name: keep_runes}}
+                - {kind: in_set, entities: {kind: register, name: keep_hand}}
+  - id: keep-public
+    parameters: &pair_inputs [{name: chooser, register_type: player}, {name: group, register_type: entity_set}]
+    return_type: entity_set
+    body:
+      - op: branch
+        condition: &enough
+          kind: compare
+          comparison: {kind: greater}
+          left: {kind: count, entities: &group {kind: input, name: group}}
+          right: {kind: constant, value: 2}
+        then:
+          - op: select_cards
+            player: *seat
+            filter: {kind: in_set, entities: *group}
+            count: [2, 2]
+            visibility: public
+            bind: kept
+          - &selected {op: return, value: {kind: entity_set, value: {kind: register, name: kept}}}
+        else:
+          - &all {op: return, value: {kind: entity_set, value: *group}}
+  - id: keep-private
+    parameters: *pair_inputs
+    return_type: entity_set
+    body:
+      - op: branch
+        condition: *enough
+        then:
+          - op: select_cards
+            player: *seat
+            filter: {kind: in_set, entities: *group}
+            count: [2, 2]
+            visibility: private_search
+            bind: kept
+          - *selected
+        else:
+          - *all
+  - id: order-runes
+    parameters: [{name: chooser, register_type: player}, {name: kept, register_type: entity_set}]
+    body:
+      - op: for_each
+        entities:
+          kind: matching
+          filter: &remaining
+            kind: all
+            filters:
+              - {kind: in_zone, zone: {kind: owned, zone: runes, owner: *seat}}
+              - {kind: not, filter: {kind: in_set, entities: {kind: input, name: kept}}}
+        bind: step
+        body:
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: count, entities: &rest {kind: matching, filter: *remaining}}
+              right: {kind: constant, value: 1}
+            then:
+              - op: select_cards
+                player: *seat
+                filter: *remaining
+                count: [1, 1]
+                visibility: public
+                bind: next_rune
+              - op: emit_intent
+                intent: {kind: move_to_owner, zone: rune_deck, cards: {kind: register, name: next_rune}}
+            else:
+              - op: emit_intent
+                intent: {kind: move_to_owner, zone: rune_deck, cards: *rest}

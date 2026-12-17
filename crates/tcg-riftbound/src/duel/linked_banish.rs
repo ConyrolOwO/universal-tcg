@@ -47,6 +47,12 @@ pub(super) struct LinkedBanish {
     replay: Option<(ChainId, Origin)>,
 }
 
+impl LinkedBanish {
+    pub(super) fn link_unit(&mut self, gear: EntityRef, unit: EntityRef) {
+        self.links.push((gear, vec![unit]));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkedReplayStep {
     Card,
@@ -118,6 +124,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return self.link_trash_units(origin);
         }
         if self.rules.linked_banish.replay == Some(operation)
+            && matches!(&entry.payload, Item::Trigger { prepared, .. }
+                if prepared.capture.origin == origin_without_chain(origin))
+        {
+            if !self.is_live(origin.source)
+                && let Some(index) = self
+                    .linked_banish
+                    .links
+                    .iter()
+                    .position(|(gear, _)| *gear == origin.source)
+            {
+                let (_, cards) = self.linked_banish.links.swap_remove(index);
+                if let [card] = cards.as_slice() {
+                    self.stage_linked_play(id, origin.actor, *card)?;
+                }
+            }
+            return Ok(());
+        }
+        if self.rules.linked_banish.replay == Some(operation)
             && matches!(&entry.payload, Item::Activation(activation)
                 if activation.paid.source == origin.source && activation.paid.actor == origin.actor)
         {
@@ -172,6 +196,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .links
             .retain(|(gear, _)| world.resolve_entity(*gear).is_some());
         if !moved.is_empty() && world.resolve_entity(origin.source).is_some() {
+            for &card in &moved {
+                self.capture_owned_banish(origin.actor, card, banish)?;
+            }
             self.linked_banish.links.push((origin.source, moved));
         }
         Ok(())

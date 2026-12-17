@@ -42,6 +42,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice.into());
         }
         let controller = entry.controller;
+        if self.friendly_chain_protected(controller) {
+            return Ok(HostStep::Complete(()));
+        }
         let item = entry.id.get();
         let outcome = self.counter_chain_intent(&VmIntent::CounterChainItem {
             item,

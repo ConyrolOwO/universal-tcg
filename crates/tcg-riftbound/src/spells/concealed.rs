@@ -152,7 +152,7 @@ impl<'p> Spells<'p> {
         let supported_targets = match spec.targets.as_slice() {
             [] => !reveal.reveal_requires_target_candidate,
             [target] => {
-                (target.count == [1, 1] || target_payment::is_same_zone_pair(spec, target))
+                (target.count == [1, 1] || target_payment::is_constrained_pair(target))
                     && target.stat_budget.is_none()
             }
             [_, _] => {

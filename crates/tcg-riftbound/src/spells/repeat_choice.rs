@@ -653,15 +653,7 @@ impl<'p> Spells<'p> {
             .flatten()
             .is_some()
         {
-            return self.include_base_repeats(
-                context,
-                eval.source,
-                selected.spec.card,
-                BoxCost {
-                    energy: 0,
-                    power: PowerRequirement::None,
-                },
-            );
+            return self.box_cost(context, eval, selected.spec.card, &CostOverrideRef::Free);
         }
         self.box_cost(context, eval, selected.spec.card, selected.cost_override())
     }

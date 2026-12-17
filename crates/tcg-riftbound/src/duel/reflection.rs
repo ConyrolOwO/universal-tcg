@@ -347,7 +347,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .on_board
             .retain(|copy| self.entry.world.resolve_entity(copy.token).is_some());
         let mut remaining = std::mem::take(&mut self.unit_copies.temporary);
-        remaining.retain(|expiry| self.is_live_unit(expiry.token));
+        // Temporary can be granted to gear as well as copied units.
+        remaining.retain(|expiry| {
+            self.entity_zone(expiry.token)
+                .is_some_and(|zone| self.is_board_zone(zone))
+        });
         if remaining.is_empty() {
             return;
         }

@@ -1,0 +1,56 @@
+card: riftbound:mel-newly-awakened
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: &board [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 3}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: &level {kind: counter, entity: {kind: self}, counter: empowered}
+      right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - &self {kind: entity, entity: {kind: self}}
+                - {kind: card_type, card_type: unit}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          counter: empowered
+          amount: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-draw
+    active_zones: *board
+    event: {event: play_card, subject: *self}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}
+static_abilities:
+  - id: rules-protect-chain
+    active_zones: *board
+    filter: *self
+    condition: &empowered
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left: *level
+      right: {kind: constant, value: 1}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: counter_friendly}}
+  - id: rules-chosen-penalty
+    active_zones: *board
+    filter: *self
+    condition: *empowered
+    layer: damage_policy
+    modifiers:
+      - {kind: add_trait, trait_id: chosen_might_penalty}

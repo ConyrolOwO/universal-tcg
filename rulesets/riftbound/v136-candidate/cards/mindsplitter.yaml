@@ -1,0 +1,39 @@
+card: riftbound:mindsplitter
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    player_target: {kind: opponent, bind: opponent}
+    body:
+      - op: emit_intent
+        intent:
+          kind: reveal_zone_for_resolution
+          zone: &hand {kind: owned, zone: hand, owner: {kind: input, name: opponent}}
+          audience: {kind: all}
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities: {kind: zone_members, zone: *hand, filter: {kind: any}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            filter: {kind: in_zone, zone: *hand}
+            count: [1, 1]
+            visibility: public
+            bind: selected
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: register, name: selected}
+              to: {kind: owned, zone: trash, owner: {kind: input, name: opponent}}
+              position: bottom
+              reason: discard
+              preserve_orientation: true

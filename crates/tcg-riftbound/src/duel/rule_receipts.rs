@@ -28,10 +28,37 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .fury_spell_targets
                 .insert(id.get(), (actor, targets.clone()));
         }
+        let unit = pack_symbol(self.pack, "card_type", "unit");
+        let gear = pack_symbol(self.pack, "card_type", "gear");
+        let eligible = declared.is_some_and(|entry| match &entry.payload {
+            Item::Spell(_) => true,
+            Item::Trigger { prepared, .. } => unit.is_some_and(|kind| {
+                crate::has_type(
+                    &self.pack.cards[prepared.capture.donor_definition.0 as usize],
+                    kind,
+                )
+            }),
+            Item::Activation(ability) => unit.is_some_and(|kind| {
+                crate::has_type(&self.pack.cards[ability.definition.0 as usize], kind)
+            }),
+            _ => false,
+        });
         for object in targets {
             let Some(controller) = self.controller(object) else {
                 continue;
             };
+            if eligible
+                && controller != actor
+                && self
+                    .entity_zone(object)
+                    .is_some_and(|zone| self.is_board_zone(zone))
+                && [unit, gear]
+                    .into_iter()
+                    .flatten()
+                    .any(|kind| self.has_card_type(object, kind) == Some(true))
+            {
+                self.turn.history_mut().record_enemy_target(actor)?;
+            }
             let mut event = board_event(kind, actor, None);
             event.payload.subject = Some(TriggerSubject { object, controller });
             self.capture_event(&event, |_, _| 0)?;
@@ -116,6 +143,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
+    /// Observe a committed move into the acting player's own Banish zone.
+    /// The pre-move handle may no longer resolve, so bind the new incarnation.
+    pub(super) fn capture_owned_banish(
+        &mut self,
+        actor: SeatId,
+        card: EntityRef,
+        to: ZoneId,
+    ) -> Result<()> {
+        if self.zones().owned(actor, SeatZone::Banish) == Some(to)
+            && let Some(kind) = self.event_kind("owned_card_banished")
+            && let Some(arrived) = self.world().bind_entity(card.entity)
+            && self.entity_zone(arrived) == Some(to)
+            && self.owner(arrived) == Some(actor)
+            && self.is_token(arrived) == Some(false)
+        {
+            self.capture_event(&board_event(kind, actor, Some(arrived)), |_, _| 0)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn capture_board_exit(
         &mut self,
         actor: SeatId,
@@ -148,6 +195,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.capture_event(&event, |_, _| 0)?;
         }
         self.capture_site_unit_return(before, to)?;
+        self.capture_owned_banish(actor, before.entity, to)?;
         Ok(())
     }
 }

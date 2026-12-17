@@ -37,6 +37,7 @@ mod legend_combat;
 mod linked_banish;
 mod mighty;
 mod move_receipts;
+mod named_tag;
 mod next_card_discount;
 pub use next_card_discount::{PublicCostModifier, PublicCostRoute, PublicPlayDiscounts};
 mod optional_move;
@@ -1166,6 +1167,7 @@ pub struct Duel<'p, R> {
     instructed_spells: instructed_spells::InstructedSpells,
     deck_inspection: Option<DeckInspection>,
     revealed_hand_choice: Option<RevealedHandChoice>,
+    private_hand_selection: Option<(ChainId, SeatId, Vec<EntityRef>)>,
     showdown_ledger: Option<ShowdownMembers>,
     combat_role_order: Option<SeatId>,
     combat_victory_dispatched: bool,
@@ -1297,6 +1299,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             instructed_spells: instructed_spells::InstructedSpells::default(),
             deck_inspection: None,
             revealed_hand_choice: None,
+            private_hand_selection: None,
             showdown_ledger: None,
             combat_role_order: None,
             combat_victory_dispatched: false,
@@ -2996,6 +2999,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             priority.open_showdown(showdown.battlefield, showdown.attacker, has_pending_attack)?;
         }
         self.showdown_ledger = Some(ledger);
+        self.facts.showdown_site = Some(showdown.battlefield);
         self.combat_victory_dispatched = false;
         self.capture_showdown_beginning(showdown.attacker, showdown.battlefield)?;
         self.capture_showdown_role_gains()?;
@@ -3800,6 +3804,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             Item::Spell(spell) => {
                 self.finish_reflexive_source(id, &spell, arrived);
                 if let Some(arrived) = arrived {
+                    if let Some(zone) = self.entity_zone(arrived) {
+                        self.capture_owned_banish(spell.paid.actor, arrived, zone)?;
+                    }
                     self.capture_completed_spell(&spell, arrived)?;
                 }
             }
@@ -4306,7 +4313,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<VmOutcome> {
         let world = &self.entry.world;
         let view = self.view();
-        let moves = targets
+        let recycle = pack_symbol(self.pack, "zone", "deck") == Some(zone_kind);
+        let mut moves = targets
             .iter()
             .filter_map(|&card| {
                 world.resolve_entity(card).map(|entity| {
@@ -4333,15 +4341,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         } else {
                             None
                         };
-                    Ok((card, entity.owner, destination, before))
+                    // Banish/replay effects perform their own printed-token cleanup.
+                    let retire = before.is_some()
+                        && (self.facts.is_copied_token(card)
+                            || (recycle && view.is_token(card) == Some(true)));
+                    Ok((card, entity.owner, destination, before, retire))
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        // Each owner recycles their simultaneous Main Deck cards in random
+        // order (417.5). Tokens never reach a deck. Rune order is chosen.
+        let mut rng = self.entry.rng.clone();
+        if moves.len() > 1 && recycle {
+            moves.sort_by_key(|entry| (entry.4, entry.1));
+            for group in moves.chunk_by_mut(|a, b| a.1 == b.1 && a.4 == b.4) {
+                if !group[0].4 {
+                    tcg_core::random::shuffle(group, &mut rng)?;
+                }
+            }
+        }
         let world = &mut self.entry.world;
         let mark = world.begin()?;
         let result = (|| {
-            for &(card, owner, zone, before) in &moves {
-                if before.is_some() && self.facts.is_copied_token(card) {
+            for &(card, owner, zone, before, retire) in &moves {
+                if retire {
                     world.retire_entity(card)?;
                     continue;
                 }
@@ -4363,10 +4386,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(error.into());
         }
         world.commit(mark)?;
+        self.entry.rng = rng;
         self.facts.retain_live(world);
-        for &(_, _, destination, before) in &moves {
+        for &(card, _, destination, before, _) in &moves {
             if let Some(before) = before {
+                if recycle {
+                    self.observe_board_departure(before.location.zone, destination, None)?;
+                }
                 self.capture_board_exit(actor, before, destination)?;
+            } else {
+                self.capture_owned_banish(actor, card, destination)?;
             }
         }
         let destination = moves
@@ -4700,7 +4729,7 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 position: Some(tcg_ir::vm::Placement::Bottom),
                 reason: Some(MoveReason::Discard),
                 preserve_orientation: true,
-            } => self.discard_hand_cards(origin.actor, &cards, to),
+            } => self.discard_for_effect(origin, &cards, to),
             VmIntent::Move {
                 cards,
                 to,

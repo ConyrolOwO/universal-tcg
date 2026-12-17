@@ -1,0 +1,27 @@
+card: riftbound:durand-memorial
+effects:
+  - kind: triggered
+    id: rules-battlefield
+    active_zones: [battlefields]
+    event:
+      event: battlefield_defend
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    targets:
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: in_zone, zone: {kind: associated, entity: {kind: self}, relation: site}}
+            - {kind: controlled_by, player: {kind: actor}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: {kind: target, bind: target}
+          grants: [{keyword: Tank}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_event, event: {event: combat_end}}

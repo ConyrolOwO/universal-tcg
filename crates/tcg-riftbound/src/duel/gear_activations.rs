@@ -31,6 +31,7 @@ use crate::{
 
 pub(super) const SELF_EXHAUST: u16 = 0x35;
 const RECYCLE_TRASH: u16 = 0x36;
+const DISCARD_HAND: u16 = 0x3c;
 const EXHAUST_HOST: u16 = 0x37;
 const SELF_DISEMPOWER: u16 = 0x38;
 const SELF_DESTROY: u16 = 0x3a;
@@ -87,6 +88,7 @@ impl ActivatedGear {
 #[derive(Clone)]
 pub(super) struct GearActivations<'p> {
     profiles: Vec<Profile<'p>>,
+    pub(super) tags: Vec<&'p str>,
 }
 
 #[derive(Clone)]
@@ -100,6 +102,9 @@ struct Profile<'p> {
 
 impl Profile<'_> {
     fn timing(&self) -> Timing {
+        if self.body == BodyProfile::ReactiveDraw {
+            return Timing::Reaction;
+        }
         if matches!(self.spec.timing, TimingRef::Named(timing) if timing.name == "action") {
             Timing::Action
         } else {
@@ -137,7 +142,7 @@ struct ActivationPlan {
     option: GearActivationOption,
     request: PlayRequest,
     choices: Option<Vec<ActivationPrice>>,
-    recycle: Option<ActivationRecycle>,
+    card_cost: Option<ActivationCardCost>,
     exhaust: Option<ActivationExhaust>,
 }
 
@@ -146,21 +151,22 @@ struct ActivationExhaust {
     candidates: Vec<EntityRef>,
 }
 
-pub(super) struct ActivationRecycle {
+pub(super) struct ActivationCardCost {
     pub count: u16,
     pub candidates: Vec<EntityRef>,
     filter: u32,
-    trash: ZoneId,
+    origin: ZoneId,
     destination: ZoneId,
+    action: u16,
 }
 
 pub(super) enum WeaponmasterOffers {
     Immediate,
     Alternatives(Vec<EquipPrice>),
-    Recycle(ActivationRecycle),
+    Recycle(ActivationCardCost),
 }
 
-impl ActivationRecycle {
+impl ActivationCardCost {
     fn payment(&self, selected: &[EntityRef]) -> Result<Payment> {
         let objects: Vec<_> = self
             .candidates
@@ -172,7 +178,7 @@ impl ActivationRecycle {
             return Err(BallotError::InvalidOption.into());
         }
         Ok(Payment::Objects {
-            action: RECYCLE_TRASH,
+            action: self.action,
             selection: TargetSelection {
                 spec: TargetSpec {
                     count: [self.count; 2],
@@ -251,14 +257,18 @@ enum BodyProfile {
     DestroySelf,
     EmpowerSelf,
     ReplayLinkedUnit,
+    BanishReplaySelf,
     Equip,
     ReturnObject,
     ShowdownRecall,
     GrantKeywords,
     BattlefieldGear,
     PlayUnitTokens,
-    DrawAfterDestroy,
+    ConsumeSource,
+    ReactiveDraw,
+    NamedTag,
     DrawAfterExhaust,
+    DiscardThenDraw,
     OrientTarget,
 }
 
@@ -271,11 +281,15 @@ impl BodyProfile {
                 | Self::ShowdownRecall
                 | Self::GrantKeywords
                 | Self::OrientTarget
+                | Self::NamedTag
         )
     }
 
     fn is_legend_action(self) -> bool {
-        matches!(self, Self::ShowdownRecall | Self::GrantKeywords)
+        matches!(
+            self,
+            Self::ShowdownRecall | Self::GrantKeywords | Self::DiscardThenDraw
+        )
     }
 
     fn has_exhaust_donor(self) -> bool {
@@ -283,11 +297,60 @@ impl BodyProfile {
     }
 
     fn pays_target_deflect(self) -> bool {
-        matches!(self, Self::GrantKeywords | Self::OrientTarget)
+        matches!(
+            self,
+            Self::GrantKeywords | Self::OrientTarget | Self::NamedTag
+        )
     }
 }
 
 fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option<BodyProfile> {
+    if let [select, recycle] = spec.body.as_slice()
+        && spec.allow_consumed_source
+        && spec.program().opcode(*select).ok()? == Opcode::SelectCards
+        && spec.program().opcode(*recycle).ok()? == Opcode::EmitIntent
+    {
+        let ArchivedCellValue::Node(intent) =
+            archived_field(spec.program().instruction_fields(*recycle).ok()?, "intent")?
+        else {
+            return None;
+        };
+        return (spec
+            .program()
+            .node(intent.to_native())
+            .ok()?
+            .tag
+            .to_native()
+            == symbol_tag("move_to_owner"))
+        .then_some(BodyProfile::ConsumeSource);
+    }
+    if let [branch, draw] = spec.body.as_slice()
+        && spec.program().opcode(*branch).ok()? == Opcode::Branch
+        && spec.program().opcode(*draw).ok()? == Opcode::EmitIntent
+        && spec
+            .cost
+            .stages
+            .iter()
+            .flat_map(|stage| &stage.payments)
+            .any(|fee| {
+                matches!(
+                    fee,
+                    PaymentRef::Object {
+                        action: ObjectCostActionRef::RemoveCounter { .. },
+                        ..
+                    }
+                )
+            })
+    {
+        let program = spec.program();
+        let ArchivedCellValue::Node(intent) =
+            archived_field(program.instruction_fields(*draw).ok()?, "intent")?
+        else {
+            return None;
+        };
+        return (program.node(intent.to_native()).ok()?.tag.to_native() == symbol_tag("draw"))
+            .then_some(BodyProfile::DiscardThenDraw);
+    }
     let [index] = spec.body.as_slice() else {
         return None;
     };
@@ -303,6 +366,10 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
                 (
                     super::linked_banish::REPLAY_OPERATION,
                     BodyProfile::ReplayLinkedUnit,
+                ),
+                (
+                    super::instructed_units::BANISH_AND_REPLAY,
+                    BodyProfile::BanishReplaySelf,
                 ),
                 (
                     super::legend_combat::RECALL_OPERATION,
@@ -336,6 +403,9 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
                 return None;
             };
             let operation = program.node(intent.to_native()).ok()?.tag.to_native();
+            if operation == symbol_tag("add_modifier") && spec.id.value == "rules-named-tag" {
+                return Some(BodyProfile::NamedTag);
+            }
             return (operation == symbol_tag("set_orientation"))
                 .then_some(BodyProfile::OrientTarget);
         }
@@ -354,7 +424,9 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
         tag if tag == symbol_tag("grant_keywords") => Some(BodyProfile::GrantKeywords),
         tag if tag == symbol_tag("play_unit_tokens") => Some(BodyProfile::PlayUnitTokens),
         tag if tag == symbol_tag("draw") => Some(if spec.allow_consumed_source {
-            BodyProfile::DrawAfterDestroy
+            BodyProfile::ConsumeSource
+        } else if matches!(spec.timing, TimingRef::Named(timing) if timing.name == "reaction") {
+            BodyProfile::ReactiveDraw
         } else {
             BodyProfile::DrawAfterExhaust
         }),
@@ -396,8 +468,8 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
 }
 
 fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
-    (spec.allow_consumed_source == (body == BodyProfile::DrawAfterDestroy))
-        && (body != BodyProfile::DrawAfterDestroy
+    (spec.allow_consumed_source == (body == BodyProfile::ConsumeSource))
+        && (body != BodyProfile::ConsumeSource
             || spec
                 .cost
                 .stages
@@ -428,7 +500,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
         }
         && spec.condition.is_some()
         && matches!(spec.timing, TimingRef::Named(timing) if timing.name ==
-            if body.is_legend_action() { "action" } else { "own_main_priority" })
+            if body == BodyProfile::ReactiveDraw { "reaction" } else if body.is_legend_action() || body == BodyProfile::BanishReplaySelf { "action" } else { "own_main_priority" })
         && spec
             .active_zones
             .iter()
@@ -440,10 +512,13 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 })
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Destroy, count: [1, 1], bind: None, ..
-                } if body == BodyProfile::DrawAfterDestroy)
+                } if body == BodyProfile::ConsumeSource)
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Recycle { .. }, count: [minimum, maximum], bind: None, ..
                 } if body == BodyProfile::Equip && minimum == maximum && *minimum > 0)
+                || matches!(payment, PaymentRef::Object {
+                    action: ObjectCostActionRef::Discard, count: [1, 1], bind: None, ..
+                } if body == BodyProfile::BanishReplaySelf)
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Exhaust, count: [0, 1], bind: Some(_), ..
                 } if body == BodyProfile::Equip)
@@ -452,7 +527,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::RemoveCounter { counter, .. },
                     count: [1, 1], bind: None, ..
-                } if body == BodyProfile::GrantKeywords && counter.name == "empowered")
+                } if matches!(body, BodyProfile::GrantKeywords | BodyProfile::DiscardThenDraw) && counter.name == "empowered")
         }))
 }
 
@@ -535,11 +610,14 @@ impl<'p> GearActivations<'p> {
                     .active_zones
                     .iter()
                     .any(|zone| (zone.name == "legend") != legend_source)
-                    || (body.is_legend_action() && !legend_source)
+                    || ((body.is_legend_action() || body == BodyProfile::ReactiveDraw)
+                        && !legend_source)
                     || (!crate::has_type(card, gear)
                         && !matches!(
                             body,
                             BodyProfile::EmpowerSelf
+                                | BodyProfile::ReactiveDraw
+                                | BodyProfile::BanishReplaySelf
                                 | BodyProfile::BattlefieldGear
                                 | BodyProfile::PlayUnitTokens
                                 | BodyProfile::OrientTarget
@@ -565,7 +643,21 @@ impl<'p> GearActivations<'p> {
                 });
             }
         }
-        Ok(Self { profiles })
+        let tags = if profiles
+            .iter()
+            .any(|profile| profile.body == BodyProfile::NamedTag)
+        {
+            super::named_tag::catalogue(pack)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self { profiles, tags })
+    }
+
+    pub(super) fn requires_tag(&self, definition: CardDefId) -> bool {
+        self.profiles_for(definition)
+            .iter()
+            .any(|profile| profile.body == BodyProfile::NamedTag)
     }
 
     fn profiles_for(&self, definition: CardDefId) -> &[Profile<'p>] {
@@ -668,7 +760,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &self,
         actor: SeatId,
     ) -> Result<Vec<GearActivationOption>> {
-        if !self.turn.priority().allows(actor, Timing::Action)
+        if !self.turn.priority().allows(actor, Timing::Reaction)
             || self.rules.gear_activations.profiles.is_empty()
         {
             return Ok(Vec::new());
@@ -763,7 +855,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         if let [target] = spec.targets.as_slice()
             && !board.entities().into_iter().any(|entity| {
-                self.activation_target_in_scope(board, profile.body, entity)
+                self.activation_target_in_scope(board, profile.body, source, entity)
                     && target.matches_announcement(&eval, entity).unwrap_or(false)
                     && (!profile.body.pays_target_deflect()
                         || self
@@ -778,7 +870,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mut exhaust = None;
         let mut disempower = None;
         let mut exhaust_host = None;
-        let mut recycle = None;
+        let mut card_cost = None;
         let mut experience = None;
         for payment in &spec.cost.stages[0].payments {
             match payment {
@@ -924,7 +1016,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     candidates,
                     count: [1, 1],
                     bind: None,
-                } if profile.body == BodyProfile::DrawAfterDestroy => {
+                } if profile.body == BodyProfile::ConsumeSource => {
                     if !eval
                         .filter(candidates.index, source)
                         .map_err(VmError::from)?
@@ -933,22 +1025,40 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }
                 }
                 PaymentRef::Object {
-                    action: ObjectCostActionRef::Recycle { destination },
+                    action,
                     candidates,
                     count: [count, _],
                     ..
-                } if recycle.is_none() => {
+                } if card_cost.is_none() => {
                     let zones = self.zones();
-                    let Some(trash) = zones.owned(actor, SeatZone::Trash) else {
+                    let (from, destination, action) = match action {
+                        ObjectCostActionRef::Discard
+                            if profile.body == BodyProfile::BanishReplaySelf =>
+                        {
+                            (
+                                SeatZone::Hand,
+                                zones
+                                    .owned(actor, SeatZone::Trash)
+                                    .ok_or(BallotError::StaleRequest)?,
+                                DISCARD_HAND,
+                            )
+                        }
+                        ObjectCostActionRef::Recycle { destination } => {
+                            let destination =
+                                eval.zone(destination.index).map_err(VmError::from)?;
+                            if zones.owned(actor, SeatZone::Deck) != Some(destination) {
+                                return Ok(None);
+                            }
+                            (SeatZone::Trash, destination, RECYCLE_TRASH)
+                        }
+                        _ => return Ok(None),
+                    };
+                    let Some(origin) = zones.owned(actor, from) else {
                         return Ok(None);
                     };
-                    let destination = eval.zone(destination.index).map_err(VmError::from)?;
-                    if zones.owned(actor, SeatZone::Deck) != Some(destination) {
-                        return Ok(None);
-                    }
                     let filter = candidates.index;
                     let mut candidates = Vec::new();
-                    for object in board.zone_members(trash).unwrap_or_default() {
+                    for object in board.zone_members(origin).unwrap_or_default() {
                         if board.owner(object) == Some(actor)
                             && eval.filter(filter, object).map_err(VmError::from)?
                         {
@@ -958,12 +1068,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     if candidates.len() < usize::from(*count) {
                         return Ok(None);
                     }
-                    recycle = Some(ActivationRecycle {
+                    card_cost = Some(ActivationCardCost {
                         count: *count,
                         candidates,
                         filter,
-                        trash,
+                        origin,
                         destination,
+                        action,
                     });
                 }
                 _ => return Ok(None),
@@ -1136,7 +1247,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 costs,
             },
             choices,
-            recycle,
+            card_cost,
             exhaust: exhaust_donor,
         }))
     }
@@ -1168,10 +1279,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(plan.exhaust.map(|payment| payment.candidates))
     }
 
-    pub(super) fn activation_recycle(
+    pub(super) fn activation_card_cost(
         &self,
         choice: GearActivationOption,
-    ) -> Result<Option<ActivationRecycle>> {
+    ) -> Result<Option<ActivationCardCost>> {
         let profile = self
             .rules
             .gear_activations
@@ -1179,6 +1290,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .iter()
             .find(|profile| profile.slot == choice.slot)
             .ok_or(BallotError::StaleRequest)?;
+        if !matches!(
+            profile.body,
+            BodyProfile::Equip | BodyProfile::BanishReplaySelf
+        ) {
+            return Ok(None);
+        }
         let plan = self
             .gear_activation_plan(
                 &self.view(),
@@ -1189,7 +1306,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             )?
             .filter(|plan| plan.option == choice)
             .ok_or(BallotError::StaleRequest)?;
-        Ok(plan.recycle)
+        Ok(plan.card_cost)
     }
 
     pub(super) fn activation_prices(
@@ -1244,7 +1361,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let candidates = board
             .entities()
             .into_iter()
-            .filter(|&entity| self.activation_target_in_scope(&board, profile.body, entity))
+            .filter(|&entity| {
+                self.activation_target_in_scope(&board, profile.body, choice.source, entity)
+            })
             .filter_map(|entity| match target.matches_announcement(&eval, entity) {
                 Ok(true) => Some(Ok(entity)),
                 Ok(false) => None,
@@ -1279,8 +1398,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &self,
         board: &impl ExprHost,
         body: BodyProfile,
+        source: EntityRef,
         target: EntityRef,
     ) -> bool {
+        if body == BodyProfile::NamedTag {
+            return self.has_named_tag(source, target);
+        }
         body != BodyProfile::ShowdownRecall
             || self
                 .turn
@@ -1421,7 +1544,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         equipment: Option<EquipPrice>,
     ) -> Result<ChainId> {
         if self.rules.gear_activations.profiles.iter().any(|profile| {
-            profile.slot == choice.slot && profile.body == BodyProfile::DrawAfterDestroy
+            profile.slot == choice.slot && profile.body == BodyProfile::ConsumeSource
         }) {
             let mut trial = self.clone();
             let id =
@@ -1454,7 +1577,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let ActivationPlan {
             option: fresh,
             mut request,
-            recycle,
+            card_cost,
             exhaust,
             ..
         } = self
@@ -1534,8 +1657,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     },
                 },
             );
-        } else if let Some(recycle) = &recycle {
-            request.costs.stages[0].push(recycle.payment(selected)?);
+        } else if let Some(card_cost) = &card_cost {
+            request.costs.stages[0].push(card_cost.payment(selected)?);
         } else if !selected.is_empty() {
             return Err(BallotError::InvalidOption.into());
         }
@@ -1546,12 +1669,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             runes: &self.rules.runes,
             target,
             granted_targets: &[],
-            recycle: recycle.as_ref(),
+            card_cost: card_cost.as_ref(),
             donor,
-            empowerment: (profile.body == BodyProfile::GrantKeywords)
-                .then(|| EmpowerRules::from_pack(self.pack).map(|rules| (rules, self.pack)))
-                .transpose()
-                .map_err(|error| VmError::HostFailure(error.to_string()))?,
+            empowerment: matches!(
+                profile.body,
+                BodyProfile::GrantKeywords | BodyProfile::DiscardThenDraw
+            )
+            .then(|| EmpowerRules::from_pack(self.pack).map(|rules| (rules, self.pack)))
+            .transpose()
+            .map_err(|error| VmError::HostFailure(error.to_string()))?,
         };
         let was_ready = self
             .entry
@@ -1580,7 +1706,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &mut self.entry.rng,
         )
         .map_err(DeploymentError::from)?;
-        let destroy = profile.body == BodyProfile::DrawAfterDestroy;
+        let destroy = profile.body == BodyProfile::ConsumeSource;
         let definition = profile.spec.card;
         let base_energy = super::activation_receipts::printed_activation_energy(
             &profile.spec,
@@ -1588,7 +1714,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         );
         let allows_concealed_targets = profile.body == BodyProfile::ReturnObject;
         if destroy {
-            self.capture_orientation_change(choice.actor, choice.source)?;
+            if was_ready
+                && self
+                    .world()
+                    .resolve_entity(choice.source)
+                    .is_some_and(|source| source.orientation == EXHAUSTED)
+            {
+                self.capture_orientation_change(choice.actor, choice.source)?;
+            }
             let outcome = self.resolve_board_intent(
                 Origin {
                     actor: choice.actor,
@@ -1677,7 +1810,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             runes: &self.rules.runes,
             target: None,
             granted_targets: targets,
-            recycle: None,
+            card_cost: None,
             donor: None,
             empowerment: None,
         };
@@ -1753,7 +1886,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(self
             .gear_activation_plan(&self.view(), actor, gear, profile, election)?
             .map(|plan| {
-                plan.recycle
+                plan.card_cost
                     .map_or(WeaponmasterOffers::Immediate, WeaponmasterOffers::Recycle)
             }))
     }
@@ -1780,14 +1913,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let Some(ActivationPlan {
             mut request,
-            recycle,
+            card_cost,
             ..
         }) = self.gear_activation_plan(&self.view(), actor, gear, profile, election)?
         else {
             return Ok(false);
         };
-        if let Some(recycle) = &recycle {
-            request.costs.stages[0].push(recycle.payment(selected)?);
+        if let Some(card_cost) = &card_cost {
+            request.costs.stages[0].push(card_cost.payment(selected)?);
         } else if !selected.is_empty() {
             return Err(BallotError::InvalidOption.into());
         }
@@ -1798,7 +1931,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             runes: &self.rules.runes,
             target: Some(host),
             granted_targets: &[],
-            recycle: recycle.as_ref(),
+            card_cost: card_cost.as_ref(),
             donor: None,
             empowerment: None,
         };
@@ -1824,7 +1957,7 @@ struct ActivationPayment<'a> {
     runes: &'a RuneRules,
     target: Option<EntityRef>,
     granted_targets: &'a [EntityRef],
-    recycle: Option<&'a ActivationRecycle>,
+    card_cost: Option<&'a ActivationCardCost>,
     donor: Option<(u32, EntityRef)>,
     empowerment: Option<(EmpowerRules, &'a ArchivedGamePack)>,
 }
@@ -1853,13 +1986,13 @@ impl PlayPolicy for ActivationPayment<'_> {
                     || self.granted_targets.contains(&target)
                     || self.donor == Some((filter, target))
                     || target == source && state.orientation == READY
-                    || self.recycle.is_some_and(|recycle| {
-                        recycle.filter == filter
+                    || self.card_cost.is_some_and(|card_cost| {
+                        card_cost.filter == filter
                             && state.owner == actor
-                            && recycle.candidates.contains(&target)
+                            && card_cost.candidates.contains(&target)
                             && world
                                 .locate(target.entity)
-                                .is_some_and(|location| location.zone == recycle.trash)
+                                .is_some_and(|location| location.zone == card_cost.origin)
                     })
             })
     }
@@ -1918,8 +2051,15 @@ impl PlayPolicy for ActivationPayment<'_> {
                 {
                     return context.set_orientation(host, EXHAUSTED);
                 }
-                RECYCLE_TRASH if let Some(recycle) = self.recycle => {
-                    context.append_shuffled(choices, recycle.destination)?;
+                DISCARD_HAND
+                    if let Some(cost) = self.card_cost
+                        && let [card] = choices =>
+                {
+                    context.move_to_end(*card, cost.destination)?;
+                    return Ok(());
+                }
+                RECYCLE_TRASH if let Some(card_cost) = self.card_cost => {
+                    context.append_shuffled(choices, card_cost.destination)?;
                     return Ok(());
                 }
                 _ => {}

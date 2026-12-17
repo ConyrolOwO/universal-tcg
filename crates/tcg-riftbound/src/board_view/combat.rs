@@ -76,11 +76,11 @@ impl<'p> BoardView<'_, 'p> {
         spell: EntityRef,
         cost: &mut BoxCost,
     ) -> Result<(), VmError> {
-        let rules = &self.model.catalog.combat_spell_cost_rules;
-        let Some((site, _)) = self.services.facts.combat_site else {
-            return Ok(());
-        };
-        if rules.is_empty() {
+        let catalog = &self.model.catalog;
+        let site = self.services.facts.combat_site.map(|(site, _)| site);
+        if catalog.spell_cost_rules.is_empty()
+            && (site.is_none() || catalog.combat_spell_cost_rules.is_empty())
+        {
             return Ok(());
         }
         let pack = self.model.catalog.pack;
@@ -90,20 +90,23 @@ impl<'p> BoardView<'_, 'p> {
         let mut rainbow_increase = 0u32;
         let mut rainbow_discount = 0u32;
         let mut energy_discounts = Vec::new();
-        for source in self
-            .world
-            .members(site)
-            .into_iter()
-            .flatten()
+        // Collect price changes from both bases and the battlefields before
+        // applying any discounts with floors. Only combat rules require the site.
+        let zones = (0..self.world.zone_count()).map(ZoneId).filter(|&zone| {
+            self.zone_kind(zone).is_some_and(|kind| {
+                Some(kind) == catalog.base_kind || Some(kind) == catalog.battlefield_kind
+            })
+        });
+        for source in zones
+            .flat_map(|zone| self.world.members(zone).unwrap_or_default())
             .filter_map(|&id| self.world.bind_entity(id))
         {
-            let Some(donor) = self
+            let global = self
                 .card_definition(source)
-                .and_then(|card| rules.get(&card))
-            else {
-                continue;
-            };
-            for spec in donor {
+                .and_then(|card| catalog.spell_cost_rules.get(&card))
+                .into_iter()
+                .flatten();
+            for spec in global.chain(self.combat_cost_rules(source)) {
                 for change in spec.modifiers_for_actor(self, source, spell, actor)? {
                     match change {
                         VmModifier::PlayCostIncrease { resource, amount }
@@ -132,7 +135,7 @@ impl<'p> BoardView<'_, 'p> {
                         } if Some(resource) == rainbow && discount.floor == 0 => {
                             rainbow_discount = rainbow_discount.saturating_add(discount.amount);
                         }
-                        _ => return Err(VmError::Malformed("invalid combat spell price modifier")),
+                        _ => return Err(VmError::Malformed("invalid spell price modifier")),
                     }
                 }
             }

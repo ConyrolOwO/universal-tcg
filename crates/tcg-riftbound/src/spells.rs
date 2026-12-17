@@ -1117,7 +1117,7 @@ impl<'p> Spells<'p> {
                 | CostOverrideRef::Discount(_)
                 | CostOverrideRef::Free,
             ) if matches!(target.count, [0, 1..=u16::MAX] | [1, 1])
-                || target_payment::is_same_zone_pair(spec, target) =>
+                || target_payment::is_constrained_pair(target) =>
             {
                 Some(target)
             }
@@ -1145,15 +1145,7 @@ impl<'p> Spells<'p> {
             source,
         };
         let cost = if waived {
-            self.include_base_repeats(
-                context,
-                source,
-                spec.card,
-                BoxCost {
-                    energy: 0,
-                    power: PowerRequirement::None,
-                },
-            )?
+            self.box_cost(context, &eval, spec.card, &CostOverrideRef::Free)?
         } else {
             self.box_cost(context, &eval, spec.card, cost_override)?
         };
@@ -1222,7 +1214,7 @@ impl<'p> Spells<'p> {
                 opponent::opposing_seat(world, actor).ok_or(SpellError::WrongTargetShape)?,
             ),
             ([], None) => match self.object_clause(spec, selected.origin)? {
-                Some(clause) => PreviewStep::Object(self.object_group(world, &eval, clause)?),
+                Some(clause) => self.object_group(world, &eval, clause)?,
                 None => PreviewStep::Ready,
             },
             ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
@@ -1828,6 +1820,27 @@ impl<'p> Spells<'p> {
                 targets,
                 zone,
             )?
+        } else if let Some(spec) = self.cached_play(item.definition)?
+            && self
+                .object_clause(spec, item.origin)?
+                .is_some_and(|clause| clause.optional)
+        {
+            // An extra execution repeats only the effect. It did not pay the
+            // original additional object cost again.
+            let objects = item
+                .object_cost
+                .filter(|_| chain_index == 0)
+                .map(|paid| paid.object)
+                .into_iter()
+                .collect();
+            Vm::new_with_object_payment(
+                self.pack,
+                item.definition,
+                item.resolve_slot,
+                origin,
+                targets,
+                objects,
+            )?
         } else {
             Vm::new(
                 self.pack,
@@ -2033,7 +2046,9 @@ impl<'p> Spells<'p> {
         };
         let clause = self.object_clause(spec, selected.origin)?;
         let object_cost = additional.object();
-        if clause.map(|cost| cost.action) != object_cost.map(|cost| cost.action) {
+        if clause.map(|cost| cost.action) != object_cost.map(|cost| cost.action)
+            && !(object_cost.is_none() && clause.is_some_and(|cost| cost.optional))
+        {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
         }
         let world = &context.world;
@@ -2112,15 +2127,7 @@ impl<'p> Spells<'p> {
                     {
                         return Err(SpellError::StaleDeclaration);
                     }
-                    self.include_base_repeats(
-                        context,
-                        source,
-                        spec.card,
-                        BoxCost {
-                            energy: 0,
-                            power: PowerRequirement::None,
-                        },
-                    )?
+                    self.box_cost(context, &eval, spec.card, &CostOverrideRef::Free)?
                 } else {
                     self.box_cost(context, &eval, spec.card, cost_override)?
                 };

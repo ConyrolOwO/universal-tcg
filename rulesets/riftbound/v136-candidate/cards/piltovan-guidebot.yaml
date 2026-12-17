@@ -1,0 +1,31 @@
+card: riftbound:piltovan-guidebot
+effects:
+  - kind: triggered
+    id: rules-completed-play
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      completed_play: {card_only: true, exclude_source: true}
+    capture: event_amount
+    optional: true
+    chooser: {kind: actor}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: entity, entity: {kind: self}}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          layer: set_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: set}
+            amount: {kind: input, name: event_amount}
+          duration: {kind: until_end_of_turn}

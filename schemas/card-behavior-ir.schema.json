@@ -2439,6 +2439,19 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "distinct_controllers"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "distinct_zones"
             },
             "lock_at_announcement": {
@@ -6067,6 +6080,23 @@
             "kind": {
               "type": "string",
               "const": "opponent"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "bind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bind": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "any_player"
             }
           },
           "additionalProperties": false,

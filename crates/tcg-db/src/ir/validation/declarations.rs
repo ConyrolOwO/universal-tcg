@@ -757,6 +757,10 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
     let mut declared_player = None;
     let (zones, targets, condition, usage_limit, cost, body) = match effect {
         Effect::ResolveWithPlayerTarget {
+            player_target: PlayerTargetSpec::AnyPlayer { .. },
+            ..
+        } => return Err(invalid("any_player requires a triggered declaration")),
+        Effect::ResolveWithPlayerTarget {
             player_target: PlayerTargetSpec::Opponent { bind },
             body,
             ..
@@ -887,7 +891,10 @@ fn check_effect(ctx: &Context<'_>, play_scope: &Scope, effect: &Effect) -> Check
                     }
                 }
             }
-            if let Some(PlayerTargetSpec::Opponent { bind }) = player_target {
+            if let Some(
+                PlayerTargetSpec::Opponent { bind } | PlayerTargetSpec::AnyPlayer { bind },
+            ) = player_target
+            {
                 declared_player = Some(bind);
             }
             (

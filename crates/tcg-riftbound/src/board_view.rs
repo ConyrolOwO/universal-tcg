@@ -109,6 +109,7 @@ struct Printed<'p> {
 /// or attachments to a later incarnation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BoardFacts {
+    pub(crate) named_tags: BTreeMap<EntityRef, String>,
     pub(crate) spell_locks: [bool; 2],
     pub(crate) fury_spell_targets: BTreeMap<u32, (SeatId, Vec<EntityRef>)>,
     counters: BTreeMap<(EntityRef, u32), i32>,
@@ -122,6 +123,7 @@ pub struct BoardFacts {
     temporary_target_protection: BTreeSet<EntityRef>,
     copied_tokens: BTreeSet<EntityRef>,
     combat_site: Option<(ZoneId, SeatId)>,
+    pub(crate) showdown_site: Option<ZoneId>,
     combat_might_bonuses: BTreeMap<EntityRef, i32>,
     attacking_excess: u32,
     pub(crate) beginning_player: Option<SeatId>,
@@ -144,12 +146,19 @@ pub(crate) struct RepeatElection {
     pub paid: u16,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum KeywordExpiry {
+    Never,
+    Turn(u64),
+    CombatEnd,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ActiveKeywordGrant {
     pub target: EntityRef,
     pub keyword: u32,
     pub amount: u32,
-    pub expires: Option<u64>,
+    pub expires: KeywordExpiry,
     pub zone_kinds: Vec<u32>,
     pub card_type: u32,
 }
@@ -203,7 +212,7 @@ impl BoardFacts {
 
     pub(crate) fn expire_keywords(&mut self, turn: u64) {
         self.keyword_grants
-            .retain(|grant| grant.expires.is_none_or(|end| turn < end));
+            .retain(|grant| !matches!(grant.expires, KeywordExpiry::Turn(end) if turn >= end));
     }
 
     pub(crate) fn protect_from_opponent_targeting(&mut self, target: EntityRef) {
@@ -225,6 +234,8 @@ impl BoardFacts {
     pub(crate) fn set_combat_site(&mut self, site: Option<(ZoneId, SeatId)>) {
         if self.combat_site != site {
             self.combat_might_bonuses.clear();
+            self.keyword_grants
+                .retain(|grant| grant.expires != KeywordExpiry::CombatEnd);
         }
         self.combat_site = site;
     }
@@ -317,6 +328,7 @@ impl BoardFacts {
     pub fn retain_live(&mut self, world: &WorldState) {
         let live = |entity| world.resolve_entity(entity).is_some();
         self.counters.retain(|&(entity, _), _| live(entity));
+        self.named_tags.retain(|&entity, _| live(entity));
         self.associated
             .retain(|&(entity, _), &mut zone| live(entity) && world.zone(zone).is_some());
         self.site_controllers.retain(|&site, _| live(site));
@@ -371,6 +383,11 @@ pub(crate) struct BoardCatalog<'p> {
     local_keyword_zones: BTreeSet<u32>,
     optional_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     combat_spell_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    spell_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    base_kind: Option<u32>,
+    reaction_keyword: Option<u32>,
+    flow_keyword: Option<u32>,
+    in_showdown: Option<u32>,
     optional_cost_rebate: Option<u32>,
     empower_cost_rebate: Option<u32>,
     battlefield_cards_kind: Option<u32>,
@@ -436,6 +453,7 @@ impl<'p> BoardCatalog<'p> {
         let site_relation = crate::pack_symbol(pack, "relation", "site");
         let mut optional_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut combat_spell_cost_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut spell_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut combat = combat::CombatLayers::new(pack);
         for (index, card) in pack.cards.iter().enumerate() {
             let definition = CardDefId(index as u32);
@@ -482,6 +500,7 @@ impl<'p> BoardCatalog<'p> {
                             _ => continue,
                         },
                         "combat_spell_cost" => &mut combat_spell_cost_rules,
+                        "spell_cost" => &mut spell_cost_rules,
                         "optional_cost_policy" | "activation_cost_policy" => {
                             &mut optional_cost_rules
                         }
@@ -520,6 +539,11 @@ impl<'p> BoardCatalog<'p> {
             local_keyword_zones,
             optional_cost_rules,
             combat_spell_cost_rules,
+            spell_cost_rules,
+            base_kind: crate::pack_symbol(pack, "zone", "base"),
+            reaction_keyword: crate::pack_symbol(pack, "keyword", "Reaction"),
+            flow_keyword: crate::pack_symbol(pack, "keyword", "Flow"),
+            in_showdown: crate::pack_symbol(pack, "counter", "in_showdown"),
             optional_cost_rebate: crate::pack_symbol(pack, "trait", "optional_cost_rebate"),
             empower_cost_rebate: crate::pack_symbol(pack, "trait", "empower_cost_rebate"),
             battlefield_cards_kind: crate::pack_symbol(pack, "zone", "battlefields"),
@@ -677,6 +701,26 @@ impl SpellState for SpellBoard<'_, '_> {
             .facts
             .temporary_flow
             .contains(&(actor, source))
+    }
+
+    fn effective_timing(
+        &self,
+        world: &WorldState,
+        actor: SeatId,
+        source: EntityRef,
+        timing: crate::priority::Timing,
+    ) -> crate::priority::Timing {
+        if self.services.facts.showdown_site.is_some()
+            && self.model.catalog.reaction_keyword.is_some_and(|keyword| {
+                self.model
+                    .view(world, self.services)
+                    .grants_play_keyword(actor, source, keyword)
+            })
+        {
+            crate::priority::Timing::Reaction
+        } else {
+            timing
+        }
     }
 
     fn effective_deflect_with_pools(
@@ -1298,6 +1342,11 @@ impl ExprHost for BoardView<'_, '_> {
                 .is_live(entity)
                 .then(|| i32::from(self.services.facts.attached_this_turn.contains(&entity)));
         }
+        if self.model.catalog.in_showdown == Some(counter) {
+            return Some(i32::from(
+                self.services.facts.showdown_site == Some(self.entity_zone(entity)?),
+            ));
+        }
         if self.model.catalog.combat.in_combat == Some(counter) {
             let zone = self.entity_zone(entity)?;
             return Some(i32::from(
@@ -1411,6 +1460,15 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn has_keyword(&self, entity: EntityRef, keyword: u32) -> Option<bool> {
+        if self.model.catalog.flow_keyword == Some(keyword)
+            && self
+                .services
+                .facts
+                .temporary_flow
+                .contains(&(self.controller(entity)?, entity))
+        {
+            return Some(true);
+        }
         if !self.model.catalog.keywords.contains(&keyword) {
             return None;
         }
@@ -1469,6 +1527,18 @@ impl<'p> Printed<'p> {
         };
         let tags = list("tags")?;
         let super_types = list("super_types")?;
+        let token = super_types
+            .iter()
+            .any(|label| label.eq_ignore_ascii_case("token"));
+        // Unit token templates without a numeric Might start at zero. Mark
+        // the stat as present even before a combat modifier raises it.
+        if token
+            && crate::pack_symbol(pack, "card_type", "unit")
+                .is_some_and(|id| crate::has_type(card, id))
+            && let Some(might) = crate::pack_symbol(pack, "stat", "might")
+        {
+            stats |= 1 << might;
+        }
         let traits = traits.iter().fold(0u128, |flags, &(id, label)| {
             let found = tags
                 .iter()
@@ -1480,9 +1550,7 @@ impl<'p> Printed<'p> {
             base,
             stats,
             traits,
-            token: super_types
-                .iter()
-                .any(|label| label.eq_ignore_ascii_case("token")),
+            token,
             keywords,
             domains: list("domains")?,
         })

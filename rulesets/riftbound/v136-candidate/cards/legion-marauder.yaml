@@ -1,0 +1,55 @@
+card: riftbound:legion-marauder
+static_abilities:
+  - id: rules-empowered-might
+    active_zones: &board [base, battlefield]
+    filter: &self {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left: &empowered {kind: counter, entity: {kind: self}, counter: empowered}
+      right: &zero {kind: constant, value: 0}
+    layer: add_might
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount: &one {kind: constant, value: 1}
+effects:
+  - kind: activated
+    id: rules-empower-energy
+    active_zones: *board
+    timing: &timing {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: *one}
+    condition: &unempowered
+      kind: compare
+      comparison: {kind: equal}
+      left: *empowered
+      right: *zero
+    body: &empower
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - *self
+                - {kind: card_type, card_type: unit}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          counter: empowered
+          amount: *one
+  - kind: activated
+    id: rules-empower-body
+    active_zones: *board
+    timing: *timing
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_body, amount: *one}
+    condition: *unempowered
+    body: *empower

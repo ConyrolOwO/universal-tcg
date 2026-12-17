@@ -258,6 +258,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if let Some(donors) = donors {
                 return self.publish_activation_exhaust_cost(choice, None, donors);
             }
+            if let Some(discard) = self.activation_card_cost(choice)? {
+                return self.publish_equipment_ballot(
+                    choice,
+                    EquipmentStage::Cost { target: None },
+                    ChoiceSchema::Set {
+                        min: discard.count,
+                        max: discard.count,
+                    },
+                    discard
+                        .candidates
+                        .into_iter()
+                        .map(|card| ActionSpec {
+                            kind: DISCARD_TRIGGER_FEE,
+                            subject: Some(card),
+                            ..ActionSpec::default()
+                        })
+                        .collect(),
+                );
+            }
             let id = self.activate_gear(choice)?;
             self.invalidate_priority_ballot();
             return Ok(PrioritySubmission::Activation(id));
@@ -387,7 +406,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             })
             .ok_or(BallotError::StaleRequest)?
             .choice;
-        if self.activation_recycle(choice)?.is_some()
+        if self.activation_card_cost(choice)?.is_some()
             || self.has_equip_price_election(choice)?
             || self.activation_exhaust_donors(choice)?.is_some()
         {
@@ -454,7 +473,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 })
                 .collect::<Vec<_>>();
             Some((ChoiceSchema::Option, actions))
-        } else if let Some(recycle) = self.activation_recycle(choice)? {
+        } else if let Some(recycle) = self.activation_card_cost(choice)? {
             let actions = recycle
                 .candidates
                 .into_iter()
@@ -550,7 +569,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             if matches!(
                 action.kind,
-                SELECT_EQUIPMENT_RECYCLE | SELECT_ACTIVATION_EXHAUST_COST
+                SELECT_EQUIPMENT_RECYCLE | SELECT_ACTIVATION_EXHAUST_COST | DISCARD_TRIGGER_FEE
             ) && let Some(card) = visible
             {
                 if selected.contains(&card) {

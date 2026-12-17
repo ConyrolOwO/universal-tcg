@@ -1,11 +1,7 @@
 //! Stage a committed unit play authorized by a resolving archived ability.
 
 use tcg_core::observation::ActionSpec;
-use tcg_ir::{
-    eval::EvalContext,
-    play_spec::read_play_spec,
-    vm::{Bindings, ChoiceKind, ChoiceRequest, Immediate, SelectionVisibility, TargetBindings},
-};
+use tcg_ir::vm::{ChoiceKind, ChoiceRequest, Immediate, SelectionVisibility};
 
 use super::*;
 use crate::{
@@ -14,13 +10,13 @@ use crate::{
     },
     has_type,
     resources::{RuneDomain, printed_box},
-    spells::SpellOrigin,
 };
 
+mod banish;
 mod revealed;
 
 const OFFER_UNIT: &str = "offer_instructed_unit";
-const BANISH_AND_REPLAY: &str = "banish_and_replay_declared_unit";
+pub(super) const BANISH_AND_REPLAY: &str = "banish_and_replay_declared_unit";
 const OFFER_OPPONENT_UNIT: &str = "offer_opponent_trash_unit";
 const PLAY_TRASH_SOURCE: &str = "play_trash_source";
 pub const SELECT_INSTRUCTED_UNIT: u16 = 0x290;
@@ -444,97 +440,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or_else(|| VmError::Malformed("instructed play text").into())
     }
 
-    fn banish_replay_target(
+    pub(super) fn stage_linked_play(
         &mut self,
-        origin: Origin,
         parent: ChainId,
-        arguments: &[Immediate],
+        player: SeatId,
+        source: EntityRef,
     ) -> Result<()> {
-        let [Immediate::Text(bind), Immediate::Text(location)] = arguments else {
-            return Err(VmError::Malformed("banish and replay arguments").into());
-        };
-        let Some(Item::Spell(spell)) = self
-            .turn
-            .priority()
-            .chain()
-            .last()
-            .filter(|entry| entry.id == parent && entry.controller == origin.actor)
-            .map(|entry| &entry.payload)
-        else {
-            return Err(VmError::InvalidChoice.into());
-        };
-        if spell.paid.source != origin.source {
-            return Err(VmError::InvalidChoice.into());
-        }
-        let spec = read_play_spec(self.pack, spell.definition)?.ok_or(VmError::InvalidChoice)?;
-        let (index, target_spec) = spec
-            .targets
-            .iter()
-            .enumerate()
-            .find(|(_, spec)| spec.bind.index == *bind)
-            .ok_or(VmError::InvalidChoice)?;
-        let Some([target]) = spell
-            .paid
-            .targets
-            .get(index)
-            .map(|selection| selection.objects.as_slice())
-        else {
-            return Err(VmError::InvalidChoice.into());
-        };
-        let (target, origin_route) = (*target, spell.origin());
-        let view = self.view();
-        let Some(site) = view.entity_zone(target) else {
+        let Some(entry) = self.world().resolve_entity(source) else {
             return Ok(());
         };
-        let eval = EvalContext {
-            program: spec.program(),
-            pack: self.pack,
-            host: &view,
-            actor: origin.actor,
-            source: origin.source,
-            registers: &Bindings::new(),
-            inputs: &Bindings::new(),
-            targets: &TargetBindings::new(),
-        };
-        if !self.is_board_zone(site)
-            || matches!(origin_route, SpellOrigin::Concealed { site: locked, .. } if locked != site)
-            || !eval.filter(target_spec.item_filter.index, target)?
-        {
-            return Ok(());
-        }
-        let location = match self.instruction_word(*location)? {
-            "same_location" => InstructedLocation::Fixed(site),
-            "any_battlefield" => InstructedLocation::Battlefields,
-            _ => return Err(VmError::Malformed("banished unit destination").into()),
-        };
-        let state = *self
-            .world()
-            .resolve_entity(target)
-            .ok_or(VmError::InvalidChoice)?;
-        let player = state.owner;
         let banish = self
             .zones()
-            .owned(player, SeatZone::Banish)
+            .owned(entry.owner, SeatZone::Banish)
             .ok_or(VmError::InvalidChoice)?;
-        // return_to_owners retires copied tokens on board exit and clears the
-        // copy marker. Only real cards and printed tokens arrive in banish.
-        let copied_token = self.facts.is_copied_token(target);
-        self.return_to_owners(
-            origin.actor,
-            &[target],
-            self.rules.instructed_units.banish_zone,
-        )?;
-        self.observe_showdown_move(site, banish)?;
-        if copied_token {
-            return Ok(());
-        }
-        let source = self
-            .world()
-            .bind_entity(target.entity)
-            .ok_or(VmError::InvalidChoice)?;
-        if self.rules.combat.is_printed_token(state.definition)? {
-            self.entry.world.retire_entity(source)?;
-            self.facts.retain_live(&self.entry.world);
+        if self.entity_zone(source) != Some(banish) {
             return Ok(());
         }
         self.stage_instructed_unit(
@@ -543,7 +462,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 player,
                 instruction: UnitPlayInstruction {
                     source: banish,
-                    location,
+                    location: InstructedLocation::Normal,
                     payment: InstructedPayment::Free,
                 },
             },

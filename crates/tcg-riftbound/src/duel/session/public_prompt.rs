@@ -97,6 +97,10 @@ impl<R: RngSource + Clone> RiftboundSession<'_, R> {
                     context.set_selection(&view, [target]);
                 }
             }
+            Decision::NameTag(id) => {
+                context.is_effect_resolution = true;
+                context.set_chain(&view, *id);
+            }
             Decision::Effect(_) => {
                 context.is_effect_resolution = true;
                 if let Some((id, _)) = &self.duel.resolving {

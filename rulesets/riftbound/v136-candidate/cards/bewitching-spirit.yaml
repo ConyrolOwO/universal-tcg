@@ -1,0 +1,37 @@
+card: riftbound:bewitching-spirit
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    player_target: {kind: any_player, bind: chosen_player}
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities:
+              kind: zone_members
+              zone: &hand {kind: owned, zone: hand, owner: &chooser {kind: input, name: chosen_player}}
+              filter: {kind: any}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: *chooser
+            filter: {kind: in_zone, zone: *hand}
+            count: [1, 1]
+            visibility: private_search
+            bind: discarded
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: register, name: discarded}
+              to: {kind: owned, zone: trash, owner: *chooser}
+              position: bottom
+              reason: discard
+              preserve_orientation: true

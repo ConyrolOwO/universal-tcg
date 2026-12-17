@@ -1,0 +1,25 @@
+card: riftbound:prodigal-explorer
+effects:
+  - kind: activated
+    id: rules-draw
+    active_zones: [legend]
+    timing: {kind: named, timing: reaction}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left: {kind: player_metric, player: {kind: actor}, metric: turn_enemy_spell_unit_targets}
+      right: {kind: constant, value: 2}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

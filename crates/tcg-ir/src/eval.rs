@@ -907,6 +907,20 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 }
                 Ok(true)
             }
+            tag::DISTINCT_CONTROLLERS => {
+                let mut seen = [false; SeatId::MAX_SEATS as usize];
+                for &member in members {
+                    let controller = this
+                        .context
+                        .host
+                        .controller(member)
+                        .ok_or(EvalError::Unavailable("entity controller"))?;
+                    if std::mem::replace(&mut seen[usize::from(controller.index())], true) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
             tag::DISTINCT_ZONES => {
                 let mut zones = Vec::new();
                 for &member in members {
@@ -1199,6 +1213,7 @@ mod tag {
         OWNED_BY = "owned_by", RELATED_TO = "related_to", RELATED_FROM = "related_from", ANY_OF = "any_of",
         AT_DECLARATION = "at_declaration",
         SAME_ZONE = "same_zone", DISTINCT_ZONES = "distinct_zones", COUNT_AT_MOST_STAT = "count_at_most_stat",
+        DISTINCT_CONTROLLERS = "distinct_controllers",
         SUM_STAT = "sum_stat", SUM_NONNEGATIVE_STAT = "sum_nonnegative_stat",
         EQUAL = "equal", NOT_EQUAL = "not_equal",
         LESS = "less", LESS_OR_EQUAL = "less_or_equal", GREATER = "greater", GREATER_OR_EQUAL = "greater_or_equal",
@@ -1345,6 +1360,30 @@ mod tests {
             targets: &targets,
             actor: SeatId::default(),
             source: FIRST,
+        });
+    }
+
+    #[test]
+    fn group_constraints_combine_zone_and_controller_checks() {
+        let mut pack = GamePack {
+            strings: vec!["entry".into()],
+            ..GamePack::default()
+        };
+        let zone = node(&mut pack, "same_zone", &[]);
+        let different = node(&mut pack, "distinct_controllers", &[]);
+        let constraints = list(&mut pack, &[zone, different]);
+        let group = node(&mut pack, "all", &[("constraints", constraints)]);
+        evaluate(&mut pack, |context| {
+            assert_eq!(context.group(group, &[FIRST, SECOND]), Ok(true));
+            assert_eq!(context.group(group, &[FIRST, FIRST]), Ok(false));
+            let missing = EntityRef {
+                incarnation: Incarnation(0),
+                ..FIRST
+            };
+            assert_eq!(
+                context.group(different, &[FIRST, missing]),
+                Err(EvalError::Unavailable("entity controller"))
+            );
         });
     }
 

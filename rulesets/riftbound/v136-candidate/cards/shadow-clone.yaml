@@ -1,0 +1,48 @@
+card: riftbound:shadow-clone
+effects:
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event:
+      event: attack
+      player: {kind: actor}
+      subject: &self {kind: entity, entity: {kind: self}}
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter: &unit_in_trash
+                kind: all
+                filters:
+                  - {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+                  - {kind: card_type, card_type: unit}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            filter: *unit_in_trash
+            count: [0, 1]
+            visibility: public
+            bind: fuel
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: count, entities: {kind: register, name: fuel}}
+              right: {kind: constant, value: 0}
+            then:
+              - op: emit_intent
+                intent: {kind: move_to_owner, cards: {kind: register, name: fuel}, zone: banish}
+              - op: emit_intent
+                intent:
+                  kind: grant_keywords
+                  targets: {kind: matching, filter: *self}
+                  grants: [{keyword: Assault, argument: {kind: constant, value: 4}}]
+                  active_zones: [base, battlefield]
+                  card_type: unit
+                  duration: {kind: until_end_of_turn}

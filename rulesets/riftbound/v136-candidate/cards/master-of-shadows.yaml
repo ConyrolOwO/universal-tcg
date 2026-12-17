@@ -1,0 +1,61 @@
+card: riftbound:master-of-shadows
+effects:
+  - kind: triggered
+    id: rules-empower
+    active_zones: [legend]
+    event: {event: owned_card_banished, player: {kind: actor}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_counter
+          target: {kind: self}
+          counter: empowered
+          amount: &one {kind: constant, value: 1}
+  - kind: activated
+    id: rules-discard-draw
+    active_zones: [legend]
+    timing: {kind: named, timing: action}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: orientation, orientation: ready}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: remove_counter, counter: empowered, amount: *one}
+              candidates: &self {kind: entity, entity: {kind: self}}
+              count: [1, 1]
+            - kind: object
+              action: {kind: exhaust}
+              candidates: *self
+              count: [1, 1]
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities:
+              kind: zone_members
+              zone: &hand {kind: owned, zone: hand, owner: {kind: actor}}
+              filter: {kind: any}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            filter: {kind: in_zone, zone: *hand}
+            count: [1, 1]
+            visibility: private_search
+            bind: discard
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: register, name: discard}
+              to: {kind: owned, zone: trash, owner: {kind: actor}}
+              position: bottom
+              reason: discard
+              preserve_orientation: true
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: *one}

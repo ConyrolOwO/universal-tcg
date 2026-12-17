@@ -359,6 +359,7 @@ pub enum BoolExpr {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GroupExpr {
     SameZone {},
+    DistinctControllers {},
     DistinctZones {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lock_at_announcement: bool,

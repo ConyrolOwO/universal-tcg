@@ -127,6 +127,23 @@ impl InformationScopes {
             .map(|reveal| reveal.members.as_slice())
     }
 
+    pub(crate) fn publicly_revealed_hand(
+        &self,
+        world: &WorldState,
+        item: ChainId,
+        player: SeatId,
+    ) -> Option<&[EntityRef]> {
+        let everyone = seat_mask(world, &Audience::All).ok()?;
+        self.hands
+            .iter()
+            .find(|reveal| {
+                reveal.window.item == item
+                    && reveal.window.player == player
+                    && reveal.window.audience == everyone
+            })
+            .map(|reveal| reveal.members.as_slice())
+    }
+
     /// Apply only information intents of the trusted, currently resolving item.
     /// The returned receipt is suitable for the event log under its audience.
     pub fn apply(

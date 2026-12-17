@@ -1,0 +1,36 @@
+card: riftbound:meditation
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: object
+            action: {kind: exhaust}
+            candidates:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: unit}
+                - {kind: controlled_by, player: {kind: actor}}
+                - {kind: orientation, orientation: ready}
+                - kind: any_of
+                  filters:
+                    - {kind: zone_kind, zone: base}
+                    - {kind: zone_kind, zone: battlefield}
+            count: [0, 1]
+            bind: exhausted
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count:
+            kind: add
+            left: {kind: constant, value: 1}
+            right: {kind: count, entities: {kind: register, name: exhausted}}

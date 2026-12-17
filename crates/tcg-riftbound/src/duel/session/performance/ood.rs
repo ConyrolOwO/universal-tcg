@@ -4,48 +4,51 @@ use super::*;
 use tcg_core::random::uniform_below;
 use tcg_pack::ArchivedSlotStatus;
 
-fn ood_workload<'p>(pack: &'p PackView<'p>, ids: &[&str], first_seed: u64) -> Result<Workload<'p>> {
+pub(super) fn signed_deck(pack: &PackView<'_>, id: &str, sideboard: bool) -> Result<DeckSpec> {
     let directory =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament-ood");
-    let mut decks = Vec::new();
-    for &id in ids {
-        let path = directory.join(id).with_extension("json");
-        let fixture: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        let deck: DeckSpec = serde_json::from_value(fixture["deck"].clone())?;
-        if fixture["deck_id"].as_str() != path.file_stem().and_then(|name| name.to_str())
-            || deck.metadata.origin_kind != "tournament_ood"
-        {
-            return Err(format!("invalid OOD fixture {id}").into());
-        }
-        // The archive also contains metadata for cards without a signed program.
-        for (section, cards) in &deck.sections {
-            if section == "sideboard" {
-                continue;
-            }
-            for entry in cards {
-                let card = pack
-                    .body
-                    .cards
-                    .iter()
-                    .find(|card| {
-                        pack.body.strings[card.card_id.to_native() as usize].as_str()
-                            == entry.card_id
-                    })
-                    .ok_or_else(|| format!("{id}: missing {}", entry.card_id))?;
-                let start = card.slots.start.to_native() as usize;
-                let slots =
-                    &pack.body.bytecode.slots[start..start + card.slots.len.to_native() as usize];
-                if slots.is_empty()
-                    || slots
-                        .iter()
-                        .any(|s| matches!(s.status, ArchivedSlotStatus::Unimplemented))
-                {
-                    return Err(format!("{id}: unimplemented {}", entry.card_id).into());
-                }
-            }
-        }
-        decks.push(deck);
+    let path = directory.join(id).with_extension("json");
+    let fixture: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let deck: DeckSpec = serde_json::from_value(fixture["deck"].clone())?;
+    if fixture["deck_id"].as_str() != path.file_stem().and_then(|name| name.to_str())
+        || deck.metadata.origin_kind != "tournament_ood"
+    {
+        return Err(format!("invalid OOD fixture {id}").into());
     }
+    // The archive also contains metadata for cards without a signed program.
+    for (section, cards) in &deck.sections {
+        if !sideboard && section == "sideboard" {
+            continue;
+        }
+        for entry in cards {
+            let card = pack
+                .body
+                .cards
+                .iter()
+                .find(|card| {
+                    pack.body.strings[card.card_id.to_native() as usize].as_str() == entry.card_id
+                })
+                .ok_or_else(|| format!("{id}: missing {}", entry.card_id))?;
+            let start = card.slots.start.to_native() as usize;
+            let slots =
+                &pack.body.bytecode.slots[start..start + card.slots.len.to_native() as usize];
+            if slots.is_empty()
+                || slots
+                    .iter()
+                    .any(|s| matches!(s.status, ArchivedSlotStatus::Unimplemented))
+            {
+                return Err(format!("{id}: unimplemented {}", entry.card_id).into());
+            }
+        }
+    }
+    Ok(deck)
+}
+
+fn ood_workload<'p>(pack: &'p PackView<'p>, ids: &[&str], first_seed: u64) -> Result<Workload<'p>> {
+    let decks = ids
+        .iter()
+        .map(|id| signed_deck(pack, id, false))
+        .collect::<Result<Vec<_>>>()?;
     let mut pairs = Vec::new();
     for offset in [1, 5] {
         for (index, left) in decks.iter().enumerate() {
@@ -106,15 +109,26 @@ fn sample(
     }
 }
 
-fn run<'p>(workload: &Workload<'p>, pair: &Pair<'p>) -> Result<(SeatId, usize)> {
+pub(super) fn run<'p>(workload: &Workload<'p>, pair: &Pair<'p>) -> Result<(SeatId, usize)> {
     let mut session = workload.start_with_mulligans(pair, pair.seed, [&[], &[]])?;
     let mut rng = Xoshiro256PlusPlus::from_seed(pair.seed ^ 0x5eed_f00d);
     let mut last = None;
     for decision in 0..DECISION_LIMIT {
-        let request = match session
-            .advance()
-            .map_err(|error| format!("advance at {decision} after {last:?}: {error}"))?
-        {
+        let request = match session.advance().map_err(|error| {
+            let game = session.duel();
+            let top = game
+                .turn()
+                .priority()
+                .chain()
+                .last()
+                .and_then(|item| item.payload.finalized(item.id, item.controller))
+                .map(|item| {
+                    game.pack.strings
+                        [game.pack.cards[item.card.0 as usize].card_id.to_native() as usize]
+                        .as_str()
+                });
+            format!("advance at {decision} after {last:?}, resolving {top:?}: {error}")
+        })? {
             SessionProgress::Finished { winner } => return Ok((winner, decision)),
             SessionProgress::Choice(request) => request,
         };
@@ -130,8 +144,8 @@ fn run<'p>(workload: &Workload<'p>, pair: &Pair<'p>) -> Result<(SeatId, usize)> 
 
 pub(super) fn run_random_sessions(ids: &[&str], first_seed: u64) {
     assert!(
-        ids.len() > 5,
-        "opponent offsets 1 and 5 need six or more lists"
+        ids.len() == 2 || ids.len() > 5,
+        "expected a head-to-head pair or at least six lists for offsets 1 and 5"
     );
     let bytes = tournament_pack_bytes();
     let pack = read_pack(&bytes).unwrap();

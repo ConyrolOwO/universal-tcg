@@ -1,4 +1,4 @@
-//! Paid spell opponent declarations and protected selections from the revealed snapshot.
+//! Opponent declarations and protected selections from a revealed hand.
 
 use tcg_core::observation::ActionSpec;
 use tcg_ir::vm::{ChoiceKind, SelectionVisibility};
@@ -102,6 +102,77 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .then_some((pending.request, pending.actor))
     }
 
+    fn declared_hand_players(&self, id: ChainId) -> Option<(SeatId, SeatId)> {
+        let entry = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .filter(|item| item.id == id)?;
+        let opponent = match &entry.payload {
+            Item::Spell(spell) => spell.declared_player(),
+            Item::Trigger { prepared, .. } => prepared.player_target(),
+            _ => None,
+        }?;
+        Some((entry.controller, opponent))
+    }
+
+    pub(super) fn discard_for_effect(
+        &mut self,
+        origin: Origin,
+        cards: &[EntityRef],
+        trash: ZoneId,
+    ) -> Result<VmOutcome> {
+        if self.zones().owned(origin.actor, SeatZone::Trash) == Some(trash) {
+            return self.discard_hand_cards(origin.actor, cards, trash);
+        }
+        let Window::Resolving(id) = self.turn.priority().window() else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        let (actor, opponent) = self
+            .declared_hand_players(id)
+            .ok_or(VmError::InvalidChoice)?;
+        if origin.actor != actor || origin.chain_item != Some(id.get()) || cards.is_empty() {
+            return Err(VmError::InvalidChoice.into());
+        }
+        // A targeted player discarding from their own private hand has not
+        // disclosed those cards to the controller of the effect.
+        if self
+            .private_hand_selection
+            .as_ref()
+            .is_some_and(|(item, chooser, selected)| {
+                *item == id && *chooser == opponent && selected == cards
+            })
+        {
+            let result = self.discard_hand_cards(opponent, cards, trash)?;
+            self.private_hand_selection = None;
+            return Ok(result);
+        }
+        let snapshot = self
+            .information
+            .publicly_revealed_hand(self.world(), id, opponent)
+            .ok_or(VmError::InvalidChoice)?;
+        if cards.iter().any(|card| !snapshot.contains(card)) {
+            return Err(VmError::InvalidChoice.into());
+        }
+        // Only the original survivors of a public discard remain known. Later
+        // draws and cards entering with a new incarnation stay private.
+        let hand = self
+            .zones()
+            .owned(opponent, SeatZone::Hand)
+            .ok_or(BallotError::WrongSeat)?;
+        let survivors: Vec<_> = snapshot
+            .iter()
+            .copied()
+            .filter(|card| !cards.contains(card))
+            .collect();
+        let result = self.discard_hand_cards(opponent, cards, trash)?;
+        for card in survivors {
+            self.information.remember_public_hand_card(card, hand);
+        }
+        Ok(result)
+    }
+
     pub(super) fn sync_revealed_hand_choice(
         &mut self,
         id: ChainId,
@@ -110,24 +181,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Progress::NeedChoice(ballot) = progress else {
             return Ok(());
         };
-        let Some(entry) = self
-            .turn
-            .priority()
-            .chain()
-            .last()
-            .filter(|item| item.id == id)
-        else {
+        let Some((actor, opponent)) = self.declared_hand_players(id) else {
             return Ok(());
         };
-        let opponent = match &entry.payload {
-            Item::Spell(spell) => spell.declared_player(),
-            Item::Trigger { prepared, .. } => prepared.player_target(),
-            _ => None,
-        };
-        let Some(opponent) = opponent else {
-            return Ok(());
-        };
-        let actor = entry.controller;
         if self
             .information
             .revealed_hand(id, opponent, actor)

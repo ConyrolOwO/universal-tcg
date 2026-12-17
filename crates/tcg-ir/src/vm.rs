@@ -651,6 +651,40 @@ impl<'p> Vm<'p> {
         Ok(Self::from_frame(pack, card, card_slots, origin, frame))
     }
 
+    /// Populate the register of a single declared object cost with its paid
+    /// selection. These are payment facts, independent of target revalidation.
+    pub fn new_with_object_payment(
+        pack: &'p ArchivedGamePack,
+        card: CardDefId,
+        slot: u32,
+        origin: Origin,
+        targets: TargetBindings,
+        objects: Vec<EntityRef>,
+    ) -> Result<Self, VmError> {
+        let mut vm = Self::new(pack, card, slot, origin, targets, Vec::new())?;
+        let cost = declared_entry(pack, card, vm.current().0.program, "additional_cost")?
+            .and_then(|play| play.additional_cost)
+            .ok_or(VmError::InvalidArguments(slot))?;
+        let [stage] = &cost.stages[..] else {
+            return Err(VmError::InvalidArguments(slot));
+        };
+        let [
+            crate::play_spec::PaymentRef::Object {
+                count,
+                bind: Some(bind),
+                ..
+            },
+        ] = &stage.payments[..]
+        else {
+            return Err(VmError::InvalidArguments(slot));
+        };
+        if !(usize::from(count[0])..=usize::from(count[1])).contains(&objects.len()) {
+            return Err(VmError::InvalidArguments(slot));
+        }
+        vm.store(Some(bind.index), VmValue::EntitySet(objects));
+        Ok(vm)
+    }
+
     /// Start with the physical location locked before the object declaration.
     pub fn new_with_preselected_zone(
         pack: &'p ArchivedGamePack,
@@ -1656,7 +1690,7 @@ fn trigger_inputs(
     slot: u32,
     arguments: Vec<VmValue>,
 ) -> Result<Bindings, VmError> {
-    use crate::trigger_spec::{PlayerTargetSpecRef, read_player_target, read_trigger_zone_target};
+    use crate::trigger_spec::{read_player_target, read_trigger_zone_target};
 
     let mut inputs = Bindings::new();
     let mut arguments = arguments.into_iter();
@@ -1709,9 +1743,10 @@ fn trigger_inputs(
             return Err(VmError::InvalidArguments(slot));
         }
     }
-    if let Some(PlayerTargetSpecRef::Opponent { bind }) = read_player_target(pack, program)
+    if let Some(target) = read_player_target(pack, program)
         .map_err(|_| VmError::Malformed("invalid trigger player declaration"))?
     {
+        let bind = target.bind();
         let Some(value @ VmValue::Player(_)) = arguments.next() else {
             return Err(VmError::InvalidArguments(slot));
         };

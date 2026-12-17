@@ -154,7 +154,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let ticket = ballot.ticket;
-        self.run_effect(|vm, host| vm.resume(host, ticket, actor, &ChoiceAnswer::Entities(cards)))
+        let item = ballot.item;
+        let selected = cards.clone();
+        let progress = self.run_effect(|vm, host| {
+            vm.resume(host, ticket, actor, &ChoiceAnswer::Entities(cards))
+        })?;
+        if matches!(progress, ChainProgress::Effect(Progress::Running)) {
+            self.private_hand_selection = Some((item, actor, selected));
+        }
+        Ok(progress)
     }
 
     pub(super) fn discard_hand_cards(

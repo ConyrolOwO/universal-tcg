@@ -5,8 +5,13 @@ use crate::movement::{ShowdownStart, UnitMove};
 use super::*;
 
 impl<R: RngSource + Clone> Duel<'_, R> {
-    fn capture_combat_started(&mut self, attacker: SeatId, field: ZoneId) -> Result<usize> {
-        let Some(kind) = self.event_kind("combat_started_here") else {
+    fn capture_combat_site_event(
+        &mut self,
+        name: &str,
+        actor: SeatId,
+        field: ZoneId,
+    ) -> Result<usize> {
+        let Some(kind) = self.event_kind(name) else {
             return Ok(0);
         };
         let Some(source) = self
@@ -15,7 +20,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Ok(0);
         };
-        let mut event = board_event(kind, attacker, Some(source.card));
+        let mut event = board_event(kind, actor, Some(source.card));
         event.payload.to = Some(field);
         self.capture_event(&event, |_, _| 0)
     }
@@ -97,11 +102,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.showdown_ledger = Some(ledger);
         let was_empty = self.pending_triggers.is_empty();
         let gains = gains?;
-        let mut count = if opening && combat {
-            self.capture_combat_started(attacker, field)?
-        } else {
-            0
-        };
+        let mut count = 0;
+        if opening && combat {
+            count += self.capture_combat_site_event("combat_started_here", attacker, field)?;
+            // A player defends once, even when several units become defenders.
+            if let Some(defender) = gains.iter().find(|gain| !gain.attacking) {
+                count += self.capture_combat_site_event(
+                    "battlefield_defend",
+                    defender.subject.controller,
+                    field,
+                )?;
+            }
+        }
         for gain in gains {
             let role = if gain.attacking { "attack" } else { "defend" };
             let events = [Some(role), gain.alone.then_some("combat_role_alone")];
@@ -151,6 +163,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     pub(super) fn capture_ending_combat_members(&mut self) -> Result<()> {
         self.facts.set_combat_site(None);
+        self.facts.showdown_site = None;
         self.facts.set_attacking_excess(0);
         let Some(ledger) = self.showdown_ledger.take() else {
             return Ok(());

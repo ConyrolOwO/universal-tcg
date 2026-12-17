@@ -19,6 +19,8 @@ use super::*;
 pub(super) struct DamageRules<'p> {
     by_card: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     spell_bonus: Option<u32>,
+    prevent_damage: Option<u32>,
+    chosen_penalty: Option<u32>,
     opposing_damage_lethal: Option<u32>,
     register_prevention: Option<u16>,
     register_global_prevention: Option<u16>,
@@ -52,6 +54,8 @@ impl<'p> DamageRules<'p> {
         Ok(Self {
             by_card,
             spell_bonus: pack_symbol(pack, "trait", "spell_damage_bonus"),
+            prevent_damage: pack_symbol(pack, "trait", "prevent_damage"),
+            chosen_penalty: pack_symbol(pack, "trait", "chosen_might_penalty"),
             opposing_damage_lethal: pack_symbol(pack, "trait", "lethal_opposing_damage"),
             register_prevention: pack_symbol(pack, "dialect_op", "register_damage_prevention")
                 .map(u16::try_from)
@@ -64,6 +68,37 @@ impl<'p> DamageRules<'p> {
             .map(u16::try_from)
             .transpose()?,
         })
+    }
+
+    fn self_trait(
+        &self,
+        board: &BoardView<'_, '_>,
+        source: EntityRef,
+        trait_id: Option<u32>,
+    ) -> bool {
+        let Some(id) = trait_id else { return false };
+        let Some(rules) = board
+            .card_definition(source)
+            .and_then(|card| self.by_card.get(&card))
+        else {
+            return false;
+        };
+        rules.iter().any(|rule| {
+            rule.modifiers_for(board, source, source)
+                .is_ok_and(|modifiers| {
+                    modifiers.into_iter().any(
+                        |modifier| matches!(modifier, VmModifier::AddTrait(value) if value == id),
+                    )
+                })
+        })
+    }
+
+    pub(super) fn increases_chosen_penalty(
+        &self,
+        board: &BoardView<'_, '_>,
+        source: EntityRef,
+    ) -> bool {
+        self.self_trait(board, source, self.chosen_penalty)
     }
 
     fn bonus_at(
@@ -261,6 +296,12 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
         batch
             .iter()
             .map(|hit| {
+                if self
+                    .rules
+                    .self_trait(board, hit.target.lki.entity, self.rules.prevent_damage)
+                {
+                    return Some(0);
+                }
                 let mut amount = hit.amount;
                 if self
                     .effect_source

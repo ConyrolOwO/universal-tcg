@@ -104,7 +104,12 @@ impl RestoreRequest {
     }
 }
 
-type ExchangeStep = HostStep<Option<BattlefieldExchangeEvent>>;
+pub(super) struct PerformedExchange {
+    event: BattlefieldExchangeEvent,
+    banished: Option<(EntityRef, ZoneId)>,
+}
+
+pub(super) type ExchangeStep = HostStep<Option<PerformedExchange>>;
 
 /// These links belong to each physical site. Banish incarnations are locked
 /// until the linked object leaves Banish or is restored.
@@ -264,7 +269,7 @@ impl BattlefieldExchange {
         actor: SeatId,
         operation: Operation,
         restore: Option<EntityRef>,
-    ) -> std::result::Result<BattlefieldExchangeEvent, VmError> {
+    ) -> std::result::Result<PerformedExchange, VmError> {
         let previous = context.active(index)?;
         let is_token = context.is_token_battlefield(previous.definition)?;
         let owner = context
@@ -360,7 +365,10 @@ impl BattlefieldExchange {
             current,
         };
         self.events.push(event);
-        Ok(event)
+        Ok(PerformedExchange {
+            event,
+            banished: banished.map(|card| (card, banish)),
+        })
     }
 }
 
@@ -517,7 +525,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 Ok(HostStep::NeedChoice { request, payload })
             }
             HostStep::Complete(None) => Ok(HostStep::Complete(())),
-            HostStep::Complete(Some(event)) => {
+            HostStep::Complete(Some(performed)) => {
+                let event = performed.event;
                 let before_world = std::mem::replace(&mut self.entry.world, world);
                 let before_sources = std::mem::replace(&mut self.entry.battlefields, sources);
                 let before_state = std::mem::replace(&mut self.battlefield_exchange, state);
@@ -527,6 +536,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .set_associated_zone(event.current.card, relation, Some(event.site));
                 self.sync_site_controllers();
                 if let Err(error) = self.refresh_witness_layers() {
+                    self.entry.world = before_world;
+                    self.entry.battlefields = before_sources;
+                    self.battlefield_exchange = before_state;
+                    self.facts = before_facts;
+                    return Err(VmError::HostFailure(error.to_string()));
+                }
+                if let Some((banished, zone)) = performed.banished
+                    && let Err(error) = self.capture_owned_banish(event.actor, banished, zone)
+                {
                     self.entry.world = before_world;
                     self.entry.battlefields = before_sources;
                     self.battlefield_exchange = before_state;

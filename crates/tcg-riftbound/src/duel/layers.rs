@@ -1,7 +1,10 @@
 use tcg_core::derived::{LayerDuration, LayerOp, LayerPredicate};
 use tcg_ir::vm::{Duration, VmIntent, VmModifier};
 
-use crate::{board_view::ActiveKeywordGrant, combat::CombatUnit};
+use crate::{
+    board_view::{ActiveKeywordGrant, KeywordExpiry},
+    combat::CombatUnit,
+};
 
 use super::*;
 
@@ -172,8 +175,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::Malformed("expected keyword grant").into());
         };
         let expires = match duration {
-            Duration::Static => None,
-            Duration::UntilEndOfTurn => Some(u64::from(self.turn.turn()) + 1),
+            Duration::Static => KeywordExpiry::Never,
+            Duration::UntilEndOfTurn => KeywordExpiry::Turn(u64::from(self.turn.turn()) + 1),
+            Duration::UntilEvent(declaration) => {
+                let filter = tcg_ir::play_spec::read_event_filter(self.pack, *declaration)
+                    .map_err(|error| VmError::HostFailure(error.to_string()))?;
+                // Only an unqualified combat boundary can use the active combat's lifetime.
+                if filter.event.name != "combat_end"
+                    || filter.player.is_some()
+                    || filter.subject.is_some()
+                    || filter.from.is_some()
+                    || filter.to.is_some()
+                    || filter.condition.is_some()
+                    || filter.require_last_timing
+                    || filter.completed_play.is_some()
+                {
+                    return Err(VmError::Malformed("unsupported keyword grant event").into());
+                }
+                if !self
+                    .showdown_ledger
+                    .as_ref()
+                    .is_some_and(ShowdownMembers::is_combat)
+                {
+                    return Ok(applied(0, None));
+                }
+                KeywordExpiry::CombatEnd
+            }
             _ => return Err(VmError::Malformed("unsupported keyword grant duration").into()),
         };
         let view = self.view();
@@ -215,6 +242,48 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         self.facts.grant_keywords(additions);
         Ok(applied(count, None))
+    }
+
+    pub(super) fn friendly_permanents(
+        &self,
+        actor: SeatId,
+    ) -> impl Iterator<Item = EntityRef> + '_ {
+        let zones = self.zones();
+        zones
+            .owned(actor, SeatZone::Base)
+            .into_iter()
+            .chain(zones.active_battlefields(self.world()))
+            .flat_map(|zone| self.world().members(zone).unwrap_or_default())
+            .filter_map(|&id| self.world().bind_entity(id))
+            .filter(move |&object| self.controller(object) == Some(actor))
+    }
+
+    fn chosen_modifier(&self, target: EntityRef, op: LayerOp) -> LayerOp {
+        let LayerOp::AddStat { index, amount } = op else {
+            return op;
+        };
+        if amount >= 0 || Some(u32::from(index)) != pack_symbol(self.pack, "stat", "might") {
+            return op;
+        }
+        let Some(item) = self.turn.priority().chain().last() else {
+            return op;
+        };
+        if self.turn.priority().window() != Window::Resolving(item.id)
+            || !item
+                .payload
+                .finalized(item.id, item.controller)
+                .is_some_and(|entry| entry.declared_objects.contains(&target))
+            || !pack_symbol(self.pack, "card_type", "unit")
+                .is_some_and(|unit| self.has_card_type(target, unit) == Some(true))
+        {
+            return op;
+        }
+        let board = self.view();
+        let amount = self
+            .friendly_permanents(item.controller)
+            .filter(|&source| self.rules.damage.increases_chosen_penalty(&board, source))
+            .fold(amount, |value, _| value.saturating_sub(1));
+        LayerOp::AddStat { index, amount }
     }
 
     pub(super) fn add_board_modifiers(
@@ -265,7 +334,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     source: None,
                     duration,
                     predicate: LayerPredicate::Entity(target),
-                    operation,
+                    operation: self.chosen_modifier(target, operation),
                 })
             })
             .collect();

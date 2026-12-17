@@ -30,6 +30,12 @@ mod batch2_ood;
 mod batch3_ood;
 #[path = "performance/batch4_ood.rs"]
 mod batch4_ood;
+#[path = "performance/batch5a_ood.rs"]
+mod batch5a_ood;
+#[path = "performance/batch5b_ood.rs"]
+mod batch5b_ood;
+#[path = "performance/batch6_ood.rs"]
+mod batch6_ood;
 #[path = "performance/determinization.rs"]
 mod determinization;
 #[path = "performance/ood.rs"]

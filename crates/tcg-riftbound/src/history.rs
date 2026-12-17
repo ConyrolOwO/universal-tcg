@@ -109,7 +109,8 @@ const FINALIZED_NON_TOKEN_SPELLS: usize = 5;
 const FINALIZED_NON_TOKEN_GEARS: usize = 6;
 const PLAYED_EQUIPMENT: usize = 7;
 const FRIENDLY_DEATHS: usize = PLAYED_EQUIPMENT + 1;
-const METRIC_COUNT: usize = FRIENDLY_DEATHS + 1;
+const ENEMY_SPELL_UNIT_TARGETS: usize = FRIENDLY_DEATHS + 1;
+const METRIC_COUNT: usize = ENEMY_SPELL_UNIT_TARGETS + 1;
 
 impl TurnHistory {
     pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
@@ -144,6 +145,7 @@ impl TurnHistory {
                 pack_symbol(pack, "metric", "turn_finalized_non_token_gears"),
                 pack_symbol(pack, "metric", "turn_played_equipment"),
                 pack_symbol(pack, "metric", "turn_friendly_deaths"),
+                pack_symbol(pack, "metric", "turn_enemy_spell_unit_targets"),
             ],
             started_metric: pack_symbol(pack, "metric", "turns_started"),
             victory_gap_metric: pack_symbol(pack, "metric", "nearest_opponent_victory_gap"),
@@ -345,6 +347,13 @@ impl TurnHistory {
     pub(crate) fn record_death(&mut self, controller: SeatId) -> Result<(), HistoryError> {
         let seat = self.seat_index(controller)?;
         let count = &mut self.counts[seat][FRIENDLY_DEATHS];
+        *count = count.saturating_add(1);
+        Ok(())
+    }
+
+    pub(crate) fn record_enemy_target(&mut self, actor: SeatId) -> Result<(), HistoryError> {
+        let seat = self.seat_index(actor)?;
+        let count = &mut self.counts[seat][ENEMY_SPELL_UNIT_TARGETS];
         *count = count.saturating_add(1);
         Ok(())
     }

@@ -251,7 +251,9 @@ pub(super) fn check_bool(ctx: &Context<'_>, scope: &Scope, expr: &BoolExpr) -> C
 
 pub(super) fn check_group(ctx: &Context<'_>, scope: &Scope, expr: &GroupExpr) -> Check {
     match expr {
-        GroupExpr::SameZone {} | GroupExpr::DistinctZones { .. } => Ok(()),
+        GroupExpr::SameZone {}
+        | GroupExpr::DistinctZones { .. }
+        | GroupExpr::DistinctControllers {} => Ok(()),
         GroupExpr::CountAtMostStat { stat, source } => {
             ctx.require("stat", stat)?;
             check_entity(ctx, scope, source)

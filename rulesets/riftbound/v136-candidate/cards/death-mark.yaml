@@ -1,0 +1,36 @@
+card: riftbound:death-mark
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  alt_routes:
+    - id: from_trash
+      origin_zones: [trash]
+      timing: {kind: inherit}
+      cost_override:
+        kind: alternative
+        cost:
+          stages:
+            - payments:
+                - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+                - {kind: resource, resource: power_wild, amount: {kind: constant, value: 2}}
+      condition:
+        kind: zone_equals
+        left: {kind: entity_zone, entity: {kind: self}}
+        right: {kind: owned, zone: trash, owner: {kind: actor}}
+      exit_replacement: {kind: owned, zone: banish, owner: {kind: owner, entity: {kind: self}}}
+      duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent: {kind: discard_deck_top, player: {kind: actor}, count: {kind: constant, value: 3}}
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:shadow-clone
+          count: {kind: constant, value: 1}

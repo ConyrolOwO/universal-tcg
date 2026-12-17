@@ -19,6 +19,7 @@ pub const DEPLOYMENT_OBJECT_COST_ACTION: u16 = 0x238;
 const DESTROY_COST: u16 = 0x22a;
 const SKIP_DESTROY_COST: u16 = 0x22b;
 const RETURN_COST: u16 = 0x22c;
+const DISCARD_COST: u16 = 0x22d;
 
 #[derive(Clone, Copy)]
 pub(super) enum ObjectElection {
@@ -40,6 +41,7 @@ impl ObjectElection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoardObjectAction {
     Destroy { component: Option<u32> },
+    Discard { component: u32, trash: ZoneId },
     ReturnToHand(ZoneId),
 }
 
@@ -48,6 +50,7 @@ impl BoardObjectAction {
         match self {
             Self::Destroy { .. } => DESTROY_COST,
             Self::ReturnToHand(_) => RETURN_COST,
+            Self::Discard { .. } => DISCARD_COST,
         }
     }
 }
@@ -174,10 +177,11 @@ impl PreparedDeploymentObject {
         self.target
     }
 
-    pub(crate) const fn return_destination(&self) -> Option<ZoneId> {
+    pub(crate) const fn move_destination(&self) -> Option<ZoneId> {
         match self.action {
             BoardObjectAction::Destroy { .. } => None,
             BoardObjectAction::ReturnToHand(destination) => Some(destination),
+            BoardObjectAction::Discard { trash, .. } => Some(trash),
         }
     }
 }
@@ -217,7 +221,8 @@ impl PaidObject {
         let fact = match self.action {
             BoardObjectAction::Destroy {
                 component: Some(id),
-            } => PaymentFact::Component {
+            }
+            | BoardObjectAction::Discard { component: id, .. } => PaymentFact::Component {
                 id,
                 receipt: PaymentReceipt {
                     stages: vec![vec![fact]],
@@ -425,26 +430,28 @@ impl Deployments<'_> {
         self.complete_deployment_object(context, priority, pending)
     }
 
-    pub(crate) fn complete_deployment_return<T: From<AnnouncedDeployment>>(
+    pub(crate) fn complete_deployment_move<T: From<AnnouncedDeployment>>(
         &self,
         context: &mut DeploymentContext<'_, impl DeploymentState>,
         priority: &mut Priority<T>,
         pending: &PendingDeploymentDestroy,
-        returned: BoardEffectReceipt,
+        returned: Option<BoardEffectReceipt>,
     ) -> Result<ChainId, DeploymentError> {
         let prepared = &pending.prepared;
-        let BoardObjectAction::ReturnToHand(destination) = prepared.action else {
-            return Err(DeploymentError::InvalidObjectPayment);
-        };
-        let [exit] = &returned.departures[..] else {
-            return Err(DeploymentError::InvalidObjectPayment);
-        };
-        if exit.draft.cause != DepartureKind::Return
-            || exit.draft.actor != prepared.choice.actor
-            || exit.draft.before.lki.entity != prepared.target
-            || exit.draft.destination != destination
-        {
-            return Err(DeploymentError::InvalidObjectPayment);
+        match (prepared.action, returned) {
+            (BoardObjectAction::Discard { trash, .. }, None)
+                if context.world.resolve_entity(prepared.target).is_none()
+                    && context
+                        .world
+                        .locate(prepared.target.entity)
+                        .is_some_and(|at| at.zone == trash) => {}
+            (BoardObjectAction::ReturnToHand(destination), Some(receipt))
+                if matches!(receipt.departures.as_slice(), [exit]
+                    if exit.draft.cause == DepartureKind::Return
+                    && exit.draft.actor == prepared.choice.actor
+                    && exit.draft.before.lki.entity == prepared.target
+                    && exit.draft.destination == destination) => {}
+            _ => return Err(DeploymentError::InvalidObjectPayment),
         }
         self.complete_deployment_object(context, priority, pending)
     }
@@ -516,7 +523,9 @@ impl Deployments<'_> {
         }
         if !matches!(
             action,
-            ObjectCostActionRef::Destroy | ObjectCostActionRef::Move { .. }
+            ObjectCostActionRef::Destroy
+                | ObjectCostActionRef::Move { .. }
+                | ObjectCostActionRef::Discard
         ) {
             return Err(unsupported());
         }
@@ -525,16 +534,29 @@ impl Deployments<'_> {
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
             .chain(self.zones.active_battlefields(world));
         let mut result = Vec::new();
-        for zone in board {
+        let discard = matches!(action, ObjectCostActionRef::Discard);
+        let hand = self
+            .zones
+            .owned(eval.actor, SeatZone::Hand)
+            .filter(|_| discard);
+        for zone in board.filter(|_| !discard).chain(hand) {
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
             for &id in members {
                 let target = world.bind_entity(id).ok_or(WorldError::NoEntity(id))?;
-                if entity_visible_to(world, eval.actor, target, |_, _, _, _| None)
+                if target != eval.source
+                    && entity_visible_to(world, eval.actor, target, |_, _, _, _| None)
                     && eval
                         .filter(candidates.index, target)
                         .map_err(VmError::from)?
                 {
                     let action = match action {
+                        ObjectCostActionRef::Discard => BoardObjectAction::Discard {
+                            component: bind.ok_or_else(unsupported)?.index,
+                            trash: self
+                                .zones
+                                .owned(eval.actor, SeatZone::Trash)
+                                .ok_or_else(unsupported)?,
+                        },
                         ObjectCostActionRef::Destroy => BoardObjectAction::Destroy {
                             component: bind.map(|name| name.index),
                         },

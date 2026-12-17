@@ -224,6 +224,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn close_resolving_information(&mut self) -> Result<()> {
+        self.private_hand_selection = None;
         let ended = self
             .information
             .close_hand_reveals(self.turn.priority().window())?;

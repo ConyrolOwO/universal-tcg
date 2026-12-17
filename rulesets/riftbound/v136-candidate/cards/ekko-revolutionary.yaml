@@ -1,0 +1,30 @@
+card: riftbound:ekko-revolutionary
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  entry_orientation: ready
+effects:
+  - kind: activated
+    id: rules-replay
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: action}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - {kind: resource, resource: power_fury, amount: {kind: constant, value: 1}}
+            - kind: object
+              action: {kind: discard}
+              count: [1, 1]
+              candidates: {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: actor}}
+    body:
+      - op: dialect_op
+        op_id: banish_and_replay_declared_unit
+        imm_args: [{kind: text, value: self}, {kind: text, value: base}]

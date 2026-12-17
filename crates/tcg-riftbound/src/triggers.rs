@@ -864,14 +864,14 @@ impl<'p> Triggers<'p> {
     ) -> Result<Option<SeatId>, TriggerError> {
         let spec = self.declaration(capture)?;
         match spec.player_target {
-            Some(PlayerTargetSpecRef::Opponent { .. }) => Ok(host
+            Some(_) => Ok(host
                 .opponent(capture.origin.actor)
                 .filter(|&opponent| opponent != capture.origin.actor)),
             None => Ok(None),
         }
     }
 
-    /// Trusted hosts can supply the opponent from the authenticated ballot.
+    /// Trusted hosts can supply the player from the authenticated ballot.
     pub fn prepare_with_player(
         &self,
         captured: CapturedTrigger,
@@ -956,8 +956,12 @@ impl<'p> Triggers<'p> {
             }
             return Ok(None);
         }
+        let self_target = matches!(
+            spec.player_target,
+            Some(PlayerTargetSpecRef::AnyPlayer { .. })
+        ) && player_target == Some(captured.origin.actor);
         if spec.player_target.is_some() != player_target.is_some()
-            || player_target != self.opponent_target(&captured, host)?
+            || (!self_target && player_target != self.opponent_target(&captured, host)?)
         {
             return Err(TriggerError::InvalidPlayerTarget);
         }

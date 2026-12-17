@@ -38,6 +38,12 @@ impl DuelObservation<'_> {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn friendly_chain_protected(&self, actor: SeatId) -> bool {
+        let board = self.view();
+        self.friendly_permanents(actor)
+            .any(|unit| board.restricts_action_on(actor, unit, unit, "counter_friendly"))
+    }
+
     pub(super) fn counter_chain_intent(
         &mut self,
         intent: &VmIntent,
@@ -48,6 +54,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let protected = self.turn.priority().chain().iter().find(|entry| entry.id.get() == item)
             .is_some_and(|entry| {
                 self.protected_chain.contains(&entry.id)
+                    || (matches!(entry.payload, Item::Spell(_) | Item::Trigger { .. } | Item::Activation(_))
+                        && self.friendly_chain_protected(entry.controller))
                     || matches!(&entry.payload, Item::Spell(spell)
                         if self.view().restricts_action_on(entry.controller, spell.paid.source, spell.paid.source, "counter_spell"))
             });
@@ -107,6 +115,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice);
         };
         let actor = entry.controller;
+        if self.friendly_chain_protected(actor) {
+            return Ok(HostStep::Complete(()));
+        }
         self.counter_energy = Some(CounterEnergy {
             origin,
             actor,

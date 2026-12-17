@@ -69,6 +69,7 @@ pub enum SessionProgress {
 
 #[derive(Clone)]
 enum Decision {
+    NameTag(ChainId),
     Priority(PriorityPrompt),
     Move(PreparedMove),
     TriggerOrder(Vec<usize>),
@@ -507,7 +508,22 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                         return Ok(progress);
                     }
                 }
-                Window::ReadyToResolve(_) => {
+                Window::ReadyToResolve(id) => {
+                    if let Some(actor) = self.duel.tag_chooser(id) {
+                        let choices = self
+                            .duel
+                            .legal_tags()
+                            .iter()
+                            .enumerate()
+                            .map(|(index, _)| ActionSpec {
+                                kind: CHOOSE_VM,
+                                aux: index as u16,
+                                ..ActionSpec::default()
+                            })
+                            .collect::<Vec<_>>();
+                        self.project(actor, ChoiceSchema::Option, &choices)?;
+                        return self.publish(actor, SessionPhase::Effect, Decision::NameTag(id));
+                    }
                     self.duel
                         .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)?;
                 }
@@ -593,6 +609,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
         input: &SessionInput,
     ) -> Result<()> {
         match decision {
+            Decision::NameTag(id) => self.duel.enter_with_tag(*id, actor, option(input)?)?,
             Decision::Priority(prompt) => {
                 let (_, native) =
                     choices::prompt_identity(prompt).ok_or(BallotError::StaleRequest)?;

@@ -51,6 +51,7 @@ pub use object_cost::{
 
 const CLOCKWORK_KEEPER: &str = "riftbound:clockwork-keeper";
 const OPTIONAL_CALM: &str = "optional_calm";
+const OPTIONAL_ENERGY: &str = "optional_energy";
 const OPTIONAL_POWER: &str = "optional_power";
 // Address the V2 archive's projected gameplay identity.
 const CLOCKWORK_GAMEPLAY: [u8; 32] = [
@@ -197,6 +198,8 @@ pub enum OptionalDeploymentAnswer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OptionalDeploymentOption {
     pub answer: OptionalDeploymentAnswer,
+    /// Legacy observation field for the optional amount. Its resource is
+    /// determined by the signed deployment fee on the selected card.
     pub calm: Option<u32>,
 }
 
@@ -207,7 +210,7 @@ pub struct PendingDeploymentPayment {
     choice: DeploymentChoice,
     acceleration: Option<DeploymentAcceleration>,
     definition: CardDefId,
-    fee: OptionalCalm,
+    fee: OptionalUnitFee,
     payable: bool,
     options: [OptionalDeploymentOption; 2],
 }
@@ -747,7 +750,7 @@ impl<'p> Deployments<'p> {
             false,
             ScopedQuote::selected(false, acceleration),
         )?;
-        if plan.optional_calm.is_some() {
+        if plan.optional_fee.is_some() {
             return Err(DeploymentError::OptionalPaymentRequired);
         }
         self.commit(context, priority, choice, plan, None)
@@ -883,7 +886,7 @@ impl<'p> Deployments<'p> {
     ) -> Result<Option<PendingDeploymentPayment>, DeploymentError> {
         let quote = ScopedQuote::selected(false, acceleration);
         let base = self.prepare_scoped(context, priority, choice, false, quote)?;
-        let Some(fee) = base.optional_calm else {
+        let Some(fee) = base.optional_fee else {
             return Ok(None);
         };
         let payable = match self.prepare_scoped(context, priority, choice, true, quote) {
@@ -934,7 +937,7 @@ impl<'p> Deployments<'p> {
             answer == OptionalDeploymentAnswer::Pay,
             ScopedQuote::selected(false, pending.acceleration),
         )?;
-        if plan.definition != pending.definition || plan.optional_calm != Some(pending.fee) {
+        if plan.definition != pending.definition || plan.optional_fee != Some(pending.fee) {
             return Err(DeploymentError::InvalidOptionalPayment);
         }
         self.commit(context, priority, pending.choice, plan, None)
@@ -1403,7 +1406,7 @@ impl<'p> Deployments<'p> {
         }
         let mut timing = Timing::Main;
         let mut acceleration = None;
-        let mut optional_calm = None;
+        let mut optional_fee = None;
         let mut board_object_cost = None;
         if let Some(spec) = spec {
             let host = context.board.expressions(world);
@@ -1426,7 +1429,10 @@ impl<'p> Deployments<'p> {
                 if kind != DeploymentKind::Unit
                     || accelerate && !instructed
                     || elect_optional
-                    || !instructed && Some(origin) != self.zones.owned(actor, SeatZone::Hand)
+                    || !instructed
+                        && ![SeatZone::Hand, SeatZone::Champion]
+                            .into_iter()
+                            .any(|zone| Some(origin) == self.zones.owned(actor, zone))
                     || !spec.repeat_costs.is_empty()
                 {
                     return Err(DeploymentError::Unsupported(id));
@@ -1459,10 +1465,12 @@ impl<'p> Deployments<'p> {
                 .get(archived.card_id.to_native() as usize)
                 .map(|key| key.as_str());
             if !instructed
-                && spec
-                    .repeat_costs
-                    .iter()
-                    .any(|fee| matches!(fee.id.value, OPTIONAL_CALM | OPTIONAL_POWER))
+                && spec.repeat_costs.iter().any(|fee| {
+                    matches!(
+                        fee.id.value,
+                        OPTIONAL_CALM | OPTIONAL_POWER | OPTIONAL_ENERGY
+                    )
+                })
             {
                 if kind != DeploymentKind::Unit
                     || (printed == Some(CLOCKWORK_KEEPER)
@@ -1471,7 +1479,7 @@ impl<'p> Deployments<'p> {
                     return Err(DeploymentError::Unsupported(id));
                 }
                 let remaining = context.board.clockwork_calm_price(world, choice);
-                optional_calm = Some(read_optional_unit_fee(
+                optional_fee = Some(read_optional_unit_fee(
                     spec,
                     &eval,
                     context.runes,
@@ -1536,7 +1544,7 @@ impl<'p> Deployments<'p> {
             self.main_timing
         };
         let mut optional_payment = if elect_optional {
-            let elected = optional_calm.ok_or(DeploymentError::InvalidOptionalPayment)?;
+            let elected = optional_fee.ok_or(DeploymentError::InvalidOptionalPayment)?;
             let payment = elected.payment();
             payment
                 .add_to(&mut cost)
@@ -1653,9 +1661,9 @@ impl<'p> Deployments<'p> {
             energy: cost.energy,
             power,
             scoped_payment,
-            optional_calm,
-            optional_calm_paid: optional_calm
-                .filter(|_| elect_optional)
+            optional_fee,
+            optional_calm_paid: optional_fee
+                .filter(|fee| elect_optional && fee.domain.is_some())
                 .map(|fee| fee.remaining),
             object_cost,
         })
@@ -1774,7 +1782,7 @@ struct DeploymentPlan {
     energy: u32,
     power: u32,
     scoped_payment: bool,
-    optional_calm: Option<OptionalCalm>,
+    optional_fee: Option<OptionalUnitFee>,
     optional_calm_paid: Option<u32>,
     object_cost: Option<Vec<ObjectOption>>,
 }
@@ -2099,18 +2107,25 @@ fn orientation_code(orientation: Orientation, card: CardDefId) -> Result<u8, Dep
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct OptionalCalm {
+struct OptionalUnitFee {
     component: u32,
     remaining: u32,
-    domain: RuneDomain,
+    domain: Option<RuneDomain>,
 }
 
-impl OptionalCalm {
+impl OptionalUnitFee {
     fn payment(self) -> DeploymentFee {
         DeploymentFee {
             id: self.component,
-            energy: 0,
-            power: (self.remaining > 0).then_some((Some(self.domain), self.remaining)),
+            energy: if self.domain.is_none() {
+                self.remaining
+            } else {
+                0
+            },
+            power: self
+                .domain
+                .filter(|_| self.remaining > 0)
+                .map(|domain| (Some(domain), self.remaining)),
         }
     }
 }
@@ -2120,7 +2135,7 @@ fn read_optional_unit_fee(
     eval: &EvalContext<'_, '_, impl ExprHost>,
     runes: &RuneRules,
     remaining: u32,
-) -> Result<OptionalCalm, DeploymentError> {
+) -> Result<OptionalUnitFee, DeploymentError> {
     let unsupported = || DeploymentError::Unsupported(spec.card);
     let [fee] = spec.repeat_costs.as_slice() else {
         return Err(unsupported());
@@ -2146,18 +2161,20 @@ fn read_optional_unit_fee(
     {
         return Err(unsupported());
     }
-    let domain = RuneDomain::ALL
-        .into_iter()
-        .find(|&domain| resource.id == u32::from(runes.power(domain).0))
-        .ok_or_else(unsupported)?;
     let signed =
         u32::try_from(eval.int(amount.index).map_err(VmError::from)?).map_err(|_| unsupported())?;
+    let domain = RuneDomain::ALL
+        .into_iter()
+        .find(|&domain| resource.id == u32::from(runes.power(domain).0));
     let remaining = match fee.id.value {
-        OPTIONAL_CALM if domain == RuneDomain::Calm && signed == 1 && remaining <= 1 => remaining,
-        OPTIONAL_POWER if signed > 0 => signed,
+        OPTIONAL_CALM if domain == Some(RuneDomain::Calm) && signed == 1 && remaining <= 1 => {
+            remaining
+        }
+        OPTIONAL_POWER if domain.is_some() && signed > 0 => signed,
+        OPTIONAL_ENERGY if resource.id == u32::from(runes.energy().0) && signed > 0 => signed,
         _ => return Err(DeploymentError::InvalidOptionalPayment),
     };
-    Ok(OptionalCalm {
+    Ok(OptionalUnitFee {
         component: fee.id.index,
         remaining,
         domain,

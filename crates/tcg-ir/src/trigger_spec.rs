@@ -103,6 +103,15 @@ pub(crate) fn event_pair_bindings(pack: &ArchivedGamePack, names: [&str; 2]) -> 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlayerTargetSpecRef<'a> {
     Opponent { bind: TextRef<'a> },
+    AnyPlayer { bind: TextRef<'a> },
+}
+
+impl<'a> PlayerTargetSpecRef<'a> {
+    pub fn bind(self) -> TextRef<'a> {
+        match self {
+            Self::Opponent { bind } | Self::AnyPlayer { bind } => bind,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -459,18 +468,14 @@ pub fn read_trigger_spec(
         return Err(PlaySpecError::InvalidField("event.subject").into());
     }
     let player_target = read_player_target(pack, program)?;
-    if player_target
-        .is_some_and(|PlayerTargetSpecRef::Opponent { bind }| shadows_capture(bind.index))
-    {
+    if player_target.is_some_and(|player| shadows_capture(player.bind().index)) {
         return Err(PlaySpecError::InvalidField("player_target.bind").into());
     }
     let zone_target = read_trigger_zone_target(pack, program)?;
     let targets = fields.targets()?;
     if zone_target.is_some_and(|selection| {
         shadows_capture(selection.bind.index)
-            || player_target.is_some_and(|PlayerTargetSpecRef::Opponent { bind }| {
-                selection.bind.index == bind.index
-            })
+            || player_target.is_some_and(|player| selection.bind.index == player.bind().index)
             || targets.iter().any(|target| target.bind == selection.bind)
             || !targets
                 .iter()
@@ -524,13 +529,16 @@ pub fn read_player_target<'a>(
     reader
         .fields(root)?
         .optional_extension("player_target", |value| {
-            let fields = reader
-                .node(value, "player_target")?
-                .expect_tag("opponent")?
-                .shape(&["bind"])?;
-            Ok(PlayerTargetSpecRef::Opponent {
-                bind: fields.text("bind")?,
-            })
+            let fields = reader.node(value, "player_target")?.shape(&["bind"])?;
+            let bind = fields.text("bind")?;
+            if root.tag.to_native() == symbol_tag("triggered")
+                && fields.tag == symbol_tag("any_player")
+            {
+                Ok(PlayerTargetSpecRef::AnyPlayer { bind })
+            } else {
+                fields.expect_tag("opponent")?;
+                Ok(PlayerTargetSpecRef::Opponent { bind })
+            }
         })
 }
 

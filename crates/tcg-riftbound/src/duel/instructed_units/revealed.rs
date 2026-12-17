@@ -93,6 +93,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .owned(actor, SeatZone::Banish)
             .ok_or(VmError::InvalidChoice)?;
         let card = move_unit(&mut self.entry.world, source, banish, actor)?;
+        self.capture_owned_banish(actor, card, banish)?;
         if self.revealed_spell(card) {
             self.stage_revealed_spell(rules.parent, actor, card)?;
         } else {

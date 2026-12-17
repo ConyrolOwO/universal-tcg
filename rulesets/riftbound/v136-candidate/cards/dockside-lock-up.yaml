@@ -1,0 +1,57 @@
+card: riftbound:dockside-lock-up
+effects:
+  - kind: triggered
+    id: rules-opponent-hold
+    active_zones: [battlefield]
+    event:
+      event: local_battlefield_hold
+      player: {kind: opponent, player: {kind: actor}}
+      to: &here {kind: entity_zone, entity: {kind: self}}
+    body:
+      - &kill
+        op: emit_intent
+        intent:
+          kind: destroy
+          cards:
+            kind: matching
+            filter: &on_field
+              kind: all
+              filters:
+                - &self {kind: entity, entity: {kind: self}}
+                - {kind: zone_kind, zone: battlefield}
+  - kind: triggered
+    id: rules-entry
+    active_zones: [battlefield]
+    event:
+      event: completed_play_before_observers
+      player: {kind: actor}
+      subject: *self
+      completed_play: {card_type: gear}
+    targets:
+      - bind: prisoner
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: in_zone, zone: *here}
+    body:
+      - op: dialect_op
+        op_id: banish_and_replay_declared_unit
+        imm_args: [{kind: text, value: prisoner}, {kind: text, value: linked}]
+  - kind: triggered
+    id: rules-friendly-hold
+    active_zones: [battlefield]
+    event:
+      event: local_battlefield_hold
+      player: {kind: actor}
+      to: *here
+    body:
+      - op: branch
+        condition: {kind: matches, entity: {kind: self}, filter: *on_field}
+        then:
+          - *kill
+          - op: dialect_op
+            op_id: replay_linked_banished_unit
+            imm_args: []
+        else: []

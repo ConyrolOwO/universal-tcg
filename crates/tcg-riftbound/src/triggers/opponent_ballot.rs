@@ -1,4 +1,4 @@
-//! Seat-local opponent declarations before a captured trigger enters the Chain.
+//! Seat-local player declarations before a captured trigger enters the Chain.
 
 use std::{fmt, num::NonZeroU32};
 
@@ -81,7 +81,7 @@ pub struct OpponentBallot {
     request: OpponentRequest,
     capture: CapturedTrigger,
     opponent: SeatId,
-    actions: [ActionSpec; 1],
+    actions: Vec<ActionSpec>,
 }
 
 impl OpponentBallot {
@@ -107,15 +107,26 @@ impl OpponentBallot {
         else {
             return Ok(None);
         };
+        let mut actions = vec![ActionSpec {
+            kind: CHOOSE_OPPONENT,
+            aux: u16::from(opponent.index()),
+            ..Default::default()
+        }];
+        if matches!(
+            spec.player_target,
+            Some(super::PlayerTargetSpecRef::AnyPlayer { .. })
+        ) {
+            actions.push(ActionSpec {
+                kind: CHOOSE_OPPONENT,
+                aux: u16::from(capture.origin.actor.index()),
+                ..Default::default()
+            });
+        }
         Ok(Some(Self {
             request,
             capture: capture.clone(),
             opponent,
-            actions: [ActionSpec {
-                kind: CHOOSE_OPPONENT,
-                aux: u16::from(opponent.index()),
-                ..Default::default()
-            }],
+            actions,
         }))
     }
 
@@ -151,24 +162,32 @@ impl OpponentBallot {
         {
             return Err(OpponentBallotError::StaleRequest);
         }
-        if response.option != 0 {
-            return Err(OpponentBallotError::InvalidOption);
-        }
+        let index = usize::from(response.option);
+        let action = self
+            .actions
+            .get(index)
+            .ok_or(OpponentBallotError::InvalidOption)?;
         let expected = CandidateAction {
             subject: None,
             target: None,
             kind: CHOOSE_OPPONENT,
-            aux: u16::from(self.opponent.index()),
+            aux: action.aux,
             flags: 0,
             cost_ref: 0,
         };
         if !cache.is_current(context.world)
             || view.choice_schema != Some(ChoiceSchema::Option)
-            || view.candidates != Some(&[expected])
+            || !view.candidates.is_some_and(|choices| {
+                choices.len() == self.actions.len() && choices.get(index) == Some(&expected)
+            })
         {
             return Err(OpponentBallotError::StaleProjection);
         }
-        Ok(self.opponent)
+        Ok(if index == 0 {
+            self.opponent
+        } else {
+            self.capture.origin.actor
+        })
     }
 
     pub fn announcement() -> Announcement {

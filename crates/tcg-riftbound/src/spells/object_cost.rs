@@ -1,4 +1,4 @@
-//! One mandatory board object paid separately from the spell's targets.
+//! One board object paid separately from the spell's targets.
 
 use tcg_core::play::{Payment, PaymentFact, TargetSpec, TriggerPaymentRequest};
 use tcg_ir::play_spec::ObjectCostActionRef;
@@ -55,9 +55,11 @@ impl SpellObjectBallot {
         let actions = group
             .candidates
             .into_iter()
-            .map(|object| ActionSpec {
+            .map(Some)
+            .chain(group.optional.then_some(None))
+            .map(|subject| ActionSpec {
                 kind: SPELL_OBJECT_COST_ACTION,
-                subject: Some(object),
+                subject,
                 aux: action as u16,
                 ..ActionSpec::default()
             })
@@ -96,7 +98,7 @@ impl SpellObjectBallot {
         world: &WorldState,
         cache: &ObservationCache,
         response: SpellObjectResponse,
-    ) -> Result<PaidSpellObject, SpellError> {
+    ) -> Result<Option<PaidSpellObject>, SpellError> {
         let view = cache.observe_view();
         if view.viewer != self.spell.actor {
             return Err(SpellError::WrongTargetSeat);
@@ -109,7 +111,7 @@ impl SpellObjectBallot {
             .actions
             .get(index)
             .ok_or(SpellError::WrongTargetShape)?;
-        let object = view
+        let candidate = view
             .candidates
             .filter(|choices| {
                 view.choice_schema == Some(ChoiceSchema::Option)
@@ -123,13 +125,17 @@ impl SpellObjectBallot {
                     && choice.cost_ref == 0
                     && choice.flags == 0
             })
-            .and_then(|choice| cache.resolve_handle(world, choice.subject?))
-            .filter(|&object| expected.subject == Some(object))
             .ok_or(SpellError::StaleDeclaration)?;
-        Ok(PaidSpellObject {
-            object,
-            action: self.action,
-        })
+        match (candidate.subject, expected.subject) {
+            (None, None) => Ok(None),
+            (Some(handle), Some(object)) if cache.resolve_handle(world, handle) == Some(object) => {
+                Ok(Some(PaidSpellObject {
+                    object,
+                    action: self.action,
+                }))
+            }
+            _ => Err(SpellError::StaleDeclaration),
+        }
     }
 }
 
@@ -184,6 +190,7 @@ impl PendingSpellDestroy {
 
 pub(super) struct SpellObjectGroup {
     action: SpellObjectAction,
+    optional: bool,
     candidates: Vec<EntityRef>,
 }
 
@@ -191,6 +198,7 @@ pub(super) struct SpellObjectGroup {
 pub(super) struct ObjectClause {
     pub action: SpellObjectAction,
     pub filter: u32,
+    pub optional: bool,
 }
 
 impl ObjectClause {
@@ -261,21 +269,23 @@ impl Spells<'_> {
             PaymentRef::Object {
                 action,
                 candidates,
-                count: [1, 1],
-                bind: None,
+                count,
+                bind,
             },
         ] = &stage.payments[..]
         else {
             return Err(gap());
         };
-        let action = match action {
-            ObjectCostActionRef::Exhaust => SpellObjectAction::Exhaust,
-            ObjectCostActionRef::Destroy => SpellObjectAction::Destroy,
+        let action = match (action, count, bind) {
+            (ObjectCostActionRef::Exhaust, [1, 1], None)
+            | (ObjectCostActionRef::Exhaust, [0, 1], Some(_)) => SpellObjectAction::Exhaust,
+            (ObjectCostActionRef::Destroy, [1, 1], None) => SpellObjectAction::Destroy,
             _ => return Err(gap()),
         };
         Ok(Some(ObjectClause {
             action,
             filter: candidates.index,
+            optional: count[0] == 0,
         }))
     }
 
@@ -284,7 +294,7 @@ impl Spells<'_> {
         world: &WorldState,
         eval: &EvalContext<'_, '_, impl ExprHost>,
         clause: ObjectClause,
-    ) -> Result<SpellObjectGroup, SpellError> {
+    ) -> Result<PreviewStep, SpellError> {
         let locations = (0..world.seat_count())
             .filter_map(SeatId::new)
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
@@ -303,13 +313,19 @@ impl Spells<'_> {
                 }
             }
         }
-        if candidates.is_empty() || candidates.len() > usize::from(u16::MAX) {
+        if candidates.is_empty() && clause.optional {
+            return Ok(PreviewStep::Ready);
+        }
+        if candidates.is_empty()
+            || candidates.len() + usize::from(clause.optional) > usize::from(u16::MAX)
+        {
             return Err(SpellError::WrongTargetShape);
         }
-        Ok(SpellObjectGroup {
+        Ok(PreviewStep::Object(SpellObjectGroup {
             action: clause.action,
+            optional: clause.optional,
             candidates,
-        })
+        }))
     }
 
     pub fn declare_spell_object(
@@ -355,7 +371,7 @@ impl Spells<'_> {
             return Err(SpellError::StaleDeclaration);
         }
         let preview = self.preview_spell(context, priority, spell.actor, spell.source)?;
-        preview.check_chosen_object(spell, prepared.paid)?;
+        preview.check_chosen_object(spell, Some(prepared.paid))?;
         if !preview.payment.can_continue() {
             return Err(SpellError::Unaffordable);
         }
@@ -432,12 +448,16 @@ impl SpellPreview {
     pub(super) fn check_chosen_object(
         &self,
         spell: SpellOption,
-        paid: PaidSpellObject,
+        paid: Option<PaidSpellObject>,
     ) -> Result<(), SpellError> {
-        if self.option != spell
-            || !matches!(&self.step, PreviewStep::Object(group)
-                if group.action == paid.action && group.candidates.contains(&paid.object))
-        {
+        let PreviewStep::Object(group) = &self.step else {
+            return Err(SpellError::StaleDeclaration);
+        };
+        let valid = match paid {
+            Some(cost) => group.action == cost.action && group.candidates.contains(&cost.object),
+            None => group.optional,
+        };
+        if self.option != spell || !valid {
             return Err(SpellError::StaleDeclaration);
         }
         Ok(())
@@ -446,12 +466,18 @@ impl SpellPreview {
     pub(super) fn finish_object(
         self,
         window: Window,
-        paid: PaidSpellObject,
+        paid: Option<PaidSpellObject>,
     ) -> Result<SpellDeclaration, SpellError> {
         self.check_chosen_object(self.option, paid)?;
         if !self.payment.can_continue() {
             return Err(SpellError::Unaffordable);
         }
+        let Some(paid) = paid else {
+            return Ok(SpellDeclaration::Ready(PreparedSpell {
+                option: self.option,
+                targets: Vec::new(),
+            }));
+        };
         Ok(SpellDeclaration::ObjectReady(PreparedObjectSpell {
             spell: self.option,
             window,

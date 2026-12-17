@@ -923,6 +923,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 replaced.destination,
                 replaced.arrived,
             )?;
+            if replaced.choice.kind == crate::battlefield_effects::ReplacementKind::Banish
+                && let Some(arrived) = replaced.arrived
+            {
+                self.capture_owned_banish(
+                    replaced.choice.replacement_controller(),
+                    arrived,
+                    replaced.destination,
+                )?;
+            }
             if replaced.exhausted
                 && (replaced.sacrifice.is_some()
                     || replaced.choice.kind

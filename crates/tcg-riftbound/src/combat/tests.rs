@@ -416,11 +416,19 @@ fn original_v136_combat_catalog_reads_every_unit() {
                 profile.unit(reference, A, A, 0),
                 Err(CombatError::EffectiveMightRequired(reference))
             );
-            // The V136 token template supplies 0 base Might. Its printed
-            // Assault 4 still applies when the token is an attacker.
+            // Older archives included the conditional reminder in the mask.
+            // With a signed attack trigger the bonus is granted on payment.
+            let signed = (card.slots.start.to_native()
+                ..card.slots.start.to_native() + card.slots.len.to_native())
+                .any(|slot| {
+                    matches!(
+                        archive.body.bytecode.slots[slot as usize].status,
+                        tcg_pack::ArchivedSlotStatus::Executable
+                    )
+                });
             assert_eq!(
                 profile.unit_with_base(reference, A, A, 0, 0).unwrap().might,
-                4
+                if signed { 0 } else { 4 }
             );
             assert_eq!(
                 profile.unit_with_base(reference, B, A, 0, 0).unwrap().might,
