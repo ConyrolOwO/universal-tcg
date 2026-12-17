@@ -447,18 +447,30 @@ def _reset_and_fold_slots(
     return err_cnt, done_cnt
 
 
+def _model_has_active_reranker(model: V4Model) -> bool:
+    reranker = model.decoder.reranker
+    if not model.config.transition_dim or reranker is None:
+        return False
+    return bool(reranker.out.weight.count_nonzero().item())
+
+
 def _prefetch_group_cpu(
     pool,
     slots: list[int],
     *,
     limit: int,
     config: V4ModelConfig,
+    compute_transition: bool = True,
     timing: Stage2Timing | None = None,
 ) -> tuple[dict[str, Any], Any, np.ndarray | None]:
     """为指定槽位组预执行 Rust 公开观察枚举与 CPU `PreparedBatch` 分桶（供 `pipe0` 重叠使用）"""
     if timing is not None:
         timing.start()
-    batch = pool.observe_and_legal_batch(slots, limit=limit)
+    batch = (
+        pool.observe_and_legal_batch(slots, limit=limit)
+        if compute_transition
+        else pool.observe_and_legal_batch(slots, limit=limit, compute_transition=False)
+    )
     if timing is not None:
         timing.stop("rollout_rust")
     if len(batch["model_slots"]) == 0:
@@ -495,6 +507,7 @@ def _select_group_actions(
     next_prefetch_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None,
     rare_slots: set[int] | None = None,
     response_slots: set[int] | None = None,
+    compute_transition: bool = True,
 ) -> tuple[dict[int, tuple[FrameRecord, float, float, bool]], list[int]]:
     """对同策略槽位组执行一次 Rust 批量观察枚举与 GPU 前向，返回逐槽决策记录与异常槽"""
     out: dict[int, tuple[FrameRecord, float, float, bool]] = {}
@@ -504,12 +517,17 @@ def _select_group_actions(
             next_prefetch_box.append(next_group_prefetch_fn())
         return out, errored
 
+    need_transition = bool(runner.config.transition_dim) and (is_learner_group or compute_transition)
     if prefetched_cpu is not None:
         batch, prepared_world, crit_flags = prefetched_cpu
     else:
         if timing is not None:
             timing.start()
-        batch = pool.observe_and_legal_batch(slots, limit=limit)
+        batch = (
+            pool.observe_and_legal_batch(slots, limit=limit)
+            if need_transition
+            else pool.observe_and_legal_batch(slots, limit=limit, compute_transition=False)
+        )
         if timing is not None:
             timing.stop("rollout_rust")
         prepared_world = None
@@ -562,7 +580,7 @@ def _select_group_actions(
 
     dec_ev_start: torch.cuda.Event | None = None
     dec_ev_end: torch.cuda.Event | None = None
-    use_transition = bool(runner.config.transition_dim)
+    use_transition = need_transition and ("transition_feat" in batch)
     with torch.inference_mode(), torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
         encoded = runner.encode(world_batch)
         v_probs_gpu = encoded.v_pub_logit.float().sigmoid()
@@ -655,8 +673,8 @@ def _select_group_actions(
             # 沿用本步现成的完整公开枚举。强制步和 Beam 子集均不进入后果监督。
             if consequence_rows is not None:
                 consequence_rows[int(slot)] = (batch, i, pick)
-            if use_transition:
-                # 重放整个帧的合法集合，只有 step_path 会提交给环境。
+            if use_transition and is_learner_group:
+                # 仅学习者帧参与策略损失与参考网重算，对手帧无需保存多路径与过渡摘要。
                 replay_picks[i] = pick
                 s0, s1 = int(path_offs[a]), int(path_offs[b])
             else:
@@ -901,6 +919,20 @@ def _collect_unroll(
     learner_model.eval()
     if main_frozen_model is not None:
         main_frozen_model.eval()
+    # 冻结旧基线（无重排头或输出投影权重全零）的前向与关闭 BFS 逐位一致，跳过无用前向模拟。
+    main_frozen_uses_reranker = (
+        _model_has_active_reranker(main_frozen_model) if main_frozen_model is not None else False
+    )
+
+    def _group_needs_transition(is_l: bool, s_id: str | None, s_path: str | None) -> bool:
+        if not learner_model.config.transition_dim:
+            return False
+        if is_l:
+            return True
+        if s_id == "main_frozen":
+            return main_frozen_uses_reranker
+        assert s_id is not None and s_path is not None
+        return snapshot_cache.snapshot_uses_reranker(s_id, s_path)
 
     for t in range(unroll_steps):
         if timing is not None:
@@ -947,11 +979,13 @@ def _collect_unroll(
 
         prefetched_next: tuple[dict[str, Any], Any, np.ndarray | None] | None = None
         if pipe0_prefetch and len(group_plan) > 1:
+            g0_is_l, g0_sid, g0_spath, g0_slots = group_plan[0]
             prefetched_next = _prefetch_group_cpu(
                 pool,
-                group_plan[0][3],
+                g0_slots,
                 limit=limit,
                 config=learner_model.config,
+                compute_transition=_group_needs_transition(g0_is_l, g0_sid, g0_spath),
                 timing=timing,
             )
 
@@ -961,15 +995,20 @@ def _collect_unroll(
             next_fn: Callable[[], tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
             next_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
             if pipe0_prefetch and g_idx + 1 < len(group_plan):
-                next_slots = group_plan[g_idx + 1][3]
+                n_is_l, n_sid, n_spath, next_slots = group_plan[g_idx + 1]
+                next_need_trans = _group_needs_transition(n_is_l, n_sid, n_spath)
                 next_box = []
 
-                def _run_next_prefetch(ns: list[int] = next_slots) -> tuple[dict[str, Any], Any, np.ndarray | None]:
+                def _run_next_prefetch(
+                    ns: list[int] = next_slots,
+                    need_t: bool = next_need_trans,
+                ) -> tuple[dict[str, Any], Any, np.ndarray | None]:
                     return _prefetch_group_cpu(
                         pool,
                         ns,
                         limit=limit,
                         config=learner_model.config,
+                        compute_transition=need_t,
                         timing=timing,
                     )
 
@@ -997,6 +1036,7 @@ def _collect_unroll(
                     next_prefetch_box=next_box,
                     rare_slots=step_rare_slots,
                     response_slots=step_resp_slots,
+                    compute_transition=True,
                 )
             elif snap_id == "main_frozen":
                 assert main_frozen_model is not None
@@ -1018,9 +1058,11 @@ def _collect_unroll(
                     prefetched_cpu=cur_prefetch,
                     next_group_prefetch_fn=next_fn,
                     next_prefetch_box=next_box,
+                    compute_transition=main_frozen_uses_reranker,
                 )
             else:
                 assert snap_id is not None and snap_path is not None
+                opp_need_trans = _group_needs_transition(False, snap_id, snap_path)
                 if timing is not None:
                     timing.start()
                 lease_cm = snapshot_cache.lease_runner(snap_id, snap_path)
@@ -1046,6 +1088,7 @@ def _collect_unroll(
                         prefetched_cpu=cur_prefetch,
                         next_group_prefetch_fn=next_fn,
                         next_prefetch_box=next_box,
+                        compute_transition=opp_need_trans,
                     )
                 finally:
                     lease_cm.__exit__(None, None, None)

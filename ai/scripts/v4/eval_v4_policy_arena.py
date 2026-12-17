@@ -239,7 +239,11 @@ def _choose_model_actions(
     if not slots:
         return step_actions, errored, forced_cnt, model_cnt, beam_cnt
 
-    batch = pool.observe_and_legal_batch(list(slots), limit=limit)
+    batch = (
+        pool.observe_and_legal_batch(list(slots), limit=limit)
+        if model.config.transition_dim
+        else pool.observe_and_legal_batch(list(slots), limit=limit, compute_transition=False)
+    )
     for err_slot, _msg in batch["errors"]:
         errored.add(int(err_slot))
     for f_slot, f_path in zip(batch["forced_slots"].tolist(), batch["forced_paths"], strict=True):

@@ -599,17 +599,18 @@ impl Feat4EnvPool {
         Ok(out)
     }
     /// One-pass Rayon observation + legal action enumeration + deduplicated prefix masks for batched policy inference.
-    #[pyo3(signature=(slots, limit=4096))]
+    #[pyo3(signature=(slots, limit=4096, *, compute_transition=true))]
     fn observe_and_legal_batch<'py>(
         &self,
         py: Python<'py>,
         slots: Vec<usize>,
         limit: usize,
+        compute_transition: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let batch = py.allow_threads(|| {
             self.lock()?
                 .core
-                .observe_and_legal_batch(&slots, limit)
+                .observe_and_legal_batch_with_transition(&slots, limit, compute_transition)
                 .map_err(invalid)
         })?;
         let refs: Vec<_> = batch.worlds.iter().collect();

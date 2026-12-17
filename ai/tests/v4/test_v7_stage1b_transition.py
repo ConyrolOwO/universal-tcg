@@ -378,3 +378,76 @@ def test_b1_paired_measurement(tmp_path, monkeypatch):
     assert not bench._compare(off, dict(on, cap_games=1))["passed"]
     result = bench._compare(off, dict(on, games_per_gpuh=13499, learner_decoder_pct=15.1))
     assert not result["passed"] and result["evaluate_d2"]
+
+
+def test_frozen_opponent_skips_transition_with_exact_parity(ext, pack_path, decks_dir, tmp_path, monkeypatch):
+    """验证旧冻结对手与零重排快照可跳过 BFS，且与开启 BFS 采样逐位一致"""
+    from tcg_ai.v4.training.stage2_runner import CompiledSnapshotCache
+
+    monkeypatch.syspath_prepend(str(ROOT / "ai/scripts/v4"))
+    train = import_module("train_v4_stage2_rnad")
+    torch.manual_seed(777)
+    env = ext.Feat4EnvPool(pack_path, decks_dir, 2, known_to_viewer=True, enable_transition=True)
+    env.reset([(14, 31, seed) for seed in (1, 2)], first_seat=0)
+    for wire in CASES["yi"]["history"]:
+        assert env.step([(0, wire), (1, wire)]) == [None, None]
+
+    with_t = env.observe_and_legal_batch([0, 1], limit=4096)
+    without_t = env.observe_and_legal_batch([0, 1], limit=4096, compute_transition=False)
+    assert "transition_feat" in with_t and "transition_feat" not in without_t
+    assert "trans_valid" in with_t and "trans_valid" not in without_t
+    np.testing.assert_array_equal(with_t["sequences"]["symbols"], without_t["sequences"]["symbols"])
+    np.testing.assert_array_equal(with_t["frame_offsets"], without_t["frame_offsets"])
+
+    table = torch.randn(len(env.card_ids) + 2, 16)
+    cfg0 = V4ModelConfig.tiny(transition_dim=0, d_model=32, d_ff=64, nhead=4, encoder_layers=1, decoder_layers=1)
+    cfg28 = V4ModelConfig.tiny(transition_dim=28, d_model=32, d_ff=64, nhead=4, encoder_layers=1, decoder_layers=1)
+    model_zero = V4Model(cfg28, table).eval()
+    assert not train._model_has_active_reranker(model_zero)
+
+    def run_opp(compute_transition):
+        gen = torch.Generator().manual_seed(1234)
+        choices, errs = train._select_group_actions(
+            env,
+            model_zero,
+            [0, 1],
+            is_learner_group=False,
+            temperature=1.0,
+            epsilon_chain=0.0,
+            limit=4096,
+            beam_width=4,
+            device=torch.device("cpu"),
+            use_bf16=False,
+            diagnostics=ChainDiagnostics(),
+            torch_rng=gen,
+            compute_transition=compute_transition,
+        )
+        assert not errs
+        return choices
+
+    c_on = run_opp(True)
+    c_off = run_opp(False)
+    for slot in (0, 1):
+        rec_on, lp_on, vp_on, crit_on = c_on[slot]
+        rec_off, lp_off, vp_off, crit_off = c_off[slot]
+        assert rec_on.transition_feat is None and rec_on.path_lengths is None and not rec_on.trans_valid
+        assert rec_off.transition_feat is None and rec_off.path_lengths is None and not rec_off.trans_valid
+        np.testing.assert_array_equal(rec_on.path_symbols, rec_off.path_symbols)
+        assert lp_on == lp_off and vp_on == vp_off and crit_on == crit_off
+
+    hashes = {"card_ids_sha256": "aa" * 32, "embedding_sha256": "bb" * 32}
+    legacy_path = tmp_path / "legacy.safetensors"
+    zero_path = tmp_path / "zero.safetensors"
+    active_path = tmp_path / "active.safetensors"
+    save_v4_inference_safetensors(legacy_path, V4Model(cfg0, table).eval(), **hashes)
+    save_v4_inference_safetensors(zero_path, model_zero, **hashes)
+    model_active = copy.deepcopy(model_zero)
+    with torch.no_grad():
+        model_active.decoder.reranker.out.weight.fill_(0.1)
+    assert train._model_has_active_reranker(model_active)
+    save_v4_inference_safetensors(active_path, model_active, **hashes)
+
+    cache = CompiledSnapshotCache(cfg28, table, torch.device("cpu"), metadata=hashes)
+    assert not cache.snapshot_uses_reranker("legacy", legacy_path)
+    assert not cache.snapshot_uses_reranker("zero", zero_path)
+    assert cache.snapshot_uses_reranker("active", active_path)

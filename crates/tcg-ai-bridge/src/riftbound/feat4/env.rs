@@ -1089,6 +1089,16 @@ impl EnvPool {
         slots: &[usize],
         limit: usize,
     ) -> Result<ObserveLegalBatch, String> {
+        self.observe_and_legal_batch_with_transition(slots, limit, true)
+    }
+
+    /// One-pass Rayon observation + legal action enumeration with per-call transition summary control.
+    pub fn observe_and_legal_batch_with_transition(
+        &mut self,
+        slots: &[usize],
+        limit: usize,
+        compute_transition: bool,
+    ) -> Result<ObserveLegalBatch, String> {
         let mut selected = BTreeSet::new();
         for &id in slots {
             if !selected.insert(id) {
@@ -1114,6 +1124,11 @@ impl EnvPool {
         let catalog = &self.catalog;
         let visibility = self.visibility;
         let fold_runes = self.fold_equivalent_runes;
+        let transition_cfg = if compute_transition {
+            self.transition
+        } else {
+            None
+        };
         let mut work: Vec<(usize, &mut Slot)> = self
             .slots
             .iter_mut()
@@ -1147,7 +1162,7 @@ impl EnvPool {
                     masks: Vec::new(),
                 };
             }
-            let transition = match (&self.transition, &slot.state) {
+            let transition = match (&transition_cfg, &slot.state) {
                 (Some(config), State::Main(session, req)) if config.accepts(paths.len()) => {
                     match config.evaluate(pack, session, *req, &codec, &paths) {
                         Ok(rows) => Some(rows),
@@ -1189,7 +1204,7 @@ impl EnvPool {
         let mut worlds = Vec::new();
         let mut exhaustive = Vec::new();
         let mut frame_offsets = vec![0u64];
-        let mut transition = self.transition.map(|_| TransitionBatch::default());
+        let mut transition = transition_cfg.map(|_| TransitionBatch::default());
         let mut paths = Vec::new();
         let mut masks = Vec::new();
         let mut errors = Vec::new();

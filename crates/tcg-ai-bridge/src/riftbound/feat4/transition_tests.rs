@@ -251,3 +251,19 @@ fn known_prediction_resolution_does_not_rediscover_the_top() {
     assert_eq!((rows[0][26], rows[1][26]), (1., 0.), "{rows:?}");
     assert_eq!(rows[1][23], 1.);
 }
+
+#[test]
+fn compute_transition_false_skips_sidecar_with_identical_ballot() {
+    let mut pool = replay("yi", false);
+    let with = pool.observe_and_legal_batch(&[0], 4096).unwrap();
+    let without = pool
+        .observe_and_legal_batch_with_transition(&[0], 4096, false)
+        .unwrap();
+    assert!(with.transition.is_some());
+    assert!(without.transition.is_none());
+    assert_eq!(with.paths, without.paths);
+    assert_eq!(with.masks, without.masks);
+    assert_eq!(with.frame_offsets, without.frame_offsets);
+    assert_eq!(with.exhaustive, without.exhaustive);
+    assert!(without.errors.is_empty());
+}

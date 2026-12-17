@@ -543,6 +543,7 @@ class CompiledSnapshotCache:
         self._pin_memory = pin_memory and device.type == "cuda"
         self._lock = threading.RLock()
         self._cpu_states: OrderedDict[str, dict[str, Tensor]] = OrderedDict()
+        self._snapshot_uses_reranker: dict[str, bool] = {}
         self._gpu_slots: OrderedDict[str, _GpuRunnerSlot] = OrderedDict()
         self._initial_runner: V4Model | None = self._new_runner()
         self._param_shapes = {key: param.shape for key, param in self._initial_runner.named_parameters()}
@@ -623,11 +624,34 @@ class CompiledSnapshotCache:
                 if state[key].shape != shape:
                     raise ValueError(f"snapshot {snapshot_id!r} parameter {key!r} shape mismatch")
             self._cpu_states[snapshot_id] = state
+            reranker_w = state.get("decoder.reranker.out.weight")
+            self._snapshot_uses_reranker[snapshot_id] = bool(
+                self._config.transition_dim and reranker_w is not None and reranker_w.count_nonzero().item() > 0
+            )
             while len(self._cpu_states) > self.cpu_cache_size:
                 self._cpu_states.popitem(last=False)
         else:
             self._cpu_states.move_to_end(snapshot_id)
         return state
+
+    def snapshot_uses_reranker(self, snapshot_id: str, checkpoint_path: str | Path) -> bool:
+        """返回指定不可变快照是否具有非零重排输出权重
+
+        Args:
+            snapshot_id: 不可变公开快照的唯一标识。
+            checkpoint_path: 快照文件路径。
+
+        Returns:
+            快照启用重排头且其输出投影权重非全零时为真，否则为假。
+        """
+        if not self._config.transition_dim:
+            return False
+        with self._lock:
+            cached = self._snapshot_uses_reranker.get(snapshot_id)
+            if cached is not None:
+                return cached
+            self._load_cpu_state_locked(snapshot_id, checkpoint_path)
+            return self._snapshot_uses_reranker[snapshot_id]
 
     def _trim_overflow_locked(self) -> None:
         while len(self._gpu_slots) > self.gpu_cache_size:
