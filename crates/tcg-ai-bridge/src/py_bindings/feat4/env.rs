@@ -129,7 +129,7 @@ impl LockedPool<'_> {
 #[pymethods]
 impl Feat4EnvPool {
     #[new]
-    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false,suppress_basic_runes=None))]
+    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false,suppress_basic_runes=None,enable_transition=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pack_path: &str,
@@ -142,6 +142,7 @@ impl Feat4EnvPool {
         skip_forced: bool,
         use_deck_summary: bool,
         suppress_basic_runes: Option<bool>,
+        enable_transition: bool,
     ) -> PyResult<Self> {
         let payment_version = match payment_version {
             0 => PaymentVersion::Legacy,
@@ -158,24 +159,27 @@ impl Feat4EnvPool {
         } else {
             OppDecklistVisibility::UnknownToViewer
         };
+        let pool = EnvPool::new_with_payment(
+            Path::new(pack_path),
+            Path::new(decks_dir),
+            num_envs,
+            visibility,
+            payment_version,
+        )
+        .map_err(invalid)?
+        .with_privileged(enable_privileged)
+        .with_skip_forced(skip_forced)
+        .with_suppress_basic_runes(
+            suppress_basic_runes.unwrap_or(payment_version == PaymentVersion::Auto),
+        )
+        .with_deck_summary(use_deck_summary)
+        .with_fold_equivalent_runes(fold_equivalent_runes);
         Ok(Self {
-            core: Mutex::new(
-                EnvPool::new_with_payment(
-                    Path::new(pack_path),
-                    Path::new(decks_dir),
-                    num_envs,
-                    visibility,
-                    payment_version,
-                )
-                .map_err(invalid)?
-                .with_privileged(enable_privileged)
-                .with_skip_forced(skip_forced)
-                .with_suppress_basic_runes(
-                    suppress_basic_runes.unwrap_or(payment_version == PaymentVersion::Auto),
-                )
-                .with_deck_summary(use_deck_summary)
-                .with_fold_equivalent_runes(fold_equivalent_runes),
-            ),
+            core: Mutex::new(if enable_transition {
+                pool.with_transition(Default::default()).map_err(invalid)?
+            } else {
+                pool
+            }),
         })
     }
     #[getter]
@@ -622,6 +626,14 @@ impl Feat4EnvPool {
         out.set_item("observation", obs)?;
         out.set_item("exhaustive", PyArray1::from_vec(py, batch.exhaustive))?;
         out.set_item("frame_offsets", PyArray1::from_vec(py, batch.frame_offsets))?;
+        if let Some(sidecar) = batch.transition {
+            let rows = sidecar.features.len();
+            out.set_item(
+                "transition_feat",
+                PyArray1::from_vec(py, sidecar.features.into_flattened()).reshape([rows, 28])?,
+            )?;
+            out.set_item("trans_valid", PyArray1::from_vec(py, sidecar.valid))?;
+        }
         out.set_item("sequences", pack_paths(py, &batch.paths)?)?;
         out.set_item("masks", pack_paths(py, &batch.masks)?)?;
         out.set_item("errors", batch.errors)?;

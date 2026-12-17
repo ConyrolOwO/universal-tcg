@@ -1,0 +1,604 @@
+//! trans28.v1: one explicit public action plus its bounded parameter choices.
+//! No world graph, opponent list, teacher or neural evaluation in the search.
+use super::{
+    Decision, Session, Symbol,
+    consequence::{EventFrame, Events, quiet},
+};
+use crate::{
+    common::schema::BridgeAction,
+    riftbound::{
+        adapter::{feat3::public_resource_summary, is_rune_action, to_session_input},
+        feat4::sandbox::{Placeholders, PublicSanitizedSandbox},
+        pack_store::LoadedPack,
+    },
+};
+use std::{collections::VecDeque, rc::Rc};
+use tcg_core::{CardDefId, SeatId, choice::ChoiceSchema, observation::CandidateAction};
+use tcg_ir::eval::ExprHost;
+use tcg_riftbound::{
+    ballots::PriorityActionKind,
+    combat::CombatUnit,
+    duel::{
+        InformationEvent, PriorityPrompt, SessionPhase, SessionProgress, SessionRequest,
+        vm_selection_prefix_legality,
+    },
+    main_deck::DeckEvent,
+    setup::SeatZone,
+};
+
+pub type Features = [f32; 28];
+
+#[derive(Default)]
+pub struct TransitionBatch {
+    pub features: Vec<Features>,
+    pub valid: Vec<bool>,
+}
+
+impl TransitionBatch {
+    pub(super) fn push(&mut self, rows: Option<Vec<Features>>, count: usize) {
+        self.valid.push(rows.is_some());
+        if let Some(rows) = rows {
+            debug_assert_eq!(rows.len(), count);
+            self.features.extend(rows);
+        } else {
+            self.features.resize(self.features.len() + count, [0.; 28]);
+        }
+    }
+}
+
+/// All limits are per candidate (except max_paths, which gates the frame).
+#[derive(Clone, Copy)]
+pub struct TransitionBudget {
+    pub max_paths: usize,
+    pub max_choice_depth: usize,
+    pub max_sim_steps: usize,
+    pub max_branch: usize,
+    pub max_leaves: usize,
+}
+
+impl Default for TransitionBudget {
+    fn default() -> Self {
+        Self {
+            max_paths: 32,
+            max_choice_depth: 2,
+            max_sim_steps: 12,
+            max_branch: 6,
+            max_leaves: 8,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Config {
+    budget: TransitionBudget,
+    markers: Placeholders,
+}
+
+impl Config {
+    pub(super) fn new(pack: &LoadedPack, budget: TransitionBudget) -> Result<Self, String> {
+        if budget.max_branch == 0 || budget.max_leaves == 0 || budget.max_sim_steps == 0 {
+            return Err("transition branch, leaves and steps must be positive".into());
+        }
+        Ok(Self {
+            budget,
+            markers: Placeholders::new(pack)?,
+        })
+    }
+
+    pub(super) fn accepts(&self, paths: usize) -> bool {
+        (2..=self.budget.max_paths).contains(&paths)
+    }
+
+    pub(super) fn evaluate(
+        &self,
+        pack: &LoadedPack,
+        live: &Session,
+        request: SessionRequest,
+        codec: &Decision<'_>,
+        paths: &[Vec<Symbol>],
+    ) -> Result<Vec<Features>, String> {
+        let sandbox = PublicSanitizedSandbox::new(live, request, pack, self.markers)?;
+        let actor = request.actor;
+        let root = PublicState::at(&sandbox.session, pack, actor)?;
+        let session = Rc::new(sandbox.session);
+        let search = Search {
+            initial: EventFrame::new(&session)?,
+            blank: self.markers.blank,
+            actor,
+            pack,
+            root,
+            budget: self.budget,
+        };
+        paths
+            .iter()
+            .map(|path| {
+                let action = codec.decode(path).ok_or("invalid legal root action")?;
+                search.run(Node {
+                    session: session.clone(),
+                    request,
+                    action,
+                    trail: Trail::default(),
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Default)]
+struct PublicState {
+    scores: [f32; 2],
+    units: [f32; 2],
+    power: [f32; 2],
+    control: [f32; 2],
+    hands: [f32; 2],
+    resources: f32,
+}
+
+impl PublicState {
+    fn at(session: &Session, pack: &LoadedPack, actor: SeatId) -> Result<Self, String> {
+        let mut state = Self::default();
+        let duel = session.duel();
+        let zones = duel.zones();
+        let view = session.observe(actor).ok_or("missing public state")?;
+        let resources = public_resource_summary(duel, pack, zones, &view, actor);
+        state.resources = (resources.total_ready_runes + resources.energy) as f32;
+        let seats = [actor, SeatId::new(1 - actor.index()).unwrap()];
+        for (i, seat) in seats.into_iter().enumerate() {
+            state.scores[i] = duel.turn().scores().points(seat).unwrap() as f32;
+            let hand = zones.owned(seat, SeatZone::Hand).unwrap();
+            state.hands[i] = duel.world().members(hand).unwrap().len() as f32;
+        }
+        let bases = seats.map(|s| zones.owned(s, SeatZone::Base).unwrap());
+        let fields = duel.battlefield_control();
+        for field in fields {
+            if let Some(owner) = field.controller {
+                state.control[usize::from(owner != actor)] += 1.;
+            }
+        }
+        for zone in bases.into_iter().chain(fields.iter().map(|f| f.site)) {
+            for &id in duel.world().members(zone).unwrap_or_default() {
+                let obj = duel.world().bind_entity(id).ok_or("missing board object")?;
+                let card = duel
+                    .world()
+                    .resolve_entity(obj)
+                    .ok_or("missing board card")?;
+                let meta = pack.quick_meta(card.definition);
+                if meta.is_unit {
+                    let side = usize::from(card.controller != actor);
+                    state.units[side] += 1.;
+                    state.power[side] += pack
+                        .might_stat
+                        .and_then(|stat| duel.derived_stat(obj, stat))
+                        .unwrap_or(i32::from(meta.might))
+                        .max(0) as f32;
+                }
+            }
+        }
+        Ok(state)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Trail {
+    depth: usize,
+    crossed: bool,
+    combat: Option<f32>,
+}
+
+fn combat_difference(actor: SeatId, roster: &[CombatUnit]) -> Option<f32> {
+    let mut present = [false; 2];
+    let mut might = [0.; 2];
+    for unit in roster {
+        let side = usize::from(unit.controller != actor);
+        present[side] = true;
+        if unit.contributes {
+            might[side] += unit.might as f32;
+        }
+    }
+    (present == [true, true]).then_some(((might[0] - might[1]) / 12.).clamp(-1., 1.))
+}
+
+struct Node {
+    session: Rc<Session>,
+    request: SessionRequest,
+    action: BridgeAction,
+    trail: Trail,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    Settled,
+    Terminal(SeatId),
+    Hidden,
+    OppChoice,
+    Capped,
+}
+
+#[derive(Default)]
+struct Summary {
+    rows: usize,
+    values: Features,
+}
+
+impl Summary {
+    fn add(
+        &mut self,
+        root: &PublicState,
+        end: &PublicState,
+        actor: SeatId,
+        trail: Trail,
+        stop: Stop,
+    ) {
+        let v = &mut self.values;
+        if let Stop::Terminal(winner) = stop {
+            v[usize::from(winner != actor)] = 1.;
+        }
+        // Each pair is a mean followed by the root actor's favorable extreme.
+        let norm = |x: f32, scale: f32| (x / scale).clamp(-1., 1.);
+        for (i, before, after, scale) in [
+            (2, root.scores, end.scores, 8.),
+            (6, root.units, end.units, 8.),
+            (10, root.power, end.power, 24.),
+        ] {
+            let own = norm(after[0] - before[0], scale);
+            let opp = norm(after[1] - before[1], scale);
+            v[i] += own;
+            v[i + 1] = if self.rows == 0 {
+                own
+            } else {
+                v[i + 1].max(own)
+            };
+            v[i + 2] += opp;
+            v[i + 3] = if self.rows == 0 {
+                opp
+            } else {
+                v[i + 3].min(opp)
+            };
+        }
+        // A branch with no fight must not erase a negative combat maximum.
+        if let Some(diff) = trail.combat {
+            v[16] = if v[14] == 0. { diff } else { v[16].max(diff) };
+            v[14] += 1.;
+            v[15] += diff;
+        }
+        let own = norm(end.control[0] - root.control[0], 2.);
+        let opp = norm(end.control[1] - root.control[1], 2.);
+        v[17] = if self.rows == 0 { own } else { v[17].max(own) };
+        v[18] = if self.rows == 0 { opp } else { v[18].min(opp) };
+        v[19] += norm(end.resources, 12.);
+        v[20] += norm(end.resources - root.resources, 12.);
+        v[21] += norm(end.hands[0] - root.hands[0], 8.);
+        v[22] += norm(end.hands[1] - root.hands[1], 8.);
+        v[23] += f32::from(stop == Stop::Settled);
+        v[24] += f32::from(matches!(stop, Stop::Terminal(_)));
+        v[25] += f32::from(trail.crossed);
+        v[26] += f32::from(stop == Stop::Hidden);
+        v[27] += f32::from(stop == Stop::Capped);
+        self.rows += 1;
+    }
+
+    fn finish(mut self) -> Features {
+        debug_assert!(self.rows > 0);
+        self.values[15] /= self.values[14].max(1.);
+        for i in [2, 4, 6, 8, 10, 12, 14, 19, 20, 21, 22, 23, 24, 25, 26, 27] {
+            self.values[i] /= self.rows as f32;
+        }
+        self.values
+    }
+}
+
+struct Search<'a> {
+    actor: SeatId,
+    pack: &'a LoadedPack,
+    root: PublicState,
+    initial: EventFrame<'a>,
+    blank: CardDefId,
+    budget: TransitionBudget,
+}
+
+impl Search<'_> {
+    fn run(&self, first: Node) -> Result<Features, String> {
+        let mut frontier = VecDeque::from([first]);
+        let mut leaves = Summary::default();
+        let mut steps = 0;
+        while let Some(Node {
+            mut session,
+            request,
+            action,
+            mut trail,
+        }) = frontier.pop_front()
+        {
+            let mut leaf = |state: &Session, trail, reason| -> Result<(), String> {
+                let end = PublicState::at(state, self.pack, self.actor)?;
+                leaves.add(&self.root, &end, self.actor, trail, reason);
+                Ok(())
+            };
+            if steps == self.budget.max_sim_steps {
+                leaf(&session, trail, Stop::Capped)?;
+                continue;
+            }
+            steps += 1;
+            // Only roots and siblings share a state. Forced follow-ups and
+            // all-Pass chains advance the same sanitized session in place.
+            let next = Rc::make_mut(&mut session);
+            let input = to_session_input(next, request, &action);
+            next.submit(request.actor, request.request, &input)
+                .map_err(|e| e.to_string())?;
+            let progress = next
+                .advance_observing_combat(|_, roster| {
+                    if trail.combat.is_none() {
+                        trail.combat = combat_difference(self.actor, roster);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            let request = match progress {
+                SessionProgress::Finished { winner } => {
+                    leaf(next, trail, Stop::Terminal(winner))?;
+                    continue;
+                }
+                SessionProgress::Choice(r) => r,
+            };
+            let current = EventFrame::new(next)?;
+            if hidden_boundary(&self.initial, &current, self.actor, request, self.blank) {
+                leaf(next, trail, Stop::Hidden)?;
+                continue;
+            }
+            if quiet(next, request) {
+                leaf(next, trail, Stop::Settled)?;
+                continue;
+            }
+            if steps == self.budget.max_sim_steps {
+                leaf(next, trail, Stop::Capped)?;
+                continue;
+            }
+
+            let view = current.view(request.actor);
+            let candidates = view.candidates().ok_or("missing child candidates")?;
+            // Passing closes response windows on both sides. Adding a fresh
+            // spell here would change the physical effect of the root action.
+            let opponent = request.actor != self.actor;
+            if matches!(
+                request.phase,
+                SessionPhase::Priority(PriorityPrompt::Choice { .. })
+            ) && let Some(i) = candidates
+                .iter()
+                .position(|c| c.kind == PriorityActionKind::Pass as u16)
+            {
+                trail.crossed |= opponent;
+                frontier.push_back(Node {
+                    session,
+                    request,
+                    action: BridgeAction::Option(i as u16),
+                    trail,
+                });
+                continue;
+            }
+
+            let schema = view.choice_schema().ok_or("missing child schema")?;
+            let limit = if opponent {
+                2
+            } else {
+                self.budget.max_branch.max(2)
+            };
+            let mut actions = continuations(next, request, schema, candidates, limit);
+            if actions.is_empty() {
+                leaf(next, trail, Stop::Capped)?;
+                continue;
+            }
+            if actions.len() > 1 {
+                if opponent {
+                    leaf(next, trail, Stop::OppChoice)?;
+                    continue;
+                }
+                if trail.depth >= self.budget.max_choice_depth {
+                    leaf(next, trail, Stop::Capped)?;
+                    continue;
+                }
+                trail.depth += 1;
+                let available = self.budget.max_leaves - leaves.rows - frontier.len();
+                actions.truncate(available.min(self.budget.max_branch));
+            }
+            frontier.extend(actions.into_iter().map(|action| Node {
+                session: session.clone(),
+                request,
+                action,
+                trail,
+            }));
+        }
+        Ok(leaves.finish())
+    }
+}
+
+fn hidden_boundary(
+    before: &EventFrame<'_>,
+    after: &EventFrame<'_>,
+    actor: SeatId,
+    req: SessionRequest,
+    blank: CardDefId,
+) -> bool {
+    let events = Events::between(before, after);
+    if events.rng_changed() {
+        return true;
+    }
+    let seats = [actor, SeatId::new(1 - actor.index()).unwrap()];
+    if events.information_changed() {
+        // Announcing a top card already known to the actor is not a new look.
+        // A second card exposed by recycling it, however, may be a marker.
+        for seat in seats {
+            let start = before.view(seat).information_events().count();
+            if after
+                .view(seat)
+                .information_events()
+                .skip(start)
+                .any(|event| match event {
+                    InformationEvent::DeckTopRevealed { card, .. }
+                    | InformationEvent::InspectedDeckCardRevealed { card, .. } => *card == blank,
+                    InformationEvent::HandRevealed(hand) => hand.cards.contains(&blank),
+                    InformationEvent::FacedownViewingGranted(grant) => grant.viewer == actor,
+                    InformationEvent::HandRevealEnded(_) => false,
+                })
+            {
+                return true;
+            }
+        }
+    }
+    let prior = before.view(actor);
+    let current = after.view(actor);
+    // A facedown card can leave its zone without a hand/deck journal entry.
+    if prior
+        .hidden_cards_with_faces()
+        .any(|c| c.face.is_none() && !current.hidden_cards_with_faces().any(|x| x == c))
+    {
+        return true;
+    }
+    let a = before.session.duel();
+    let b = after.session.duel();
+    let inspection = matches!(
+        req.phase,
+        SessionPhase::Priority(
+            PriorityPrompt::DeckInspection { .. }
+                | PriorityPrompt::Predict { .. }
+                | PriorityPrompt::ShownPrediction { .. }
+        )
+    );
+    if b.deck_actions()
+        .iter()
+        .flat_map(|d| &d.events)
+        .any(|e| matches!(e, DeckEvent::Shuffled)
+            || matches!(e, DeckEvent::Taken { cards, .. } if cards.iter().any(|c| c.definition == blank)))
+    {
+        return true;
+    }
+    for seat in seats {
+        for role in [SeatZone::RuneDeck, SeatZone::Deck] {
+            if role == SeatZone::Deck && !(events.check_deck() || inspection) {
+                continue;
+            }
+            let z = a.zones().owned(seat, role).unwrap();
+            let known = |id| {
+                prior.cards_in(z).into_iter().flatten().any(|c| {
+                    a.visible_choice_entity(actor, c.handle)
+                        .is_some_and(|e| e.entity == id)
+                })
+            };
+            let original = a.world().members(z).unwrap();
+            // The native journal also records draws of a known top, and a
+            // known card moved to the bottom. Neither discovers a new face.
+            if Some(original) != b.world().members(z)
+                && original
+                    .iter()
+                    .any(|&id| b.world().locate(id).is_none_or(|p| p.zone != z) && !known(id))
+            {
+                return true;
+            }
+            if role == SeatZone::Deck
+                && seats.iter().any(|&s| {
+                    after
+                        .view(s)
+                        .cards_in(z)
+                        .into_iter()
+                        .flatten()
+                        .any(|c| c.definition == blank)
+                })
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Traverse native ballots only. A single candidate does not imply a single
+/// legal answer: optional selections can include e.g. both [] and [0].
+fn continuations(
+    session: &Session,
+    req: SessionRequest,
+    schema: ChoiceSchema,
+    candidates: &[CandidateAction],
+    limit: usize,
+) -> Vec<BridgeAction> {
+    match schema {
+        ChoiceSchema::Option => candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !is_rune_action(c))
+            .take(limit)
+            .map(|(i, c)| match c.kind {
+                0x285 | 0x348 => BridgeAction::Amount(u32::from(c.aux)),
+                _ => BridgeAction::Option(i as u16),
+            })
+            .collect(),
+        ChoiceSchema::Allocate {
+            budget,
+            min_each,
+            max_each,
+            allow_unused,
+        } => {
+            let mut out = Vec::new();
+            let mut stack = vec![(vec![], budget)];
+            while let Some((prefix, remaining)) = stack.pop() {
+                if prefix.len() == candidates.len() {
+                    out.push(BridgeAction::Allocate(prefix));
+                    if out.len() == limit {
+                        break;
+                    }
+                    continue;
+                }
+                let left = (candidates.len() - prefix.len() - 1) as i32;
+                let low = if allow_unused {
+                    min_each
+                } else {
+                    min_each.max(remaining.saturating_sub(max_each.saturating_mul(left)))
+                };
+                let high = max_each.min(remaining.saturating_sub(min_each.saturating_mul(left)));
+                let last = high.min(low.saturating_add(limit as i32 - 1));
+                for amount in (low..=last).rev() {
+                    let mut next = prefix.clone();
+                    next.push((prefix.len() as u16, amount));
+                    stack.push((next, remaining - amount));
+                }
+            }
+            out
+        }
+        ChoiceSchema::Set { .. } | ChoiceSchema::Ordered { .. } => {
+            let mut out = Vec::new();
+            let order: Vec<_> = (0..candidates.len() as u16).collect();
+            let mut stack = vec![vec![]];
+            while let Some(prefix) = stack.pop() {
+                let (mask, stop) = if req.phase == SessionPhase::Effect {
+                    vm_selection_prefix_legality(schema, &order, &prefix)
+                } else {
+                    session.set_prefix_legality(req, &prefix, candidates.len())
+                };
+                if stop {
+                    out.push(if matches!(schema, ChoiceSchema::Set { .. }) {
+                        BridgeAction::Set(prefix.clone())
+                    } else {
+                        BridgeAction::Ordered(prefix.clone())
+                    });
+                    if out.len() == limit {
+                        break;
+                    }
+                }
+                for (i, _) in mask
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ok)| **ok)
+                    .take(limit)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                {
+                    let mut next = prefix.clone();
+                    next.push(i as u16);
+                    stack.push(next);
+                }
+            }
+            out
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "transition_tests.rs"]
+mod tests;
