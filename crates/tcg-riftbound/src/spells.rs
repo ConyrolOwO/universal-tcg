@@ -292,6 +292,7 @@ pub enum SpellDeclaration {
     Resources(SpellResourceBallot),
     Ordered(OrderedStrikeBallot),
     ObjectCost(SpellObjectBallot),
+    ObjectTargets(Box<SpellRepeatTargets>),
     ObjectReady(PreparedObjectSpell),
 }
 
@@ -1179,7 +1180,7 @@ impl<'p> Spells<'p> {
             && spec.repeat_costs.is_empty()
         {
             let locked = option.origin.locked_target_zone(spec);
-            return self.preview_target_group(
+            let mut preview = self.preview_target_group(
                 context,
                 priority,
                 &eval,
@@ -1191,7 +1192,14 @@ impl<'p> Spells<'p> {
                     declared: &[],
                     remaining: usize::from(context.board.paid_base_repeats(source)),
                 },
-            );
+            )?;
+            if let Some(clause) = self.object_clause(spec, selected.origin)? {
+                let PreviewStep::Target(group) = preview.step else {
+                    return Err(SpellError::WrongTargetShape);
+                };
+                preview.step = self.object_group(world, &eval, clause, Some(group))?;
+            }
+            return Ok(preview);
         }
         if let Some(budget) = stat_budget::ordinary_budget(spec) {
             return self.preview_budget_group(context, priority, &eval, option, budget, &cost);
@@ -1214,7 +1222,7 @@ impl<'p> Spells<'p> {
                 opponent::opposing_seat(world, actor).ok_or(SpellError::WrongTargetShape)?,
             ),
             ([], None) => match self.object_clause(spec, selected.origin)? {
-                Some(clause) => self.object_group(world, &eval, clause)?,
+                Some(clause) => self.object_group(world, &eval, clause, None)?,
                 None => PreviewStep::Ready,
             },
             ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
@@ -2108,7 +2116,7 @@ impl<'p> Spells<'p> {
         let (mut costs, prepaid_resources) = match additional {
             object_cost::AdditionalChoice::Ordered(costs)
             | object_cost::AdditionalChoice::ZoneFirst { costs, .. } => (costs, None),
-            object_cost::AdditionalChoice::ChainCosts(costs) => (costs, None),
+            object_cost::AdditionalChoice::ChainCosts(costs, _) => (costs, None),
             object_cost::AdditionalChoice::PaidDestroy { receipt, .. } => {
                 (CostBundle::default(), Some(receipt))
             }

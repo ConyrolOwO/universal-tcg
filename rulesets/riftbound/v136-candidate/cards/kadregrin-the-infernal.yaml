@@ -1,0 +1,30 @@
+card: riftbound:kadregrin-the-infernal
+effects:
+  - kind: triggered
+    id: rules-mighty-draw
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit}
+    body:
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                  - {kind: card_type, card_type: unit}
+                  - kind: any_of
+                    filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - kind: compare
+                    comparison: {kind: greater_or_equal}
+                    left: {kind: derived_stat, entity: {kind: current_target}, stat: might}
+                    right: {kind: constant, value: 5}

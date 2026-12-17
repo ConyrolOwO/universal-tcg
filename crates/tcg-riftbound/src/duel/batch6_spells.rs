@@ -227,7 +227,7 @@ fn kaisa_rebel_disarms_one_local_enemy_and_grants_reaction_only_here() {
     }
 }
 
-fn advance_turn(game: &mut Game<'_>, player: SeatId) {
+pub(super) fn advance_turn(game: &mut Game<'_>, player: SeatId) {
     game.begin_ending(player).unwrap();
     game.finish_ending().unwrap();
     game.awaken(false).unwrap();

@@ -701,8 +701,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         if staged {
             let rebates = board.optional_cost_rebates(context.world, actor);
+            let card = context
+                .world
+                .resolve_entity(source)
+                .ok_or(VmError::InvalidChoice)?
+                .definition;
             for destination in destinations {
-                for &acceleration in DeploymentAcceleration::choices(rebates) {
+                for &acceleration in self.rules.deployment.entry_choices(card, rebates) {
                     let choice = DeploymentChoice {
                         actor,
                         source,

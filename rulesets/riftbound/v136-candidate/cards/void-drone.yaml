@@ -1,0 +1,17 @@
+card: riftbound:void-drone
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override:
+      kind: discount
+      adjustments:
+        - resource: energy
+          amount:
+            kind: if
+            condition:
+              kind: zone_has_kind
+              zone: {kind: entity_zone, entity: {kind: self}}
+              zone_kind: hand
+            then: {kind: constant, value: 0}
+            else: {kind: constant, value: 2}

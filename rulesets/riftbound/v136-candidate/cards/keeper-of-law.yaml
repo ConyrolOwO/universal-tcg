@@ -1,0 +1,41 @@
+card: riftbound:keeper-of-law
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override:
+      kind: discount
+      adjustments:
+        - resource: energy
+          amount:
+            kind: if
+            condition: &paired_field
+              kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: zone_members
+                  zone: {kind: zone_kind, zone: battlefields}
+                  filter:
+                    kind: all
+                    filters:
+                      - {kind: controlled_by, player: {kind: actor}}
+                      - kind: compare
+                        comparison: {kind: equal}
+                        left:
+                          kind: count
+                          entities:
+                            kind: zone_members
+                            zone: {kind: associated, relation: site, entity: {kind: current_target}}
+                            filter: {kind: card_type, card_type: unit}
+                        right: {kind: constant, value: 2}
+              right: {kind: constant, value: 0}
+            then: {kind: constant, value: 2}
+            else: {kind: constant, value: 0}
+        - resource: power_order
+          amount:
+            kind: if
+            condition: *paired_field
+            then: {kind: constant, value: 1}
+            else: {kind: constant, value: 0}

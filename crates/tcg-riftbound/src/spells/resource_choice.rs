@@ -311,9 +311,10 @@ impl Spells<'_> {
                 )?;
                 SpellDeclaration::Ordered(targets.ok_or(SpellError::Unaffordable)?)
             }
-            SpellResourceStage::Object(object) => self
-                .resource_preview(context, priority, play)?
-                .finish_object(priority.window(), object)?,
+            SpellResourceStage::Object(object) => {
+                self.resource_preview(context, priority, play)?
+                    .finish_object(priority.window(), object, next_request)?
+            }
             SpellResourceStage::Ordinary => self
                 .resource_preview(context, priority, play)?
                 .into_declaration(next_request, priority.window())?,

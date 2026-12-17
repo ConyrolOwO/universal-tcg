@@ -63,6 +63,16 @@ const CLOCKWORK_GAMEPLAY: [u8; 32] = [
 pub trait DeploymentState {
     fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's;
 
+    /// A staged play is already on the chain when its source-zone discount is rechecked.
+    fn grant_expressions<'s>(
+        &'s self,
+        world: &'s WorldState,
+        _source: EntityRef,
+        _staged_origin: Option<ZoneId>,
+    ) -> impl ExprHost + 's {
+        self.expressions(world)
+    }
+
     fn play_cost_expressions<'s>(
         &'s self,
         world: &'s WorldState,
@@ -73,6 +83,10 @@ pub trait DeploymentState {
     }
 
     fn battlefield_controller(&self, world: &WorldState, zone: ZoneId) -> Option<SeatId>;
+
+    fn has_site_event(&self, _actor: SeatId, _zone: ZoneId, _event: u32) -> bool {
+        false
+    }
 
     /// Only an actual combat assigns attacking roles. Quiet showdowns do not.
     fn is_attacking(&self, _actor: SeatId, _site: ZoneId) -> bool {
@@ -511,6 +525,20 @@ impl<'p> Deployments<'p> {
         &self.legends
     }
 
+    /// A zero-cost orientation election has one positive answer. It cannot
+    /// spend a rebate or masquerade as a paid keyword component.
+    pub(crate) fn entry_choices(
+        &self,
+        card: CardDefId,
+        rebates: u32,
+    ) -> &'static [DeploymentAcceleration] {
+        let entry = self
+            .profile(card)
+            .and_then(|profile| profile.spec.as_ref()?.entry_after_cost);
+        let free = entry.is_some_and(|entry| entry.cost.value != "accelerate");
+        DeploymentAcceleration::choices(if free { 0 } else { rebates })
+    }
+
     /// Extra costs for a free unit play that does not use a printed box.
     pub(crate) fn granted_acceleration_costs(
         &self,
@@ -655,7 +683,7 @@ impl<'p> Deployments<'p> {
                 {
                     let mut extra_destinations = Vec::new();
                     let accelerations = if accelerate {
-                        DeploymentAcceleration::choices(rebates)
+                        self.entry_choices(definition, rebates)
                     } else {
                         &[DeploymentAcceleration::Declined]
                     };
@@ -1005,7 +1033,7 @@ impl<'p> Deployments<'p> {
         id: ChainId,
         item: &AnnouncedDeployment,
     ) -> Result<EnteredDeployment, DeploymentError> {
-        self.finish_entry_at(context, priority, id, item, None)
+        self.finish_entry_at(context, priority, id, item, None, false)
     }
 
     pub(crate) fn finish_entry_at<T>(
@@ -1015,6 +1043,7 @@ impl<'p> Deployments<'p> {
         id: ChainId,
         item: &AnnouncedDeployment,
         redirected: Option<ZoneId>,
+        disclosed: bool,
     ) -> Result<EnteredDeployment, DeploymentError> {
         if priority.window() != Window::Resolving(id) {
             return Err(DeploymentError::Priority(PriorityError::WrongWindow(
@@ -1040,9 +1069,15 @@ impl<'p> Deployments<'p> {
         {
             return Err(DeploymentError::InvalidSource);
         }
-        let orientation = context
-            .board
-            .entry_orientation(world, item, item.orientation);
+        let mut orientation = item.orientation;
+        if disclosed
+            && let Some(mask) = self
+                .profile(item.definition)
+                .and_then(|profile| profile.spec.as_ref()?.object_disclosure?.entry_orientation)
+        {
+            orientation = orientation_code(mask, item.definition)?;
+        }
+        let orientation = context.board.entry_orientation(world, item, orientation);
         let destination = redirected.unwrap_or(item.destination);
         let members = world
             .members(destination)
@@ -1354,7 +1389,20 @@ impl<'p> Deployments<'p> {
             Some(InstructedLocation::Fixed(site)) => destination == site && (at_base || at_field),
             Some(InstructedLocation::Normal) | None => normal_destination || extra_destination,
         };
-        if !allowed {
+        // A play instruction can change the offered sites, but cannot waive a
+        // restriction printed on the object (CR 355.17.b).
+        if !allowed
+            || spec
+                .and_then(|spec| spec.required_destination)
+                .is_some_and(|rule| {
+                    world
+                        .zone(destination)
+                        .is_none_or(|zone| u32::from(zone.kind) != rule.zone_kind.id)
+                        || !context
+                            .board
+                            .has_site_event(actor, destination, rule.event.id)
+                })
+        {
             return Err(DeploymentError::InvalidDestination);
         }
         if kind == DeploymentKind::Unit
@@ -1409,7 +1457,11 @@ impl<'p> Deployments<'p> {
         let mut optional_fee = None;
         let mut board_object_cost = None;
         if let Some(spec) = spec {
-            let host = context.board.expressions(world);
+            let staged_origin =
+                instruction.and_then(|(rule, staged)| staged.then_some(rule.source));
+            let host = context
+                .board
+                .grant_expressions(world, source, staged_origin);
             let bindings = Bindings::new();
             let targets = TargetBindings::new();
             let eval = EvalContext {
@@ -1424,7 +1476,6 @@ impl<'p> Deployments<'p> {
             };
             timing = validate_default(spec, origin_kind, &eval, instructed)?;
             let grant = spec.default.as_ref().expect("validated default route");
-            let energy = u32::from(context.runes.energy().0);
             if spec.additional_cost.is_some() {
                 if kind != DeploymentKind::Unit
                     || accelerate && !instructed
@@ -1445,17 +1496,14 @@ impl<'p> Deployments<'p> {
                     if board_object_cost
                         .as_ref()
                         .is_some_and(ObjectCost::is_optional) => {}
-                CostOverrideRef::Discount(discounts)
-                    if kind == DeploymentKind::Unit
-                        && discounts
-                            .iter()
-                            .all(|discount| discount.resource.id == energy) =>
-                {
-                    cost.energy = grant
-                        .cost_override
-                        .discounted_base_amount(&eval, energy, cost.energy)
-                        .map_err(VmError::from)?
-                        .ok_or(DeploymentError::Unsupported(id))?;
+                CostOverrideRef::Discount(_) if kind == DeploymentKind::Unit => {
+                    cost = Self::discounted_unit_price(
+                        context.runes,
+                        id,
+                        &grant.cost_override,
+                        &eval,
+                        cost,
+                    )?;
                 }
                 _ => return Err(DeploymentError::Unsupported(id)),
             }
@@ -1524,6 +1572,11 @@ impl<'p> Deployments<'p> {
                     || context.board.optional_cost_rebates(world, actor),
                     |quotes| quotes.rebates,
                 );
+                let rebates = if fee.energy == 0 && fee.power.is_none() {
+                    0
+                } else {
+                    rebates
+                };
                 acceleration.adjust(rebates, fee)?;
             }
             fee.add_to(&mut cost)?;
@@ -2198,9 +2251,10 @@ fn accelerate_cost(
     let price = spec
         .repeat_costs
         .iter()
-        .find(|repeat| repeat.id.value == "accelerate" && repeat.id == entry.cost)
+        .find(|repeat| repeat.id == entry.cost)
         .ok_or_else(unavailable)?;
-    if price.max_repetitions != 1
+    if (price.id.value != "accelerate" && !price.cost.stages.is_empty())
+        || price.max_repetitions != 1
         || price.extra_mode_selections != 0
         || price.extra_resolutions != 0
     {
@@ -2329,6 +2383,9 @@ impl DeploymentFee {
         resource_energy: ResourceId,
         showdown_energy: Option<ResourceId>,
     ) -> Result<(), DeploymentError> {
+        if bundle.stages.is_empty() && self.energy == 0 && self.power.is_none() {
+            bundle.stages.push(Vec::new());
+        }
         let Some(stage) = bundle.stages.last_mut() else {
             return Err(DeploymentError::UnavailableAccelerate);
         };

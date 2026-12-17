@@ -1,0 +1,6 @@
+card: riftbound:perched-grimwyrm
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  required_destination: {zone_kind: battlefield, event: battlefield_conquer}

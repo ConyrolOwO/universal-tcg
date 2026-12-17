@@ -238,6 +238,10 @@ pub(super) struct ShowOff {
 }
 
 impl ShowOff {
+    pub(super) fn disclosed_on(&self, id: ChainId) -> bool {
+        self.paid.contains_key(&id)
+    }
+
     pub(super) fn selected_donor(&self, source: EntityRef) -> Option<EntityRef> {
         self.draft
             .as_ref()
@@ -411,6 +415,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                             || rule.keyword.is_some_and(|keyword| {
                                 board.has_keyword(candidate, keyword.id) != Some(true)
                             })
+                            || rule
+                                .trait_id
+                                .is_some_and(|tag| board.has_trait(candidate, tag.id) != Some(true))
                             || rule.non_token
                                 && crate::board_view::printed_list(self.pack, card, "super_types")
                                     .is_some_and(|labels| {

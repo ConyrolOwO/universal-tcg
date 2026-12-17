@@ -126,6 +126,7 @@ pub struct PlaySpecRef<'a> {
     pub entry_orientation: Option<Orientation>,
     pub concealed: Option<ConcealedPlaySpecRef<'a>>,
     pub extra_destination: Option<ExtraPlayDestinationRef<'a>>,
+    pub required_destination: Option<RequiredPlayDestinationRef<'a>>,
     pub timed_destination: Option<TimedPlayDestinationRef<'a>>,
     pub targets: Vec<TargetSpecRef<'a>>,
     pub declared_zone: Option<declared_zone::DeclaredZoneRef<'a>>,
@@ -139,7 +140,15 @@ pub struct PlaySpecRef<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RequiredPlayDestinationRef<'a> {
+    pub zone_kind: SymbolRef<'a>,
+    pub event: SymbolRef<'a>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObjectDisclosureRef<'a> {
+    pub trait_id: Option<SymbolRef<'a>>,
+    pub entry_orientation: Option<Orientation>,
     pub card_type: Option<SymbolRef<'a>>,
     pub keyword: Option<SymbolRef<'a>>,
     pub non_token: bool,
@@ -858,6 +867,7 @@ pub fn read_play_spec(
         "entry_orientation",
         "concealed",
         "extra_destination",
+        "required_destination",
         "timed_destination",
         "targets",
         "declared_zone",
@@ -903,6 +913,19 @@ pub fn read_play_spec(
     if extra_destination.is_some() && default.is_none() {
         return Err(invalid("extra_destination"));
     }
+    let required_destination = fields.optional_extension("required_destination", |value| {
+        let fields = reader
+            .node(value, "required_destination")?
+            .expect_tag("required_destination")?
+            .shape(&["zone_kind", "event"])?;
+        Ok(RequiredPlayDestinationRef {
+            zone_kind: fields.symbol("zone_kind", "zone")?,
+            event: fields.symbol("event", "event")?,
+        })
+    })?;
+    if required_destination.is_some() && default.is_none() {
+        return Err(invalid("required_destination"));
+    }
     let timed_destination =
         fields.optional_extension("timed_destination", |value| reader.timed_destination(value))?;
     if timed_destination.is_some() && default.is_none() {
@@ -930,6 +953,8 @@ pub fn read_play_spec(
             .node(value, "object_disclosure")?
             .expect_tag("object_disclosure")?
             .shape(&[
+                "trait_id",
+                "entry_orientation",
                 "card_type",
                 "keyword",
                 "non_token",
@@ -940,6 +965,11 @@ pub fn read_play_spec(
             fields.optional_extension("card_type", |value| reader.symbol(value, "card_type"))?;
         let keyword =
             fields.optional_extension("keyword", |value| reader.symbol(value, "keyword"))?;
+        let trait_id =
+            fields.optional_extension("trait_id", |value| reader.symbol(value, "trait"))?;
+        let entry_orientation = fields.optional_extension("entry_orientation", |value| {
+            orientation(value, "entry_orientation")
+        })?;
         let non_token = fields
             .optional_extension("non_token", |_| fields.boolean("non_token"))?
             .unwrap_or(false);
@@ -957,7 +987,7 @@ pub fn read_play_spec(
                 maximum: fields.number("maximum")?,
             })
         })?;
-        if allow_face_down && (card_type.is_some() || keyword.is_some())
+        if allow_face_down && (card_type.is_some() || keyword.is_some() || trait_id.is_some())
             || secondary.is_some_and(|secondary| {
                 secondary.maximum == 0
                     || !matches!(targets.as_slice(), [target] if target.count == [1, 1])
@@ -966,6 +996,8 @@ pub fn read_play_spec(
             return Err(invalid("object_disclosure"));
         }
         Ok(ObjectDisclosureRef {
+            trait_id,
+            entry_orientation,
             card_type,
             keyword,
             non_token,
@@ -1032,6 +1064,7 @@ pub fn read_play_spec(
         entry_orientation,
         concealed,
         extra_destination,
+        required_destination,
         timed_destination,
         targets,
         declared_zone,

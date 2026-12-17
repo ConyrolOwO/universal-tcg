@@ -1,0 +1,27 @@
+card: riftbound:brazen-buccaneer
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override:
+      kind: discount
+      adjustments:
+        - resource: energy
+          amount:
+            kind: multiply
+            left: {kind: constant, value: 2}
+            right:
+              kind: count
+              entities: {kind: register, name: discarded}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: object
+            action: {kind: discard}
+            candidates:
+              kind: all
+              filters:
+                - {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+                - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+            count: [0, 1]
+            bind: discarded

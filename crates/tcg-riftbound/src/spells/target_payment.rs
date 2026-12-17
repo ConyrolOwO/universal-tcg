@@ -89,12 +89,8 @@ pub(super) fn ordinary_target<'a, 'p>(spec: &'a PlaySpecRef<'p>) -> Option<&'a T
     let [target] = spec.targets.as_slice() else {
         return None;
     };
-    (target.stat_budget.is_none()
-        && (spec.additional_cost.is_none()
-            || super::buff_payment::free_buff_clause(spec).is_some())
-        && spec.chain_target.is_none()
-        && spec.ordered_pair.is_none())
-    .then_some(target)
+    (target.stat_budget.is_none() && spec.chain_target.is_none() && spec.ordered_pair.is_none())
+        .then_some(target)
 }
 
 pub(super) fn is_constrained_pair(target: &TargetSpecRef<'_>) -> bool {

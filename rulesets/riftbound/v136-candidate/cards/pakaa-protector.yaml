@@ -1,0 +1,56 @@
+card: riftbound:pakaa-protector
+effects:
+  - kind: triggered
+    id: rules-move
+    active_zones: [base, battlefield]
+    event:
+      event: move
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: inspect_prefix
+          player: {kind: actor}
+          zone: {kind: owned, zone: deck, owner: {kind: actor}}
+          max_count: 1
+          selection: {kind: reveal_then_automatic}
+          filter: {card_types: [unit], exclude_tokens: true}
+          selected_to: {kind: owned, zone: hand, owner: {kind: actor}}
+          remainder: {kind: to_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+        bind: revealed
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - {kind: has_outcome_destination, outcome: revealed}
+            - kind: zone_has_kind
+              zone: {kind: outcome_destination, outcome: revealed}
+              zone_kind: trash
+            - kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: matching
+                  filter:
+                    kind: all
+                    filters:
+                      - {kind: entity, entity: {kind: self}}
+                      - kind: any_of
+                        filters:
+                          - {kind: zone_kind, zone: base}
+                          - {kind: zone_kind, zone: battlefield}
+              right: {kind: constant, value: 0}
+        then:
+          - op: emit_intent
+            intent:
+              kind: add_modifier
+              target: {kind: self}
+              layer: add_might
+              modifier:
+                kind: stat
+                stat: might
+                operation: {kind: add}
+                amount: {kind: constant, value: 2}
+              duration: {kind: until_end_of_turn}
+        else: []

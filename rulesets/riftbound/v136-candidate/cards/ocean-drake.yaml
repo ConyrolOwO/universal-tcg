@@ -1,0 +1,38 @@
+card: riftbound:ocean-drake
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  extra_destination: {kind: uncontrolled_without, zone_kind: battlefield, card_type: unit}
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+    targets:
+      - bind: target
+        count: [0, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+            - kind: not
+              filter:
+                kind: any_of
+                filters:
+                  - {kind: printed_list_contains, field: tags, item_field: name, value: Dragon}
+                  - {kind: trait, trait_name: Dragon}
+    body:
+      - op: emit_intent
+        intent:
+          kind: return_to_owner
+          cards: {kind: target, bind: target}
+          zone: hand

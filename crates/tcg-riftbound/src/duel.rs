@@ -2621,6 +2621,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.facts.attached_this_turn.clear();
         self.facts.sacrifice_recalls_this_turn.clear();
         self.facts.unit_scoring_this_turn.clear();
+        self.facts.site_events_this_turn.clear();
         self.show_off.begin_turn();
         self.turn_effects.movement_locks.clear();
         self.turn_effects.death_watchers.clear();
@@ -2755,6 +2756,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             UnitScoringKind::Hold => ("battlefield_hold", "hold"),
             UnitScoringKind::Conquer => ("battlefield_conquer", "conquer"),
         };
+        // Keep the scoring site independent of the units that happened to
+        // participate. A hold and a conquest are distinct receipts.
+        if let Some(kind) = self.event_kind(site_event) {
+            self.facts
+                .site_events_this_turn
+                .insert((score.actor, score.site, u32::from(kind.0)));
+        }
         if let Some(kind) = self.event_kind(site_event)
             && let Some(site) = self
                 .battlefield_sources()
@@ -3128,8 +3136,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         for recall in &combat.recalls {
             self.move_host_attachments(recall.object, recall.base)?;
         }
+        let mut casualties = tcg_core::SeatMask::EMPTY;
         for event in combat.death_events() {
             let death = event.payload;
+            casualties = casualties.union(tcg_core::SeatMask::one(death.before.controller()));
             let captured = Event {
                 kind: event.kind,
                 intent_kind: event.intent_kind,
@@ -3149,6 +3159,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             };
             self.capture_death_event(&captured, death.before)?;
         }
+        self.capture_unit_deaths(casualties)?;
         self.recall_unattached_equipment()?;
         Ok(())
     }
@@ -4087,6 +4098,17 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
         self.board.view(world, self.services)
     }
 
+    fn grant_expressions<'s>(
+        &'s self,
+        world: &'s WorldState,
+        source: EntityRef,
+        staged_origin: Option<ZoneId>,
+    ) -> impl ExprHost + 's {
+        self.board
+            .view(world, self.services)
+            .with_staged_origin(source, staged_origin)
+    }
+
     fn play_cost_expressions<'s>(
         &'s self,
         world: &'s WorldState,
@@ -4132,6 +4154,12 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
     }
     fn is_attacking(&self, actor: SeatId, site: ZoneId) -> bool {
         self.services.facts.is_attacking(actor, site)
+    }
+    fn has_site_event(&self, actor: SeatId, zone: ZoneId, event: u32) -> bool {
+        self.services
+            .facts
+            .site_events_this_turn
+            .contains(&(actor, zone, event))
     }
     fn allows_unit_play(&self, world: &WorldState, actor: SeatId, zone: ZoneId) -> bool {
         !self
@@ -4664,6 +4692,9 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 (PrefixSelection::RevealThenAutomatic, PrefixRemainder::RandomizedBottom) => {
                     Some(deck_inspection::InspectionRoute::RevealAutomaticAndRecycle)
                 }
+                (PrefixSelection::RevealThenAutomatic, PrefixRemainder::ToZone(trash)) => Some(
+                    deck_inspection::InspectionRoute::RevealAutomaticAndTrash(*trash),
+                ),
                 _ => None,
             }
         {

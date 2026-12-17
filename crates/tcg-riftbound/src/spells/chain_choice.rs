@@ -591,7 +591,7 @@ impl<'p> Spells<'p> {
                 targets: &targets,
                 chain_target: Some(first),
             },
-            object_cost::AdditionalChoice::ChainCosts(costs),
+            object_cost::AdditionalChoice::ChainCosts(costs, None),
             selected,
         )?;
         plan.extra_chain_targets = chosen.into_iter().skip(1).collect();

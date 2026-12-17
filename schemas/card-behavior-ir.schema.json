@@ -5341,6 +5341,17 @@
             "null"
           ]
         },
+        "entry_orientation": {
+          "description": "Orientation on entry after the authenticated disclosure.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Orientation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "keyword": {
           "type": [
             "string",
@@ -5358,6 +5369,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "trait_id": {
+          "type": [
+            "string",
+            "null"
           ]
         }
       },
@@ -5892,6 +5909,17 @@
           "items": {
             "$ref": "#/$defs/RepeatCost"
           }
+        },
+        "required_destination": {
+          "description": "Restrict otherwise legal placements to a zone where the actor caused\nthe specified event this turn, including plays offered by another effect.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequiredPlayDestination"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "targets": {
           "type": "array",
@@ -6461,6 +6489,22 @@
         "active_zones",
         "filter",
         "body"
+      ]
+    },
+    "RequiredPlayDestination": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "zone_kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "zone_kind",
+        "event"
       ]
     },
     "ResourceDiscount": {

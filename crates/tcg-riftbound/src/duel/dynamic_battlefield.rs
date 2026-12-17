@@ -291,6 +291,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 id,
                 item,
                 field.map(|field| field.site),
+                self.show_off.disclosed_on(id),
             )?;
             Ok((entered, field))
         })();

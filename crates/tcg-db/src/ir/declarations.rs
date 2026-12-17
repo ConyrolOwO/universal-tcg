@@ -27,6 +27,10 @@ pub struct PlaySpec {
     /// Adds legal destinations for the default play.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_destination: Option<ExtraPlayDestination>,
+    /// Restrict otherwise legal placements to a zone where the actor caused
+    /// the specified event this turn, including plays offered by another effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_destination: Option<RequiredPlayDestination>,
     /// Adds zones containing a card of this type controlled by the actor.
     /// The added timing permits only destinations meeting that condition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +56,11 @@ pub struct PlaySpec {
 #[serde(deny_unknown_fields)]
 pub struct ObjectDisclosure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trait_id: Option<String>,
+    /// Orientation on entry after the authenticated disclosure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_orientation: Option<Orientation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyword: Option<String>,
@@ -70,6 +79,13 @@ pub struct DisclosureSecondarySelection {
     pub zone_kind: String,
     pub card_type: String,
     pub maximum: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredPlayDestination {
+    pub zone_kind: String,
+    pub event: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

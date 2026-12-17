@@ -1,0 +1,15 @@
+card: riftbound:rhasa-the-sunderer
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override:
+      kind: discount
+      adjustments:
+        - resource: energy
+          amount:
+            kind: count
+            entities:
+              kind: zone_members
+              zone: {kind: owned, zone: trash, owner: {kind: actor}}
+              filter: {kind: not, filter: {kind: entity, entity: {kind: self}}}

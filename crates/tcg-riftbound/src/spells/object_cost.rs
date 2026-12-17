@@ -192,6 +192,7 @@ pub(super) struct SpellObjectGroup {
     action: SpellObjectAction,
     optional: bool,
     candidates: Vec<EntityRef>,
+    targets: Option<Box<SpellTargetGroup>>,
 }
 
 #[derive(Clone, Copy)]
@@ -225,7 +226,7 @@ pub(super) enum AdditionalChoice {
         field: tcg_ir::play_spec::declared_zone::ZoneFirstChoice,
         costs: CostBundle,
     },
-    ChainCosts(CostBundle),
+    ChainCosts(CostBundle, Option<PaidSpellObject>),
     Object(PaidSpellObject),
     PaidDestroy {
         object: PaidSpellObject,
@@ -237,6 +238,7 @@ impl AdditionalChoice {
     pub(super) const fn object(&self) -> Option<PaidSpellObject> {
         match self {
             Self::Object(object) | Self::PaidDestroy { object, .. } => Some(*object),
+            Self::ChainCosts(_, object) => *object,
             _ => None,
         }
     }
@@ -256,7 +258,6 @@ impl Spells<'_> {
         };
         let gap = || SpellError::NeedsRule(SpellGapReason::Declaration);
         if matches!(origin, SpellOrigin::Concealed { .. })
-            || !spec.targets.is_empty()
             || spec.chain_target.is_some()
             || !spec.repeat_costs.is_empty()
         {
@@ -282,6 +283,13 @@ impl Spells<'_> {
             (ObjectCostActionRef::Destroy, [1, 1], None) => SpellObjectAction::Destroy,
             _ => return Err(gap()),
         };
+        if !spec.targets.is_empty()
+            && (action != SpellObjectAction::Exhaust
+                || count[0] != 1
+                || target_payment::ordinary_target(spec).is_none())
+        {
+            return Err(gap());
+        }
         Ok(Some(ObjectClause {
             action,
             filter: candidates.index,
@@ -294,6 +302,7 @@ impl Spells<'_> {
         world: &WorldState,
         eval: &EvalContext<'_, '_, impl ExprHost>,
         clause: ObjectClause,
+        targets: Option<SpellTargetGroup>,
     ) -> Result<PreviewStep, SpellError> {
         let locations = (0..world.seat_count())
             .filter_map(SeatId::new)
@@ -325,6 +334,7 @@ impl Spells<'_> {
             action: clause.action,
             optional: clause.optional,
             candidates,
+            targets: targets.map(Box::new),
         }))
     }
 
@@ -355,7 +365,7 @@ impl Spells<'_> {
                 preview.payment,
             )?));
         }
-        preview.finish_object(ballot.window, paid)
+        preview.finish_object(ballot.window, paid, next_request)
     }
 
     /// Exhaust finishes inside the ordinary payment transaction. Destroy pays
@@ -467,6 +477,7 @@ impl SpellPreview {
         self,
         window: Window,
         paid: Option<PaidSpellObject>,
+        next_request: NonZeroU32,
     ) -> Result<SpellDeclaration, SpellError> {
         self.check_chosen_object(self.option, paid)?;
         if !self.payment.can_continue() {
@@ -478,6 +489,18 @@ impl SpellPreview {
                 targets: Vec::new(),
             }));
         };
+        if let PreviewStep::Object(SpellObjectGroup {
+            targets: Some(group),
+            ..
+        }) = self.step
+        {
+            // Preserve one cost choice across all independently taxed
+            // executions. Payment happens only after every target is bound.
+            let ballot = SpellTargetBallot::new(next_request, self.option, window, *group);
+            return Ok(SpellDeclaration::ObjectTargets(Box::new(
+                SpellRepeatTargets::with_object(ballot, paid),
+            )));
+        }
         Ok(SpellDeclaration::ObjectReady(PreparedObjectSpell {
             spell: self.option,
             window,

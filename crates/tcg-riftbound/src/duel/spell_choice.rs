@@ -261,6 +261,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 Ok(PrioritySubmission::SpellTarget(ballot.request()))
             }
             SpellDeclaration::Target(ballot) => self.keep_show_off_target(ballot),
+            SpellDeclaration::ObjectTargets(pending) => {
+                let request = pending.request();
+                self.publish_repeat_target(*pending)?;
+                Ok(PrioritySubmission::SpellTarget(request))
+            }
             SpellDeclaration::ObjectCost(ballot) => {
                 let request = ballot.request();
                 self.rebuild_observers(Some(ballot.projection()))?;
@@ -702,6 +707,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             repeated,
         )?;
         drop(board);
+        if let Some(cost) = repeated.object_cost() {
+            self.capture_orientation_change(actor, cost.object)?;
+        }
         self.record_announced(actor, id, ordinal)?;
         self.invalidate_priority_ballot();
         if matches!(repeated.option().origin, SpellOrigin::Concealed { .. }) {

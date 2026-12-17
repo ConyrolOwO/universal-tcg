@@ -1,0 +1,26 @@
+card: riftbound:veteran-poro
+effects:
+  - kind: triggered
+    id: rules-weaponmaster
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit}
+    optional: true
+    targets:
+      - bind: equipment
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: gear}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+    body:
+      - op: dialect_op
+        op_id: resolve_weaponmaster
+        imm_args: [{kind: text, value: equipment}]

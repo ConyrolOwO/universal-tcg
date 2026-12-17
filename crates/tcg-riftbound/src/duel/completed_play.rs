@@ -183,9 +183,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 continue;
             };
             let immediate = name == "immediate_completed_play";
-            if immediate
-                && (!disclosed || !self.rules.triggers.card_observes(play.definition, kind))
-            {
+            if immediate && !self.rules.triggers.card_observes(play.definition, kind) {
                 continue;
             }
             let basis = board_event(kind, actor, None);
@@ -213,7 +211,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 |donor| !immediate || donor == play.object,
             )?;
             if immediate {
-                self.apply_immediate_adds(captures)?;
+                self.apply_immediate_entry(captures, play.object)?;
             } else {
                 captured.extend(captures);
                 self.capture_delayed_event(&event)?;

@@ -1,0 +1,27 @@
+card: riftbound:entrenched-boar
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  repeat_costs:
+    - id: voluntary_entry
+      cost: {stages: []}
+      max_repetitions: 1
+      extra_resolutions: 0
+  entry_after_cost: {cost: voluntary_entry, orientation: ready}
+effects:
+  - kind: triggered
+    id: rules
+    active_zones: [base, battlefield]
+    event:
+      event: immediate_completed_play
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {paid_components: [voluntary_entry]}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: restrictions
+          modifier: {kind: restrict, restriction: {kind: action, action: move}}
+          duration: {kind: until_end_of_turn}

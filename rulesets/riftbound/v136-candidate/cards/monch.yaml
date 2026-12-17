@@ -1,0 +1,40 @@
+card: riftbound:monch
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override:
+      kind: discount
+      adjustments:
+        - resource: energy
+          amount:
+            kind: if
+            condition: &enemy_stunned
+              kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: matching
+                  filter:
+                    kind: all
+                    filters:
+                      - {kind: card_type, card_type: unit}
+                      - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                      - {kind: not, filter: {kind: controlled_by, player: {kind: actor}}}
+                      - kind: compare
+                        comparison: {kind: greater}
+                        left: {kind: counter, entity: {kind: current_target}, counter: stunned}
+                        right: {kind: constant, value: 0}
+              right: {kind: constant, value: 0}
+            then: {kind: constant, value: 2}
+            else: {kind: constant, value: 0}
+          floor: 0
+static_abilities:
+  - id: rules
+    active_zones: [chain]
+    condition: *enemy_stunned
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

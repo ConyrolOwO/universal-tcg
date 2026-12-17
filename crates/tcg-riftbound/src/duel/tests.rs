@@ -58,6 +58,18 @@ mod batch6_replay;
 mod batch6_spells;
 #[path = "batch6_units.rs"]
 mod batch6_units;
+#[path = "batch7a_costs.rs"]
+mod batch7a_costs;
+#[path = "batch7a_deaths.rs"]
+mod batch7a_deaths;
+#[path = "batch7a_entry.rs"]
+mod batch7a_entry;
+#[path = "batch7a_spells.rs"]
+mod batch7a_spells;
+#[path = "batch7a_units.rs"]
+mod batch7a_units;
+#[path = "batch7a_weapons.rs"]
+mod batch7a_weapons;
 #[path = "battlefield_exchange_tests.rs"]
 mod battlefield_exchange_tests;
 #[path = "cards_batch1_cost_recall_tests.rs"]

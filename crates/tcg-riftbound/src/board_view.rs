@@ -130,6 +130,7 @@ pub struct BoardFacts {
     pub(crate) attached_this_turn: BTreeSet<EntityRef>,
     pub(crate) sacrifice_recalls_this_turn: BTreeSet<EntityRef>,
     pub(crate) unit_scoring_this_turn: BTreeSet<(EntityRef, u32)>,
+    pub(crate) site_events_this_turn: BTreeSet<(SeatId, ZoneId, u32)>,
     pub(crate) buff_layers: BTreeMap<EntityRef, u64>,
     pub(crate) buff_election: Option<crate::spells::buff_payment::BuffElection>,
     next_card_discounts: [(u32, u32); 2],
@@ -602,6 +603,7 @@ impl<'p> BoardModel<'p> {
             services,
             self_layers: true,
             play_card_type: None,
+            staged_origin: None,
         }
     }
 
@@ -793,9 +795,15 @@ pub struct BoardView<'a, 'p> {
     services: BoardServices<'a>,
     self_layers: bool,
     play_card_type: Option<(EntityRef, u32)>,
+    staged_origin: Option<(EntityRef, ZoneId)>,
 }
 
 impl<'p> BoardView<'_, 'p> {
+    pub(crate) fn with_staged_origin(mut self, source: EntityRef, origin: Option<ZoneId>) -> Self {
+        self.staged_origin = origin.map(|zone| (source, zone));
+        self
+    }
+
     pub(crate) fn with_play_card_type(mut self, source: EntityRef, card_type: u32) -> Self {
         self.play_card_type = Some((source, card_type));
         self
@@ -1205,6 +1213,11 @@ impl ExprHost for BoardView<'_, '_> {
 
     fn entity_zone(&self, entity: EntityRef) -> Option<ZoneId> {
         self.world.resolve_entity(entity)?;
+        if let Some((source, zone)) = self.staged_origin
+            && entity == source
+        {
+            return Some(zone);
+        }
         self.world
             .locate(entity.entity)
             .map(|location| location.zone)

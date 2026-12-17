@@ -825,6 +825,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn capture_death_events(&mut self, receipt: &BoardEffectReceipt) -> Result<()> {
+        let mut casualties = tcg_core::SeatMask::EMPTY;
         for event in receipt.death_events() {
             self.record_split_damage_death(event.payload);
             self.record_death_move(event.payload)?;
@@ -847,6 +848,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 lki: event.lki,
             };
             self.capture_death_event(&captured, before)?;
+            if event.payload.draft.kind == crate::battlefield_effects::PermanentKind::Unit {
+                casualties = casualties.union(tcg_core::SeatMask::one(before.controller()));
+            }
             // A death belongs to the last controller, while a deliberate kill
             // belongs to the player resolving the instruction (including a
             // delayed ability). Do not credit state-based lethal cleanup.
@@ -869,6 +873,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 )?;
                 self.append_trigger_captures(observers)?;
                 self.capture_delayed_with_snapshot(&killed, Some(before))?;
+            }
+        }
+        self.capture_unit_deaths(casualties)
+    }
+
+    /// One event per affected controller and simultaneous death window.
+    /// Only surviving sources see this event. Own-death abilities use the
+    /// individual last-known snapshot captured above.
+    pub(super) fn capture_unit_deaths(&mut self, casualties: tcg_core::SeatMask) -> Result<()> {
+        if casualties != tcg_core::SeatMask::EMPTY
+            && let Some(kind) = self.event_kind("unit_deaths")
+        {
+            for seat in (0..self.entry.world.seat_count()).filter_map(SeatId::new) {
+                if casualties.contains(seat) {
+                    self.capture_event(&board_event(kind, seat, None), |_, _| 0)?;
+                }
             }
         }
         Ok(())

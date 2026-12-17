@@ -636,7 +636,7 @@ impl Deployments<'_> {
                 actor: choice.actor,
                 source: choice.source,
             };
-            let price = self.discounted_object_price(
+            let price = Self::discounted_unit_price(
                 context.runes,
                 spec.card,
                 &grant.cost_override,
@@ -665,14 +665,18 @@ impl Deployments<'_> {
         ))
     }
 
-    fn discounted_object_price(
-        &self,
+    /// Share Energy and single-domain Power pricing with unconditional deployments.
+    pub(super) fn discounted_unit_price(
         runes: &RuneRules,
         definition: CardDefId,
         override_cost: &CostOverrideRef<'_>,
         eval: &EvalContext<'_, '_, impl ExprHost>,
         mut cost: BoxCost,
     ) -> Result<BoxCost, DeploymentError> {
+        // A free instructed play has no remaining printed domain to discount.
+        if cost.energy == 0 && matches!(cost.power, PowerRequirement::None) {
+            return Ok(cost);
+        }
         let unsupported = || DeploymentError::Unsupported(definition);
         let energy = u32::from(runes.energy().0);
         let power = match &cost.power {

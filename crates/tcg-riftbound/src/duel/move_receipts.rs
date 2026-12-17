@@ -5,6 +5,8 @@ use tcg_ir::vm::{TargetBindings, VmHost};
 use super::*;
 
 struct ImmediateAwards {
+    entry: Option<EntityRef>,
+    restriction: Option<(Origin, VmIntent)>,
     pools: ResourcePools,
     energy: ResourceId,
     power: ResourceId,
@@ -22,6 +24,21 @@ impl VmHost for ImmediateAwards {
         origin: Origin,
         intent: VmIntent,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        // Entry choices take effect before the next priority window. Only a
+        // restriction on the entering object can accompany these resource adds.
+        if let VmIntent::AddModifier {
+            target,
+            modifier: tcg_ir::vm::VmModifier::Restriction(_),
+            duration: tcg_ir::vm::Duration::UntilEndOfTurn,
+            ..
+        } = &intent
+            && self.entry == Some(*target)
+            && origin.source == *target
+            && self.restriction.is_none()
+        {
+            self.restriction = Some((origin, intent));
+            return Ok(HostStep::Complete(applied(1, None)));
+        }
         let VmIntent::AddResource {
             player,
             resource,
@@ -91,10 +108,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn apply_immediate_adds(&mut self, captures: Vec<CapturedTrigger>) -> Result<()> {
+        self.apply_immediate(captures, None)
+    }
+
+    pub(super) fn apply_immediate_entry(
+        &mut self,
+        captures: Vec<CapturedTrigger>,
+        entry: EntityRef,
+    ) -> Result<()> {
+        self.apply_immediate(captures, Some(entry))
+    }
+
+    fn apply_immediate(
+        &mut self,
+        captures: Vec<CapturedTrigger>,
+        entry: Option<EntityRef>,
+    ) -> Result<()> {
         if captures.is_empty() {
             return Ok(());
         }
         let mut host = ImmediateAwards {
+            entry,
+            restriction: None,
             pools: self.resources.clone(),
             energy: self.rules.runes.energy(),
             power: self.rules.runes.wild(),
@@ -124,6 +159,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if !matches!(vm.advance(&mut host, 32)?, Progress::Complete(_)) {
                 return Err(VmError::Malformed("immediate Add must complete synchronously").into());
             }
+        }
+        if let Some((origin, intent)) = host.restriction {
+            VmHost::emit(self, origin, intent)?;
         }
         self.resources = host.pools;
         Ok(())

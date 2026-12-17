@@ -27,6 +27,7 @@ pub(super) enum InspectionRoute {
     DrawAndTrash(ZoneId),
     RevealAndRecycle,
     RevealAutomaticAndRecycle,
+    RevealAutomaticAndTrash(ZoneId),
 }
 
 impl DeckInspection {
@@ -71,7 +72,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             {
                 PrefixSelection::LookThenOptionalDrawOne
             }
-            InspectionRoute::DrawAndTrash(_) => return Err(VmError::InvalidChoice.into()),
+            InspectionRoute::RevealAutomaticAndTrash(trash)
+                if self.zones().owned(player, SeatZone::Trash) == Some(trash) =>
+            {
+                PrefixSelection::RevealThenAutomatic
+            }
+            InspectionRoute::DrawAndTrash(_) | InspectionRoute::RevealAutomaticAndTrash(_) => {
+                return Err(VmError::InvalidChoice.into());
+            }
             InspectionRoute::RevealAndRecycle => PrefixSelection::LookThenOptionalRevealOne,
             InspectionRoute::RevealAutomaticAndRecycle => PrefixSelection::RevealThenAutomatic,
         };
@@ -265,7 +273,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             route,
             InspectionRoute::RevealAndRecycle | InspectionRoute::RevealAutomaticAndRecycle
         );
-        let automatic = matches!(route, InspectionRoute::RevealAutomaticAndRecycle);
+        let automatic = matches!(
+            route,
+            InspectionRoute::RevealAutomaticAndRecycle
+                | InspectionRoute::RevealAutomaticAndTrash(_)
+        );
         let exposed = if automatic || result.reveal_selected {
             result.selected.or_else(|| {
                 automatic
@@ -280,7 +292,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let mut rng = self.entry.rng.clone();
         let (remainder, destination) = match route {
-            InspectionRoute::DrawAndTrash(trash) => (result.remainder, trash),
+            InspectionRoute::DrawAndTrash(trash)
+            | InspectionRoute::RevealAutomaticAndTrash(trash) => (result.remainder, trash),
             InspectionRoute::RevealAndRecycle | InspectionRoute::RevealAutomaticAndRecycle => (
                 result.randomized_bottom(&mut rng)?,
                 zones
@@ -315,10 +328,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && let Window::Resolving(item) = self.turn.priority().window()
             && let Some(card) = world.resolve_entity(exposed)
         {
-            if draw.is_empty() {
+            if draw.is_empty() && randomized {
                 self.predict
                     .mark_public_deck_card(world, exposed, destination);
-            } else {
+            } else if !draw.is_empty() {
                 self.information.remember_public_hand_card(exposed, hand);
             }
             self.information_events
@@ -349,7 +362,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             winner: None,
             events,
         })?;
-        Ok(applied(count as i32, (count != 0).then_some(hand)))
+        // A single automatic reveal has one unambiguous destination even
+        // when it missed the filter. Empty inspections returned earlier.
+        Ok(applied(
+            count as i32,
+            if count != 0 {
+                Some(hand)
+            } else if automatic {
+                Some(destination)
+            } else {
+                None
+            },
+        ))
     }
 }
 

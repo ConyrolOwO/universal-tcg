@@ -210,6 +210,7 @@ pub enum SpellRepeatStep {
 struct Repetition {
     fee: Option<RepeatQuote>,
     concealed: Option<ConcealedRecord>,
+    object: Option<PaidSpellObject>,
 }
 
 /// One ordered target group per execution, all chosen before payment.
@@ -221,6 +222,18 @@ pub struct SpellRepeatTargets {
 }
 
 impl SpellRepeatTargets {
+    pub(super) fn with_object(ballot: SpellTargetBallot, object: PaidSpellObject) -> Self {
+        Self {
+            ballot,
+            repeat: Repetition {
+                fee: None,
+                concealed: None,
+                object: Some(object),
+            },
+            groups: Vec::new(),
+        }
+    }
+
     pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
         self.groups.iter().flatten().copied()
     }
@@ -261,6 +274,10 @@ pub struct PreparedRepeatedSpell {
 }
 
 impl PreparedRepeatedSpell {
+    pub(crate) fn object_cost(&self) -> Option<PaidSpellObject> {
+        self.repeat.object
+    }
+
     pub const fn option(&self) -> SpellOption {
         self.option
     }
@@ -365,6 +382,7 @@ impl<'p> Spells<'p> {
         let repeat = Repetition {
             fee,
             concealed: None,
+            object: None,
         };
         let group = self.repeat_target_group(context, priority, ballot.option, repeat, &[])?;
         let targets = SpellTargetBallot::new(target_request, ballot.option, ballot.window, group);
@@ -388,6 +406,7 @@ impl<'p> Spells<'p> {
         let repeat = Repetition {
             fee: None,
             concealed,
+            object: None,
         };
         let group = self.repeat_target_group(context, priority, ballot.option, repeat, &[])?;
         Ok(SpellRepeatTargets {
@@ -594,7 +613,7 @@ impl<'p> Spells<'p> {
                 targets: &repeated.groups[..1],
                 chain_target: None,
             },
-            object_cost::AdditionalChoice::ChainCosts(costs),
+            object_cost::AdditionalChoice::ChainCosts(costs, repeat.object),
             selected,
         )?;
         for group in repeated.groups.iter().skip(1) {
@@ -671,6 +690,7 @@ impl<'p> Spells<'p> {
             Repetition {
                 fee: None,
                 concealed: None,
+                object: None,
             },
             &[],
         )

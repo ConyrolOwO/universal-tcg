@@ -1,0 +1,33 @@
+card: riftbound:demacian-illuminators
+effects:
+  - kind: triggered
+    id: rules-friendly-death-batch
+    active_zones: [base, battlefield]
+    event: {event: unit_deaths, player: {kind: actor}}
+    targets: &friendly_unit
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+            - {kind: controlled_by, player: {kind: actor}}
+    body: &buff
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets: {kind: target, bind: ally}
+          counter: buff
+          amount: {kind: constant, value: 1}
+  # CR 383.2.c.3. A departing source sees its own death via LKI only.
+  - kind: triggered
+    id: rules-own-death
+    active_zones: [base, battlefield]
+    event:
+      event: unit_dies
+      subject: {kind: entity, entity: {kind: self}}
+    capture: source_last_known
+    targets: *friendly_unit
+    body: *buff

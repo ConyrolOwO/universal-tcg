@@ -707,6 +707,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.refresh_witness_layers()?;
         self.board_resolution.affects_lethality(actor);
         self.rebuild_observers(None)?;
+        // The Equipment tag still applies while the attached card's Equip
+        // ability is inactive. The attaching player may differ from the host's controller.
+        if let Some(kind) = self.event_kind("equipment_attached")
+            && let Some(controller) = self.controller(host)
+            && self
+                .card_definition(gear)
+                .and_then(|id| self.pack.cards.get(id.0 as usize))
+                .and_then(|card| crate::board_view::printed_list(self.pack, card, "tags"))
+                .is_some_and(|tags| tags.contains(&"Equipment"))
+        {
+            let mut event = board_event(kind, actor, None);
+            event.payload.subject = Some(TriggerSubject {
+                object: host,
+                controller,
+            });
+            self.capture_event(&event, |_, _| 0)?;
+        }
         Ok(applied(1, Some(destination)))
     }
 }

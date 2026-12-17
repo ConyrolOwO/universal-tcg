@@ -1,0 +1,8 @@
+card: riftbound:incorrigible-construct
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  object_disclosure:
+    trait_id: Mech
+    entry_orientation: ready

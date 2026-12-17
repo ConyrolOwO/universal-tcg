@@ -60,6 +60,9 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
     let mut scope = Scope::default();
     check_targets(ctx, &mut scope, &play.targets)?;
     if let Some(disclosure) = &play.object_disclosure {
+        if let Some(trait_id) = &disclosure.trait_id {
+            ctx.require("trait", trait_id)?;
+        }
         if let Some(card_type) = &disclosure.card_type {
             ctx.require("card_type", card_type)?;
         }
@@ -67,7 +70,9 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
             ctx.require("keyword", keyword)?;
         }
         if disclosure.allow_face_down
-            && (disclosure.card_type.is_some() || disclosure.keyword.is_some())
+            && (disclosure.card_type.is_some()
+                || disclosure.keyword.is_some()
+                || disclosure.trait_id.is_some())
         {
             return Err(invalid(
                 "a face-down choice cannot depend on hidden properties",
@@ -84,6 +89,13 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
                 ));
             }
         }
+    }
+    if let Some(destination) = &play.required_destination {
+        if play.default.is_none() {
+            return Err(invalid("a required destination needs a default play route"));
+        }
+        ctx.require("zone", &destination.zone_kind)?;
+        ctx.require("event", &destination.event)?;
     }
     if let Some(destination) = &play.timed_destination {
         if play.default.is_none() {
