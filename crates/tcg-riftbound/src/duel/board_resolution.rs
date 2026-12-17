@@ -51,6 +51,7 @@ impl CombatChoice {
 
 #[derive(Clone)]
 pub(super) enum PaidCardDestroy {
+    Resource(AddedLegendResource, EntityRef),
     Spell(PendingSpellDestroy),
     Deployment(Box<PendingDeploymentDestroy>),
 }
@@ -58,6 +59,7 @@ pub(super) enum PaidCardDestroy {
 impl PaidCardDestroy {
     fn source_and_target(&self) -> (SeatId, EntityRef, EntityRef) {
         match self {
+            Self::Resource(added, object) => (added.actor, added.source, *object),
             Self::Spell(paid) => {
                 let option = paid.option();
                 (option.actor, option.source, paid.target())
@@ -135,7 +137,10 @@ impl Resolution {
     }
 
     pub(super) fn waiting_deployment_cost(&self) -> bool {
-        matches!(self.card_cost, Some(PaidCardDestroy::Deployment(_)))
+        matches!(
+            self.card_cost,
+            Some(PaidCardDestroy::Deployment(_) | PaidCardDestroy::Resource(_, _))
+        )
     }
 
     pub(super) fn waiting_card_cost(&self) -> bool {
@@ -436,6 +441,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             DeathProgress::Applied(receipt) => {
                 self.commit_death_receipt(&receipt)?;
                 let submission = match paid {
+                    PaidCardDestroy::Resource(mut added, object) => {
+                        added
+                            .receipt
+                            .stages
+                            .push(vec![tcg_core::play::PaymentFact::Objects {
+                                action: crate::spells::SpellObjectAction::Destroy as u16,
+                                selected: vec![object],
+                            }]);
+                        PrioritySubmission::LegendResource(added)
+                    }
                     PaidCardDestroy::Spell(cost) => PrioritySubmission::Spell(
                         self.announce_paid_spell_destroy(&cost, &receipt)?,
                     ),

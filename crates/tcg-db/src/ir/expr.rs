@@ -53,6 +53,11 @@ pub enum EntitySetExpr {
         zone: ZoneExpr,
         filter: Box<FilterExpr>,
     },
+    /// First N cards in zone order. A short zone yields all its current members.
+    ZonePrefix {
+        zone: ZoneExpr,
+        count: u16,
+    },
 }
 
 /// 读取玩家身份或从实体关系取得玩家。

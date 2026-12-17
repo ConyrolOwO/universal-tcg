@@ -1,0 +1,13 @@
+card: riftbound:poppy-defender-of-the-meek
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+  timed_destination: {timing: reaction, zone_kind: battlefield, card_type: unit}
+  repeat_costs:
+    - id: exchange_energy
+      cost:
+        stages:
+          - payments:
+              - {kind: resource, resource: experience, amount: {kind: constant, value: 3}}
+      max_repetitions: 1

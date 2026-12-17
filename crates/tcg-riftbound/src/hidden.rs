@@ -62,6 +62,7 @@ pub struct HideOption {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HiddenSite {
     pub control: BattlefieldControl,
+    pub waive_cost: bool,
     pub capacity: u16,
     pub can_reveal: bool,
 }
@@ -71,6 +72,7 @@ impl From<BattlefieldControl> for HiddenSite {
         Self {
             control,
             capacity: 1,
+            waive_cost: false,
             can_reveal: true,
         }
     }
@@ -86,6 +88,17 @@ pub struct HideWindow<'a, T> {
     pub priority: &'a Priority<T>,
     pub turn: u32,
     pub sites: &'a [HiddenSite],
+}
+
+impl<T> HideWindow<'_, T> {
+    fn price(&self, site: ZoneId) -> u32 {
+        u32::from(
+            !self
+                .sites
+                .iter()
+                .any(|entry| entry.control.site == site && entry.waive_cost),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -230,7 +243,10 @@ impl<'p> HiddenCards<'p> {
                         site,
                     };
                     if self.plan(context, window, choice).is_ok() {
-                        options.push(HideOption { choice, power: 1 });
+                        options.push(HideOption {
+                            choice,
+                            power: window.price(site),
+                        });
                     }
                 }
             }
@@ -245,7 +261,10 @@ impl<'p> HiddenCards<'p> {
         choice: HideChoice,
     ) -> Result<HideOption, HideError> {
         self.plan(context, window, choice)?;
-        Ok(HideOption { choice, power: 1 })
+        Ok(HideOption {
+            choice,
+            power: window.price(choice.site),
+        })
     }
 
     /// The trusted observer supplies a preceding alias only if the other seat
@@ -481,7 +500,7 @@ impl<'p> HiddenCards<'p> {
                 &BoxCost {
                     energy: 0,
                     power: PowerRequirement::OneOf {
-                        amount: 1,
+                        amount: window.price(site),
                         domains: domains.to_vec(),
                     },
                 },

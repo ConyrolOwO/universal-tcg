@@ -70,6 +70,18 @@ mod batch7a_spells;
 mod batch7a_units;
 #[path = "batch7a_weapons.rs"]
 mod batch7a_weapons;
+#[path = "batch8_accelerate.rs"]
+mod batch8_accelerate;
+#[path = "batch8_auras.rs"]
+mod batch8_auras;
+#[path = "batch8_costs.rs"]
+mod batch8_costs;
+#[path = "batch8_entry.rs"]
+mod batch8_entry;
+#[path = "batch8_hidden.rs"]
+mod batch8_hidden;
+#[path = "batch8_triggers.rs"]
+mod batch8_triggers;
 #[path = "battlefield_exchange_tests.rs"]
 mod battlefield_exchange_tests;
 #[path = "cards_batch1_cost_recall_tests.rs"]

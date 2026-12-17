@@ -358,9 +358,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<PrioritySubmission> {
         // Offer only object payments affordable with the resources now held.
         // A unit killed to pay this price cannot fund its own deployment (357).
-        if !choice.accelerate
-            && let Some(request) = self.offer_deployment_object(choice)?
-        {
+        if let Some(request) = self.offer_deployment_object(choice, acceleration)? {
             return Ok(PrioritySubmission::DeploymentObject(request));
         }
         if let Some(pending) = self.quote_deployment_payment(choice, acceleration)? {

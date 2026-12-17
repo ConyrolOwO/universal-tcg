@@ -26,6 +26,7 @@ pub const DESTROY_TRIGGER_FEE: u16 = 0x2d3;
 pub const REMOVE_BUFF_TRIGGER_FEE: u16 = 0x2d6;
 pub const BANISH_SOURCE_TRIGGER_FEE: u16 = 0x2b3;
 const EXHAUST_SOURCE: u16 = 0x39;
+const RECYCLE_SOURCE: u16 = 0x3a;
 
 struct TriggerFee {
     price: BoxCost,
@@ -161,6 +162,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let payable = self.can_fund_trigger_fee(&capture, &fee)?
             && (!capture.has_declaration() || self.has_minimum_trigger_targets(&capture)?);
+        // An obligatory source cost has no decline ballot. Recheck the
+        // incarnation after earlier members of the trigger group have paid.
+        if !capture.optional {
+            if !payable {
+                self.remove_unavailable_trigger(index)?;
+                return Ok(None);
+            }
+            let object =
+                fee.objects
+                    .as_ref()
+                    .and_then(|objects| match objects.candidates.as_slice() {
+                        [only] if objects.action == RECYCLE_SOURCE => Some((objects.action, *only)),
+                        _ => None,
+                    });
+            let announcement = Announcement {
+                accepted: true,
+                targets: TargetBindings::new(),
+                payment: None,
+            };
+            return match self.commit_trigger_fee(index, announcement, 0, object)? {
+                TriggerTargetSubmission::Finished { .. } => Ok(None),
+                TriggerTargetSubmission::Choice(prompt) => Ok(Some(prompt)),
+            };
+        }
         if fee.price.energy == 0
             && fee.price.power == PowerRequirement::None
             && capture.has_declaration()
@@ -698,6 +723,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     *self = next;
                     return Ok(result);
                 }
+                RECYCLE_SOURCE => {
+                    let deck = pack_symbol(next.pack, "zone", "deck")
+                        .ok_or(MatchError::MissingSymbol("deck"))?;
+                    next.return_to_owners(actor, &[selected], deck)?;
+                }
                 BANISH_SOURCE_TRIGGER_FEE => {
                     let banish = pack_symbol(next.pack, "zone", "banish")
                         .ok_or(MatchError::MissingSymbol("banish"))?;
@@ -732,7 +762,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn resource_trigger_fee(&self, capture: &CapturedTrigger) -> Result<Option<TriggerFee>> {
-        if !capture.optional || !capture.payment_required {
+        if !capture.payment_required {
             return Ok(None);
         }
         if let Some((resource, amount)) = capture.reflexive_fee() {
@@ -871,6 +901,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     let actor = capture.origin.actor;
                     let source = capture.origin.source;
                     let banish = eval.zone(destination.index)?;
+                    if !capture.optional
+                        && capture.last_known.is_some()
+                        && self.zones().owned(actor, SeatZone::Deck) == Some(banish)
+                    {
+                        let mut legal = Vec::new();
+                        if let Some(arrived) = self.world().bind_entity(source.entity)
+                            && self.world().same_object(arrived, source)
+                            && self.owner(arrived) == Some(actor)
+                            && self.entity_zone(arrived)
+                                == self.zones().owned(actor, SeatZone::Trash)
+                            && eval.filter(candidates.index, arrived)?
+                        {
+                            legal.push(arrived);
+                        }
+                        available &= !legal.is_empty();
+                        objects = Some(TriggerFeeObjects {
+                            action: RECYCLE_SOURCE,
+                            candidates: legal,
+                        });
+                        continue;
+                    }
                     if self.zones().owned(actor, SeatZone::Banish) != Some(banish) {
                         return Ok(None);
                     }

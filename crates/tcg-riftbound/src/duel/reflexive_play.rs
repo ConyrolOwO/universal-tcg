@@ -134,11 +134,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Err(MatchError::InvalidTriggerChoice.into());
         }
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
@@ -212,11 +210,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .map(|at| at.zone)
                 == Some(staged.chain)
         {
-            let board = self.board.spells(BoardServices {
-                history: self.turn.history(),
-                resources: None,
-                facts: &self.facts,
-            });
+            let board =
+                self.board
+                    .spells_for_play(self.turn.history(), &self.facts, &self.resources);
             self.rules.spells.instructed_targets(
                 &SpellContext {
                     world: &mut self.entry.world,
@@ -316,11 +312,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
         priority.check_instructed_announcement(parent, actor)?;
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let cast = self.rules.spells.pay_instructed_spell(
             &mut SpellContext {
                 world: &mut self.entry.world,

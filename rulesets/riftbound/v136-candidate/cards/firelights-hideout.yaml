@@ -1,0 +1,17 @@
+card: riftbound:firelights-hideout
+effects:
+  - kind: triggered
+    id: rules-conquer
+    active_zones: [battlefields]
+    event:
+      event: battlefield_conquer
+      subject: {kind: entity, entity: {kind: self}}
+    capture: event_actor
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_play_modifier_until_turn_end
+          player: {kind: actor}
+          card_type: unit
+          next_only: true
+          modifier: {kind: grant_keyword, keyword: Accelerate}

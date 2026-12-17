@@ -1,0 +1,38 @@
+card: riftbound:here-to-help
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: locked_zone
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: offer_play
+        player: {kind: actor}
+        optional: true
+        grant:
+          id: controlled_battlefields
+          origin_zones: [hand]
+          target_filter: {kind: card_type, card_type: unit}
+          timing: {kind: immediate}
+          cost_override:
+            kind: discount
+            adjustments:
+              - {resource: energy, amount: {kind: constant, value: 3}, floor: 0}
+          duration: {kind: static}

@@ -49,11 +49,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let request = self.next_priority_request()?;
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let cache = &self.entry.observers[usize::from(actor.index())];
         let step = self.rules.spells.declare_chain_spell(
             &mut SpellContext {

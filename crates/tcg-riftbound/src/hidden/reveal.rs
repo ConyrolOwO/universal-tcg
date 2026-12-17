@@ -71,7 +71,12 @@ pub type HiddenUnitOption = HiddenPermanentOption;
 
 pub(crate) enum RevealRoute<'a> {
     Ordinary(DeploymentKind),
-    Accelerated(&'a RuneRules, play::CostBundle),
+    Paid {
+        kind: DeploymentKind,
+        runes: &'a RuneRules,
+        costs: play::CostBundle,
+        accelerated: bool,
+    },
 }
 
 pub struct HiddenUnitWindow<'a> {
@@ -210,9 +215,14 @@ impl HiddenCards<'_> {
         {
             return Err(RevealUnitError::Ineligible);
         }
-        let (kind, runes, mut costs) = match route {
-            RevealRoute::Ordinary(kind) => (kind, None, play::CostBundle::default()),
-            RevealRoute::Accelerated(runes, costs) => (DeploymentKind::Unit, Some(runes), costs),
+        let (kind, runes, mut costs, accelerated) = match route {
+            RevealRoute::Ordinary(kind) => (kind, None, play::CostBundle::default(), false),
+            RevealRoute::Paid {
+                kind,
+                runes,
+                costs,
+                accelerated,
+            } => (kind, Some(runes), costs, accelerated),
         };
         let (definition, grant) = self.permanent_grant(world, window, choice, record, kind)?;
         costs.stages.push(vec![reveal_payment(record)]);
@@ -245,7 +255,7 @@ impl HiddenCards<'_> {
                 turn_player: priority.active(),
             },
             kind,
-            runes.is_some(),
+            accelerated,
         );
         let chain = priority
             .announce_immediate(choice.actor, Timing::Reaction, item.into())

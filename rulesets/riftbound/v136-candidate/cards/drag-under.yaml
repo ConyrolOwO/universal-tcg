@@ -1,0 +1,33 @@
+card: riftbound:drag-under
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override:
+      kind: discount
+      adjustments:
+        - resource: energy
+          amount:
+            kind: if
+            condition:
+              kind: zone_equals
+              left: {kind: entity_zone, entity: {kind: self}}
+              right: {kind: owned, zone: hand, owner: {kind: actor}}
+            then: {kind: constant, value: 0}
+            else: {kind: constant, value: 2}
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: destroy
+          cards: {kind: target, bind: target}

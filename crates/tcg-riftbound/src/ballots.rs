@@ -44,6 +44,7 @@ pub const ACCELERATE: u16 = 1;
 pub const REVEALED_UNIT: u16 = 2;
 pub const GEAR_REACTION: u16 = 1;
 pub const GEAR_CONCEALED: u16 = 1 << 1;
+pub const GEAR_WAIVE_ENERGY: u16 = 1 << 2;
 pub const SPELL_FLOW: u16 = 1 << 2;
 pub const SPELL_CONCEALED: u16 = 1 << 3;
 pub const NO_ZONE: u16 = u16::MAX;
@@ -266,8 +267,10 @@ impl PriorityAction {
                 aux: u16::from(option.choice.destination.0),
                 flags: match option.kind {
                     DeploymentKind::Unit => option.acceleration as u16,
-                    DeploymentKind::Gear if option.timing == Timing::Reaction => GEAR_REACTION,
-                    _ => 0,
+                    DeploymentKind::Gear => {
+                        (u16::from(option.timing == Timing::Reaction) * GEAR_REACTION)
+                            | (u16::from(option.choice.accelerate) * GEAR_WAIVE_ENERGY)
+                    }
                 },
                 ..ActionSpec::default()
             },

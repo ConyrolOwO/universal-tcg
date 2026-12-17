@@ -119,7 +119,8 @@ impl SpendContext {
 pub struct LegendResourceAction {
     pub source: EntityRef,
     pub scope: SpendingScope,
-    /// The chosen card in the actor's trash, paid immediately with the exhaust.
+    /// Additional object alongside Exhaust. The signed action selects a
+    /// card to banish from trash or a permanent to destroy.
     pub banish: Option<EntityRef>,
 }
 
@@ -186,6 +187,7 @@ impl From<EvalError> for LegendResourceError {
 
 #[derive(Clone)]
 struct SignedActivation<'p> {
+    destroy: Option<u32>,
     spec: ActivationSpecRef<'p>,
     scope: SpendingScope,
     resource: ResourceId,
@@ -235,7 +237,11 @@ impl SignedActivation<'_> {
         {
             return Ok(Vec::new());
         }
-        if eval.player(self.credit_player)? != actor || eval.int(self.credit_amount)? != 1 {
+        let amount = eval.int(self.credit_amount)?;
+        if eval.player(self.credit_player)? != actor
+            || amount <= 0
+            || self.destroy.is_none() && amount != 1
+        {
             return Err(LegendResourceError::InvalidActivation(self.spec.card));
         }
         let action = |banish| LegendResourceAction {
@@ -243,6 +249,23 @@ impl SignedActivation<'_> {
             scope: self.scope,
             banish,
         };
+        if let Some(filter) = self.destroy {
+            let mut options = Vec::new();
+            for zone in zones
+                .owned(actor, SeatZone::Base)
+                .into_iter()
+                .chain(zones.active_battlefields(world))
+            {
+                for &entity in world.members(zone).unwrap_or_default() {
+                    if let Some(object) = world.bind_entity(entity)
+                        && eval.filter(filter, object)?
+                    {
+                        options.push(action(Some(object)));
+                    }
+                }
+            }
+            return Ok(options);
+        }
         let Some(cost) = self.banish else {
             return Ok(vec![action(None)]);
         };
@@ -290,12 +313,14 @@ impl<'p> LegendResources<'p> {
         });
         let mut activations = BTreeMap::new();
         let gear_type = pack_symbol(pack, "card_type", "gear");
+        let unit_type = pack_symbol(pack, "card_type", "unit");
         let legend_type = pack_symbol(pack, "card_type", "legend");
         for (index, definition) in pack.cards.iter().enumerate() {
             let key = pack.strings[definition.card_id.to_native() as usize].as_str();
             let legend = legend_type.is_some_and(|kind| crate::has_type(definition, kind));
             let gear = gear_type.is_some_and(|kind| crate::has_type(definition, kind));
-            if !legend && !gear {
+            let unit = unit_type.is_some_and(|kind| crate::has_type(definition, kind));
+            if !legend && !gear && !unit {
                 continue;
             }
             let card = CardDefId(index as u32);
@@ -314,6 +339,18 @@ impl<'p> LegendResources<'p> {
                         || legend && spec.id.value == "rules-credit-unit-or-gear"
                 }) else {
                     continue;
+                };
+                let timing = if unit {
+                    let TimingRef::ImmediateNamed(symbol) = spec.timing else {
+                        continue;
+                    };
+                    if symbol.name != "action" || !spec.allow_consumed_source {
+                        continue;
+                    }
+                    u16::try_from(symbol.id)
+                        .map_err(|_| LegendResourceError::InvalidActivation(card))?
+                } else {
+                    timing
                 };
                 let (scope, resource) = if legend {
                     let Some(PaymentRef::Credit { resource, .. }) = spec
@@ -339,13 +376,17 @@ impl<'p> LegendResources<'p> {
                     };
                     (scope, ResourceId(id))
                 } else {
-                    let Some(resource) = board_credit(&spec, timing, key == "riftbound:gold")
+                    let Some(resource) =
+                        board_credit(&spec, timing, unit || key == "riftbound:gold")
                     else {
                         continue;
                     };
                     (SpendingScope::Board, resource)
                 };
-                let activation = checked_activation(spec, scope, resource, timing)?;
+                let mut activation = checked_activation(spec, scope, resource, timing)?;
+                if unit {
+                    activation.destroy = activation.consume.take();
+                }
                 if activations.insert(card, activation).is_some() {
                     return Err(LegendResourceError::InvalidActivation(card));
                 }
@@ -371,7 +412,21 @@ impl<'p> LegendResources<'p> {
         if !priority.allows(actor, Timing::Resource) {
             return Ok(Vec::new());
         }
-        self.payment_options(world, actor, board, payment)
+        let mut actions = self.payment_options(world, actor, board, payment)?;
+        if payment.is_none() && !priority.allows(actor, Timing::Action) {
+            actions.retain(|action| self.destroy_cost(world, *action).is_none());
+        }
+        Ok(actions)
+    }
+
+    pub(crate) fn destroy_cost(
+        &self,
+        world: &WorldState,
+        action: LegendResourceAction,
+    ) -> Option<EntityRef> {
+        self.live_activation(world, action.source)?
+            .destroy
+            .and(action.banish)
     }
 
     pub(crate) fn payment_options(
@@ -393,7 +448,9 @@ impl<'p> LegendResources<'p> {
                 let Some(activation) = self.live_activation(world, source) else {
                     continue;
                 };
-                if payment.is_none_or(|context| activation.scope.permits(context)) {
+                if payment.is_none_or(|context| {
+                    activation.destroy.is_none() && activation.scope.permits(context)
+                }) {
                     options.extend(
                         activation.actions(self.pack, board, world, self.zones, actor, source)?,
                     );
@@ -412,7 +469,10 @@ impl<'p> LegendResources<'p> {
         action: LegendResourceAction,
         board: &impl DeploymentState,
     ) -> Result<AddedLegendResource, LegendResourceError> {
-        if !priority.allows(actor, Timing::Resource) {
+        if !priority.allows(actor, Timing::Resource)
+            || (self.destroy_cost(world, action).is_some()
+                && !priority.allows(actor, Timing::Action))
+        {
             return Err(PlayError::Timing.into());
         }
         let added = self.commit_activation(world, pools, actor, action, board)?;
@@ -483,17 +543,40 @@ impl<'p> LegendResources<'p> {
         } else {
             None
         };
+        let timing = if let TimingRef::ImmediateNamed(symbol) = activation.spec.timing {
+            u16::try_from(symbol.id)
+                .map_err(|_| LegendResourceError::InvalidActivation(activation.spec.card))?
+        } else {
+            self.timing
+        };
+        let amount = if activation.destroy.is_none() {
+            1
+        } else {
+            let host = board.expressions(world);
+            let eval = EvalContext {
+                program: activation.spec.program(),
+                pack: self.pack,
+                host: &host,
+                registers: &EMPTY_BINDINGS,
+                inputs: &EMPTY_BINDINGS,
+                targets: &EMPTY_TARGETS,
+                actor,
+                source: action.source,
+            };
+            u32::try_from(eval.int(activation.credit_amount)?)
+                .map_err(|_| LegendResourceError::InvalidActivation(activation.spec.card))?
+        };
         stage.push(Payment::Credit {
             seat: actor,
             resource: activation.resource,
-            amount: 1,
+            amount,
         });
         let request = PlayRequest {
             actor,
             source: action.source,
             grant: activation
                 .spec
-                .payment_grant(self.timing)
+                .payment_grant(timing)
                 .map_err(LegendResourceError::Declaration)?,
             modes: Vec::new(),
             targets: Vec::new(),
@@ -502,7 +585,7 @@ impl<'p> LegendResources<'p> {
             },
         };
         let policy = ExhaustLegend {
-            timing: self.timing,
+            timing,
             source: action.source,
             actor,
             consume: activation.consume,
@@ -838,6 +921,7 @@ fn checked_activation(
     }
     let (candidates, credit_player, credit_amount) = (candidates.index, player.index, amount.index);
     Ok(SignedActivation {
+        destroy: None,
         spec,
         scope,
         resource,

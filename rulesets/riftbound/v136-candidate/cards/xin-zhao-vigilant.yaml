@@ -1,0 +1,19 @@
+card: riftbound:xin-zhao-vigilant
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-ready
+    active_zones: [chain]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left: {kind: count, entities: {kind: matching, filter: {kind: all, filters: [{kind: controlled_by, player: {kind: actor}}, {kind: card_type, card_type: unit}, {kind: in_zone, zone: {kind: owned, zone: base, owner: {kind: actor}}}]}}}
+      right: {kind: constant, value: 2}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

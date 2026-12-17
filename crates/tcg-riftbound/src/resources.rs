@@ -105,6 +105,12 @@ impl RuneAction {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PowerRequirement {
     None,
+    /// An additional fixed-domain requirement paid alongside a different box.
+    Additional {
+        base: Box<PowerRequirement>,
+        domain: RuneDomain,
+        amount: u32,
+    },
     /// A printed box can be paid using any combination of these domains.
     OneOf {
         amount: u32,
@@ -121,6 +127,7 @@ pub enum PowerRequirement {
 impl PowerRequirement {
     pub(crate) fn printed(&self) -> (u32, &[RuneDomain]) {
         match self {
+            Self::Additional { base, .. } => base.printed(),
             Self::None => (0, &[]),
             Self::OneOf { amount, domains } => (*amount, domains),
             Self::Adjusted {
@@ -131,6 +138,7 @@ impl PowerRequirement {
 
     pub(crate) fn rainbow(&self) -> u32 {
         match self {
+            Self::Additional { base, .. } => base.rainbow(),
             Self::Adjusted { rainbow, .. } => *rainbow,
             _ => 0,
         }
@@ -138,17 +146,30 @@ impl PowerRequirement {
 
     pub(crate) fn deflect_credit(&self) -> u32 {
         match self {
+            Self::Additional { base, .. } => base.deflect_credit(),
             Self::Adjusted { deflect_credit, .. } => *deflect_credit,
             _ => 0,
         }
     }
 
     pub(crate) fn total(&self) -> u32 {
+        if let Self::Additional { base, amount, .. } = self {
+            return base.total().saturating_add(*amount);
+        }
         self.printed().0.saturating_add(self.rainbow())
     }
 
     pub(crate) fn with_printed(&self, printed: u32, domains: Vec<RuneDomain>) -> Self {
         match self {
+            Self::Additional {
+                base,
+                domain,
+                amount,
+            } => Self::Additional {
+                base: Box::new(base.with_printed(printed, domains)),
+                domain: *domain,
+                amount: *amount,
+            },
             Self::Adjusted {
                 rainbow,
                 deflect_credit,
@@ -168,6 +189,17 @@ impl PowerRequirement {
     }
 
     pub(crate) fn reduce(&mut self, amount: u32) -> u32 {
+        if let Self::Additional {
+            base,
+            amount: extra,
+            ..
+        } = self
+        {
+            let used = base.reduce(amount);
+            let additional = (*extra).min(amount - used);
+            *extra -= additional;
+            return used + additional;
+        }
         if amount == 0 {
             return 0;
         }
@@ -187,6 +219,13 @@ impl PowerRequirement {
     }
 
     pub(crate) fn adjust_rainbow(&mut self, increase: u32, discount: u32) {
+        if let Self::Additional { base, amount, .. } = self {
+            let remaining = discount.saturating_sub(base.total().saturating_add(increase));
+            let extra = remaining.min(*amount);
+            *amount -= extra;
+            base.adjust_rainbow(increase, discount - extra);
+            return;
+        }
         let (printed, domains) = self.printed();
         *self = Self::Adjusted {
             printed,
@@ -525,6 +564,16 @@ impl RuneRules {
             recycle: Vec::new(),
             spend: Vec::new(),
         };
+        let mut power = &cost.power;
+        while let PowerRequirement::Additional {
+            base,
+            domain,
+            amount,
+        } = power
+        {
+            power_plan.one_of(*amount, &[*domain])?;
+            power = base;
+        }
         let (printed, domains) = cost.power.printed();
         if self.payment_version == PaymentVersion::Auto {
             if printed != 0 || cost.power.rainbow() != 0 {

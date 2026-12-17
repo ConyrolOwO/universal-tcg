@@ -30,6 +30,7 @@ pub struct TurnHistory {
     metrics: [Option<u32>; METRIC_COUNT],
     started_metric: Option<u32>,
     victory_gap_metric: Option<u32>,
+    own_victory_gap_metric: Option<u32>,
     turns_started: [u32; 2],
     scores: Option<ScoreTrack>,
     physical_plays: [PhysicalPlays; SeatId::MAX_SEATS as usize],
@@ -110,7 +111,9 @@ const FINALIZED_NON_TOKEN_GEARS: usize = 6;
 const PLAYED_EQUIPMENT: usize = 7;
 const FRIENDLY_DEATHS: usize = PLAYED_EQUIPMENT + 1;
 const ENEMY_SPELL_UNIT_TARGETS: usize = FRIENDLY_DEATHS + 1;
-const METRIC_COUNT: usize = ENEMY_SPELL_UNIT_TARGETS + 1;
+const BEGINNING_UNIT_DEATHS: usize = ENEMY_SPELL_UNIT_TARGETS + 1;
+const UNIT_DEATHS: usize = BEGINNING_UNIT_DEATHS + 1;
+const METRIC_COUNT: usize = UNIT_DEATHS + 1;
 
 impl TurnHistory {
     pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
@@ -146,9 +149,12 @@ impl TurnHistory {
                 pack_symbol(pack, "metric", "turn_played_equipment"),
                 pack_symbol(pack, "metric", "turn_friendly_deaths"),
                 pack_symbol(pack, "metric", "turn_enemy_spell_unit_targets"),
+                pack_symbol(pack, "metric", "turn_friendly_unit_deaths_beginning"),
+                pack_symbol(pack, "metric", "turn_unit_deaths"),
             ],
             started_metric: pack_symbol(pack, "metric", "turns_started"),
             victory_gap_metric: pack_symbol(pack, "metric", "nearest_opponent_victory_gap"),
+            own_victory_gap_metric: pack_symbol(pack, "metric", "victory_gap"),
             turns_started: [0; 2],
             scores: None,
             physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
@@ -228,6 +234,10 @@ impl TurnHistory {
                 .turns_started
                 .get(seat)
                 .map(|&started| i32::try_from(started).unwrap_or(i32::MAX));
+        }
+        if self.own_victory_gap_metric == Some(metric) {
+            let score = self.scores.as_ref()?.points(player).ok()?;
+            return i32::try_from(VICTORY_SCORE.get().abs_diff(score)).ok();
         }
         if self.victory_gap_metric == Some(metric) {
             let scores = self.scores.as_ref()?;
@@ -355,6 +365,22 @@ impl TurnHistory {
         let seat = self.seat_index(actor)?;
         let count = &mut self.counts[seat][ENEMY_SPELL_UNIT_TARGETS];
         *count = count.saturating_add(1);
+        Ok(())
+    }
+
+    pub(crate) fn record_unit_death(
+        &mut self,
+        controller: SeatId,
+        beginning: Option<SeatId>,
+    ) -> Result<(), HistoryError> {
+        let seat = self.seat_index(controller)?;
+        for counts in &mut self.counts[..usize::from(self.seat_count)] {
+            counts[UNIT_DEATHS] = counts[UNIT_DEATHS].saturating_add(1);
+        }
+        if beginning == Some(controller) {
+            let deaths = &mut self.counts[seat][BEGINNING_UNIT_DEATHS];
+            *deaths = deaths.saturating_add(1);
+        }
         Ok(())
     }
 

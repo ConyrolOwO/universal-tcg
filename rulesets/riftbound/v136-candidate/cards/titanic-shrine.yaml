@@ -1,0 +1,43 @@
+card: riftbound:titanic-shrine
+effects:
+  - kind: triggered
+    id: rules-strongest
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      completed_play: {card_type: unit}
+    capture: event_subject
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+              - {kind: card_type, card_type: unit}
+              - kind: any_of
+                filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+              - {kind: not, filter: {kind: entity, entity: {kind: input, name: event_subject}}}
+              - kind: compare
+                comparison: {kind: greater_or_equal}
+                left: {kind: derived_stat, entity: {kind: current_target}, stat: might}
+                right: {kind: derived_stat, entity: {kind: input, name: event_subject}, stat: might}
+      right: {kind: constant, value: 0}
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

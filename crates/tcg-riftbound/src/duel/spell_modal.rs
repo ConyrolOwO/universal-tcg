@@ -38,11 +38,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .ok_or(BallotError::WrongSeat)?;
         let request = self.next_priority_request()?;
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let step = self.rules.spells.declare_modal(
             &SpellContext {
                 world: &mut self.entry.world,
@@ -67,11 +65,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let actor = prepared.actor();
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let id = self.rules.spells.cast_modal(
             &mut SpellContext {
                 world: &mut self.entry.world,

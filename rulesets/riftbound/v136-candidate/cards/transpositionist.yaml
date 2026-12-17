@@ -1,0 +1,51 @@
+card: riftbound:transpositionist
+effects:
+  - kind: activated
+    id: rules
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    condition: {kind: constant, value: true}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_chaos, amount: {kind: constant, value: 1}}
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+            - {kind: controlled_by, player: {kind: actor}}
+    body:
+      - op: bind
+        bind: prior
+        value: {kind: int, value: {kind: derived_stat, entity: {kind: target, bind: ally}, stat: might}}
+      - op: emit_intent
+        intent: {kind: return_to_owner, cards: {kind: target, bind: ally}, zone: hand}
+      - op: offer_play
+        player: {kind: actor}
+        optional: true
+        grant:
+          origin_zones: [hand]
+          target_filter:
+            kind: all
+            filters:
+              - {kind: card_type, card_type: unit}
+              - kind: compare
+                comparison: {kind: less}
+                left: {kind: printed_stat, entity: {kind: current_target}, stat: might}
+                right: {kind: register, name: prior}
+          timing: {kind: immediate}
+          cost_override: {kind: free}
+          duration: {kind: static}

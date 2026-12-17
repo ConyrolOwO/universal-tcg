@@ -281,6 +281,47 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_player(ctx, scope, player)?;
             ctx.require("card_type", card_type)
         }
+        Intent::GrantPlayModifierUntilTurnEnd {
+            player,
+            card_type,
+            next_only,
+            modifier,
+        } => {
+            use crate::ir::instructions::PlayModifier;
+            check_player(ctx, scope, player)?;
+            if let Some(kind) = card_type {
+                ctx.require("card_type", kind)?;
+            }
+            if card_type.is_none() != matches!(modifier, PlayModifier::WaivePlacementCost { .. }) {
+                return Err(invalid(
+                    "only a placement waiver is independent of the played type",
+                ));
+            }
+            match modifier {
+                PlayModifier::CounterBonus {
+                    counter,
+                    stat,
+                    amount,
+                } if !*next_only && *amount > 0 => {
+                    ctx.require("counter", counter)?;
+                    ctx.require("stat", stat)
+                }
+                PlayModifier::WaivePlacementCost { zone_kind } if !*next_only => {
+                    ctx.require("zone", zone_kind)
+                }
+                PlayModifier::EntryOrientation { .. } => Ok(()),
+                PlayModifier::BonusDamage { amount } if *next_only && *amount > 0 => Ok(()),
+                PlayModifier::GrantKeyword { keyword } if *next_only => {
+                    ctx.require("keyword", keyword)
+                }
+                PlayModifier::WaiveResource { resource, .. } if *next_only => {
+                    ctx.require("resource", resource)
+                }
+                _ => Err(invalid(
+                    "play modifier has an invalid amount or consumption policy",
+                )),
+            }
+        }
         Intent::InspectTop { player, zone } => {
             check_player(ctx, scope, player)?;
             check_zone(ctx, scope, zone)

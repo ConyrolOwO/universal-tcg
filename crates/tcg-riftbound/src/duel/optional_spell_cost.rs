@@ -71,11 +71,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }) {
             return self.publish_ordered_strike(ballot);
         }
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
@@ -155,11 +153,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let request = self.next_priority_request()?;
         let ballot = cost.ballot.clone();
         let fee = cost.fees.get(index).copied();
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,

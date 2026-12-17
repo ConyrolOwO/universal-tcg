@@ -1,0 +1,46 @@
+card: riftbound:leona-zealot
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-ready
+    active_zones: [chain]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: less_or_equal}
+      left: {kind: player_metric, player: {kind: actor}, metric: nearest_opponent_victory_gap}
+      right: {kind: constant, value: 3}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}
+  - id: rules-stunned
+    active_zones: [battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+        - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+        - kind: compare
+          comparison: {kind: greater}
+          left: {kind: counter, counter: stunned, entity: {kind: current_target}}
+          right: {kind: constant, value: 0}
+    layer: unit_stats
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount:
+          kind: min
+          left: {kind: constant, value: 0}
+          right:
+            kind: max
+            left: {kind: constant, value: -8}
+            right:
+              kind: subtract
+              left: {kind: constant, value: 1}
+              right: {kind: derived_stat, entity: {kind: current_target}, stat: might}

@@ -1,0 +1,30 @@
+card: riftbound:guerilla-warfare
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: recovered
+      count: [0, 2]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+          - {kind: keyword, keyword: Hidden}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          cards: {kind: target, bind: recovered}
+          zone: hand
+      - op: emit_intent
+        intent:
+          kind: grant_play_modifier_until_turn_end
+          player: {kind: actor}
+          modifier: {kind: waive_placement_cost, zone_kind: concealed}
+          next_only: false

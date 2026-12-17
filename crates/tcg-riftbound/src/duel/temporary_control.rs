@@ -92,12 +92,44 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if self.borrowed_units.is_empty() {
             return Ok(());
         }
+        let links = std::mem::take(&mut self.borrowed_units);
+        if let Err(error) = self.recall_units(&links) {
+            self.borrowed_units = links;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// A recall keeps the object, attachments and orientation, and does not
+    /// generate the ordinary unit-move event.
+    pub(super) fn recall_controlled_units(
+        &mut self,
+        actor: SeatId,
+        cards: &[EntityRef],
+        home: ZoneId,
+    ) -> Result<VmOutcome> {
+        if self.zones().owned(actor, SeatZone::Base) != Some(home) {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let links: Vec<_> = cards
+            .iter()
+            .copied()
+            .filter(|&object| self.controller(object) == Some(actor))
+            .map(|object| BorrowedUnit {
+                object,
+                previous_controller: actor,
+            })
+            .collect();
+        self.recall_units(&links)
+    }
+
+    fn recall_units(&mut self, links: &[BorrowedUnit]) -> Result<VmOutcome> {
         let zones = self.zones();
         let world = &mut self.entry.world;
         let mark = world.begin()?;
         let recalled = (|| -> Result<Vec<(EntityRef, ZoneId, ZoneId)>> {
             let mut recalled = Vec::new();
-            for link in &self.borrowed_units {
+            for link in links {
                 if world.resolve_entity(link.object).is_none() {
                     continue;
                 }
@@ -134,13 +166,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         };
         world.commit(mark)?;
-        self.borrowed_units.clear();
         for &(object, from, to) in &recalled {
             self.observe_board_departure(from, to, Some(object))?;
         }
         self.clear_abandoned_fields(&recalled)?;
         self.refresh_witness_layers()?;
-        Ok(())
+        Ok(applied(i32::try_from(recalled.len())?, None))
     }
 
     fn clear_abandoned_fields(&mut self, recalled: &[(EntityRef, ZoneId, ZoneId)]) -> Result<()> {

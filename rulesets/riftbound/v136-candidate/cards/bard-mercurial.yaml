@@ -1,0 +1,87 @@
+card: riftbound:bard-mercurial
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: object
+            action: {kind: exhaust}
+            candidates:
+              kind: all
+              filters:
+                - {kind: in_zone, zone: {kind: owned, zone: legend, owner: {kind: actor}}}
+                - {kind: card_type, card_type: legend}
+                - {kind: orientation, orientation: ready}
+            count: [0, 1]
+            bind: exhausted
+effects:
+  - kind: triggered
+    id: rules
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit, paid_components: [exhausted]}
+    targets:
+      - bind: movers
+        count: [0, 65535]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+    body:
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - kind: compare
+              comparison: {kind: greater}
+              left: {kind: count, entities: {kind: target, bind: movers}}
+              right: {kind: constant, value: 0}
+            - kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: zone_members
+                  zone: {kind: zone_kind, zone: battlefields}
+                  filter: &open
+                    kind: compare
+                    comparison: {kind: equal}
+                    left:
+                      kind: count
+                      entities:
+                        kind: zone_members
+                        zone: {kind: associated, relation: site, entity: {kind: current_target}}
+                        filter: {kind: card_type, card_type: unit}
+                    right: {kind: constant, value: 0}
+              right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            visibility: public
+            filter:
+              kind: all
+              filters: [{kind: zone_kind, zone: battlefields}, *open]
+            count: [1, 1]
+            bind: destination
+          - op: for_each
+            entities: {kind: register, name: destination}
+            bind: field
+            body:
+              - op: emit_intent
+                intent:
+                  kind: move
+                  cards: {kind: target, bind: movers}
+                  to: {kind: associated, relation: site, entity: {kind: register, name: field}}
+                  reason: relocate
+                  preserve_orientation: true
+        else: []

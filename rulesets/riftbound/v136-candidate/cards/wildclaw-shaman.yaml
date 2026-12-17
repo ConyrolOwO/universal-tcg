@@ -1,0 +1,43 @@
+card: riftbound:wildclaw-shaman
+effects:
+  - kind: triggered
+    id: rules
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit}
+    optional: true
+    chooser: {kind: actor}
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: remove_counter, counter: buff, amount: {kind: constant, value: 1}}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: card_type, card_type: unit}
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - kind: any_of
+                    filters:
+                      - {kind: zone_kind, zone: base}
+                      - {kind: zone_kind, zone: battlefield}
+                  - kind: compare
+                    comparison: {kind: greater}
+                    left: {kind: counter, counter: buff, entity: {kind: current_target}}
+                    right: {kind: constant, value: 0}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets: {kind: entities, entities: [{kind: self}]}
+          counter: buff
+          amount: {kind: constant, value: 1}
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets: {kind: entities, entities: [{kind: self}]}
+          orientation: ready

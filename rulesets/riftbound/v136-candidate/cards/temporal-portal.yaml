@@ -1,0 +1,27 @@
+card: riftbound:temporal-portal
+effects:
+  - kind: activated
+    id: rules-repeat
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    condition: {kind: constant, value: true}
+    cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_next_play_repeat_until_turn_end
+          player: {kind: actor}
+          card_type: spell

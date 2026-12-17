@@ -31,7 +31,7 @@ pub use inspect_top::{TopInspection, TopInspectionDecision};
 pub(crate) use intent::orientation as decode_orientation;
 pub use intent::{
     AttachmentEligibility, Audience, DamageTarget, MoveReason, Orientation, Placement, VmDamageHit,
-    VmIntent, VmKeywordGrant, VmModifier, VmMoveRoute, VmTokenDestination,
+    VmIntent, VmKeywordGrant, VmModifier, VmMoveRoute, VmPlayModifier, VmTokenDestination,
 };
 pub use snapshot::VmSnapshotError;
 
@@ -261,6 +261,18 @@ pub trait VmHost: ExprHost {
 
     fn offer_play(&mut self, _request: OfferPlayRequest) -> Result<HostStep<VmOutcome>, VmError> {
         Err(VmError::HostUnsupported(Opcode::OfferPlay))
+    }
+
+    /// Expose the current lexical scope while evaluating an inline play grant.
+    /// A host can freeze the eligible candidates before yielding its ballot.
+    fn offer_play_with_bindings(
+        &mut self,
+        request: OfferPlayRequest,
+        _registers: &Bindings,
+        _inputs: &Bindings,
+        _targets: &TargetBindings,
+    ) -> Result<HostStep<VmOutcome>, VmError> {
+        self.offer_play(request)
     }
 
     fn resume_play(
@@ -1463,7 +1475,13 @@ impl<'p> Vm<'p> {
             Action::Play { request, bind } => {
                 self.ensure_bind(bind, symbol_tag("intent_outcome"))?;
                 let ticket = self.successor_ticket()?;
-                let outcome = host.offer_play(request)?;
+                let (frame, block) = self.current();
+                let outcome = host.offer_play_with_bindings(
+                    request,
+                    &block.scope.registers,
+                    &frame.inputs,
+                    &block.scope.targets,
+                )?;
                 self.advance_pc();
                 self.finish_play(ticket, request, bind, outcome);
             }

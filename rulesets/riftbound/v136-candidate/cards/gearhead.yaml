@@ -1,0 +1,35 @@
+card: riftbound:gearhead
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+    - id: accelerate
+      cost:
+        stages:
+          - payments:
+              - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+              - {kind: resource, resource: power_mind, amount: {kind: constant, value: 1}}
+      max_repetitions: 1
+  entry_after_cost: {cost: accelerate, orientation: ready}
+static_abilities:
+  - id: rules-double-equipment
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: self_stats
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount:
+          kind: sum_printed_stat
+          stat: might_bonus
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: related_to, relation: attached, entity: {kind: self}}
+                - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}

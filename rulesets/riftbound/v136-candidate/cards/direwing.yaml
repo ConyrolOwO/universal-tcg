@@ -1,0 +1,19 @@
+card: riftbound:direwing
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-ready
+    active_zones: [chain]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left: {kind: count, entities: {kind: matching, filter: {kind: all, filters: [{kind: controlled_by, player: {kind: actor}}, {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}, {kind: any_of, filters: [{kind: printed_list_contains, field: tags, item_field: name, value: Dragon}, {kind: trait, trait_name: Dragon}]}]}}}
+      right: {kind: constant, value: 0}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

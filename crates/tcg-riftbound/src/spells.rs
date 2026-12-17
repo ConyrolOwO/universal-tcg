@@ -109,6 +109,10 @@ pub trait SpellState {
         0
     }
 
+    fn paid_fixed_repeat_fee(&self, _source: EntityRef) -> Option<(u16, BoxCost)> {
+        None
+    }
+
     fn may_play_spell(&self, _actor: SeatId) -> bool {
         true
     }
@@ -1579,6 +1583,14 @@ impl<'p> Spells<'p> {
                 selected: vec![donor],
             }]);
         }
+        if let Some(object) = plan.object_cost
+            && matches!(
+                object.action,
+                SpellObjectAction::Return | SpellObjectAction::Discard
+            )
+        {
+            paid.receipt.stages.push(vec![object.payment_fact()]);
+        }
         if let Some(printed) = &plan.prepaid_resources {
             let object = plan
                 .object_cost
@@ -2103,6 +2115,15 @@ impl<'p> Spells<'p> {
             actor,
             source,
         };
+        if let (Some(clause), Some(object)) = (clause, object_cost)
+            && matches!(
+                object.action,
+                SpellObjectAction::Return | SpellObjectAction::Discard
+            )
+            && !matches!(self.object_group(world, &eval, clause, None)?, PreviewStep::Object(group) if group.candidates.contains(&object.object))
+        {
+            return Err(SpellError::StaleDeclaration);
+        }
         let chain_target = match (&spec.chain_target, choice.chain_target) {
             (None, None) => None,
             (Some(target), Some(id)) => Some(
@@ -2305,7 +2326,10 @@ impl<'p> Spells<'p> {
             SpellOrigin::Trash if temporary_flow => {
                 let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
                 if route.condition.is_some()
-                    || !matches!(route.cost_override, CostOverrideRef::Base)
+                    || !matches!(
+                        route.cost_override,
+                        CostOverrideRef::Base | CostOverrideRef::Discount(_)
+                    )
                 {
                     return Err(SpellError::Unsupported(card));
                 }

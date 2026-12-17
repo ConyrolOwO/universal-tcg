@@ -22,7 +22,7 @@ const PLAY_TRASH_SOURCE: &str = "play_trash_source";
 pub const SELECT_INSTRUCTED_UNIT: u16 = 0x290;
 pub const SELECT_INSTRUCTED_UNIT_DESTINATION: u16 = 0x291;
 pub const DECLINE_INSTRUCTED_UNIT: u16 = 0x2b2;
-const SELECT_UNIT: ResumePayload = ResumePayload([b'U'; 64]);
+pub(super) const SELECT_UNIT: ResumePayload = ResumePayload([b'U'; 64]);
 
 #[derive(Clone, Copy)]
 pub(super) struct InstructedUnitRules {
@@ -336,6 +336,129 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(());
         }
         self.stage_instructed_unit(rules, origin.source)
+    }
+
+    pub(super) fn offer_hand_unit(
+        &mut self,
+        request: tcg_ir::vm::OfferPlayRequest,
+        grant: tcg_ir::play_spec::PlayGrantRef<'_>,
+        registers: &tcg_ir::vm::Bindings,
+        inputs: &tcg_ir::vm::Bindings,
+        targets: &tcg_ir::vm::TargetBindings,
+    ) -> Result<HostStep<VmOutcome>> {
+        use tcg_ir::play_spec::{CostOverrideRef, GrantDurationRef, TimingRef};
+        let Window::Resolving(parent) = self.turn.priority().window() else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        let actor = request.player;
+        let source = self
+            .zones()
+            .owned(actor, SeatZone::Hand)
+            .ok_or(VmError::InvalidChoice)?;
+        let entry = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .filter(|e| e.id == parent && e.controller == actor)
+            .ok_or(VmError::InvalidChoice)?;
+        if request.origin.chain_item != Some(parent.get())
+            || request.origin.actor != actor
+            || !matches!(grant.timing, TimingRef::Immediate)
+            || !matches!(grant.duration, GrantDurationRef::Static)
+            || grant.condition.is_some()
+            || grant.exit_replacement.is_some()
+            || self.instructed_units.selected.is_some()
+            || self.instructed_units.staged.is_some()
+        {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let filter = grant
+            .target_filter
+            .ok_or(VmError::Malformed("missing unit play filter"))?;
+        let view = self.view();
+        let eval = tcg_ir::eval::EvalContext {
+            actor,
+            source: request.origin.source,
+            host: &view,
+            pack: self.pack,
+            program: tcg_ir::RuleProgram::new(self.pack, request.grant.slot)?,
+            registers,
+            inputs,
+            targets,
+        };
+        let payment = match grant.cost_override {
+            CostOverrideRef::Free => InstructedPayment::Free,
+            CostOverrideRef::Discount(costs) => {
+                let [cost] = costs.as_slice() else {
+                    return Err(VmError::InvalidChoice.into());
+                };
+                if cost.resource.id != u32::from(self.rules.runes.energy().0)
+                    || cost.floor.unwrap_or_default() != 0
+                {
+                    return Err(VmError::InvalidChoice.into());
+                }
+                InstructedPayment::ReduceEnergy(u32::try_from(eval.int(cost.amount.index)?)?)
+            }
+            _ => return Err(VmError::InvalidChoice.into()),
+        };
+        let location = match grant.id.map(|id| id.value) {
+            None => InstructedLocation::Normal,
+            Some("controlled_battlefields") => {
+                let locked = match &entry.payload {
+                    Item::Spell(spell) => match spell.origin() {
+                        crate::spells::SpellOrigin::Concealed { site, .. } => Some(site),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                InstructedLocation::ControlledSites(locked)
+            }
+            _ => return Err(VmError::InvalidChoice.into()),
+        };
+        let rules = DirectedUnit {
+            parent,
+            player: actor,
+            instruction: UnitPlayInstruction {
+                source,
+                location,
+                payment,
+            },
+        };
+        let mut eligible = Vec::new();
+        for &id in self.world().members(source).unwrap_or_default() {
+            let card = self.world().bind_entity(id).ok_or(VmError::InvalidChoice)?;
+            if view.has_card_type(card, self.rules.instructed_units.unit_type) == Some(true)
+                && eval.filter(filter.index, card)?
+            {
+                eligible.push(card);
+            }
+        }
+        let mut actions = Vec::new();
+        for card in eligible {
+            if let Some(choice) = self.instructed_destinations(rules, card, false)?.first() {
+                actions.push(ActionSpec {
+                    kind: SELECT_INSTRUCTED_UNIT,
+                    subject: Some(card),
+                    cost_ref: u16::try_from(choice.cost.power)?,
+                    ..ActionSpec::default()
+                });
+            }
+        }
+        Ok(
+            match self.offer_candidates(
+                request.origin,
+                rules,
+                actions,
+                request.optional,
+                Vec::new(),
+            )? {
+                HostStep::Complete(()) => HostStep::Complete(applied(0, None)),
+                HostStep::NeedChoice { request, payload } => {
+                    HostStep::NeedChoice { request, payload }
+                }
+            },
+        )
     }
 
     fn offer_unit(

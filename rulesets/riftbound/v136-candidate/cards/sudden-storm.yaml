@@ -1,0 +1,51 @@
+card: riftbound:sudden-storm
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: locked_zone
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: victim
+        body:
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              source: {kind: self}
+              target: {kind: entity, entity: &victim {kind: register, name: victim}}
+              amount:
+                kind: if
+                condition:
+                  kind: compare
+                  comparison: {kind: equal}
+                  left: {kind: counter, entity: *victim, counter: attacking}
+                  right: {kind: constant, value: 1}
+                then: {kind: constant, value: 4}
+                else: {kind: constant, value: 2}

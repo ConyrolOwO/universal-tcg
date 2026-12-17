@@ -1,0 +1,29 @@
+card: riftbound:lillia-protector-of-dreams
+static_abilities:
+  - id: rules-tank
+    active_zones: [base, battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: is_token}
+        - {kind: controlled_by, player: {kind: actor}}
+    layer: unit_keywords
+    modifiers: [{kind: add_keyword, keyword: Tank}]
+effects:
+  - kind: triggered
+    id: rules-token
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: is_token}
+      completed_play: {card_type: unit}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}

@@ -303,6 +303,11 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
                     return Some(0);
                 }
                 let mut amount = hit.amount;
+                if let Some(source) = self.effect_source
+                    && hit.source.is_none_or(|actual| actual == source)
+                {
+                    amount = amount.checked_add(board.spell_damage_bonus(source))?;
+                }
                 if self
                     .effect_source
                     .is_some_and(|source| hit.source.is_none_or(|actual| actual == source))
@@ -314,6 +319,7 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
                 {
                     amount = amount.checked_add(self.rules.bonus_at(board, *field, hit)?)?;
                 }
+                amount = amount.checked_mul(board.damage_multiplier(hit.target.lki.entity)?)?;
                 if self.global.is_empty()
                     || self
                         .effect_source
@@ -371,7 +377,10 @@ pub(super) struct CombatDamagePolicy<'a, P> {
 
 impl<P: CombatPolicy> CombatPolicy for CombatDamagePolicy<'_, P> {
     fn placed_damage(&self, board: &BoardView<'_, '_>, hit: &CombatHit) -> Option<u32> {
-        let amount = self.delegate.placed_damage(board, hit)?;
+        let amount = self
+            .delegate
+            .placed_damage(board, hit)?
+            .checked_mul(board.damage_multiplier(hit.before.lki.entity)?)?;
         let placed = prevent(
             &mut self.shields.borrow_mut(),
             hit.before.lki.entity,
@@ -406,7 +415,11 @@ impl<P: CombatPolicy> CombatPolicy for CombatDamagePolicy<'_, P> {
             self.delegate
                 .minimum_assigned_for_lethal(board, hit, might)?
         };
-        minimum.checked_add(prevention(self.original_shields, hit.before.lki.entity))
+        Some(
+            minimum
+                .checked_add(prevention(self.original_shields, hit.before.lki.entity))?
+                .div_ceil(board.damage_multiplier(hit.before.lki.entity)?),
+        )
     }
 
     fn ceases_in_trash(

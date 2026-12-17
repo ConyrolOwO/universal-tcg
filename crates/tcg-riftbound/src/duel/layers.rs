@@ -294,6 +294,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         duration: Duration,
     ) -> Result<VmOutcome> {
         let layer = u8::try_from(layer)?;
+        if let VmModifier::SetController(player) = modifier
+            && duration == Duration::Static
+            && pack_symbol(self.pack, "layer", "control") == Some(u32::from(layer))
+        {
+            let mut count = 0;
+            for &object in targets {
+                if !self.is_live(object) || self.controller(object) == Some(player) {
+                    continue;
+                }
+                let world = &mut self.entry.world;
+                let mark = world.begin()?;
+                if let Err(error) = world.set_controller(object.entity, player) {
+                    world.rollback(mark)?;
+                    return Err(error.into());
+                }
+                world.commit(mark)?;
+                count += 1;
+            }
+            self.refresh_witness_layers()?;
+            self.board_resolution.affects_lethality(player);
+            return Ok(applied(count, None));
+        }
         if modifier == VmModifier::RestrictOpponentTargeting {
             if duration != Duration::UntilEndOfTurn {
                 return Err(VmError::Malformed("unsupported target restriction duration").into());
@@ -377,6 +399,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         rules.extend(self.rules.gear_activations.aura_layers(&self.view())?);
         rules.extend(self.exchange_might_layers()?);
         rules.extend(self.rules.dynamic_battlefield.might_layers(&self.view())?);
+        if self.facts.buff_bonus != [0; 2] {
+            let view = self.view();
+            let layer = u8::try_from(
+                pack_symbol(self.pack, "layer", "add_might")
+                    .ok_or(MatchError::MissingSymbol("add_might"))?,
+            )?;
+            let index = u8::try_from(
+                pack_symbol(self.pack, "stat", "might")
+                    .ok_or(MatchError::MissingSymbol("might"))?,
+            )?;
+            for (&target, &timestamp) in &self.facts.buff_layers {
+                let Some(controller) = view.controller(target) else {
+                    continue;
+                };
+                let amount = i32::try_from(self.facts.buff_bonus[usize::from(controller.index())])?;
+                if amount != 0 {
+                    rules.push(LayerRule {
+                        layer,
+                        timestamp,
+                        source: None,
+                        duration: LayerDuration::Ongoing,
+                        predicate: LayerPredicate::Entity(target),
+                        operation: LayerOp::AddStat { index, amount },
+                    });
+                }
+            }
+        }
         rules.extend(runtime);
         Ok(self.board.replace_rules(rules)?)
     }

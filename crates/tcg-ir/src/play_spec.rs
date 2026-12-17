@@ -1915,6 +1915,7 @@ impl ExprKind {
             ],
             Self::Filter => &[
                 "any",
+                "is_token",
                 "entity",
                 "same_allocation",
                 "same_definition",

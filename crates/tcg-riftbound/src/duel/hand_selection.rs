@@ -75,7 +75,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let actor = ballot.request.player;
         let hand = self.zones().owned(actor, SeatZone::Hand);
-        if candidates.is_empty()
+        // An instructed play has its own signed Option ballot, including decline.
+        if self.instructed_units.choosing_source()
+            || candidates.is_empty()
             || candidates
                 .iter()
                 .any(|&card| self.entity_zone(card) != hand)

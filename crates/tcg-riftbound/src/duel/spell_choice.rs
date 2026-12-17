@@ -18,11 +18,9 @@ pub(super) struct SpellExecution {
 
 impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub(super) fn discover_spells(&mut self, actor: SeatId) -> Result<SpellDiscovery> {
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let records = self.concealed_records(actor);
         let context = SpellContext {
             world: &mut self.entry.world,
@@ -138,6 +136,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(result);
         }
         let granted = self.facts.next_spell_repeats[usize::from(option.actor.index())];
+        let additional = self
+            .view()
+            .repeat_fees(option.actor, option.source, &self.rules.runes);
         let election = self
             .facts
             .repeat_election
@@ -145,23 +146,39 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 source: option.source,
                 offered: 0,
                 paid: 0,
+                fixed: None,
             });
         if election.source != option.source {
             return Err(SpellError::StaleDeclaration.into());
         }
-        if election.offered < granted {
+        let fixed = election
+            .offered
+            .checked_sub(granted)
+            .and_then(|index| additional.get(usize::from(index)).copied());
+        if election.offered < granted || fixed.is_some() {
             let definition = self
                 .world()
                 .resolve_entity(option.source)
                 .ok_or(SpellError::InvalidSource)?
                 .definition;
-            let printed = crate::resources::printed_box(self.pack, definition)?;
+            let printed = if let Some(fee) = fixed {
+                fee.price()
+            } else {
+                crate::resources::printed_box(self.pack, definition)?
+            };
             // Probe the same route and target legality as the real payment without spending anything.
             let prior = self
                 .facts
                 .repeat_election
                 .replace(crate::board_view::RepeatElection {
                     paid: election.paid + 1,
+                    fixed: match fixed {
+                        Some(fee) => Some(
+                            fee.combine(election.fixed)
+                                .ok_or(SpellError::Unaffordable)?,
+                        ),
+                        None => election.fixed,
+                    },
                     ..election
                 });
             let fresh = self.fresh_spell_option(option);
@@ -177,11 +194,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         let record = self.signed_concealed_origin(option)?;
         let request = self.next_priority_request()?;
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
@@ -240,11 +255,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     .is_some_and(|e| e.source == ballot.option().source && e.paid > 0) =>
             {
                 let record = self.signed_concealed_origin(ballot.option())?;
-                let board = self.board.spells(BoardServices {
-                    history: self.turn.history(),
-                    resources: None,
-                    facts: &self.facts,
-                });
+                let board =
+                    self.board
+                        .spells_for_play(self.turn.history(), &self.facts, &self.resources);
                 let pending = self.rules.spells.begin_granted_targets(
                     &SpellContext {
                         world: &mut self.entry.world,
@@ -319,11 +332,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
         let request = self.next_priority_request()?;
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
@@ -346,11 +357,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             SpellResourceSelection::Activate(action) => {
                 let mut next = self.clone();
                 let (history, priority) = next.turn.history_and_priority();
-                let board = next.board.spells(BoardServices {
-                    history,
-                    resources: None,
-                    facts: &next.facts,
-                });
+                let board = next
+                    .board
+                    .spells_for_play(history, &next.facts, &next.resources);
                 let mut context = SpellContext {
                     world: &mut next.entry.world,
                     pools: &mut next.resources,
@@ -394,11 +403,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
         let request = self.next_priority_request()?;
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let declaration = self.rules.spells.declare_spell_object(
             &SpellContext {
                 world: &mut self.entry.world,
@@ -423,11 +430,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let pools_before =
             (object.action == SpellObjectAction::Destroy).then(|| self.resources.clone());
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let payment = self.rules.spells.commit_object_spell(
             &mut SpellContext {
                 world: &mut self.entry.world,
@@ -461,11 +466,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let actor = pending.option().actor;
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let id = self.rules.spells.complete_spell_destroy(
             &mut SpellContext {
                 world: &mut self.entry.world,
@@ -531,11 +534,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .observers
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         if actor != ballot.option().actor {
             return Err(BallotError::WrongSeat.into());
         }
@@ -579,11 +580,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .observers
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         if ballot.granted {
             let pay = matches!(
                 ballot.bind(&self.entry.world, cache, response)?,
@@ -596,11 +595,25 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 source: option.source,
                 offered: 0,
                 paid: 0,
+                fixed: None,
             });
-            if election.source != option.source
-                || election.offered >= self.facts.next_spell_repeats[usize::from(actor.index())]
-            {
+            if election.source != option.source {
                 return Err(SpellError::StaleDeclaration.into());
+            }
+            let granted = self.facts.next_spell_repeats[usize::from(actor.index())];
+            if let Some(index) = election.offered.checked_sub(granted) {
+                let fees = self
+                    .view()
+                    .repeat_fees(actor, option.source, &self.rules.runes);
+                let fee = fees
+                    .get(usize::from(index))
+                    .ok_or(SpellError::StaleDeclaration)?;
+                if pay {
+                    election.fixed = Some(
+                        fee.combine(election.fixed)
+                            .ok_or(SpellError::Unaffordable)?,
+                    );
+                }
             }
             election.offered += 1;
             election.paid += u16::from(pay);
@@ -656,11 +669,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .observers
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let next = self.rules.spells.declare_repeat_targets(
             &SpellContext {
                 world: &mut self.entry.world,
@@ -688,14 +699,29 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         &mut self,
         repeated: &PreparedRepeatedSpell,
     ) -> Result<ChainId> {
+        if repeated.object_cost().is_some_and(|paid| {
+            matches!(
+                paid.action,
+                SpellObjectAction::Return | SpellObjectAction::Discard
+            )
+        }) {
+            // A zone change also publishes departure/discard observations.
+            // Roll those back with the resource payment on any failure.
+            let mut next = self.clone();
+            let id = next.commit_repeated_spell(repeated)?;
+            *self = next;
+            return Ok(id);
+        }
+        self.commit_repeated_spell(repeated)
+    }
+
+    fn commit_repeated_spell(&mut self, repeated: &PreparedRepeatedSpell) -> Result<ChainId> {
         let actor = repeated.option().actor;
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let id = self.rules.spells.cast_repeated(
             &mut SpellContext {
                 world: &mut self.entry.world,
@@ -708,7 +734,34 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )?;
         drop(board);
         if let Some(cost) = repeated.object_cost() {
-            self.capture_orientation_change(actor, cost.object)?;
+            match cost.action {
+                SpellObjectAction::Exhaust => {
+                    self.capture_orientation_change(actor, cost.object)?
+                }
+                SpellObjectAction::Discard => {
+                    let trash = self
+                        .zones()
+                        .owned(actor, SeatZone::Trash)
+                        .ok_or(SpellError::StaleDeclaration)?;
+                    self.discard_hand_cards(actor, &[cost.object], trash)?;
+                }
+                SpellObjectAction::Return => {
+                    let hand = pack_symbol(self.pack, "zone", "hand")
+                        .ok_or(MatchError::MissingSymbol("hand"))?;
+                    self.apply_board_intent(
+                        Origin {
+                            actor,
+                            source: repeated.option().source,
+                            chain_item: None,
+                        },
+                        &VmIntent::ReturnToOwner {
+                            cards: vec![cost.object],
+                            zone_kind: hand,
+                        },
+                    )?;
+                }
+                SpellObjectAction::Destroy => return Err(SpellError::StaleDeclaration.into()),
+            }
         }
         self.record_announced(actor, id, ordinal)?;
         self.invalidate_priority_ballot();
@@ -732,11 +785,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let Item::Spell(spell) = &item.payload else {
             return Err(MatchError::NoResolution.into());
         };
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,

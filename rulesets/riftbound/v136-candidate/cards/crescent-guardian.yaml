@@ -1,0 +1,18 @@
+card: riftbound:crescent-guardian
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  repeat_costs:
+    - id: optional_ready
+      condition:
+        kind: compare
+        comparison: {kind: greater}
+        left: {kind: player_metric, player: {kind: actor}, metric: turn_finalized_non_token_spells}
+        right: {kind: constant, value: 0}
+      cost:
+        stages:
+          - payments:
+              - {kind: resource, resource: power_chaos, amount: {kind: constant, value: 1}}
+      max_repetitions: 1
+  entry_after_cost: {cost: optional_ready, orientation: ready}

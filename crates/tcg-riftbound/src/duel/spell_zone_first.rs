@@ -40,11 +40,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .get(usize::from(actor.index()))
             .ok_or(BallotError::WrongSeat)?;
         let request = self.next_priority_request()?;
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let progress = self.rules.spells.select_zone_first(
             &SpellContext {
                 world: &mut self.entry.world,
@@ -71,11 +69,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let actor = prepared.option().actor;
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let id = self.rules.spells.cast_zone_first(
             &mut SpellContext {
                 world: &mut self.entry.world,

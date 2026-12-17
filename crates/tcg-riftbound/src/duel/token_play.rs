@@ -917,14 +917,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<ChainProgress> {
         let zones = self.zones();
         let additional_ready = token.kind == DeploymentKind::Unit
-            && self
-                .view()
-                .restricts_site_action(token.actor, token.destination, "enter_exhausted");
+            && (self.facts.grants_ready_entry(token.actor)
+                || self
+                    .view()
+                    .restricts_entry_rule(token.actor, "enter_exhausted")
+                || self.view().restricts_site_action(
+                    token.actor,
+                    token.destination,
+                    "enter_exhausted",
+                ));
         self.turn.priority_mut().begin_resolution(id)?;
         let entered = token.enter(&mut self.entry.world, zones, additional_ready)?;
         let entry = entered.entry;
         let play = entered.completed_play();
         let actor = play.actor;
+        if token.kind == DeploymentKind::Unit {
+            self.facts.next_unit_accelerate[usize::from(actor.index())] = false;
+            self.facts.next_unit_ready[usize::from(actor.index())] = false;
+        }
         let sources = self
             .rules
             .deployment

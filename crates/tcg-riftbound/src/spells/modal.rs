@@ -168,6 +168,7 @@ pub(super) struct ModalOptions {
 
 struct ModeOptions {
     name: String,
+    fee: Option<play::Payment>,
     targeted: bool,
     targets: Vec<(EntityRef, u16)>,
 }
@@ -390,8 +391,50 @@ impl<'p> Spells<'p> {
             .options
             .iter()
             .map(|mode| {
-                if mode.additional_cost.is_some() || mode.condition.is_some() {
+                if mode.condition.is_some() {
                     return Err(SpellError::Unsupported(spec.card));
+                }
+                // Additional mode payments are separate from the price of
+                // selecting extra modes and from each declared target's tax.
+                let mut available = true;
+                let mut fee = None;
+                if let Some(cost) = &mode.additional_cost {
+                    let [stage] = cost.stages.as_slice() else {
+                        return Err(SpellError::Unsupported(spec.card));
+                    };
+                    let [
+                        PaymentRef::Resource {
+                            payer: None,
+                            resource,
+                            amount,
+                        },
+                    ] = stage.payments.as_slice()
+                    else {
+                        return Err(SpellError::Unsupported(spec.card));
+                    };
+                    if resource.name != "experience" || mode.targets.len() != 1 {
+                        return Err(SpellError::Unsupported(spec.card));
+                    }
+                    let resource = play::ResourceId(
+                        u8::try_from(resource.id)
+                            .map_err(|_| SpellError::Unsupported(spec.card))?,
+                    );
+                    let amount = u32::try_from(eval.int(amount.index).map_err(VmError::from)?)
+                        .map_err(|_| SpellError::Unsupported(spec.card))?;
+                    available = context
+                        .pools
+                        .amount(eval.actor, resource)
+                        .is_some_and(|n| n >= amount);
+                    fee = Some(play::Payment::Component {
+                        id: mode.id.index,
+                        bundle: CostBundle {
+                            stages: vec![vec![play::Payment::Spend {
+                                payer: eval.actor,
+                                resource,
+                                amount,
+                            }]],
+                        },
+                    });
                 }
                 let mut targets = Vec::new();
                 let targeted = match mode.targets.as_slice() {
@@ -402,7 +445,11 @@ impl<'p> Spells<'p> {
                             && rule.group_constraint.is_none() =>
                     {
                         let world = &*context.world;
-                        for object in self.matching_targets(world, eval, rule, None)? {
+                        for object in self
+                            .matching_targets(world, eval, rule, None)?
+                            .into_iter()
+                            .filter(|_| available)
+                        {
                             let (tax, waives) = self.target_deflect(context, eval, object)?;
                             if waives {
                                 waivers.push(object);
@@ -418,6 +465,7 @@ impl<'p> Spells<'p> {
                 };
                 Ok(ModeOptions {
                     name: mode.id.value.to_owned(),
+                    fee,
                     targeted,
                     targets,
                 })
@@ -632,7 +680,17 @@ impl<'p> Spells<'p> {
             if options.waived(&ballot.selected) {
                 tax = 0;
             }
-            let costs = quote_modal_cost(funding, context.pools, &fees, tax)?;
+            let mut costs = quote_modal_cost(funding, context.pools, &fees, tax)?;
+            for (index, mode) in options.modes.iter().enumerate() {
+                if let Some(fee) = &mode.fee
+                    && ballot
+                        .selected
+                        .iter()
+                        .any(|pick| usize::from(pick.index) == index)
+                {
+                    costs.stages.push(vec![fee.clone()]);
+                }
+            }
             Ok(SpellPlan {
                 timing: selected.timing,
                 timing_id: selected.timing_id,

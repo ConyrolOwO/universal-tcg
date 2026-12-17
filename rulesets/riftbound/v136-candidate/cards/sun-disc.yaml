@@ -1,0 +1,37 @@
+card: riftbound:sun-disc
+effects:
+  - kind: activated
+    id: rules-legion
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: actor}}
+    body:
+      - op: branch
+        condition:
+          kind: has_player_history
+          player: {kind: actor}
+          history: turn_finalized_physical_plays
+          excluding: {kind: self}
+        then:
+          - op: emit_intent
+            intent:
+              kind: grant_play_modifier_until_turn_end
+              player: {kind: actor}
+              card_type: unit
+              modifier: {kind: entry_orientation, orientation: ready}
+              next_only: true
+        else: []

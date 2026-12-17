@@ -192,11 +192,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Err(BallotError::StaleRequest.into());
         };
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let vm = self.rules.spells.resume_target_repair(
             &SpellContext {
                 world: &mut self.entry.world,

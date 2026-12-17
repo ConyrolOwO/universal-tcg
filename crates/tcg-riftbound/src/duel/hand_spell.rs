@@ -73,11 +73,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or(BallotError::WrongSeat)?;
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let id = self.rules.spells.cast_with_opponent(
             &mut SpellContext {
                 world: &mut self.entry.world,

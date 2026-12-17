@@ -1,0 +1,15 @@
+card: riftbound:syndra-transcendent
+static_abilities:
+  - id: rules-repeat
+    active_zones: [battlefield]
+    filter: {kind: card_type, card_type: spell}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: {kind: counter, entity: {kind: self}, counter: in_showdown}
+      right: {kind: constant, value: 1}
+    layer: play_keywords
+    modifiers:
+      - {kind: add_keyword, keyword: Repeat}
+      - {kind: play_cost_increase, resource: energy, amount: {kind: constant, value: 2}}
+      - {kind: play_cost_increase, resource: power_chaos, amount: {kind: constant, value: 1}}

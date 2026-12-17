@@ -1,0 +1,15 @@
+card: riftbound:miss-fortune-buccaneer
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  extra_destination: {kind: uncontrolled_without, zone_kind: battlefield, card_type: unit}
+static_abilities:
+  - id: rules-play-to-open
+    active_zones: [base, battlefield]
+    filter: {kind: controlled_by, player: {kind: actor}}
+    layer: entry_rules
+    modifiers:
+      - {kind: add_trait, trait_id: play_to_open}

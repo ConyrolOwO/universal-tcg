@@ -1,0 +1,42 @@
+card: riftbound:miss-fortune-captain
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+    - id: accelerate
+      cost:
+        stages:
+          - payments:
+              - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+              - {kind: resource, resource: power_body, amount: {kind: constant, value: 1}}
+      max_repetitions: 1
+  entry_after_cost: {cost: accelerate, orientation: ready}
+effects:
+  - kind: triggered
+    id: rules-first-move
+    active_zones: [base, battlefield]
+    event:
+      event: move
+      subject: {kind: entity, entity: {kind: self}}
+    optional: true
+    usage_limit: {kind: per_incarnation_on_capture, count: 1, reset: {kind: per_turn}}
+    targets:
+      - bind: other
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+            - {kind: orientation, orientation: exhausted}
+            - kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+                - {kind: zone_kind, zone: runes}
+                - {kind: zone_kind, zone: legend}
+    body:
+      - op: emit_intent
+        intent: {kind: set_group_orientation, targets: {kind: target, bind: other}, orientation: ready}

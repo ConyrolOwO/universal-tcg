@@ -1,0 +1,22 @@
+card: riftbound:bushwhack-trap
+static_abilities:
+  - id: rules-hidden-capacity
+    active_zones: [battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: self_stats
+    modifiers:
+      - kind: stat
+        stat: hidden_capacity_bonus
+        operation: {kind: add}
+        amount: {kind: constant, value: 1}
+effects:
+  - kind: triggered
+    id: rules-opponent-hold
+    active_zones: [battlefield]
+    event:
+      event: local_battlefield_hold
+      player: {kind: opponent, player: {kind: actor}}
+      to: {kind: entity_zone, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: entities, entities: [{kind: self}]}}

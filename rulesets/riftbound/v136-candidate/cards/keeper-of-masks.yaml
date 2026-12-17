@@ -1,0 +1,55 @@
+card: riftbound:keeper-of-masks
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: declared
+effects:
+  - kind: triggered
+    id: rules-temporary
+    active_zones: [base, battlefield]
+    event: {event: beginning_phase_start, player: {kind: actor}}
+    keyword: Temporary
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: keyword, keyword: Temporary}
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: entities, entities: [{kind: self}]}}
+  - kind: triggered
+    id: rules-play-reflections
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      subject: {kind: entity, entity: {kind: self}}
+      player: {kind: actor}
+    capture: event_destination
+    body:
+      - op: dialect_op
+        op_id: play_unit_copy_token
+        imm_args:
+          - {kind: card, id: 'riftbound:reflection'}
+          - {kind: int, value: 2}
+  - kind: triggered
+    id: rules-copy
+    active_zones: [base, battlefield]
+    event: {event: unit_copy_token_entered, player: {kind: actor}}
+    capture: event_subject
+    body:
+      - {op: dialect_op, op_id: apply_unit_copy_token}

@@ -1,0 +1,56 @@
+card: riftbound:conscription
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  modes:
+    count: [1, 1]
+    distinct: true
+    options:
+      - id: ordinary
+        targets:
+          - bind: target
+            count: [1, 1]
+            item_filter:
+              kind: all
+              filters:
+                - &enemy
+                  kind: all
+                  filters:
+                    - {kind: zone_kind, zone: battlefield}
+                    - {kind: card_type, card_type: unit}
+                    - {kind: not, filter: {kind: controlled_by, player: {kind: actor}}}
+                - kind: compare
+                  comparison: {kind: less_or_equal}
+                  left: {kind: derived_stat, stat: might, entity: {kind: current_target}}
+                  right: {kind: constant, value: 3}
+        body: &capture
+          - op: emit_intent
+            intent:
+              kind: add_group_modifier
+              targets: {kind: target, bind: target}
+              layer: control
+              modifier: {kind: set_controller, player: {kind: actor}}
+              duration: {kind: static}
+          - op: emit_intent
+            intent:
+              kind: set_group_orientation
+              targets: {kind: target, bind: target}
+              orientation: exhausted
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: target, bind: target}
+              to: {kind: owned, zone: base, owner: {kind: actor}}
+              reason: recall
+              preserve_orientation: true
+      - id: expanded
+        additional_cost:
+          stages:
+            - payments:
+                - {kind: resource, resource: experience, amount: {kind: constant, value: 5}}
+        targets:
+          - bind: target
+            count: [1, 1]
+            item_filter: *enemy
+        body: *capture

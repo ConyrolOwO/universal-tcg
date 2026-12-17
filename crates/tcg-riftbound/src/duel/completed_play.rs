@@ -12,10 +12,29 @@ struct CompletedDetails {
     placement: Option<ReceiptPlacement>,
     disclosed: bool,
     deployment_kind: Option<DeploymentKind>,
+    returned_energy: Option<i32>,
     facts: PlayFacts,
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn grant_entry_orientation(
+        &mut self,
+        player: SeatId,
+        orientation: tcg_ir::vm::Orientation,
+        next_only: bool,
+    ) -> Result<VmOutcome> {
+        if orientation != tcg_ir::vm::Orientation::Ready {
+            return Err(MatchError::MissingSymbol("ready entry orientation").into());
+        }
+        let index = usize::from(player.index());
+        if next_only {
+            self.facts.next_unit_ready[index] = true;
+        } else {
+            self.facts.enter_ready_this_turn[index] = true;
+        }
+        Ok(applied(1, None))
+    }
+
     pub(super) fn capture_completed_deployment(
         &mut self,
         id: ChainId,
@@ -42,6 +61,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 disclosed,
                 deployment_kind: Some(entered.kind),
                 facts: announced.announcement_facts,
+                returned_energy: announced.returned_energy,
             },
         )?;
         self.append_trigger_captures(captured)?;
@@ -65,6 +85,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 disclosed: false,
                 deployment_kind: Some(entered.kind),
                 facts: PlayFacts::default(),
+                returned_energy: None,
             },
         )?;
         self.append_trigger_captures(captured)?;
@@ -121,6 +142,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 disclosed: false,
                 deployment_kind: None,
                 facts: spell.announcement_facts,
+                returned_energy: None,
             },
         )?;
         self.append_trigger_captures(captured)?;
@@ -138,6 +160,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             disclosed,
             deployment_kind,
             mut facts,
+            returned_energy,
         }: CompletedDetails,
     ) -> Result<Vec<CapturedTrigger>> {
         let actor = play.actor;
@@ -147,6 +170,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && let Some(known) = facts.with(symbol)
         {
             facts = known;
+        }
+        if let CompletedPlayKind::Card { payment, .. } = play.kind
+            && deployment_kind.is_none()
+            && let Some(symbol) = pack_symbol(self.pack, "play_fact", "paid_four_energy")
+        {
+            let scoped = self
+                .rules
+                .deployment
+                .legend_resources()
+                .resource_id(crate::legend_resources::SpendingScope::Showdown);
+            let spent = payment
+                .spent_amount(actor, self.rules.runes.energy())
+                .saturating_add(scoped.map_or(0, |id| payment.spent_amount(actor, id)));
+            if spent >= 4
+                && let Some(known) = facts.with(symbol)
+            {
+                facts = known;
+            }
         }
         if disclosed
             && let Some(symbol) =
@@ -177,10 +218,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             "completed_play_before_observers",
             "play_card",
             "completed_play",
+            "completed_play_with_return",
             "completed_play_after_observers",
         ] {
             let Some(kind) = self.event_kind(name) else {
                 continue;
+            };
+            let amount = if name == "completed_play_with_return" {
+                if returned_energy.is_none() {
+                    continue;
+                }
+                returned_energy
+            } else {
+                printed_energy
             };
             let immediate = name == "immediate_completed_play";
             if immediate && !self.rules.triggers.card_observes(play.definition, kind) {
@@ -198,7 +248,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         facts,
                         route_card_type,
                     }),
-                    amount: printed_energy,
+                    amount,
                 },
                 ..basis
             };

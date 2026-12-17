@@ -237,6 +237,35 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.apply_immediate_adds(captures)
     }
 
+    pub(super) fn reveal_deck_prefix(
+        &mut self,
+        origin: Origin,
+        cards: &[EntityRef],
+    ) -> Result<VmOutcome> {
+        let Window::Resolving(item) = self.turn.priority().window() else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        let player = origin.actor;
+        let deck = self
+            .zones()
+            .owned(player, SeatZone::Deck)
+            .ok_or(VmError::InvalidChoice)?;
+        if !self
+            .view()
+            .zone_members(deck)
+            .is_some_and(|objects| objects.starts_with(cards))
+        {
+            return Err(VmError::InvalidChoice.into());
+        }
+        for &object in cards {
+            let card = self.card_definition(object).ok_or(VmError::InvalidChoice)?;
+            self.apply_deck_reveal(player, object)?;
+            self.information_events
+                .push(InformationEvent::InspectedDeckCardRevealed { item, player, card });
+        }
+        Ok(applied(i32::try_from(cards.len())?, None))
+    }
+
     pub(super) fn recycle_revealed(
         &mut self,
         origin: Origin,

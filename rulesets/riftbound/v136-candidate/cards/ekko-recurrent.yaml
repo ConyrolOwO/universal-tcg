@@ -1,0 +1,43 @@
+card: riftbound:ekko-recurrent
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+    - id: accelerate
+      cost:
+        stages:
+          - payments:
+              - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+              - {kind: resource, resource: power_mind, amount: {kind: constant, value: 1}}
+      max_repetitions: 1
+  entry_after_cost: {cost: accelerate, orientation: ready}
+effects:
+  - kind: triggered
+    id: rules-deathknell
+    active_zones: [base, battlefield]
+    event:
+      event: unit_dies
+      subject: {kind: entity, entity: {kind: self}}
+    capture: source_last_known
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: move, destination: {kind: owned, zone: deck, owner: {kind: actor}}}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: same_allocation, entity: {kind: self}}
+                  - {kind: zone_kind, zone: trash}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets:
+            kind: matching
+            filter: {kind: in_zone, zone: {kind: owned, zone: runes, owner: {kind: actor}}}
+          orientation: ready

@@ -36,6 +36,7 @@ pub(super) fn check_set(ctx: &Context<'_>, scope: &Scope, expr: &EntitySetExpr) 
             check_zone(ctx, scope, zone)?;
             check_filter(ctx, scope, filter)
         }
+        EntitySetExpr::ZonePrefix { zone, .. } => check_zone(ctx, scope, zone),
     }
 }
 

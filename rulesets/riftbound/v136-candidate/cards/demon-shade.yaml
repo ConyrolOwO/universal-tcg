@@ -1,0 +1,88 @@
+card: riftbound:demon-shade
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: locked_zone
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - kind: any_of
+            filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          - {kind: controlled_by, player: {kind: actor}}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: unit
+        body:
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: matching
+                  filter: &open
+                    kind: all
+                    filters:
+                      - {kind: zone_kind, zone: battlefields}
+                      - kind: compare
+                        comparison: {kind: equal}
+                        left:
+                          kind: count
+                          entities:
+                            kind: zone_members
+                            zone: {kind: associated, entity: {kind: current_target}, relation: site}
+                            filter: {kind: card_type, card_type: unit}
+                        right: {kind: constant, value: 0}
+              right: {kind: constant, value: 0}
+            then:
+              - op: select_cards
+                player: {kind: actor}
+                filter: *open
+                count: [1, 1]
+                visibility: public
+                bind: chosen
+              - op: for_each
+                entities: {kind: register, name: chosen}
+                bind: field
+                body:
+                  - op: emit_intent
+                    intent:
+                      kind: move
+                      cards: &unit {kind: entities, entities: [{kind: register, name: unit}]}
+                      to: {kind: associated, entity: {kind: register, name: field}, relation: site}
+                      reason: relocate
+                      preserve_orientation: true
+            else:
+              - op: emit_intent
+                intent:
+                  kind: grant_keywords
+                  targets: *unit
+                  grants: [{keyword: Ganking}]
+                  active_zones: [base, battlefield]
+                  card_type: unit
+                  duration: {kind: until_end_of_turn}

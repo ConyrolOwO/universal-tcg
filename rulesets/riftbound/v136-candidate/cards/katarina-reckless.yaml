@@ -1,0 +1,37 @@
+card: riftbound:katarina-reckless
+effects:
+  - kind: triggered
+    id: rules-hide
+    active_zones: [base, battlefield]
+    event: {event: hide_at_battlefield, player: {kind: actor}}
+    body:
+      - op: emit_intent
+        intent: {kind: set_orientation, target: {kind: self}, orientation: ready}
+  - kind: triggered
+    id: rules-play-hidden
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      completed_play: {card_only: true, origin_zone: concealed}
+    targets:
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: victim
+        body:
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              source: {kind: self}
+              target: {kind: entity, entity: {kind: register, name: victim}}
+              amount: {kind: constant, value: 2}

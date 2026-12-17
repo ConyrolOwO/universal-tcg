@@ -5,6 +5,24 @@ use tcg_ir::vm::{Duration, VmModifier};
 use super::*;
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn grant_counter_bonus(
+        &mut self,
+        player: SeatId,
+        counter: u32,
+        stat: u32,
+        amount: u32,
+    ) -> Result<VmOutcome> {
+        if Some(counter) != pack_symbol(self.pack, "counter", "buff")
+            || Some(stat) != pack_symbol(self.pack, "stat", "might")
+        {
+            return Err(VmError::HostFailure("unsupported counter bonus".into()).into());
+        }
+        let bonus = &mut self.facts.buff_bonus[usize::from(player.index())];
+        *bonus = bonus.saturating_add(amount);
+        self.refresh_witness_layers()?;
+        Ok(applied(1, None))
+    }
+
     pub(super) fn add_counters(
         &mut self,
         origin: Origin,
@@ -25,6 +43,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             } else {
                 self.set_board_counter(origin.actor, origin.source, counter, 1)
             };
+        }
+        if Some(counter) == pack_symbol(self.pack, "counter", "double_damage") {
+            let mut added = 0;
+            for &target in targets {
+                if let Some(prior) = self.view().counter(target, counter) {
+                    self.facts.set_counter(
+                        target,
+                        counter,
+                        prior.saturating_add(i32::from(amount)),
+                    );
+                    added += 1;
+                }
+            }
+            return Ok(applied(added, None));
         }
         if Some(counter) != pack_symbol(self.pack, "counter", "buff") {
             return Err(
@@ -69,6 +101,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         for &target in &fresh {
             self.facts.set_counter(target, counter, 1);
             self.facts.buff_layers.insert(target, self.layer_sequence);
+        }
+        if self.facts.buff_bonus != [0; 2] {
+            self.refresh_witness_layers()?;
         }
         if let Some(kind) = self.event_kind("unit_buffed") {
             for target in fresh {

@@ -1735,6 +1735,31 @@
             "zone",
             "filter"
           ]
+        },
+        {
+          "description": "First N cards in zone order. A short zone yields all its current members.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "zone_prefix"
+            },
+            "zone": {
+              "$ref": "#/$defs/ZoneExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone",
+            "count"
+          ]
         }
       ]
     },
@@ -3963,6 +3988,37 @@
           ]
         },
         {
+          "type": "object",
+          "properties": {
+            "card_type": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "grant_play_modifier_until_turn_end"
+            },
+            "modifier": {
+              "$ref": "#/$defs/PlayModifier"
+            },
+            "next_only": {
+              "type": "boolean"
+            },
+            "player": {
+              "$ref": "#/$defs/PlayerExpr"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "player",
+            "next_only",
+            "modifier"
+          ]
+        },
+        {
           "description": "私下查看玩家所属区域的顶牌，可保持原位或移至同一区域的底部。",
           "type": "object",
           "properties": {
@@ -5776,6 +5832,131 @@
       "required": [
         "id",
         "body"
+      ]
+    },
+    "PlayModifier": {
+      "description": "本回合限定的玩家级出牌修正。由宿主按合法出牌收据消耗一次性效果。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "entry_orientation"
+            },
+            "orientation": {
+              "$ref": "#/$defs/Orientation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "orientation"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "keyword": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "grant_keyword"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "keyword"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "bonus_damage"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "amount"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waive_resource"
+            },
+            "maximum": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "resource",
+            "maximum"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "amount": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "counter": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "counter_bonus"
+            },
+            "stat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "counter",
+            "stat",
+            "amount"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waive_placement_cost"
+            },
+            "zone_kind": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone_kind"
+          ]
+        }
       ]
     },
     "PlaySpec": {

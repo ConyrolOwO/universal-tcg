@@ -61,12 +61,20 @@ const CLOCKWORK_GAMEPLAY: [u8; 32] = [
 
 /// Live rules state used for the default route and continuous play modifiers.
 pub trait DeploymentState {
+    fn next_unit_accelerate(&self, _actor: SeatId) -> bool {
+        false
+    }
+    fn gear_waiver(&self, _actor: SeatId) -> Option<u32> {
+        None
+    }
+
     fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's;
 
     /// A staged play is already on the chain when its source-zone discount is rechecked.
     fn grant_expressions<'s>(
         &'s self,
         world: &'s WorldState,
+        _pools: &'s ResourcePools,
         _source: EntityRef,
         _staged_origin: Option<ZoneId>,
     ) -> impl ExprHost + 's {
@@ -95,6 +103,20 @@ pub trait DeploymentState {
 
     fn allows_unit_play(&self, _world: &WorldState, _actor: SeatId, _zone: ZoneId) -> bool {
         true
+    }
+
+    fn grants_open_play(&self, _world: &WorldState, _actor: SeatId) -> bool {
+        false
+    }
+
+    fn adjust_permanent_cost(
+        &self,
+        _world: &WorldState,
+        _choice: DeploymentChoice,
+        _kind: DeploymentKind,
+        _cost: &mut BoxCost,
+    ) -> Result<(), VmError> {
+        Ok(())
     }
 
     fn has_played_permanent_at(&self, _actor: SeatId, _source: EntityRef) -> bool {
@@ -129,6 +151,7 @@ pub trait DeploymentState {
     fn entry_orientation(
         &self,
         _world: &WorldState,
+        _pools: &ResourcePools,
         _item: &AnnouncedDeployment,
         orientation: u8,
     ) -> u8 {
@@ -256,11 +279,17 @@ pub struct AnnouncedDeployment {
     pub placement: ReceiptPlacement,
     /// The elected remaining fee, including a paid fee reduced to zero.
     pub optional_calm_paid: Option<u32>,
+    pub(crate) waived_gear_energy: bool,
     paid_object: Option<EntityRef>,
+    pub(crate) returned_energy: Option<i32>,
     orientation: u8,
 }
 
 impl AnnouncedDeployment {
+    pub(crate) fn grant_ready_entry(&mut self) {
+        self.orientation = READY;
+    }
+
     pub(crate) fn revealed_permanent(
         paid: PaidPlay,
         definition: CardDefId,
@@ -277,7 +306,9 @@ impl AnnouncedDeployment {
             destination,
             placement,
             optional_calm_paid: None,
+            waived_gear_energy: false,
             paid_object: None,
+            returned_energy: None,
             orientation: match kind {
                 DeploymentKind::Unit if accelerated => READY,
                 DeploymentKind::Unit => EXHAUSTED,
@@ -622,6 +653,7 @@ impl<'p> Deployments<'p> {
             }
         }
         let normal_unit_destinations = &normal_unit_destinations[..normal_count];
+        let allow_open = context.board.grants_open_play(context.world, actor);
         let mut units = Vec::new();
         let mut gear = Vec::new();
         let mut equipment = Vec::new();
@@ -651,9 +683,10 @@ impl<'p> Deployments<'p> {
                     continue;
                 };
                 let spec = profile.spec.as_ref();
-                let unit_destinations = if spec.is_some_and(|spec| {
-                    spec.extra_destination.is_some() || spec.timed_destination.is_some()
-                }) {
+                let unit_destinations = if allow_open
+                    || spec.is_some_and(|spec| {
+                        spec.extra_destination.is_some() || spec.timed_destination.is_some()
+                    }) {
                     destinations
                 } else {
                     normal_unit_destinations
@@ -672,17 +705,24 @@ impl<'p> Deployments<'p> {
                     DeploymentKind::Gear if profile.deploy_gear => continue,
                     DeploymentKind::Gear => &destinations[..1],
                 };
+                let can_waive = profile.kind == DeploymentKind::Gear
+                    && origin == SeatZone::Hand
+                    && context
+                        .board
+                        .gear_waiver(actor)
+                        .is_some_and(|max| profile.printed.energy <= max);
                 let can_accelerate = main
                     && profile.kind == DeploymentKind::Unit
-                    && (spec.is_some_and(|spec| spec.entry_after_cost.is_some())
+                    && (context.board.next_unit_accelerate(actor)
+                        || spec.is_some_and(|spec| spec.entry_after_cost.is_some())
                         || origin == SeatZone::Champion
                             && self.grants_accelerate(context, actor, source));
                 for accelerate in [false, true]
                     .into_iter()
-                    .take(1 + usize::from(can_accelerate))
+                    .take(1 + usize::from(can_accelerate || can_waive))
                 {
                     let mut extra_destinations = Vec::new();
-                    let accelerations = if accelerate {
+                    let accelerations = if accelerate && !can_waive {
                         self.entry_choices(definition, rebates)
                     } else {
                         &[DeploymentAcceleration::Declined]
@@ -1000,7 +1040,8 @@ impl<'p> Deployments<'p> {
             timing: plan.request.grant.timing,
         };
         let mut paid = play::play(context.world, context.pools, &payment, &plan.request)?;
-        let object = paid_object.map(|object| {
+        let returned_energy = paid_object.as_ref().and_then(PaidObject::returned_energy);
+        let object = paid_object.and_then(|object| {
             let (object, receipt) = object.into_receipt();
             paid.receipt = receipt;
             object
@@ -1016,7 +1057,9 @@ impl<'p> Deployments<'p> {
                 turn_player: priority.active(),
             },
             optional_calm_paid: plan.optional_calm_paid,
+            waived_gear_energy: plan.kind == DeploymentKind::Gear && choice.accelerate,
             paid_object: object,
+            returned_energy,
             orientation: plan.orientation,
         };
         // Preparation checked the exact window, actor and remaining Chain ID.
@@ -1077,7 +1120,9 @@ impl<'p> Deployments<'p> {
         {
             orientation = orientation_code(mask, item.definition)?;
         }
-        let orientation = context.board.entry_orientation(world, item, orientation);
+        let orientation = context
+            .board
+            .entry_orientation(world, context.pools, item, orientation);
         let destination = redirected.unwrap_or(item.destination);
         let members = world
             .members(destination)
@@ -1372,9 +1417,13 @@ impl<'p> Deployments<'p> {
         let extra_destination = !normal_destination
             && at_field
             && ((default_timing
-                && extra.is_some_and(|grant| {
+                && (extra.is_some_and(|grant| {
                     extra_unit_destination(context, choice, controller, grant)
-                }))
+                }) || (kind == DeploymentKind::Unit
+                    && controller.is_none()
+                    && context.board.grants_open_play(world, actor)
+                    && destination_has_type(context, destination, self.play_card_type(kind))
+                        == Some(false))))
                 || timed.is_some_and(|grant| {
                     timed_destination_with_presence(
                         world,
@@ -1386,6 +1435,11 @@ impl<'p> Deployments<'p> {
         let allowed = match instruction.map(|(rules, _)| rules.location) {
             Some(InstructedLocation::Base) => at_base,
             Some(InstructedLocation::Battlefields) => at_field,
+            Some(InstructedLocation::ControlledSites(locked)) => {
+                at_field
+                    && controller == Some(actor)
+                    && locked.is_none_or(|site| destination == site)
+            }
             Some(InstructedLocation::Fixed(site)) => destination == site && (at_base || at_field),
             Some(InstructedLocation::Normal) | None => normal_destination || extra_destination,
         };
@@ -1433,7 +1487,7 @@ impl<'p> Deployments<'p> {
         )?;
         if let Some((rules, _)) = instruction {
             match rules.payment {
-                InstructedPayment::Printed => {}
+                InstructedPayment::Printed | InstructedPayment::ReduceEnergy(_) => {}
                 InstructedPayment::WaiveEnergy => cost.energy = 0,
                 InstructedPayment::Free => {
                     cost = BoxCost {
@@ -1461,7 +1515,7 @@ impl<'p> Deployments<'p> {
                 instruction.and_then(|(rule, staged)| staged.then_some(rule.source));
             let host = context
                 .board
-                .grant_expressions(world, source, staged_origin);
+                .grant_expressions(world, context.pools, source, staged_origin);
             let bindings = Bindings::new();
             let targets = TargetBindings::new();
             let eval = EvalContext {
@@ -1478,17 +1532,22 @@ impl<'p> Deployments<'p> {
             let grant = spec.default.as_ref().expect("validated default route");
             if spec.additional_cost.is_some() {
                 if kind != DeploymentKind::Unit
-                    || accelerate && !instructed
                     || elect_optional
                     || !instructed
                         && ![SeatZone::Hand, SeatZone::Champion]
                             .into_iter()
                             .any(|zone| Some(origin) == self.zones.owned(actor, zone))
-                    || !spec.repeat_costs.is_empty()
+                    || !spec.repeat_costs.is_empty() && spec.entry_after_cost.is_none()
                 {
                     return Err(DeploymentError::Unsupported(id));
                 }
                 board_object_cost = Some(self.object_cost_options(world, spec, &eval, election)?);
+            } else if spec
+                .repeat_costs
+                .iter()
+                .any(|fee| fee.id.value == "exchange_energy")
+            {
+                board_object_cost = Some(ObjectCost::exchange(spec, &eval, election)?);
             }
             match &grant.cost_override {
                 CostOverrideRef::Base => (),
@@ -1548,14 +1607,25 @@ impl<'p> Deployments<'p> {
         } else if !can_inherit_default {
             return Err(DeploymentError::Unsupported(id));
         }
-        if accelerate && acceleration.is_none() {
+        if accelerate && kind == DeploymentKind::Gear {
+            if instructed
+                || Some(origin) != self.zones.owned(actor, SeatZone::Hand)
+                || !context
+                    .board
+                    .gear_waiver(actor)
+                    .is_some_and(|max| cost.energy <= max)
+            {
+                return Err(DeploymentError::UnavailableAccelerate);
+            }
+            cost.energy = 0;
+        } else if accelerate && acceleration.is_none() {
             // A staged card has already left its origin for the chain.
             let from = instruction.map_or(origin, |(rule, _)| rule.source);
             if kind != DeploymentKind::Unit
-                || world.zone(from).is_none_or(|zone| {
-                    Some(u32::from(zone.kind)) == pack_symbol(self.pack, "zone", "hand")
-                })
-                || !self.grants_accelerate(context, actor, source)
+                || !context.board.next_unit_accelerate(actor)
+                    && (world.zone(from).is_none_or(|zone| {
+                        Some(u32::from(zone.kind)) == pack_symbol(self.pack, "zone", "hand")
+                    }) || !self.grants_accelerate(context, actor, source))
             {
                 return Err(DeploymentError::UnavailableAccelerate);
             }
@@ -1580,6 +1650,16 @@ impl<'p> Deployments<'p> {
                 acceleration.adjust(rebates, fee)?;
             }
             fee.add_to(&mut cost)?;
+        }
+        if let Some((
+            UnitPlayInstruction {
+                payment: InstructedPayment::ReduceEnergy(amount),
+                ..
+            },
+            _,
+        )) = instruction
+        {
+            cost.energy = cost.energy.saturating_sub(amount);
         }
         context.board.adjust_next_card_box(world, actor, &mut cost);
         if kind == DeploymentKind::Unit {
@@ -1609,6 +1689,9 @@ impl<'p> Deployments<'p> {
         let scope = deployment_scope(kind, priority);
         let price_box = |mut price: BoxCost, preview_scoped: bool| {
             context.board.adjust_printed_box(world, choice, &mut price);
+            context
+                .board
+                .adjust_permanent_cost(world, choice, kind, &mut price)?;
             price.energy = self.local_play_costs.quote(
                 &context
                     .board
@@ -1871,14 +1954,23 @@ fn extra_unit_destination(
         }
         _ => return false,
     };
+    destination_has_type(context, choice.destination, card_type.id) == Some(require_presence)
+}
+
+fn destination_has_type(
+    context: &DeploymentContext<'_, impl DeploymentState>,
+    destination: ZoneId,
+    card_type: u32,
+) -> Option<bool> {
+    let world = &*context.world;
     let view = context.board.expressions(world);
-    world.members(choice.destination).and_then(|members| {
+    world.members(destination).and_then(|members| {
         members.iter().try_fold(false, |occupied, &id| {
             let entity = world.bind_entity(id)?;
-            view.has_card_type(entity, card_type.id)
+            view.has_card_type(entity, card_type)
                 .map(|matches| occupied || matches)
         })
-    }) == Some(require_presence)
+    })
 }
 
 fn timed_destination_with_presence(
@@ -2082,6 +2174,7 @@ pub(crate) struct UnitPlayInstruction {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum InstructedLocation {
+    ControlledSites(Option<ZoneId>),
     Normal,
     Base,
     Battlefields,
@@ -2090,6 +2183,7 @@ pub(crate) enum InstructedLocation {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum InstructedPayment {
+    ReduceEnergy(u32),
     Printed,
     WaiveEnergy,
     Free,
@@ -2253,7 +2347,7 @@ fn accelerate_cost(
         .iter()
         .find(|repeat| repeat.id == entry.cost)
         .ok_or_else(unavailable)?;
-    if (price.id.value != "accelerate" && !price.cost.stages.is_empty())
+    if (!matches!(price.id.value, "accelerate" | "optional_ready") && !price.cost.stages.is_empty())
         || price.max_repetitions != 1
         || price.extra_mode_selections != 0
         || price.extra_resolutions != 0

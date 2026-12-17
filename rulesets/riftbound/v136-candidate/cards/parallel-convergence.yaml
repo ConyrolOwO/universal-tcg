@@ -1,0 +1,40 @@
+card: riftbound:parallel-convergence
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: object
+            action:
+              kind: move
+              destination: {kind: owned, zone: hand, owner: {kind: owner, entity: {kind: current_target}}}
+            candidates:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: unit}
+                - {kind: controlled_by, player: {kind: actor}}
+                - kind: any_of
+                  filters:
+                    - {kind: zone_kind, zone: base}
+                    - {kind: zone_kind, zone: battlefield}
+            count: [1, 1]
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: deal_damage
+          source: {kind: self}
+          target: {kind: entity, entity: {kind: target, bind: target}}
+          amount: {kind: constant, value: 5}

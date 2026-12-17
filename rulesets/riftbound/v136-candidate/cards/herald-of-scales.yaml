@@ -1,0 +1,15 @@
+card: riftbound:herald-of-scales
+static_abilities:
+  - id: rules-discount
+    active_zones: [base, battlefield]
+    filter: {kind: any_of, filters: [{kind: printed_list_contains, field: tags, item_field: name, value: Dragon}, {kind: trait, trait_name: Dragon}]}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: actor}}
+    layer: unit_cost
+    modifiers:
+      - kind: play_cost_discount
+        adjustment: {resource: energy, amount: {kind: constant, value: 2}, floor: 1}
+        active_turn_only: false
+        first_matching_play_each_turn: false

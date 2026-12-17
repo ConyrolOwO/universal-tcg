@@ -1,0 +1,78 @@
+card: riftbound:teemo-strategist
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: declared
+effects:
+  - kind: triggered
+    id: rules-defend
+    active_zones: [battlefield]
+    event:
+      event: defend
+      subject: {kind: entity, entity: {kind: self}}
+    targets: &teemo_target
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    body: &teemo_body
+      - op: bind
+        bind: prefix
+        value:
+          kind: entity_set
+          value:
+            kind: zone_prefix
+            zone: {kind: owned, zone: deck, owner: {kind: actor}}
+            count: 5
+      - op: emit_intent
+        intent:
+          kind: reveal
+          cards: &revealed {kind: register, name: prefix}
+          audience: {kind: all}
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: victim
+        body:
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              source: {kind: self}
+              target: {kind: entity, entity: {kind: register, name: victim}}
+              amount:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities: *revealed
+                  filter: {kind: keyword, keyword: Hidden}
+      - op: emit_intent
+        intent: {kind: move_to_owner, cards: *revealed, zone: deck}
+  - kind: triggered
+    id: rules-played-hidden
+    active_zones: [battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit, origin_zone: concealed}
+    targets: *teemo_target
+    body: *teemo_body

@@ -270,6 +270,7 @@ enum BodyProfile {
     DrawAfterExhaust,
     DiscardThenDraw,
     OrientTarget,
+    PlayModifier,
 }
 
 impl BodyProfile {
@@ -305,6 +306,17 @@ impl BodyProfile {
 }
 
 fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option<BodyProfile> {
+    let program = spec.program();
+    if let [bind, bounce, offer] = spec.body.as_slice()
+        && program.opcode(*bind).ok()? == Opcode::Bind
+        && program.opcode(*bounce).ok()? == Opcode::EmitIntent
+        && program.opcode(*offer).ok()? == Opcode::OfferPlay
+        && let ArchivedCellValue::Node(intent) =
+            archived_field(program.instruction_fields(*bounce).ok()?, "intent")?
+        && program.node(intent.to_native()).ok()?.tag.to_native() == symbol_tag("return_to_owner")
+    {
+        return Some(BodyProfile::ReturnObject);
+    }
     if let [select, recycle] = spec.body.as_slice()
         && spec.allow_consumed_source
         && spec.program().opcode(*select).ok()? == Opcode::SelectCards
@@ -385,8 +397,9 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
                 (pack_symbol(pack, "dialect_op", name) == Some(operation)).then_some(body)
             });
         }
-        Opcode::ForEach => {
-            let ArchivedCellValue::List(body) = archived_field(fields, "body")? else {
+        op @ (Opcode::ForEach | Opcode::Branch) => {
+            let field = if op == Opcode::Branch { "then" } else { "body" };
+            let ArchivedCellValue::List(body) = archived_field(fields, field)? else {
                 return None;
             };
             let [child] = program.operands_in(body).ok()? else {
@@ -403,6 +416,10 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
                 return None;
             };
             let operation = program.node(intent.to_native()).ok()?.tag.to_native();
+            if op == Opcode::Branch {
+                return (operation == symbol_tag("grant_play_modifier_until_turn_end"))
+                    .then_some(BodyProfile::PlayModifier);
+            }
             if operation == symbol_tag("add_modifier") && spec.id.value == "rules-named-tag" {
                 return Some(BodyProfile::NamedTag);
             }
@@ -422,6 +439,11 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
         }
         tag if tag == symbol_tag("return_to_owner") => Some(BodyProfile::ReturnObject),
         tag if tag == symbol_tag("grant_keywords") => Some(BodyProfile::GrantKeywords),
+        tag if tag == symbol_tag("grant_play_modifier_until_turn_end")
+            || tag == symbol_tag("grant_next_play_repeat_until_turn_end") =>
+        {
+            Some(BodyProfile::PlayModifier)
+        }
         tag if tag == symbol_tag("play_unit_tokens") => Some(BodyProfile::PlayUnitTokens),
         tag if tag == symbol_tag("draw") => Some(if spec.allow_consumed_source {
             BodyProfile::ConsumeSource
@@ -523,7 +545,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                     action: ObjectCostActionRef::Exhaust, count: [0, 1], bind: Some(_), ..
                 } if body == BodyProfile::Equip)
                 || matches!(payment, PaymentRef::AnyResource { .. }
-                    if matches!(body, BodyProfile::Equip | BodyProfile::EmpowerSelf))
+                    if matches!(body, BodyProfile::Equip | BodyProfile::EmpowerSelf | BodyProfile::PlayModifier))
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::RemoveCounter { counter, .. },
                     count: [1, 1], bind: None, ..
@@ -621,6 +643,7 @@ impl<'p> GearActivations<'p> {
                                 | BodyProfile::BattlefieldGear
                                 | BodyProfile::PlayUnitTokens
                                 | BodyProfile::OrientTarget
+                                | BodyProfile::ReturnObject
                         )
                         && !body.is_legend_action())
                 {

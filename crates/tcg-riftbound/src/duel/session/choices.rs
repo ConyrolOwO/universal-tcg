@@ -4,7 +4,7 @@ use tcg_core::observation::{ActionSpec, entity_visible_to};
 
 use crate::{
     battlefield_effects::ReplacementKind,
-    deployment::{DeploymentObjectResponse, OptionalDeploymentAnswer},
+    deployment::OptionalDeploymentAnswer,
     spells::{
         OrderedStrikeGroupResponse, SpellModalResponse, SpellObjectResponse, SpellOpponentResponse,
         SpellRepeatResponse, SpellResourceResponse, SpellTargetResponse,
@@ -375,13 +375,7 @@ pub(super) fn submit<R: RngSource + Clone>(
             .submit_deployment_payment(actor, single()?)
             .map(|_| None),
         PriorityPrompt::DeploymentObject { .. } => duel
-            .submit_deployment_object(
-                actor,
-                DeploymentObjectResponse {
-                    request,
-                    option: only()?,
-                },
-            )
+            .submit_deployment_objects(actor, request, options)
             .map(Some),
         PriorityPrompt::DeploymentCostReplacement { .. } => duel
             .submit_deployment_cost_replacement(actor, single()?)

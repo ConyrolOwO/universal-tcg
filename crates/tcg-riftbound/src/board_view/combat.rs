@@ -78,7 +78,9 @@ impl<'p> BoardView<'_, 'p> {
     ) -> Result<(), VmError> {
         let catalog = &self.model.catalog;
         let site = self.services.facts.combat_site.map(|(site, _)| site);
+        let showdown_tax = self.showdown_cost_increase(actor, spell)?;
         if catalog.spell_cost_rules.is_empty()
+            && showdown_tax == 0
             && (site.is_none() || catalog.combat_spell_cost_rules.is_empty())
         {
             return Ok(());
@@ -87,7 +89,7 @@ impl<'p> BoardView<'_, 'p> {
         let energy = crate::pack_symbol(pack, "resource", "energy");
         let rainbow = crate::pack_symbol(pack, "resource", "power_wild");
         let mut energy_increase = 0u32;
-        let mut rainbow_increase = 0u32;
+        let mut rainbow_increase = showdown_tax;
         let mut rainbow_discount = 0u32;
         let mut energy_discounts = Vec::new();
         // Collect price changes from both bases and the battlefields before

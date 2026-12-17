@@ -1,0 +1,49 @@
+card: riftbound:spirit-of-the-forge
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: object
+            action:
+              kind: move
+              destination: {kind: owned, zone: hand, owner: {kind: owner, entity: {kind: current_target}}}
+            candidates:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: gear}
+                - {kind: controlled_by, player: {kind: actor}}
+                - kind: any_of
+                  filters:
+                    - {kind: zone_kind, zone: base}
+                    - {kind: zone_kind, zone: battlefield}
+            count: [0, 1]
+            bind: returned
+effects:
+  - kind: triggered
+    id: rules
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play_with_return
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    capture: event_amount
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets: {kind: entities, entities: [{kind: self}]}
+          orientation: ready
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: entities, entities: [{kind: self}]}
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount: {kind: input, name: event_amount}
+          duration: {kind: until_end_of_turn}

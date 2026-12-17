@@ -78,6 +78,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         host: EntityRef,
         eligibility: AttachmentEligibility,
     ) -> Result<HostStep<VmOutcome>> {
+        if pack_symbol(self.pack, "relation", "bound_card") == Some(relation) {
+            let legal = eligibility == AttachmentEligibility::Eligible
+                && self.entity_zone(gear) == self.zones().owned(origin.actor, SeatZone::Banish)
+                && self.entity_zone(host) == self.zones().owned(origin.actor, SeatZone::Legend)
+                && host == origin.source;
+            if legal {
+                self.facts.set_relation(relation, gear, host, true);
+            }
+            return Ok(HostStep::Complete(applied(i32::from(legal), None)));
+        }
         let outcome = self.apply_attachment(origin.actor, relation, gear, host, eligibility)?;
         if outcome.actual_count == 0 || !self.copy_when_attached(gear, host)? {
             return Ok(HostStep::Complete(outcome));

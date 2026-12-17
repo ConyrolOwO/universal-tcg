@@ -268,11 +268,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         actor: SeatId,
         source: EntityRef,
     ) -> std::result::Result<SpellOption, SpellError> {
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         self.rules.spells.quote_instructed_spell(
             &mut SpellContext {
                 world: &mut self.entry.world,

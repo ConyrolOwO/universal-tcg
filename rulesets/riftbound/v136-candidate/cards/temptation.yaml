@@ -1,0 +1,73 @@
+card: riftbound:temptation
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+    - id: repeat
+      cost:
+        stages:
+          - payments:
+              - {kind: resource, resource: energy, amount: {kind: constant, value: 2}}
+      max_repetitions: 1
+      extra_resolutions: 1
+      extra_mode_selections: 0
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - kind: any_of
+            filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - kind: compare
+            comparison: {kind: greater}
+            left:
+              kind: count
+              entities:
+                kind: matching
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+                    - kind: any_of
+                      filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+                    - {kind: not, filter: {kind: in_zone, zone: {kind: entity_zone, entity: {kind: root_candidate}}}}
+            right: {kind: constant, value: 0}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: victim
+        body:
+          - op: select_cards
+            player: {kind: actor}
+            count: [1, 1]
+            visibility: public
+            bind: chosen
+            filter:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: unit}
+                - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+                - {kind: not, filter: {kind: in_zone, zone: {kind: entity_zone, entity: {kind: register, name: victim}}}}
+          - op: for_each
+            entities: {kind: register, name: chosen}
+            bind: ally
+            body:
+              - op: emit_intent
+                intent:
+                  kind: move
+                  cards: {kind: entities, entities: [{kind: register, name: victim}]}
+                  to: {kind: entity_zone, entity: {kind: register, name: ally}}
+                  reason: relocate
+                  preserve_orientation: true

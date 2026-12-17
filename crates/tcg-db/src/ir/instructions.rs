@@ -204,6 +204,33 @@ impl TokenDestination {
     }
 }
 
+/// 本回合限定的玩家级出牌修正。由宿主按合法出牌收据消耗一次性效果。
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlayModifier {
+    EntryOrientation {
+        orientation: Orientation,
+    },
+    GrantKeyword {
+        keyword: String,
+    },
+    BonusDamage {
+        amount: u32,
+    },
+    WaiveResource {
+        resource: String,
+        maximum: u32,
+    },
+    CounterBonus {
+        counter: String,
+        stat: String,
+        amount: u32,
+    },
+    WaivePlacementCost {
+        zone_kind: String,
+    },
+}
+
 /// 提交给替代与提交管线的状态变化。牌面基础定义仍由卡库快照提供。
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -253,6 +280,13 @@ pub enum Intent {
     GrantNextPlayRepeatUntilTurnEnd {
         player: PlayerExpr,
         card_type: String,
+    },
+    GrantPlayModifierUntilTurnEnd {
+        player: PlayerExpr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_type: Option<String>,
+        next_only: bool,
+        modifier: PlayModifier,
     },
     /// 私下查看玩家所属区域的顶牌，可保持原位或移至同一区域的底部。
     InspectTop {

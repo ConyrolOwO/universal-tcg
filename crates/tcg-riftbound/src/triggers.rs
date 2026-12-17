@@ -408,12 +408,14 @@ pub struct Triggers<'p> {
     deathknell: Option<u32>,
     additional_deathknell: Option<u32>,
     deathknell_rules: Arc<BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>>,
+    conquer_rules: Arc<BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>>,
     observers: Arc<BTreeMap<EventKind, EventObservers>>,
 }
 
 impl<'p> Triggers<'p> {
     pub fn from_archive(pack: &'p ArchivedGamePack) -> Result<Self, TriggerError> {
         let mut deathknell_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut conquer_rules = BTreeMap::<_, Vec<_>>::new();
         let cards = pack
             .cards
             .iter()
@@ -437,6 +439,8 @@ impl<'p> Triggers<'p> {
                         let static_rule = read_static_spec(pack, card, index_slot)?;
                         if static_rule.layer.name == "deathknell_policy" {
                             deathknell_rules.entry(card).or_default().push(static_rule);
+                        } else if static_rule.layer.name == "conquer_policy" {
+                            conquer_rules.entry(card).or_default().push(static_rule);
                         }
                     }
                     if !matches!(slot.kind, ArchivedSlotKind::Effect)
@@ -495,6 +499,7 @@ impl<'p> Triggers<'p> {
             deathknell: crate::pack_symbol(pack, "keyword", "Deathknell"),
             additional_deathknell: crate::pack_symbol(pack, "trait", "additional_deathknell"),
             deathknell_rules: Arc::new(deathknell_rules),
+            conquer_rules: Arc::new(conquer_rules),
             observers: Arc::new(observers),
         })
     }
@@ -580,6 +585,40 @@ impl<'p> Triggers<'p> {
             },
             |_| true,
         )
+    }
+
+    pub(crate) fn additional_conquests(
+        &self,
+        view: &impl ExprHost,
+        site: ZoneId,
+        actor: SeatId,
+    ) -> Result<usize, TriggerError> {
+        let Some(grant) = crate::pack_symbol(self.pack, "trait", "additional_conquer") else {
+            return Ok(0);
+        };
+        let mut copies = 0;
+        for source in view.zone_members(site).unwrap_or_default() {
+            if view.controller(source) != Some(actor) {
+                continue;
+            }
+            let Some(rules) = view
+                .card_definition(source)
+                .and_then(|id| self.conquer_rules.get(&id))
+            else {
+                continue;
+            };
+            for rule in rules {
+                for change in rule
+                    .modifiers_for(view, source, source)
+                    .map_err(|_| TriggerError::InvalidCapture)?
+                {
+                    if matches!(change,VmModifier::AddTrait(id) if id == grant) {
+                        copies += 1;
+                    }
+                }
+            }
+        }
+        Ok(copies)
     }
 
     fn additional_deathknells(

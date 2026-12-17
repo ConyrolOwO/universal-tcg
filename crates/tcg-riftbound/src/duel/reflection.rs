@@ -18,6 +18,7 @@ const COPY_TOKEN_ENTERED: &str = "unit_copy_token_entered";
 enum CopyTarget {
     Fixed(EntityRef),
     Local(ZoneId),
+    Producer(ChainId),
 }
 
 #[derive(Clone, Copy)]
@@ -104,6 +105,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     *site,
                 )
             }
+            (2, Item::Trigger { prepared, .. })
+                if (
+                    prepared.capture.origin.actor,
+                    prepared.capture.origin.source,
+                ) == (origin.actor, origin.source) =>
+            {
+                let [VmValue::Zone(site)] = prepared.capture.captures.as_slice() else {
+                    return Err(invalid());
+                };
+                if !self.is_board_zone(*site) {
+                    return Ok(HostStep::Complete(()));
+                }
+                (
+                    prepared.capture.donor_definition,
+                    CopyTarget::Producer(id),
+                    *site,
+                )
+            }
             _ => return Err(invalid()),
         };
         let token = CardDefId(*token);
@@ -113,19 +132,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let intent = VmIntent::PlayUnitTokens {
             player: origin.actor,
             token_card: token,
-            count: 1,
+            count: if *mode == 2 { 2 } else { 1 },
             destination: VmTokenDestination::Fixed(destination),
-            ready: true,
+            ready: *mode != 2,
         };
         let result = self
             .emit_fixed_token_play(origin, &intent, None, false)
             .map_err(vm_failure)?;
-        if result.actual_count == 1 {
+        let count = usize::try_from(result.actual_count).map_err(|_| invalid())?;
+        for offset in 0..count {
             let object = self
                 .zones()
                 .owned(origin.actor, SeatZone::Chain)
                 .and_then(|zone| self.world().members(zone))
-                .and_then(|objects| objects.last())
+                .and_then(|objects| objects.iter().rev().nth(offset))
                 .and_then(|&entity| self.world().bind_entity(entity))
                 .filter(|&object| self.view().card_definition(object) == Some(token))
                 .ok_or_else(invalid)?;
@@ -207,7 +227,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let incarnation = match copy.target {
             CopyTarget::Fixed(_) => copy.source.incarnation.0.checked_add(1).map(Incarnation),
-            CopyTarget::Local(_) => Some(copy.source.incarnation),
+            CopyTarget::Local(_) | CopyTarget::Producer(_) => Some(copy.source.incarnation),
         };
         let Some(source) = self
             .world()
@@ -219,6 +239,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Ok(());
         };
+        if let CopyTarget::Producer(id) = copy.target
+            && self
+                .unit_copies
+                .queued
+                .iter()
+                .any(|pending| matches!(pending.target,CopyTarget::Producer(other) if id == other))
+        {
+            // One reflexive trigger for the entire group, after every play.
+            self.unit_copies.on_board.push(PendingCopy {
+                token: object,
+                expiry: CopyExpiry {
+                    token: object,
+                    ..copy.expiry
+                },
+                ..copy
+            });
+            return Ok(());
+        }
         let mut event = board_event(kind, token.actor, Some(object));
         event.payload.to = Some(token.destination);
         let captures = self.rules.triggers.capture_filtered(
@@ -284,10 +322,29 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(invalid());
         };
         let copy = self.unit_copies.on_board.remove(index);
+        if let CopyTarget::Producer(id) = copy.target {
+            let mut recipients = vec![copy.token];
+            self.unit_copies.on_board.retain(|pending| {
+                if matches!(pending.target,CopyTarget::Producer(other) if id == other) {
+                    recipients.push(pending.token);
+                    false
+                } else {
+                    true
+                }
+            });
+            for recipient in recipients {
+                if self.is_live_unit(recipient) {
+                    self.copy_printed_unit(recipient, Some(copy.definition))
+                        .map_err(vm_failure)?;
+                }
+            }
+            return Ok(HostStep::Complete(()));
+        }
         if !self.is_live_unit(copy.token) {
             return Ok(HostStep::Complete(()));
         }
         let donor = match copy.target {
+            CopyTarget::Producer(_) => unreachable!("grouped producer copies resolved above"),
             CopyTarget::Fixed(donor) => self.is_live_unit(donor).then_some(donor),
             CopyTarget::Local(site) => self
                 .rules

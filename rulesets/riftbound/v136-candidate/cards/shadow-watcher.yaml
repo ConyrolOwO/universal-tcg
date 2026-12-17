@@ -1,0 +1,19 @@
+card: riftbound:shadow-watcher
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-ready
+    active_zones: [chain]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left: {kind: player_metric, player: {kind: actor}, metric: turn_friendly_unit_deaths_beginning}
+      right: {kind: constant, value: 0}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

@@ -222,13 +222,13 @@ pub struct SpellRepeatTargets {
 }
 
 impl SpellRepeatTargets {
-    pub(super) fn with_object(ballot: SpellTargetBallot, object: PaidSpellObject) -> Self {
+    pub(super) fn with_object(ballot: SpellTargetBallot, object: Option<PaidSpellObject>) -> Self {
         Self {
             ballot,
             repeat: Repetition {
                 fee: None,
                 concealed: None,
-                object: Some(object),
+                object,
             },
             groups: Vec::new(),
         }
@@ -308,9 +308,15 @@ impl<'p> Spells<'p> {
         card: CardDefId,
         mut cost: BoxCost,
     ) -> Result<BoxCost, SpellError> {
-        let copies = u32::from(context.board.paid_base_repeats(source));
+        let mut copies = u32::from(context.board.paid_base_repeats(source));
+        let fixed = context.board.paid_fixed_repeat_fee(source);
+        if let Some((count, _)) = &fixed {
+            copies = copies
+                .checked_sub(u32::from(*count))
+                .ok_or(SpellError::StaleDeclaration)?;
+        }
         if copies == 0 {
-            return Ok(cost);
+            return Self::include_fixed_repeat(cost, fixed);
         }
         let printed = self.printed_cost(card)?;
         let add = |base: u32, fee: u32| {
@@ -355,6 +361,27 @@ impl<'p> Spells<'p> {
             } else {
                 return Err(SpellError::NeedsRule(SpellGapReason::PaymentChoice));
             }
+        }
+        Self::include_fixed_repeat(cost, fixed)
+    }
+
+    fn include_fixed_repeat(
+        mut cost: BoxCost,
+        fee: Option<(u16, BoxCost)>,
+    ) -> Result<BoxCost, SpellError> {
+        if let Some((_, fee)) = fee {
+            let (amount, [domain]) = fee.power.printed() else {
+                return Err(SpellError::StaleDeclaration);
+            };
+            cost.energy = cost
+                .energy
+                .checked_add(fee.energy)
+                .ok_or(SpellError::Unaffordable)?;
+            cost.power = PowerRequirement::Additional {
+                base: Box::new(cost.power),
+                amount,
+                domain: *domain,
+            };
         }
         Ok(cost)
     }

@@ -1,0 +1,26 @@
+card: riftbound:ravenborn-tome
+effects:
+  - kind: activated
+    id: rules
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    condition: {kind: constant, value: true}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_play_modifier_until_turn_end
+          player: {kind: actor}
+          card_type: spell
+          next_only: true
+          modifier: {kind: bonus_damage, amount: 1}

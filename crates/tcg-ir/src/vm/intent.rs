@@ -144,6 +144,31 @@ pub enum AttachmentEligibility {
     AttachmentUnavailable,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VmPlayModifier {
+    EntryOrientation {
+        orientation: Orientation,
+    },
+    GrantKeyword {
+        keyword: u32,
+    },
+    BonusDamage {
+        amount: u32,
+    },
+    WaiveResource {
+        resource: u32,
+        maximum: u32,
+    },
+    CounterBonus {
+        counter: u32,
+        stat: u32,
+        amount: u32,
+    },
+    WaivePlacementCost {
+        zone_kind: u32,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VmIntent {
     /// Remove the original lower chain item if game rules permit this counter.
@@ -180,6 +205,12 @@ pub enum VmIntent {
     },
     /// The next matching play this turn may pay its printed cost again for
     /// one additional, independently declared execution.
+    GrantPlayModifierUntilTurnEnd {
+        player: SeatId,
+        card_type: Option<u32>,
+        next_only: bool,
+        modifier: VmPlayModifier,
+    },
     GrantNextPlayRepeatUntilTurnEnd {
         player: SeatId,
         card_type: u32,
@@ -500,6 +531,17 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                         .ok_or(VmError::Malformed(
                             "discarding from the deck requires a positive count",
                         ))?,
+                }
+            }
+            t if t == symbol_tag("grant_play_modifier_until_turn_end") => {
+                VmIntent::GrantPlayModifierUntilTurnEnd {
+                    player: self.context.player(args.node_id("player")?)?,
+                    card_type: args
+                        .optional("card_type")
+                        .map(|_| self.symbol(args, "card_type", "card_type"))
+                        .transpose()?,
+                    next_only: args.bool("next_only")?,
+                    modifier: self.play_modifier(args.node_id("modifier")?)?,
                 }
             }
             t if t == symbol_tag("grant_next_play_repeat_until_turn_end") => {
@@ -943,6 +985,42 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                     .collect::<Result<_, VmError>>()?,
             ),
             _ => return Err(VmError::Malformed("unknown reveal audience")),
+        })
+    }
+
+    fn play_modifier(&self, node: u32) -> Result<VmPlayModifier, VmError> {
+        let fields = Fields::node(self.program, node)?;
+        let number = |name| {
+            let value = fields.value(name)?;
+            match value {
+                ArchivedCellValue::Int(_) => u32::try_from(integer(value)?),
+                _ => u32::try_from(unsigned(value)?),
+            }
+            .map_err(|_| VmError::Malformed("invalid play modifier amount"))
+        };
+        Ok(match self.tag(node)? {
+            t if t == symbol_tag("entry_orientation") => VmPlayModifier::EntryOrientation {
+                orientation: orientation(unsigned(fields.value("orientation")?)?)?,
+            },
+            t if t == symbol_tag("grant_keyword") => VmPlayModifier::GrantKeyword {
+                keyword: self.symbol(fields, "keyword", "keyword")?,
+            },
+            t if t == symbol_tag("bonus_damage") => VmPlayModifier::BonusDamage {
+                amount: number("amount")?,
+            },
+            t if t == symbol_tag("waive_resource") => VmPlayModifier::WaiveResource {
+                resource: self.symbol(fields, "resource", "resource")?,
+                maximum: number("maximum")?,
+            },
+            t if t == symbol_tag("counter_bonus") => VmPlayModifier::CounterBonus {
+                counter: self.symbol(fields, "counter", "counter")?,
+                stat: self.symbol(fields, "stat", "stat")?,
+                amount: number("amount")?,
+            },
+            t if t == symbol_tag("waive_placement_cost") => VmPlayModifier::WaivePlacementCost {
+                zone_kind: self.symbol(fields, "zone_kind", "zone")?,
+            },
+            _ => return Err(VmError::Malformed("unknown play modifier")),
         })
     }
 

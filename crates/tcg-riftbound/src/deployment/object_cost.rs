@@ -21,35 +21,58 @@ const SKIP_DESTROY_COST: u16 = 0x22b;
 const RETURN_COST: u16 = 0x22c;
 const DISCARD_COST: u16 = 0x22d;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum ObjectElection {
     Discover,
     Skip,
-    Pay(EntityRef),
+    Pay(EntityRef, Vec<EntityRef>),
 }
 
 impl ObjectElection {
-    fn accepts(self, target: Option<EntityRef>) -> bool {
+    fn accepts(&self, target: Option<EntityRef>) -> bool {
         match self {
             Self::Discover => true,
             Self::Skip => target.is_none(),
-            Self::Pay(entity) => target == Some(entity),
+            Self::Pay(entity, _) => target == Some(*entity),
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoardObjectAction {
-    Destroy { component: Option<u32> },
-    Discard { component: u32, trash: ZoneId },
-    ReturnToHand(ZoneId),
+    Destroy {
+        component: Option<u32>,
+    },
+    Discard {
+        component: u32,
+        trash: ZoneId,
+    },
+    ReturnToHand {
+        destination: ZoneId,
+        component: Option<u32>,
+        energy: u32,
+    },
+    Exhaust {
+        component: u32,
+    },
+    RemoveCounter {
+        component: u32,
+    },
+    Exchange {
+        component: u32,
+        resource: ResourceId,
+        amount: u32,
+    },
 }
 
 impl BoardObjectAction {
     const fn code(self) -> u16 {
         match self {
             Self::Destroy { .. } => DESTROY_COST,
-            Self::ReturnToHand(_) => RETURN_COST,
+            Self::ReturnToHand { .. } => RETURN_COST,
+            Self::Exhaust { .. } => 0x229,
+            Self::RemoveCounter { .. } => 0x22e,
+            Self::Exchange { .. } => 0x22f,
             Self::Discard { .. } => DISCARD_COST,
         }
     }
@@ -67,9 +90,61 @@ impl ObjectCost<'_> {
     }
 }
 
+impl<'a> ObjectCost<'a> {
+    pub(super) fn exchange(
+        spec: &PlaySpecRef<'a>,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        election: ObjectElection,
+    ) -> Result<Self, DeploymentError> {
+        let unsupported = || DeploymentError::Unsupported(spec.card);
+        let [fee] = spec.repeat_costs.as_slice() else {
+            return Err(unsupported());
+        };
+        let [stage] = fee.cost.stages.as_slice() else {
+            return Err(unsupported());
+        };
+        let [
+            PaymentRef::Resource {
+                payer: None,
+                resource,
+                amount,
+            },
+        ] = stage.payments.as_slice()
+        else {
+            return Err(unsupported());
+        };
+        if resource.name != "experience"
+            || fee.max_repetitions != 1
+            || fee.condition.is_some()
+            || fee.extra_resolutions != 0
+            || fee.extra_mode_selections != 0
+        {
+            return Err(unsupported());
+        }
+        let amount = u32::try_from(eval.int(amount.index).map_err(VmError::from)?)
+            .map_err(|_| unsupported())?;
+        let resource = ResourceId(u8::try_from(resource.id).map_err(|_| unsupported())?);
+        // Use the same price ballot for an optional resource exchange. The
+        // component receipt records a resource spend only, never a target.
+        Ok(Self {
+            bind: Some(fee.id),
+            targets: vec![(
+                eval.source,
+                BoardObjectAction::Exchange {
+                    component: fee.id.index,
+                    resource,
+                    amount,
+                },
+            )],
+            election,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ObjectOption {
     target: Option<(EntityRef, BoardObjectAction)>,
+    minimum: Option<u16>,
     energy: u32,
     power: u32,
     show_price: bool,
@@ -86,6 +161,8 @@ pub struct DeploymentObjectResponse {
 
 #[derive(Clone)]
 pub struct DeploymentObjectBallot {
+    schema: ChoiceSchema,
+    acceleration: Option<DeploymentAcceleration>,
     instructed: Option<StagedRoute>,
     request: NonZeroU32,
     choice: DeploymentChoice,
@@ -110,7 +187,7 @@ impl DeploymentObjectBallot {
     pub fn projection(&self) -> Ballot<'_> {
         Ballot {
             active: self.choice.actor,
-            schema: ChoiceSchema::Option,
+            schema: self.schema,
             actions: &self.actions,
         }
     }
@@ -136,8 +213,7 @@ impl DeploymentObjectBallot {
         let visible = view
             .candidates
             .filter(|choices| {
-                choices.len() == self.actions.len()
-                    && view.choice_schema == Some(ChoiceSchema::Option)
+                choices.len() == self.actions.len() && view.choice_schema == Some(self.schema)
             })
             .and_then(|choices| choices.get(index))
             .filter(|choice| {
@@ -160,6 +236,8 @@ impl DeploymentObjectBallot {
 
 #[derive(Clone)]
 pub struct PreparedDeploymentObject {
+    acceleration: Option<DeploymentAcceleration>,
+    additional: Vec<EntityRef>,
     instructed: Option<StagedRoute>,
     choice: DeploymentChoice,
     window: Window,
@@ -177,11 +255,27 @@ impl PreparedDeploymentObject {
         self.target
     }
 
+    pub(crate) fn donors(&self) -> Option<Vec<EntityRef>> {
+        matches!(self.action, BoardObjectAction::RemoveCounter { .. }).then(|| {
+            std::iter::once(self.target)
+                .chain(self.additional.iter().copied())
+                .collect()
+        })
+    }
+
+    pub(crate) const fn exhausts(&self) -> bool {
+        matches!(self.action, BoardObjectAction::Exhaust { .. })
+    }
+
+    pub(crate) const fn destroys(&self) -> bool {
+        matches!(self.action, BoardObjectAction::Destroy { .. })
+    }
+
     pub(crate) const fn move_destination(&self) -> Option<ZoneId> {
         match self.action {
-            BoardObjectAction::Destroy { .. } => None,
-            BoardObjectAction::ReturnToHand(destination) => Some(destination),
+            BoardObjectAction::ReturnToHand { destination, .. } => Some(destination),
             BoardObjectAction::Discard { trash, .. } => Some(trash),
+            _ => None,
         }
     }
 }
@@ -206,32 +300,49 @@ impl PendingDeploymentDestroy {
 }
 
 pub(super) struct PaidObject {
+    additional: Vec<EntityRef>,
     target: EntityRef,
     action: BoardObjectAction,
     receipt: PaymentReceipt,
 }
 
 impl PaidObject {
-    pub(super) fn into_receipt(self) -> (EntityRef, PaymentReceipt) {
+    pub(super) fn returned_energy(&self) -> Option<i32> {
+        match self.action {
+            BoardObjectAction::ReturnToHand { energy, .. } => i32::try_from(energy).ok(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn into_receipt(self) -> (Option<EntityRef>, PaymentReceipt) {
         let mut receipt = self.receipt;
         let fact = PaymentFact::Objects {
             action: self.action.code(),
-            selected: vec![self.target],
+            selected: std::iter::once(self.target)
+                .chain(self.additional)
+                .collect(),
         };
         let fact = match self.action {
             BoardObjectAction::Destroy {
                 component: Some(id),
             }
+            | BoardObjectAction::ReturnToHand {
+                component: Some(id),
+                ..
+            }
+            | BoardObjectAction::Exhaust { component: id }
+            | BoardObjectAction::RemoveCounter { component: id }
             | BoardObjectAction::Discard { component: id, .. } => PaymentFact::Component {
                 id,
                 receipt: PaymentReceipt {
                     stages: vec![vec![fact]],
                 },
             },
+            BoardObjectAction::Exchange { .. } => return (None, receipt),
             _ => fact,
         };
         receipt.stages.push(vec![fact]);
-        (self.target, receipt)
+        (Some(self.target), receipt)
     }
 }
 
@@ -243,8 +354,29 @@ impl Deployments<'_> {
         choice: DeploymentChoice,
         request: NonZeroU32,
     ) -> Result<Option<DeploymentObjectBallot>, DeploymentError> {
-        let plan = self.prepare_scoped(context, priority, choice, false, ScopedQuote::Held)?;
-        self.object_ballot(plan, priority.window(), choice, request)
+        self.selected_object_payment(context, priority, choice, request, None)
+    }
+
+    pub(crate) fn selected_object_payment<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        choice: DeploymentChoice,
+        request: NonZeroU32,
+        acceleration: Option<DeploymentAcceleration>,
+    ) -> Result<Option<DeploymentObjectBallot>, DeploymentError> {
+        let plan = self.prepare_scoped(
+            context,
+            priority,
+            choice,
+            false,
+            ScopedQuote::selected(false, acceleration),
+        )?;
+        let mut ballot = self.object_ballot(plan, priority.window(), choice, request)?;
+        if let Some(ballot) = &mut ballot {
+            ballot.acceleration = acceleration;
+        }
+        Ok(ballot)
     }
 
     pub(super) fn object_ballot(
@@ -258,6 +390,14 @@ impl Deployments<'_> {
             return Ok(None);
         };
         let mut actions = Vec::with_capacity(candidates.len());
+        let schema =
+            candidates
+                .first()
+                .and_then(|c| c.minimum)
+                .map_or(ChoiceSchema::Option, |min| ChoiceSchema::Set {
+                    min,
+                    max: candidates.len() as u16,
+                });
         for option in candidates {
             let mut action = ActionSpec {
                 kind: DEPLOYMENT_OBJECT_COST_ACTION,
@@ -276,6 +416,8 @@ impl Deployments<'_> {
             actions.push(action);
         }
         Ok(Some(DeploymentObjectBallot {
+            schema,
+            acceleration: None,
             instructed: plan.instructed,
             request,
             choice,
@@ -305,10 +447,47 @@ impl Deployments<'_> {
         cache: &ObservationCache,
         response: DeploymentObjectResponse,
     ) -> Result<Option<PreparedDeploymentObject>, DeploymentError> {
-        if priority.window() != ballot.window {
+        self.select_payment_group(
+            context,
+            priority,
+            ballot,
+            cache,
+            response.request,
+            &[response.option],
+        )
+    }
+
+    pub(crate) fn select_payment_group<T>(
+        &self,
+        context: &DeploymentContext<'_, impl DeploymentState>,
+        priority: &Priority<T>,
+        ballot: &DeploymentObjectBallot,
+        cache: &ObservationCache,
+        request: NonZeroU32,
+        options: &[u16],
+    ) -> Result<Option<PreparedDeploymentObject>, DeploymentError> {
+        if priority.window() != ballot.window
+            || request != ballot.request
+            || !cache.is_current(context.world)
+            || cache.observe_view().viewer != ballot.choice.actor
+            || !ballot.schema.accepts_selection(
+                &(0..ballot.actions.len() as u16).collect::<Vec<_>>(),
+                options,
+            )
+        {
             return Err(DeploymentError::InvalidObjectPayment);
         }
-        let Some(target) = ballot.bind(context.world, cache, response)? else {
+        let mut targets = Vec::new();
+        for &option in options {
+            if let Some(object) = ballot.bind(
+                context.world,
+                cache,
+                DeploymentObjectResponse { request, option },
+            )? {
+                targets.push(object);
+            }
+        }
+        let Some((&target, additional)) = targets.split_first() else {
             return Ok(None);
         };
         let plan = self.prepare_object(
@@ -316,13 +495,16 @@ impl Deployments<'_> {
             priority,
             ballot.choice,
             false,
-            ballot
-                .instructed
-                .map_or(ScopedQuote::Held, StagedRoute::quote),
-            ObjectElection::Pay(target),
+            ballot.instructed.map_or(
+                ScopedQuote::selected(false, ballot.acceleration),
+                StagedRoute::quote,
+            ),
+            ObjectElection::Pay(target, additional.to_vec()),
         )?;
         let action = require_object(&plan, ballot.definition, target)?;
         Ok(Some(PreparedDeploymentObject {
+            acceleration: ballot.acceleration,
+            additional: additional.to_vec(),
             instructed: ballot.instructed,
             choice: ballot.choice,
             window: ballot.window,
@@ -344,9 +526,10 @@ impl Deployments<'_> {
             priority,
             choice,
             false,
-            ballot
-                .instructed
-                .map_or(ScopedQuote::Held, StagedRoute::quote),
+            ballot.instructed.map_or(
+                ScopedQuote::selected(false, ballot.acceleration),
+                StagedRoute::quote,
+            ),
             ObjectElection::Skip,
         )?;
         self.commit(context, priority, choice, plan, None)
@@ -367,10 +550,11 @@ impl Deployments<'_> {
             priority,
             prepared.choice,
             false,
-            prepared
-                .instructed
-                .map_or(ScopedQuote::Held, StagedRoute::quote),
-            ObjectElection::Pay(prepared.target),
+            prepared.instructed.map_or(
+                ScopedQuote::selected(false, prepared.acceleration),
+                StagedRoute::quote,
+            ),
+            ObjectElection::Pay(prepared.target, prepared.additional.clone()),
         )?;
         if require_object(&plan, prepared.definition, prepared.target)? != prepared.action {
             return Err(DeploymentError::InvalidObjectPayment);
@@ -445,7 +629,16 @@ impl Deployments<'_> {
                         .world
                         .locate(prepared.target.entity)
                         .is_some_and(|at| at.zone == trash) => {}
-            (BoardObjectAction::ReturnToHand(destination), Some(receipt))
+            (BoardObjectAction::Exhaust { .. }, None)
+                if context
+                    .world
+                    .resolve_entity(prepared.target)
+                    .is_some_and(|v| v.orientation == EXHAUSTED) => {}
+            (
+                BoardObjectAction::RemoveCounter { .. } | BoardObjectAction::Exchange { .. },
+                None,
+            ) => {}
+            (BoardObjectAction::ReturnToHand { destination, .. }, Some(receipt))
                 if matches!(receipt.departures.as_slice(), [exit]
                     if exit.draft.cause == DepartureKind::Return
                     && exit.draft.actor == prepared.choice.actor
@@ -488,6 +681,7 @@ impl Deployments<'_> {
             choice,
             pending.plan.clone(),
             Some(PaidObject {
+                additional: prepared.additional.clone(),
                 target: prepared.target,
                 action: prepared.action,
                 receipt: pending.receipt.clone(),
@@ -518,13 +712,24 @@ impl Deployments<'_> {
         else {
             return Err(unsupported());
         };
-        if !matches!((count, bind), ([1, 1], None) | ([0, 1], Some(_))) {
+        if !matches!((count, bind), ([1, 1], None) | ([0, 1], Some(_)))
+            && !matches!(
+                (action, count, bind),
+                (
+                    ObjectCostActionRef::RemoveCounter { .. },
+                    [0, u16::MAX],
+                    Some(_)
+                )
+            )
+        {
             return Err(unsupported());
         }
         if !matches!(
             action,
             ObjectCostActionRef::Destroy
                 | ObjectCostActionRef::Move { .. }
+                | ObjectCostActionRef::Exhaust
+                | ObjectCostActionRef::RemoveCounter { .. }
                 | ObjectCostActionRef::Discard
         ) {
             return Err(unsupported());
@@ -539,7 +744,16 @@ impl Deployments<'_> {
             .zones
             .owned(eval.actor, SeatZone::Hand)
             .filter(|_| discard);
-        for zone in board.filter(|_| !discard).chain(hand) {
+        let exhaust = matches!(action, ObjectCostActionRef::Exhaust);
+        let legend = self
+            .zones
+            .owned(eval.actor, SeatZone::Legend)
+            .filter(|_| exhaust);
+        for zone in board
+            .filter(|_| !discard && !exhaust)
+            .chain(hand)
+            .chain(legend)
+        {
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
             for &id in members {
                 let target = world.bind_entity(id).ok_or(WorldError::NoEntity(id))?;
@@ -550,6 +764,18 @@ impl Deployments<'_> {
                         .map_err(VmError::from)?
                 {
                     let action = match action {
+                        ObjectCostActionRef::Exhaust => BoardObjectAction::Exhaust {
+                            component: bind.ok_or_else(unsupported)?.index,
+                        },
+                        ObjectCostActionRef::RemoveCounter { counter, amount }
+                            if counter.name == "buff"
+                                && eval.int(amount.index).map_err(VmError::from)? == 1 =>
+                        {
+                            BoardObjectAction::RemoveCounter {
+                                component: bind.ok_or_else(unsupported)?.index,
+                            }
+                        }
+                        ObjectCostActionRef::RemoveCounter { .. } => return Err(unsupported()),
                         ObjectCostActionRef::Discard => BoardObjectAction::Discard {
                             component: bind.ok_or_else(unsupported)?.index,
                             trash: self
@@ -571,7 +797,19 @@ impl Deployments<'_> {
                             if self.zones.owned(owner, SeatZone::Hand) != Some(to) {
                                 return Err(unsupported());
                             }
-                            BoardObjectAction::ReturnToHand(to)
+                            let energy = self
+                                .profile(
+                                    world
+                                        .resolve_entity(target)
+                                        .ok_or(WorldError::NoEntity(id))?
+                                        .definition,
+                                )
+                                .map_or(0, |profile| profile.printed.energy);
+                            BoardObjectAction::ReturnToHand {
+                                destination: to,
+                                component: bind.map(|name| name.index),
+                                energy,
+                            }
                         }
                         _ => unreachable!("validated board object payment"),
                     };
@@ -598,12 +836,87 @@ impl Deployments<'_> {
         printed: BoxCost,
         quote: impl Fn(BoxCost) -> Result<Option<QuotedPrice>, DeploymentError>,
     ) -> Result<ObjectPrice, DeploymentError> {
+        let host = context.board.expressions(context.world);
+        let grant = spec
+            .default
+            .as_ref()
+            .ok_or(DeploymentError::Unsupported(spec.card))?;
+        let discounted = |bind: TextRef<'_>, selected| {
+            let bindings = Bindings::from([(bind.index, VmValue::EntitySet(selected))]);
+            let eval = EvalContext {
+                program: spec.program(),
+                pack: self.pack,
+                host: &host,
+                registers: &bindings,
+                inputs: &Bindings::new(),
+                targets: &TargetBindings::new(),
+                actor: choice.actor,
+                source: choice.source,
+            };
+            Self::discounted_unit_price(
+                context.runes,
+                spec.card,
+                &grant.cost_override,
+                &eval,
+                printed.clone(),
+            )
+        };
+        if matches!(
+            objects.targets.first(),
+            Some((_, BoardObjectAction::RemoveCounter { .. }))
+        ) {
+            let bind = objects.bind.ok_or(DeploymentError::InvalidObjectPayment)?;
+            let mut donors = Vec::new();
+            let discover = matches!(objects.election, ObjectElection::Discover);
+            if let ObjectElection::Pay(first, others) = &objects.election {
+                for &object in std::iter::once(first).chain(others) {
+                    if donors.contains(&object)
+                        || !objects
+                            .targets
+                            .iter()
+                            .any(|(candidate, _)| *candidate == object)
+                    {
+                        return Err(DeploymentError::InvalidObjectPayment);
+                    }
+                    donors.push(object);
+                }
+            }
+            // One set ballot, not one action per subset. A counter discount
+            // is monotone and the minimum affordable set can be found by size.
+            loop {
+                let price = discounted(bind, donors.clone())?;
+                if let Some((price, costs, scoped)) = quote(price)? {
+                    let options = (!matches!(objects.election, ObjectElection::Skip)).then(|| {
+                        objects
+                            .targets
+                            .into_iter()
+                            .map(|target| ObjectOption {
+                                minimum: Some(donors.len() as u16),
+                                target: Some(target),
+                                energy: price.energy,
+                                power: price.power.total(),
+                                show_price: true,
+                            })
+                            .collect()
+                    });
+                    return Ok((price, costs, scoped, options));
+                }
+                if !discover
+                    || donors.len() == objects.targets.len()
+                    || donors.len() >= printed.power.total() as usize
+                {
+                    return Err(DeploymentError::Unaffordable);
+                }
+                donors.push(objects.targets[donors.len()].0);
+            }
+        }
         let targets = objects.targets.into_iter().map(Some);
         let Some(bind) = objects.bind else {
             let (cost, costs, scoped) = quote(printed)?.ok_or(DeploymentError::Unaffordable)?;
             let options: Vec<_> = targets
                 .filter(|&target| objects.election.accepts(target.map(|(entity, _)| entity)))
                 .map(|target| ObjectOption {
+                    minimum: None,
                     target,
                     energy: 0,
                     power: 0,
@@ -618,36 +931,50 @@ impl Deployments<'_> {
         let mut options = Vec::new();
         let mut first_price = None;
         let mut any_scoped = false;
-        let host = context.board.expressions(context.world);
-        let grant = spec.default.as_ref().expect("validated default route");
         let offered = std::iter::once(None)
             .chain(targets)
             .filter(|&target| objects.election.accepts(target.map(|(entity, _)| entity)));
         for target in offered {
             let selected = target.map(|(entity, _)| entity).into_iter().collect();
-            let bindings = Bindings::from([(bind.index, VmValue::EntitySet(selected))]);
-            let eval = EvalContext {
-                program: spec.program(),
-                pack: self.pack,
-                host: &host,
-                registers: &bindings,
-                inputs: &Bindings::new(),
-                targets: &TargetBindings::new(),
-                actor: choice.actor,
-                source: choice.source,
-            };
-            let price = Self::discounted_unit_price(
-                context.runes,
-                spec.card,
-                &grant.cost_override,
-                &eval,
-                printed.clone(),
-            )?;
-            let Some((price, costs, scoped)) = quote(price)? else {
+            let mut price = discounted(bind, selected)?;
+            let mut fee = None;
+            if let Some((
+                _,
+                BoardObjectAction::Exchange {
+                    component,
+                    resource,
+                    amount,
+                },
+            )) = target
+            {
+                if context
+                    .pools
+                    .amount(choice.actor, resource)
+                    .is_none_or(|n| n < amount)
+                {
+                    continue;
+                }
+                price.energy = price.energy.saturating_sub(amount);
+                fee = Some(Payment::Component {
+                    id: component,
+                    bundle: CostBundle {
+                        stages: vec![vec![Payment::Spend {
+                            payer: choice.actor,
+                            resource,
+                            amount,
+                        }]],
+                    },
+                });
+            }
+            let Some((price, mut costs, scoped)) = quote(price)? else {
                 continue;
             };
+            if let Some(fee) = fee {
+                costs.stages.push(vec![fee]);
+            }
             let power = price.power.total();
             options.push(ObjectOption {
+                minimum: None,
                 target,
                 energy: price.energy,
                 power,

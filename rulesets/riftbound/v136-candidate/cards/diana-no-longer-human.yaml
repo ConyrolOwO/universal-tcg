@@ -1,0 +1,37 @@
+card: riftbound:diana-no-longer-human
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  timed_destination: {timing: reaction, zone_kind: battlefield, card_type: unit}
+effects:
+  - kind: triggered
+    id: rules-completed
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      completed_play:
+        card_type: spell
+        card_only: true
+    body:
+      - op: branch
+        condition:
+          kind: matches
+          entity: {kind: self}
+          filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+        then:
+          - op: emit_intent
+            intent:
+              kind: add_modifier
+              target: {kind: self}
+              layer: add_might
+              modifier:
+                kind: stat
+                stat: might
+                operation: {kind: add}
+                amount: {kind: constant, value: 2}
+              duration: {kind: until_end_of_turn}
+        else: []

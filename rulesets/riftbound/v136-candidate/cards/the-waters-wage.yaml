@@ -1,0 +1,52 @@
+card: riftbound:the-waters-wage
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  concealed:
+    origin_zones: [hand, champion]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: locked_zone
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - {kind: is_active_player, player: {kind: actor}}
+            - kind: compare
+              comparison: {kind: equal}
+              left: {kind: counter, entity: {kind: self}, counter: played_face_down}
+              right: {kind: constant, value: 1}
+        then:
+          - op: emit_intent
+            intent:
+              kind: queue_token_plays
+              player: {kind: actor}
+              token_card: riftbound:gold
+              count: {kind: constant, value: 3}
+              destination: {kind: owned, zone: base, owner: {kind: actor}}
+              ready: true
+        else:
+          - op: emit_intent
+            intent:
+              kind: queue_token_plays
+              player: {kind: actor}
+              token_card: riftbound:gold
+              count: {kind: constant, value: 1}
+              destination: {kind: owned, zone: base, owner: {kind: actor}}
+              ready: false

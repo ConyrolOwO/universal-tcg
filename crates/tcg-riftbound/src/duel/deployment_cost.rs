@@ -28,17 +28,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Vec::new();
         }
         let scope = SpendContext::from_priority(SpendPurpose::UnitPlay, self.turn.priority());
+        let Ok(tax) = view.showdown_cost_increase(actor, source) else {
+            return Vec::new();
+        };
         self.rules.deployment.granted_acceleration_costs(
             definition,
             view.optional_cost_rebates(actor),
             &self.rules.runes,
             |cost| {
+                let mut price = cost.clone();
+                if tax != 0 {
+                    price.power.adjust_rainbow(tax, 0);
+                }
                 self.rules.deployment.legend_resources().quote_box_for(
                     &self.rules.runes,
                     self.world(),
                     &self.resources,
                     actor,
-                    cost,
+                    &price,
                     scope,
                     Some(source),
                 )
@@ -62,6 +69,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn offer_deployment_object(
         &mut self,
         choice: DeploymentChoice,
+        acceleration: Option<DeploymentAcceleration>,
     ) -> Result<Option<NonZeroU32>> {
         let request = self.next_priority_request()?;
         let board = DeploymentBoard {
@@ -73,7 +81,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
-        let Some(ballot) = self.rules.deployment.object_payment(
+        let Some(ballot) = self.rules.deployment.selected_object_payment(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -83,6 +91,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.turn.priority(),
             choice,
             request,
+            acceleration,
         )?
         else {
             return Ok(None);
@@ -97,6 +106,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         actor: SeatId,
         answer: DeploymentObjectResponse,
+    ) -> Result<PrioritySubmission> {
+        self.submit_deployment_objects(actor, answer.request, &[answer.option])
+    }
+
+    pub(super) fn submit_deployment_objects(
+        &mut self,
+        actor: SeatId,
+        request: NonZeroU32,
+        options: &[u16],
     ) -> Result<PrioritySubmission> {
         if !matches!(self.turn.priority().window(), Window::CleaningUp(_)) {
             self.require_no_pending_triggers()?;
@@ -130,7 +148,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(prepared) = self
             .rules
             .deployment
-            .select_deployment_object(&context, priority, ballot, cache, answer)?
+            .select_payment_group(&context, priority, ballot, cache, request, options)?
         else {
             let id = self.rules.deployment.announce_skipped_deployment_object(
                 &mut context,
@@ -141,9 +159,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.invalidate_priority_ballot();
             return Ok(PrioritySubmission::Deployment(id));
         };
-        if let Some(destination) = prepared.move_destination() {
+        if !prepared.destroys() {
             let mut next = self.clone();
-            let id = next.pay_deployment_move(prepared, destination, ordinal)?;
+            let id = next.pay_deployment_cost(prepared, ordinal)?;
             *self = next;
             return Ok(PrioritySubmission::Deployment(id));
         }
@@ -155,20 +173,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.begin_card_cost_death(PaidCardDestroy::Deployment(Box::new(paid)), pools_before)
     }
 
-    fn pay_deployment_move(
+    fn pay_deployment_cost(
         &mut self,
         prepared: PreparedDeploymentObject,
-        destination: ZoneId,
         ordinal: NonZeroU16,
     ) -> Result<ChainId> {
         let choice = prepared.choice();
         let target = prepared.target();
-        let zone_kind = u32::from(
-            self.world()
-                .zone(destination)
-                .ok_or(WorldError::NoZone(destination))?
-                .kind,
-        );
+        let destination = prepared.move_destination();
+        let exhaust = prepared.exhausts();
+        let donors = prepared.donors();
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
@@ -188,21 +202,43 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.turn.priority(),
             prepared,
         )?;
-        let returned = if self.zones().owned(choice.actor, SeatZone::Trash) == Some(destination) {
-            self.discard_hand_cards(choice.actor, &[target], destination)?;
-            None
-        } else {
-            Some(self.apply_board_intent(
-                Origin {
-                    source: choice.source,
-                    actor: choice.actor,
-                    chain_item: None,
-                },
-                &VmIntent::ReturnToOwner {
-                    cards: vec![target],
-                    zone_kind,
-                },
-            )?)
+        let returned = match destination {
+            None => {
+                if exhaust {
+                    self.set_orientations(
+                        choice.actor,
+                        &[target],
+                        tcg_ir::vm::Orientation::Exhausted,
+                    )?;
+                }
+                if let Some(donors) = donors {
+                    for donor in donors {
+                        self.spend_unit_buff(donor)?;
+                    }
+                }
+                None
+            }
+            Some(destination)
+                if self.zones().owned(choice.actor, SeatZone::Trash) == Some(destination) =>
+            {
+                self.discard_hand_cards(choice.actor, &[target], destination)?;
+                None
+            }
+            Some(_) => {
+                let zone_kind = pack_symbol(self.pack, "zone", "hand")
+                    .ok_or(MatchError::MissingSymbol("hand"))?;
+                Some(self.apply_board_intent(
+                    Origin {
+                        source: choice.source,
+                        actor: choice.actor,
+                        chain_item: None,
+                    },
+                    &VmIntent::ReturnToOwner {
+                        cards: vec![target],
+                        zone_kind,
+                    },
+                )?)
+            }
         };
         let (history, priority) = self.turn.history_and_priority();
         let board = DeploymentBoard {

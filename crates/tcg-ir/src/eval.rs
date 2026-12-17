@@ -457,6 +457,20 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 }
                 Ok(matches)
             }
+            tag::ZONE_PREFIX => {
+                let zone = this.zone(node.child("zone")?)?;
+                let ArchivedCellValue::Unsigned(count) = node.field("count")? else {
+                    return Err(node.wrong_field("count"));
+                };
+                let count = u16::try_from(count.to_native()).map_err(|_| EvalError::Overflow)?;
+                let mut members = this
+                    .context
+                    .host
+                    .zone_members(zone)
+                    .ok_or(EvalError::Unavailable("ordered zone membership"))?;
+                members.truncate(usize::from(count));
+                Ok(members)
+            }
             tag::ZONE_MEMBERS => {
                 let zone = this.zone(node.child("zone")?)?;
                 let filter = node.child("filter")?;
@@ -1188,7 +1202,7 @@ mod tag {
         SELF = "self", CURRENT_TARGET = "current_target", ROOT_CANDIDATE = "root_candidate",
         REGISTER = "register", INPUT = "input",
         TARGET = "target", ENTITIES = "entities", MATCHING = "matching", FILTERED = "filtered",
-        ZONE_MEMBERS = "zone_members", ACTOR = "actor",
+        ZONE_MEMBERS = "zone_members", ZONE_PREFIX = "zone_prefix", ACTOR = "actor",
         OPPONENT = "opponent", CONTROLLER = "controller", OWNER = "owner", ZONE_KIND = "zone_kind",
         OWNED = "owned", ENTITY_ZONE = "entity_zone", ASSOCIATED = "associated",
         OUTCOME_DESTINATION = "outcome_destination",

@@ -1,0 +1,21 @@
+card: riftbound:wuju-master
+static_abilities:
+  - id: rules-level-six
+    active_zones: [legend]
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: controlled_by, player: {kind: actor}}
+        - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    condition: {kind: compare, comparison: {kind: greater_or_equal}, left: {kind: player_resource, resource: experience, player: {kind: actor}}, right: {kind: constant, value: 6}}
+    layer: unit_stats
+    modifiers:
+      - {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+  - id: rules-level-eleven
+    active_zones: [legend]
+    filter: {kind: controlled_by, player: {kind: actor}}
+    condition: {kind: compare, comparison: {kind: greater_or_equal}, left: {kind: player_resource, resource: experience, player: {kind: actor}}, right: {kind: constant, value: 11}}
+    layer: entry_rules
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

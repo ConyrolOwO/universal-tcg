@@ -1,0 +1,32 @@
+card: riftbound:jayce-man-of-progress
+effects:
+  - kind: triggered
+    id: rules-sacrifice
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: destroy}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: card_type, card_type: gear}
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - kind: any_of
+                    filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_play_modifier_until_turn_end
+          player: {kind: actor}
+          card_type: gear
+          next_only: true
+          modifier: {kind: waive_resource, resource: energy, maximum: 7}

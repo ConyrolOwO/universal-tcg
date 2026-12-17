@@ -45,6 +45,7 @@ mod optional_spell_cost;
 mod ordered_spells;
 #[cfg(test)]
 mod performance;
+mod play_modifiers;
 mod player_information;
 mod prediction;
 #[cfg(test)]
@@ -1428,6 +1429,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     ) -> Result<usize> {
         self.release_borrowed_gear(before.lki.entity)?;
         self.turn.history_mut().record_death(before.controller())?;
+        if self.event_kind("unit_dies") == Some(event.kind) {
+            self.turn
+                .history_mut()
+                .record_unit_death(before.controller(), self.facts.beginning_player)?;
+        }
         let mut captures = self.rules.triggers.capture_death(
             &self.entry.world,
             self,
@@ -2170,7 +2176,25 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             }
             PriorityAction::Rune(action) => PrioritySubmission::Rune(self.rune(actor, action)?),
             PriorityAction::LegendResource(action) => {
-                PrioritySubmission::LegendResource(self.activate_legend_resource(actor, action)?)
+                if let Some(target) = self
+                    .rules
+                    .deployment
+                    .legend_resources()
+                    .destroy_cost(self.world(), action)
+                {
+                    let mut next = self.clone();
+                    let added = next.activate_legend_resource(actor, action)?;
+                    let submission = next.begin_card_cost_death(
+                        board_resolution::PaidCardDestroy::Resource(added, target),
+                        self.resources.clone(),
+                    )?;
+                    *self = next;
+                    submission
+                } else {
+                    PrioritySubmission::LegendResource(
+                        self.activate_legend_resource(actor, action)?,
+                    )
+                }
             }
             PriorityAction::Hide(option) => return self.select_hide(option.choice),
             PriorityAction::RevealUnit(option) => {
@@ -2621,6 +2645,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.facts.attached_this_turn.clear();
         self.facts.sacrifice_recalls_this_turn.clear();
         self.facts.unit_scoring_this_turn.clear();
+        self.facts.next_unit_ready = [false; 2];
+        self.facts.enter_ready_this_turn = [false; 2];
         self.facts.site_events_this_turn.clear();
         self.show_off.begin_turn();
         self.turn_effects.movement_locks.clear();
@@ -2633,6 +2659,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.board_resolution.clear_turn_registrations();
         self.facts.expire_next_card_discounts();
         self.facts.next_spell_repeats = [0; 2];
+        self.resources.reset_spending();
+        self.facts.next_unit_accelerate = [false; 2];
+        self.facts.next_spell_damage = [0; 2];
+        self.facts.spell_damage.clear();
+        self.facts.gear_waivers = Default::default();
+        self.facts.buff_bonus = [0; 2];
+        self.facts.free_hiding = [false; 2];
+        if let Some(counter) = pack_symbol(self.pack, "counter", "double_damage") {
+            self.facts.clear_counter(counter);
+        }
         self.facts.repeat_election = None;
         self.facts.temporary_flow.clear();
         self.damage_effects.shields.clear();
@@ -2657,6 +2693,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn awaken(&mut self, skip_units: bool) -> Result<Vec<EntityRef>> {
+        let skip_units = skip_units
+            || self
+                .view()
+                .restricts_entry_rule(self.turn.active(), "awaken_unit");
         let changed = self
             .turn
             .awaken(self.pack, &mut self.entry.world, skip_units)?;
@@ -2812,6 +2852,22 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         };
         self.capture_attacking_conquer(score)?;
         self.capture_local_field(local, score.actor, score.site)?;
+        if matches!(score.kind, UnitScoringKind::Conquer) {
+            let copies =
+                self.rules
+                    .triggers
+                    .additional_conquests(&self.view(), score.site, score.actor)?;
+            if copies > 0 {
+                let original = self.pending_triggers[first..]
+                    .iter()
+                    .filter(|trigger| trigger.origin.actor == score.actor)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for _ in 0..copies {
+                    self.pending_triggers.extend_from_slice(&original);
+                }
+            }
+        }
         self.capture_local_field("battlefield_score", score.actor, score.site)?;
         for capture in &mut self.pending_triggers[first..] {
             capture.group_score(score.kind, score.site);
@@ -3272,11 +3328,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let actor = choice.actor;
         let ordinal = self.next_ordinal(actor)?;
         let (history, priority) = self.turn.history_and_priority();
-        let board = self.board.spells(BoardServices {
-            history,
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(history, &self.facts, &self.resources);
         let mut context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
@@ -3458,11 +3512,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                         fizzle,
                     });
                 let (history, priority) = self.turn.history_and_priority();
-                let board = self.board.spells(BoardServices {
-                    history,
-                    resources: None,
-                    facts: &self.facts,
-                });
+                let board = self
+                    .board
+                    .spells_for_play(history, &self.facts, &self.resources);
                 let context = SpellContext {
                     world: &mut self.entry.world,
                     pools: &mut self.resources,
@@ -3913,10 +3965,33 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         {
             Item::Spell(spell) => {
                 spell.announcement_facts = announcement_facts;
+                if matches!(spell.origin(), crate::spells::SpellOrigin::Concealed { .. })
+                    && let Some(counter) = pack_symbol(self.pack, "counter", "played_face_down")
+                {
+                    self.facts.set_counter(source, counter, 1);
+                }
                 self.facts.next_spell_repeats[usize::from(actor.index())] = 0;
+                let damage =
+                    std::mem::take(&mut self.facts.next_spell_damage[usize::from(actor.index())]);
+                if damage != 0 {
+                    self.facts.spell_damage.insert(source, damage);
+                }
                 self.facts.repeat_election = None;
             }
-            Item::Deployment(deployment) => deployment.announcement_facts = announcement_facts,
+            Item::Deployment(deployment) => {
+                deployment.announcement_facts = announcement_facts;
+                let index = usize::from(actor.index());
+                if deployment.kind == DeploymentKind::Unit {
+                    self.facts.next_unit_accelerate[index] = false;
+                    // Reserve a one-shot grant on the paid play. Reactions can
+                    // enter first without taking it from the earlier announcement.
+                    if std::mem::take(&mut self.facts.next_unit_ready[index]) {
+                        deployment.grant_ready_entry();
+                    }
+                } else if deployment.waived_gear_energy {
+                    self.facts.gear_waivers[index].pop();
+                }
+            }
             _ => unreachable!("only cards use the paid announcement path"),
         }
         self.facts
@@ -4094,6 +4169,16 @@ struct DeploymentBoard<'a, 'p> {
 }
 
 impl DeploymentState for DeploymentBoard<'_, '_> {
+    fn next_unit_accelerate(&self, actor: SeatId) -> bool {
+        self.services.facts.next_unit_accelerate[usize::from(actor.index())]
+    }
+
+    fn gear_waiver(&self, actor: SeatId) -> Option<u32> {
+        self.services.facts.gear_waivers[usize::from(actor.index())]
+            .last()
+            .copied()
+    }
+
     fn expressions<'s>(&'s self, world: &'s WorldState) -> impl ExprHost + 's {
         self.board.view(world, self.services)
     }
@@ -4101,11 +4186,18 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
     fn grant_expressions<'s>(
         &'s self,
         world: &'s WorldState,
+        pools: &'s ResourcePools,
         source: EntityRef,
         staged_origin: Option<ZoneId>,
     ) -> impl ExprHost + 's {
         self.board
-            .view(world, self.services)
+            .view(
+                world,
+                BoardServices {
+                    resources: Some(pools),
+                    ..self.services
+                },
+            )
             .with_staged_origin(source, staged_origin)
     }
 
@@ -4167,15 +4259,43 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
             .view(world, self.services)
             .restricts_site_action(actor, zone, "play_unit")
     }
+    fn grants_open_play(&self, world: &WorldState, actor: SeatId) -> bool {
+        self.board
+            .view(world, self.services)
+            .grants_open_play(actor)
+    }
+    fn adjust_permanent_cost(
+        &self,
+        world: &WorldState,
+        choice: DeploymentChoice,
+        kind: DeploymentKind,
+        cost: &mut crate::resources::BoxCost,
+    ) -> std::result::Result<(), VmError> {
+        self.board.view(world, self.services).adjust_permanent_cost(
+            choice.actor,
+            choice.source,
+            kind == DeploymentKind::Unit,
+            cost,
+        )
+    }
     fn entry_orientation(
         &self,
         world: &WorldState,
+        pools: &ResourcePools,
         item: &AnnouncedDeployment,
         orientation: u8,
     ) -> u8 {
-        let view = self.board.view(world, self.services);
+        let view = self.board.view(
+            world,
+            BoardServices {
+                resources: Some(pools),
+                ..self.services
+            },
+        );
         if item.kind == DeploymentKind::Unit
-            && (view.restricts_site_action(item.paid.actor, item.destination, "enter_exhausted")
+            && (self.services.facts.enter_ready_this_turn[usize::from(item.paid.actor.index())]
+                || view.restricts_entry_rule(item.paid.actor, "enter_exhausted")
+                || view.restricts_site_action(item.paid.actor, item.destination, "enter_exhausted")
                 || view.restricts_action_on(
                     item.paid.actor,
                     item.paid.source,
@@ -4640,12 +4760,39 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             .map_err(|error| VmError::HostFailure(error.to_string()))
     }
 
+    fn offer_play_with_bindings(
+        &mut self,
+        request: tcg_ir::vm::OfferPlayRequest,
+        registers: &tcg_ir::vm::Bindings,
+        inputs: &tcg_ir::vm::Bindings,
+        targets: &tcg_ir::vm::TargetBindings,
+    ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        let grant = tcg_ir::play_spec::read_inline_play_grant(self.pack, request.grant)
+            .map_err(|error| VmError::HostFailure(error.to_string()))?;
+        if matches!(grant.origin_zones.as_slice(), [zone] if zone.name == "hand") {
+            self.offer_hand_unit(request, grant, registers, inputs, targets)
+                .map_err(|error| VmError::HostFailure(error.to_string()))
+        } else {
+            self.offer_play(request)
+        }
+    }
+
     fn resume_play(
         &mut self,
         request: tcg_ir::vm::OfferPlayRequest,
         payload: ResumePayload,
         answer: &ChoiceAnswer,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        if payload == instructed_units::SELECT_UNIT {
+            let count =
+                i32::from(matches!(answer, ChoiceAnswer::Entities(cards) if !cards.is_empty()));
+            return match self.resume_instructed_unit(request.origin, payload, answer)? {
+                HostStep::Complete(()) => Ok(HostStep::Complete(applied(count, None))),
+                HostStep::NeedChoice { request, payload } => {
+                    Ok(HostStep::NeedChoice { request, payload })
+                }
+            };
+        }
         self.resume_scoped_spell(request.origin, payload, answer)
             .map_err(|error| VmError::HostFailure(error.to_string()))?
             .ok_or(VmError::InvalidChoice)
@@ -4742,9 +4889,26 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 counter,
                 amount,
             } => self.add_counters(origin, &targets, counter, amount),
+            VmIntent::Reveal {
+                cards,
+                audience: tcg_ir::vm::Audience::All,
+            } => self.reveal_deck_prefix(origin, &cards),
             VmIntent::RevealZoneForResolution { .. }
             | VmIntent::GrantControlledZoneVisibilityUntilTurnEnd { .. } => {
                 self.apply_information(origin, &intent)
+            }
+            VmIntent::MoveToOwner { cards, zone_kind }
+                if pack_symbol(self.pack, "zone", "deck") == Some(zone_kind)
+                    && cards.iter().all(|&card| {
+                        self.entity_zone(card) == self.zones().owned(origin.actor, SeatZone::Deck)
+                    }) =>
+            {
+                let count = i32::try_from(cards.len())?;
+                self.recycle_revealed(origin, cards)?;
+                Ok(applied(
+                    count,
+                    self.zones().owned(origin.actor, SeatZone::Deck),
+                ))
             }
             VmIntent::MoveToOwner { cards, zone_kind } => {
                 self.return_to_owners(origin.actor, &cards, zone_kind)
@@ -4761,6 +4925,13 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 reason: Some(MoveReason::Discard),
                 preserve_orientation: true,
             } => self.discard_for_effect(origin, &cards, to),
+            VmIntent::Move {
+                cards,
+                to,
+                position: None,
+                reason: Some(MoveReason::Recall),
+                preserve_orientation: true,
+            } => self.recall_controlled_units(origin.actor, &cards, to),
             VmIntent::Move {
                 cards,
                 to,
@@ -4799,6 +4970,12 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                     },
                 })
             }
+            VmIntent::GrantPlayModifierUntilTurnEnd {
+                player,
+                card_type,
+                next_only,
+                modifier,
+            } => self.grant_play_modifier(player, card_type, next_only, modifier),
             VmIntent::GrantNextPlayRepeatUntilTurnEnd { player, card_type }
                 if pack_symbol(self.pack, "card_type", "spell") == Some(card_type) =>
             {

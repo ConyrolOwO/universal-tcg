@@ -1,0 +1,64 @@
+card: riftbound:virtuoso
+effects:
+  - kind: triggered
+    id: rules-four-spells
+    active_zones: [legend]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      completed_play: {card_type: spell, required_facts: [paid_four_energy]}
+    capture: event_subject
+    optional: true
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          cards: {kind: entities, entities: [{kind: input, name: event_subject}]}
+          zone: banish
+      - op: for_each
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+              - {kind: same_allocation, entity: {kind: input, name: event_subject}}
+              - {kind: zone_kind, zone: banish}
+        bind: spell
+        body:
+          - op: emit_intent
+            intent:
+              kind: attach
+              relation: bound_card
+              attachment: {kind: register, name: spell}
+              host: {kind: self}
+              attachment_filter: {kind: zone_kind, zone: banish}
+              host_filter: {kind: zone_kind, zone: legend}
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: equal}
+              left:
+                kind: count
+                entities: &bound
+                  kind: matching
+                  filter:
+                    kind: all
+                    filters:
+                      - {kind: related_to, relation: bound_card, entity: {kind: self}}
+                      - {kind: zone_kind, zone: banish}
+                      - {kind: card_type, card_type: spell}
+              right: {kind: constant, value: 4}
+            then:
+              - op: emit_intent
+                intent: {kind: move_to_owner, cards: *bound, zone: trash}
+              - op: emit_intent
+                intent:
+                  kind: move_prefix
+                  player: {kind: actor}
+                  from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+                  to: {kind: owned, zone: runes, owner: {kind: actor}}
+                  count: {kind: constant, value: 4}
+                  orientation: ready
+              - op: emit_intent
+                intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}
+            else: []

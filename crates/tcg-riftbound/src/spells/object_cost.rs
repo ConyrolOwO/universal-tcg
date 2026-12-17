@@ -13,6 +13,8 @@ pub const SPELL_OBJECT_COST_ACTION: u16 = 0x228;
 pub enum SpellObjectAction {
     Exhaust = 0x229,
     Destroy = 0x22a,
+    Return = 0x22c,
+    Discard = 0x22d,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -191,13 +193,14 @@ impl PendingSpellDestroy {
 pub(super) struct SpellObjectGroup {
     action: SpellObjectAction,
     optional: bool,
-    candidates: Vec<EntityRef>,
+    pub(super) candidates: Vec<EntityRef>,
     targets: Option<Box<SpellTargetGroup>>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct ObjectClause {
     pub action: SpellObjectAction,
+    destination: Option<u32>,
     pub filter: u32,
     pub optional: bool,
 }
@@ -277,21 +280,31 @@ impl Spells<'_> {
         else {
             return Err(gap());
         };
+        let destination = match action {
+            ObjectCostActionRef::Move { destination } => Some(destination.index),
+            _ => None,
+        };
         let action = match (action, count, bind) {
             (ObjectCostActionRef::Exhaust, [1, 1], None)
             | (ObjectCostActionRef::Exhaust, [0, 1], Some(_)) => SpellObjectAction::Exhaust,
             (ObjectCostActionRef::Destroy, [1, 1], None) => SpellObjectAction::Destroy,
+            (ObjectCostActionRef::Move { .. }, [1, 1], None) if !spec.targets.is_empty() => {
+                SpellObjectAction::Return
+            }
+            (ObjectCostActionRef::Discard, [0, 1], Some(_)) if !spec.targets.is_empty() => {
+                SpellObjectAction::Discard
+            }
             _ => return Err(gap()),
         };
         if !spec.targets.is_empty()
-            && (action != SpellObjectAction::Exhaust
-                || count[0] != 1
+            && (action == SpellObjectAction::Destroy
                 || target_payment::ordinary_target(spec).is_none())
         {
             return Err(gap());
         }
         Ok(Some(ObjectClause {
             action,
+            destination,
             filter: candidates.index,
             optional: count[0] == 0,
         }))
@@ -309,21 +322,41 @@ impl Spells<'_> {
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
             .chain(self.zones.active_battlefields(world));
         let mut candidates = Vec::new();
-        for zone in locations {
+        let discarding = clause.action == SpellObjectAction::Discard;
+        let hand = self
+            .zones
+            .owned(eval.actor, SeatZone::Hand)
+            .filter(|_| discarding);
+        for zone in locations.filter(|_| !discarding).chain(hand) {
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
             for &entity in members {
                 let object = world
                     .bind_entity(entity)
                     .ok_or(WorldError::NoEntity(entity))?;
-                if entity_visible_to(world, eval.actor, object, |_, _, _, _| None)
+                if object != eval.source
+                    && entity_visible_to(world, eval.actor, object, |_, _, _, _| None)
                     && eval.filter(clause.filter, object).map_err(VmError::from)?
                 {
+                    if let Some(destination) = clause.destination {
+                        let owner = world
+                            .resolve_entity(object)
+                            .ok_or(WorldError::NoEntity(entity))?
+                            .owner;
+                        if self.zones.owned(owner, SeatZone::Hand)
+                            != Some(
+                                eval.zone_for_candidate(destination, object)
+                                    .map_err(VmError::from)?,
+                            )
+                        {
+                            return Err(SpellError::WrongTargetShape);
+                        }
+                    }
                     candidates.push(object);
                 }
             }
         }
         if candidates.is_empty() && clause.optional {
-            return Ok(PreviewStep::Ready);
+            return Ok(targets.map_or(PreviewStep::Ready, PreviewStep::Target));
         }
         if candidates.is_empty()
             || candidates.len() + usize::from(clause.optional) > usize::from(u16::MAX)
@@ -392,6 +425,9 @@ impl Spells<'_> {
             AdditionalChoice::Object(prepared.paid),
         )?;
         match prepared.paid.action {
+            SpellObjectAction::Return | SpellObjectAction::Discard => {
+                Err(SpellError::WrongTargetShape)
+            }
             SpellObjectAction::Exhaust => Ok(SpellObjectPayment::Spell(
                 self.commit_cast(context, priority, &plan, 1)?,
             )),
@@ -483,12 +519,6 @@ impl SpellPreview {
         if !self.payment.can_continue() {
             return Err(SpellError::Unaffordable);
         }
-        let Some(paid) = paid else {
-            return Ok(SpellDeclaration::Ready(PreparedSpell {
-                option: self.option,
-                targets: Vec::new(),
-            }));
-        };
         if let PreviewStep::Object(SpellObjectGroup {
             targets: Some(group),
             ..
@@ -501,6 +531,12 @@ impl SpellPreview {
                 SpellRepeatTargets::with_object(ballot, paid),
             )));
         }
+        let Some(paid) = paid else {
+            return Ok(SpellDeclaration::Ready(PreparedSpell {
+                option: self.option,
+                targets: Vec::new(),
+            }));
+        };
         Ok(SpellDeclaration::ObjectReady(PreparedObjectSpell {
             spell: self.option,
             window,

@@ -18,14 +18,40 @@ pub(super) const HIDDEN_CAPACITY_BONUS: &str = "hidden_capacity_bonus";
 const HIDE_AT_BATTLEFIELD: &str = "hide_at_battlefield";
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn waive_placement_cost(
+        &mut self,
+        player: SeatId,
+        zone_kind: u32,
+    ) -> Result<VmOutcome> {
+        if pack_symbol(self.pack, "zone", "concealed") != Some(zone_kind) {
+            return Err(VmError::HostFailure("unsupported placement zone".into()).into());
+        }
+        self.facts.free_hiding[usize::from(player.index())] = true;
+        Ok(applied(1, None))
+    }
+
     fn hidden_sites(&self) -> [HiddenSite; 3] {
         let mut sites = self.fields.map(HiddenSite::from);
+        for site in &mut sites {
+            site.waive_cost = site
+                .control
+                .controller
+                .is_some_and(|player| self.facts.free_hiding[usize::from(player.index())]);
+        }
         let Some(stat) = self.rules.hidden_capacity_bonus else {
             return sites;
         };
         let board = self.view();
         for (site, origin) in sites.iter_mut().zip(self.battlefield_sources()) {
-            let bonus = board.derived_stat(origin.card, stat).unwrap_or_default();
+            let mut bonus = board.derived_stat(origin.card, stat).unwrap_or_default();
+            if let Some(controller) = site.control.controller {
+                for gear in board.zone_members(site.control.site).unwrap_or_default() {
+                    if board.controller(gear) == Some(controller) {
+                        bonus = bonus
+                            .saturating_add(board.derived_stat(gear, stat).unwrap_or_default());
+                    }
+                }
+            }
             site.capacity =
                 u16::try_from((i32::from(site.capacity) + bonus).max(0)).unwrap_or(u16::MAX);
         }
@@ -223,6 +249,48 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .collect()
     }
 
+    fn reveal_price(
+        &self,
+        choice: HiddenPermanentChoice,
+        kind: DeploymentKind,
+    ) -> Option<(u32, tcg_core::play::CostBundle)> {
+        use crate::legend_resources::{SpendContext, SpendPurpose};
+        use crate::resources::{BoxCost, PowerRequirement};
+        let tax = self
+            .view()
+            .showdown_cost_increase(choice.actor, choice.source)
+            .ok()?;
+        if tax == 0 {
+            return Some((0, Default::default()));
+        }
+        let purpose = match kind {
+            DeploymentKind::Unit => SpendPurpose::UnitPlay,
+            DeploymentKind::Gear => SpendPurpose::GearPlay,
+        };
+        let mut power = PowerRequirement::None;
+        power.adjust_rainbow(tax, 0);
+        let bundle = self.rules.deployment.legend_resources().quote_box_for(
+            &self.rules.runes,
+            self.world(),
+            &self.resources,
+            choice.actor,
+            &BoxCost { energy: 0, power },
+            SpendContext::from_priority(purpose, self.turn.priority()),
+            Some(choice.source),
+        )?;
+        Some((tax, bundle))
+    }
+
+    fn price_reveals(&self, options: &mut Vec<HiddenPermanentOption>, kind: DeploymentKind) {
+        options.retain_mut(|option| {
+            let Some((tax, _)) = self.reveal_price(option.choice, kind) else {
+                return false;
+            };
+            option.power = tax;
+            true
+        });
+    }
+
     pub(super) fn discover_revealed_units(&self, actor: SeatId) -> Vec<HiddenUnitOption> {
         if !self.hidden.has_placements(actor) {
             return Vec::new();
@@ -240,15 +308,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &unit_window(self.turn.turn(), &sites[..self.field_count()], &allowed),
             actor,
         );
+        self.price_reveals(&mut options, DeploymentKind::Unit);
         for index in 0..options.len() {
             let choice = options[index].choice;
+            let tax = options[index].power;
             for (acceleration, _) in self.grant_acceleration_costs(actor, choice.source) {
                 let [energy, power] = acceleration.rebated_price().unwrap_or([1, 1]);
                 options.push(HiddenUnitOption {
                     choice,
                     acceleration,
                     energy,
-                    power,
+                    power: power.saturating_add(tax),
                 });
             }
         }
@@ -260,7 +330,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Vec::new();
         }
         let sites = self.hidden_reveal_sites(actor);
-        self.hidden.permanent_options(
+        let mut options = self.hidden.permanent_options(
             &self.entry.world,
             self.turn.priority(),
             &unit_window(
@@ -270,7 +340,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             ),
             actor,
             DeploymentKind::Gear,
-        )
+        );
+        self.price_reveals(&mut options, DeploymentKind::Gear);
+        options
     }
 
     pub(super) fn reveal_unit(&mut self, option: HiddenUnitOption) -> Result<RevealedUnit> {
@@ -310,9 +382,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .into_iter()
                 .find(|(option, _)| *option == acceleration)
                 .ok_or(DeploymentError::UnavailableAccelerate)?;
-            RevealRoute::Accelerated(&self.rules.runes, bundle)
+            RevealRoute::Paid {
+                kind,
+                runes: &self.rules.runes,
+                costs: bundle,
+                accelerated: true,
+            }
         } else {
-            RevealRoute::Ordinary(kind)
+            let (tax, costs) = self
+                .reveal_price(choice, kind)
+                .ok_or(DeploymentError::InvalidSource)?;
+            if tax == 0 {
+                RevealRoute::Ordinary(kind)
+            } else {
+                RevealRoute::Paid {
+                    kind,
+                    runes: &self.rules.runes,
+                    costs,
+                    accelerated: false,
+                }
+            }
         };
         let revealed = self.hidden.announce_permanent(
             &mut self.entry.world,

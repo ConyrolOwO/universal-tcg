@@ -18,17 +18,44 @@ pub struct ResourceId(pub u8);
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ResourcePools {
     amounts: [[u32; RESOURCE_CAPACITY]; SeatId::MAX_SEATS as usize],
+    spent: Vec<(SeatId, ResourceId, u32)>,
 }
 
 impl Default for ResourcePools {
     fn default() -> Self {
         Self {
             amounts: [[0; RESOURCE_CAPACITY]; SeatId::MAX_SEATS as usize],
+            spent: Vec::new(),
         }
     }
 }
 
 impl ResourcePools {
+    /// Debits committed since the host's last accounting boundary. Credits,
+    /// direct balance changes and rolled-back quotes do not count.
+    pub fn spent_since_reset(&self, seat: SeatId, resource: ResourceId) -> u32 {
+        self.spent
+            .iter()
+            .find(|&&(payer, id, _)| (payer, id) == (seat, resource))
+            .map_or(0, |&(_, _, n)| n)
+    }
+
+    pub fn reset_spending(&mut self) {
+        self.spent.clear();
+    }
+
+    fn record_debit(&mut self, seat: SeatId, resource: ResourceId, amount: u32) {
+        if let Some((_, _, n)) = self
+            .spent
+            .iter_mut()
+            .find(|(payer, id, _)| (*payer, *id) == (seat, resource))
+        {
+            *n = n.saturating_add(amount);
+        } else {
+            self.spent.push((seat, resource, amount));
+        }
+    }
+
     pub fn amount(&self, seat: SeatId, resource: ResourceId) -> Option<u32> {
         self.amounts[usize::from(seat.index())]
             .get(usize::from(resource.0))
@@ -701,6 +728,7 @@ struct PoolUndo {
     seat: SeatId,
     resource: ResourceId,
     amount: u32,
+    debit: u32,
 }
 
 /// 给费用宿主的受限原地变更权限。错误或撤销试算时恢复余额与对象。
@@ -875,6 +903,7 @@ impl<'a> PaymentContext<'a> {
             seat,
             resource,
             amount: prior,
+            debit: prior.saturating_sub(after),
         });
         Ok(())
     }
@@ -882,6 +911,12 @@ impl<'a> PaymentContext<'a> {
     fn commit(&mut self) -> Result<(), PlayError> {
         self.world.commit(self.mark.expect("open payment"))?;
         self.mark = None;
+        for entry in &self.undo {
+            if entry.debit != 0 {
+                self.pools
+                    .record_debit(entry.seat, entry.resource, entry.debit);
+            }
+        }
         Ok(())
     }
 

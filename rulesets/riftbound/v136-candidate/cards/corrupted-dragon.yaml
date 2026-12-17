@@ -1,0 +1,47 @@
+card: riftbound:corrupted-dragon
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+static_abilities:
+  - id: rules-ready
+    active_zones: [chain]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left: {kind: player_metric, player: {kind: actor}, metric: victory_gap}
+      right: {kind: constant, value: 3}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}
+effects:
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event:
+      event: attack
+      subject: {kind: entity, entity: {kind: self}}
+    targets:
+      - bind: enemies
+        count: [0, 65535]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+            - kind: compare
+              comparison: {kind: less_or_equal}
+              left: {kind: derived_stat, entity: {kind: current_target}, stat: might}
+              right: {kind: constant, value: 5}
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: enemies}
+          to: {kind: owned, zone: base, owner: {kind: opponent, player: {kind: actor}}}
+          reason: relocate
+          preserve_orientation: true

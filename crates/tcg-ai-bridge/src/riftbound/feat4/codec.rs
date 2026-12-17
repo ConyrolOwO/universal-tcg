@@ -42,7 +42,7 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
         (Q(P::Choice { .. }), 0x200 | 0x201) if c.flags & 2 != 0 => RevealOrFlip,
         (Q(P::Choice { .. }), 0x206) if c.flags & 8 != 0 => RevealOrFlip,
         (Q(P::Choice { .. }), 0x200) if c.flags & 1 != 0 => PlayAlt1,
-        (Q(P::Choice { .. }), 0x206) if c.flags & 4 != 0 => PlayAlt1,
+        (Q(P::Choice { .. }), 0x201 | 0x206) if c.flags & 4 != 0 => PlayAlt1,
         (Q(P::Choice { .. }), 0x200 | 0x201 | 0x206) => Play,
         (Q(P::Choice { .. }), 0x203) => EndTurn,
         (Q(P::Choice { .. }), 0x204) => Pass,
@@ -1009,5 +1009,41 @@ mod tests {
         );
         assert!(needs_option(phase, &opt_a, false));
         assert!(needs_option(phase, &opt_b, false));
+    }
+
+    #[test]
+    fn waived_gear_energy_uses_play_alt1_without_colliding_with_normal_play() {
+        let phase = Phase::Priority(P::Choice {
+            request: NonZeroU32::new(3).unwrap(),
+            actor: SeatId::new(0).unwrap(),
+        });
+        let gear = |flags| CandidateAction {
+            kind: 0x201,
+            aux: 0,
+            cost_ref: 0,
+            flags,
+            subject: None,
+            target: None,
+        };
+        assert_eq!(
+            classify(phase, &gear(0)).unwrap(),
+            CandidateClass::Executable(Verb::Play)
+        );
+        assert_eq!(
+            classify(phase, &gear(1)).unwrap(),
+            CandidateClass::Executable(Verb::Play)
+        );
+        assert_eq!(
+            classify(phase, &gear(2)).unwrap(),
+            CandidateClass::Executable(Verb::RevealOrFlip)
+        );
+        assert_eq!(
+            classify(phase, &gear(4)).unwrap(),
+            CandidateClass::Executable(Verb::PlayAlt1)
+        );
+        assert_eq!(
+            classify(phase, &gear(5)).unwrap(),
+            CandidateClass::Executable(Verb::PlayAlt1)
+        );
     }
 }

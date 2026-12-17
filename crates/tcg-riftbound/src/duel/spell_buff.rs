@@ -52,11 +52,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         option: SpellOption,
     ) -> Result<Option<PrioritySubmission>> {
-        let board = self.board.spells(BoardServices {
-            history: self.turn.history(),
-            resources: None,
-            facts: &self.facts,
-        });
+        let board = self
+            .board
+            .spells_for_play(self.turn.history(), &self.facts, &self.resources);
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
