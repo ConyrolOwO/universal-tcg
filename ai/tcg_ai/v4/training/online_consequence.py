@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -183,7 +183,8 @@ class OnlineConsequencePool:
         slots = []
         for slot, (batch, i, _) in rows.items():
             rec = step_decisions[slot][0]
-            if rec.is_forced or rec.path_symbols[0, 1] == _MULLIGAN_SWAP:
+            played = rec.step_path if rec.step_path is not None else rec.path_symbols
+            if rec.is_forced or played[0, 1] == _MULLIGAN_SWAP:
                 continue
             offsets = batch["frame_offsets"]
             if batch["exhaustive"][i] and offsets[i + 1] - offsets[i] > 1 and self._rng.random() < self.sample_prob:
@@ -196,6 +197,23 @@ class OnlineConsequencePool:
             batch, i, chosen = rows[slot]
             if batch["model_slots"][i] != slot:
                 raise ValueError("consequence row belongs to another slot")
+            if rec.transition_feat is not None:
+                # 重排帧保留全部合法路径，旧后果头只读取实际执行路径及其前缀。
+                lo = int(rec.path_lengths[:chosen].sum())
+                hi = lo + len(rec.step_path)
+                ml = int(rec.mask_lengths[:lo].sum())
+                mh = ml + int(rec.mask_lengths[lo:hi].sum())
+                rec = replace(
+                    rec,
+                    path_symbols=rec.step_path.copy(),
+                    mask_symbols=rec.mask_symbols[ml:mh].copy(),
+                    mask_lengths=rec.mask_lengths[lo:hi].copy(),
+                    path_lengths=None,
+                    step_path=None,
+                    transition_feat=None,
+                    trans_valid=False,
+                    selected_path_index=0,
+                )
             entities, site = _targets(rec)
             raw = pool.collect_consequence(slot, rec.path_symbols.tolist(), entities=entities, battlefield=site)
             if raw["actor"] != rec.actor:

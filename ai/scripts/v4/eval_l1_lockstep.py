@@ -24,6 +24,7 @@ from l1_local import (
 from tcg_ai.contracts import PublicObsBatch
 from tcg_ai.v4 import adapt_batch
 from tcg_ai.v4.decoder import beam_search
+from tcg_ai.v4.inference import transition_inputs
 
 
 def _to_wire(action):
@@ -91,7 +92,7 @@ def _choose_v4(pool, model, slots, mode, device, tally):
     with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         world = model.encode(obs)
         if int(off[-1]):
-            scores = model.decoder.score_sequences(world, seq, off, batch["masks"])
+            scores = model.decoder.score_sequences(world, seq, off, batch["masks"], **transition_inputs(model, batch))
             lp, steps = scores.log_pi.float().cpu().numpy(), scores.log_p_t.float().cpu().numpy()
         for i, slot in enumerate(active):
             tally["multiaction"] += 1
@@ -109,9 +110,9 @@ def _choose_v4(pool, model, slots, mode, device, tally):
                 out[slot] = path
                 continue
             a, b = map(int, off[i : i + 2])
-            if mode == "step":
+            if mode == "step" and not model.config.transition_dim:
                 k = _pick_step_greedy(symbols, offsets, steps, a, b)
-            elif mode == "joint":
+            elif mode in ("joint", "step"):
                 k = int(lp[a:b].argmax())
             else:
                 paths = [symbols[offsets[j] : offsets[j + 1]].tolist() for j in range(a, b)]

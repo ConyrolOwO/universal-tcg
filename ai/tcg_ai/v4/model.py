@@ -47,9 +47,43 @@ class V4Model(nn.Module):
         """返回整帧公开表征和公开胜率 logit"""
         return self.encode(batch)
 
-    def score_actions(self, batch: WorldBatch, sequences, offsets, masks, *, return_stop=False):
-        """按公开输入评分，可在离线训练时复用同次计算的 STOP 表征。"""
-        return self.decoder.score_sequences(self.encode(batch), sequences, offsets, masks, return_stop=return_stop)
+    def score_actions(
+        self,
+        batch: WorldBatch,
+        sequences,
+        offsets,
+        masks,
+        *,
+        return_stop=False,
+        transition_feat=None,
+        trans_valid=None,
+        detach_z=False,
+    ):
+        """对整帧公开动作评分，按需启用重排或提取 STOP 表征
+
+        Args:
+            batch: 已适配的公开观测。
+            sequences: 全部候选的规范路径。
+            offsets: 每帧对应的候选起止行。
+            masks: 每个前缀的合法符号。
+            return_stop: 同时提取每条候选的 STOP 表征。
+            transition_feat: 与候选对齐的可选公开摘要。
+            trans_valid: 启用摘要的帧掩码。
+            detach_z: 阻断重排支路对解码器的梯度。
+
+        Returns:
+            联合动作评分与逐步解码统计。
+        """
+        return self.decoder.score_sequences(
+            self.encode(batch),
+            sequences,
+            offsets,
+            masks,
+            return_stop=return_stop,
+            transition_feat=transition_feat,
+            trans_valid=trans_valid,
+            detach_z=detach_z,
+        )
 
     def enable_compile(self, mode: str = "default", *, backend: str = "inductor") -> None:
         """编译重编码和轻解码的张量路径，保留原有权重键名

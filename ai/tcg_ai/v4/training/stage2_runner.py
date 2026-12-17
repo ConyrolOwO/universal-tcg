@@ -7,7 +7,7 @@ import math
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,8 +24,8 @@ from tcg_ai.embeddings import CardFeatureTable
 from tcg_ai.v4 import FEAT4_ABI_VERSION, FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.v4.actions import ActionBatch
 from tcg_ai.v4.batch import WorldBatch, _prepare_batch
-from tcg_ai.v4.checkpoint import _config_json
-from tcg_ai.v4.decoder import vtrace_ratio
+from tcg_ai.v4.checkpoint import _config_json, read_v4_config_from_safetensors
+from tcg_ai.v4.decoder import SequenceScores, vtrace_ratio
 from tcg_ai.v4.training.aux_heads import AllPassAuxHead
 from tcg_ai.v4.training.chain_supervision import (
     AllPassSample,
@@ -40,6 +40,7 @@ from tcg_ai.v4.training.reservoir import ValueSample
 from tcg_ai.v4.training.shards import TOKEN_TABLES, FrameRecord, frame_tables, shared_frame_tables
 
 if TYPE_CHECKING:
+    from tcg_ai.v4.encoder import EncodedWorld
     from tcg_ai.v4.training.g1 import ConsequenceHead
     from tcg_ai.v4.training.stage2_compile import Stage2Compiler
     from tcg_ai.v4.training.stage2_timing import Stage2Timing
@@ -264,13 +265,25 @@ def pack_records_world_and_actions(
     """将 `FrameRecord` 列表打包为可直接送入 V4 Encoder/Decoder 的 `(WorldBatch, ActionBatch)`"""
     obs = merge_frame_records_to_obs(records)
     world = adapt_batch(obs, device=device, config=config)
-    return world, _pack_record_actions(records, world)
+    return world, _pack_record_actions(records, world, multipath=bool(config.transition_dim))[0]
 
 
-def _pack_record_actions(records: Sequence[FrameRecord], world: WorldBatch) -> ActionBatch:
+def _pack_record_actions(
+    records: Sequence[FrameRecord], world: WorldBatch, *, multipath: bool
+) -> tuple[ActionBatch, np.ndarray]:
     n_frames = len(records)
-    path_lens = np.asarray([len(r.path_symbols) for r in records], dtype=np.uint64)
-    path_offs = np.zeros(n_frames + 1, dtype=np.uint64)
+    if multipath:
+        per_frame = [
+            r.path_lengths if r.path_lengths is not None else np.array([len(r.path_symbols)], dtype=np.uint64)
+            for r in records
+        ]
+        path_lens = np.concatenate(per_frame).astype(np.uint64, copy=False)
+        frame_offs = np.zeros(n_frames + 1, dtype=np.int64)
+        np.cumsum([len(lengths) for lengths in per_frame], out=frame_offs[1:])
+    else:
+        path_lens = np.asarray([len(r.path_symbols) for r in records], dtype=np.uint64)
+        frame_offs = np.arange(n_frames + 1, dtype=np.uint64)
+    path_offs = np.zeros(len(path_lens) + 1, dtype=np.uint64)
     np.cumsum(path_lens, out=path_offs[1:])
     sequences = {
         "symbols": _concat_rows([r.path_symbols for r in records], 4, np.dtype(np.uint64)),
@@ -283,7 +296,104 @@ def _pack_record_actions(records: Sequence[FrameRecord], world: WorldBatch) -> A
         "symbols": _concat_rows([r.mask_symbols for r in records], 4, np.dtype(np.uint64)),
         "offsets": mask_offs,
     }
-    return ActionBatch.pack(world, sequences, np.arange(n_frames + 1, dtype=np.uint64), masks)
+    return ActionBatch.pack(world, sequences, frame_offs, masks), frame_offs
+
+
+@dataclass(frozen=True)
+class _Replay:
+    """帧到路径的 CPU 偏移与同设备重排输入，selected 存储全块路径行号"""
+
+    offsets: np.ndarray
+    selected: Tensor
+    features: Tensor
+    valid: Tensor
+    exhaustive: Tensor
+
+    @classmethod
+    def pack(cls, records: Sequence[FrameRecord], offsets: np.ndarray, device: torch.device) -> _Replay:
+        picks = np.asarray([r.selected_path_index for r in records], dtype=np.int64)
+        if ((picks < 0) | (picks >= np.diff(offsets))).any():
+            raise ValueError("selected path outside replay frame")
+        # Beam 与强制帧只存执行路径。零行确保路径与动作张量始终同序，禁止重排。
+        features = np.zeros((offsets[-1], 28), dtype=np.float16)
+        for i, rec in enumerate(records):
+            if rec.transition_feat is None:
+                if rec.trans_valid or rec.path_lengths is not None:
+                    raise ValueError("missing transition features on enumerated replay frame")
+                continue
+            rows = features[offsets[i] : offsets[i + 1]]
+            if rec.transition_feat.shape != rows.shape:
+                raise ValueError("transition features disagree with replay path count")
+            rows[:] = rec.transition_feat
+        valid = np.asarray([r.trans_valid for r in records], dtype=bool)
+        exhaustive = np.asarray([r.path_lengths is not None for r in records], dtype=bool)
+        return cls(
+            offsets,
+            torch.from_numpy(offsets[:-1] + picks).to(device, non_blocking=True),
+            torch.from_numpy(features).to(device, non_blocking=True),
+            torch.from_numpy(valid).to(device, non_blocking=True),
+            torch.from_numpy(exhaustive).to(device, non_blocking=True),
+        )
+
+    def select(self, indices: np.ndarray, rows: Tensor, actions: ActionBatch) -> tuple[ActionBatch, _Replay]:
+        # 参考网只评活跃帧，必须同时重映射每条路径的帧号和每帧的被选路径号。
+        counts = np.diff(self.offsets)[indices]
+        offsets = np.zeros(len(indices) + 1, dtype=np.int64)
+        np.cumsum(counts, out=offsets[1:])
+        frames = np.repeat(np.arange(len(indices), dtype=np.int64), counts)
+        shift = self.offsets[indices] - offsets[:-1]
+        paths = torch.from_numpy(np.arange(offsets[-1]) + shift[frames]).to(rows.device, non_blocking=True)
+        sub = ActionBatch(
+            torch.from_numpy(frames).to(rows.device, non_blocking=True),
+            actions.targets.index_select(0, paths),
+            actions.valid.index_select(0, paths),
+            actions.legal.index_select(0, paths),
+            aligned=bool(np.all(counts == 1)),
+        )
+        return sub, _Replay(
+            offsets,
+            self.selected[rows] - torch.from_numpy(shift).to(rows.device, non_blocking=True),
+            self.features.index_select(0, paths),
+            self.valid[rows],
+            self.exhaustive[rows],
+        )
+
+    def entropy(self, scores: SequenceScores) -> Tensor:
+        # 已枚举的禁用帧（如 Mulligan）仍有完整联合分布。Beam 继续用沿执行路径的局部熵。
+        lp = scores.log_pi.float()
+        joint = lp.new_zeros(len(self.selected)).index_add(0, scores.frames, -lp.exp() * lp)
+        return torch.where(self.exhaustive, joint, scores.entropy.sum(-1)[self.selected])
+
+
+def _selected_logp(scores: SequenceScores, replay: _Replay | None) -> Tensor:
+    return scores.log_pi if replay is None else scores.log_pi.index_select(0, replay.selected)
+
+
+def _score_chunk(
+    model: V4Model,
+    world: EncodedWorld,
+    actions: ActionBatch,
+    replay: _Replay | None,
+    timing: Stage2Timing | None,
+    detach_z: bool = False,
+) -> tuple[Tensor, SequenceScores]:
+    if timing is not None:
+        timing.start_decoder()
+    if replay is None:
+        logits = model.decoder(world.h, world.valid, None, actions.targets)
+        scores = model.decoder._scores(logits, actions, len(world.h))
+    else:
+        logits, scores = model.decoder.score_batch(
+            world,
+            actions,
+            replay.offsets,
+            transition_feat=replay.features,
+            trans_valid=replay.valid,
+            detach_z=detach_z,
+        )
+    if timing is not None:
+        timing.stop_decoder(world.h, scores.log_pi)
+    return logits, scores
 
 
 def pack_privileged_batch(
@@ -436,6 +546,13 @@ class CompiledSnapshotCache:
         self._gpu_slots: OrderedDict[str, _GpuRunnerSlot] = OrderedDict()
         self._initial_runner: V4Model | None = self._new_runner()
         self._param_shapes = {key: param.shape for key, param in self._initial_runner.named_parameters()}
+        if config.transition_dim:
+            self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
+            self._zero_head = {
+                key: param.detach().cpu().clone()
+                for key, param in self._initial_runner.named_parameters()
+                if key.startswith("decoder.reranker.")
+            }
         if config.use_deck_summary:
             self._deck_config = _config_json(self._initial_runner)
             self._legacy_config = _config_json(self._initial_runner, legacy=True)
@@ -454,6 +571,21 @@ class CompiledSnapshotCache:
             return len(self._gpu_slots)
 
     def _read_snapshot(self, path: str | Path) -> dict[str, Tensor]:
+        if self._config.transition_dim:
+            source = read_v4_config_from_safetensors(path)
+            if replace(source, transition_dim=self._config.transition_dim) != self._config:
+                raise ValueError("snapshot model config mismatch")
+            with safe_open(str(path), framework="pt", device="cpu") as src:
+                meta = src.metadata() or {}
+                if any(meta.get(k) != v for k, v in self._metadata.items()):
+                    raise ValueError("snapshot ABI or assets mismatch")
+                state = {key: src.get_tensor(key) for key in src.keys()}
+            if not source.transition_dim:
+                if self._zero_head.keys() & state.keys():
+                    raise ValueError("legacy snapshot contains undeclared reranker")
+                # 复用已装载同臂快照的槽时，旧对手必须重新获得严格为零的残差。
+                state.update(self._zero_head)
+            return state
         if not self._config.use_deck_summary:
             return load_file(str(path), device="cpu")
         with safe_open(str(path), framework="pt", device="cpu") as src:
@@ -643,6 +775,7 @@ def run_chunked_rnad_update(
     vtrace_value_clip: float = 1.5,
     adv_clip: float = 2.0,
     neg_prob_floor: float = 0.01,
+    detach_z: bool = False,
     policy_card_id_dropout: bool = False,
     entropy_coef: float = 0.0,
     z_weight: float = 1e-4,
@@ -685,9 +818,10 @@ def run_chunked_rnad_update(
         log_ratio_clip: R-NaD 对数概率比对称截断上限，为零时关闭截断。
         vtrace_value_clip: 特权 V-trace 目标价值对称截断上限，为零时关闭截断。
         adv_clip: `vtrace_pg` 策略优势对称截断上限，为零时关闭截断。
-        neg_prob_floor: `vtrace_pg` 负优势逐步平滑概率下界，防止极低概率动作无限压低 logit 饱和；为零时关闭。
+        neg_prob_floor: 负优势平滑概率下界，重排模型作用于整条动作路径，关闭重排时作用于逐步概率。
+        detach_z: 预热时仅阻断重排头沿 STOP 表征回传的梯度。
         policy_card_id_dropout: Phase 2 是否保留 `TokenEmbedder` 的 `card_id_dropout`（默认关闭）。
-        entropy_coef: 逐步策略熵奖励系数，防止低熵塌缩与 Logit 膨胀。
+        entropy_coef: 策略熵奖励系数，重排帧按完整路径联合熵计算。
         pub_value_weight: 公开价值损失系数，为零时跳过此项。
         pub_value_smoothing: 将公开胜率标签向 0.5 平滑的比例。
         pub_value_interval: 仅在全局更新步为该间隔整数倍时执行公开监督。
@@ -757,17 +891,22 @@ def run_chunked_rnad_update(
     active_mask = rollout.policy_mask & rollout.valid_mask
     valid_mask_t = torch.as_tensor(rollout.valid_mask, dtype=torch.bool, device=device)
     active_mask_t = torch.as_tensor(active_mask, dtype=torch.bool, device=device)
+    multipath = bool(model.config.transition_dim)
+    if multipath and model.config.transition_dim != reg_net.config.transition_dim:
+        raise ValueError("transition replay requires a matching reference model")
 
     # 预先按分块打包一次，Phase 1 无梯度回算与 Phase 2 反传直接复用同一份张量。
     chunks: list[tuple[int, int, WorldBatch, ActionBatch, tuple[Tensor, Tensor, Tensor]]] = []
     reference_inputs = []
+    replays: list[_Replay | None] = []
     for t0 in range(0, t_len, chunk_steps):
         t1 = min(t_len, t0 + chunk_steps)
         flat_recs = [rec for t in range(t0, t1) for rec in rollout.steps[t]]
         flat_priv = [p for t in range(t0, t1) for p in rollout.privileged[t]]
         prepared = _prepare_batch(merge_frame_records_to_obs(flat_recs), None, model.config, True)
         w_batch = prepared.world(device)
-        a_batch = _pack_record_actions(flat_recs, w_batch)
+        a_batch, frame_offs = _pack_record_actions(flat_recs, w_batch, multipath=multipath)
+        replays.append(_Replay.pack(flat_recs, frame_offs, device) if multipath else None)
         priv_pack = pack_privileged_batch(flat_priv, device=device)
         chunks.append((t0, t1, w_batch, a_batch, priv_pack))
         indices = np.flatnonzero(active_mask[t0:t1].reshape(-1))
@@ -820,14 +959,14 @@ def run_chunked_rnad_update(
                     ),
                 ):
                     world = model.encode(w_batch)
-                    logits = model.decoder(world.h, world.valid, None, a_batch.targets)
-                    scores = model.decoder._scores(logits, a_batch, len(world.h))
+                    replay = replays[chunk_idx]
+                    logits, scores = _score_chunk(model, world, a_batch, replay, timing, detach_z)
                     p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
                     v_priv = critic(world, p_tok, p_mask).float()
                     saved_chunks[chunk_idx] = (world, logits, scores, v_priv)
                 if use_bf16:
                     torch.clear_autocast_cache()
-                curr_logp[t0:t1] = scores.log_pi.detach().float().view(span, batch)
+                curr_logp[t0:t1] = _selected_logp(scores, replay).detach().float().view(span, batch)
                 if curr_v_pub is not None:
                     curr_v_pub[t0:t1] = (2.0 * world.v_pub_logit.detach().float().sigmoid() - 1.0).view(span, batch)
                 curr_v_priv[t0:t1] = v_priv.detach().view(span, batch)
@@ -839,9 +978,9 @@ def run_chunked_rnad_update(
                 t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles) = chunks[chunk_idx]
                 span = t1 - t0
                 world = model.encode(w_batch)
-                logits = model.decoder(world.h, world.valid, None, a_batch.targets)
-                scores = model.decoder._scores(logits, a_batch, len(world.h))
-                curr_logp[t0:t1] = scores.log_pi.float().view(span, batch)
+                replay = replays[chunk_idx]
+                logits, scores = _score_chunk(model, world, a_batch, replay, timing)
+                curr_logp[t0:t1] = _selected_logp(scores, replay).float().view(span, batch)
                 if curr_v_pub is not None:
                     curr_v_pub[t0:t1] = (2.0 * world.v_pub_logit.float().sigmoid() - 1.0).view(span, batch)
 
@@ -867,7 +1006,9 @@ def run_chunked_rnad_update(
             if timing is not None:
                 timing.stop("learner_phase1_model")
 
-            for (t0, t1, w_batch, a_batch, _), (indices, prepared) in zip(chunks, reference_inputs, strict=True):
+            for (t0, t1, w_batch, a_batch, _), (indices, prepared), replay in zip(
+                chunks, reference_inputs, replays, strict=True
+            ):
                 if not len(indices):
                     continue
                 if prepared is not None:
@@ -875,14 +1016,17 @@ def run_chunked_rnad_update(
                         timing.start()
                     active_rows = torch.as_tensor(indices, device=device)
                     w_batch = prepared.world(device, rows=indices)
-                    a_batch = ActionBatch(
-                        torch.arange(len(indices), device=device),
-                        *(
-                            tensor.index_select(0, active_rows)
-                            for tensor in (a_batch.targets, a_batch.valid, a_batch.legal)
-                        ),
-                        aligned=True,
-                    )
+                    if replay is not None:
+                        a_batch, replay = replay.select(indices, active_rows, a_batch)
+                    else:
+                        a_batch = ActionBatch(
+                            torch.arange(len(indices), device=device),
+                            *(
+                                tensor.index_select(0, active_rows)
+                                for tensor in (a_batch.targets, a_batch.valid, a_batch.legal)
+                            ),
+                            aligned=True,
+                        )
                     if timing is not None:
                         timing.stop("learner_merge_pack")
                 else:
@@ -891,15 +1035,13 @@ def run_chunked_rnad_update(
                 if timing is not None:
                     timing.start()
                 reg_w = reg_net.encode(w_batch)
-                reg_logits = reg_net.decoder(reg_w.h, reg_w.valid, None, a_batch.targets)
-                reg_scores = reg_net.decoder._scores(reg_logits, a_batch, len(reg_w.h))
-                reg_logp[t0:t1].view(-1)[active_rows] = reg_scores.log_pi.float()
+                _, reg_scores = _score_chunk(reg_net, reg_w, a_batch, replay, timing)
+                reg_logp[t0:t1].view(-1)[active_rows] = _selected_logp(reg_scores, replay).float()
 
                 if bc_logp is not None and bc_ref_net is not None:
                     bc_w = bc_ref_net.encode(w_batch)
-                    bc_logits = bc_ref_net.decoder(bc_w.h, bc_w.valid, None, a_batch.targets)
-                    bc_scores = bc_ref_net.decoder._scores(bc_logits, a_batch, len(bc_w.h))
-                    bc_logp[t0:t1].view(-1)[active_rows] = bc_scores.log_pi.float()
+                    _, bc_scores = _score_chunk(bc_ref_net, bc_w, a_batch, replay, timing)
+                    bc_logp[t0:t1].view(-1)[active_rows] = _selected_logp(bc_scores, replay).float()
                 if timing is not None:
                     timing.stop("learner_phase1_reg")
             reference_inputs.clear()
@@ -1040,19 +1182,35 @@ def run_chunked_rnad_update(
 
         raw_active = int(active_mask.sum())
         raw_valid = int(rollout.valid_mask.sum())
-        total_active_steps_t = sum(
-            (active_mask_t[t0:t1].reshape(-1)[:, None] & a_batch.valid).float().sum()
-            for t0, t1, _, a_batch, _ in chunks
-        )
+        raw_paths = 0
+        if multipath:
+            raw_paths = sum(
+                int(np.diff(replay.offsets)[active_mask[t0:t1].reshape(-1)].sum())
+                for (t0, t1, *_), replay in zip(chunks, replays, strict=True)
+                if replay is not None
+            )
+            total_active_steps_t = sum(
+                (active_mask_t[t0:t1].reshape(-1)[a_batch.frames, None] & a_batch.valid).float().sum()
+                for t0, t1, _, a_batch, _ in chunks
+            )
+        else:
+            total_active_steps_t = sum(
+                (active_mask_t[t0:t1].reshape(-1)[:, None] & a_batch.valid).float().sum()
+                for t0, t1, _, a_batch, _ in chunks
+            )
         raw_steps_f = float(total_active_steps_t.item()) if isinstance(total_active_steps_t, Tensor) else 0.0
         dist_world = dist.get_world_size() if (dist.is_available() and dist.is_initialized()) else 1
+        total_paths = float(max(raw_paths, 1))
 
         if denominator_mode == "global_token_mean" and dist_world > 1:
-            denom_vec = torch.tensor(
-                [float(raw_active), float(raw_valid), raw_steps_f], dtype=torch.float64, device=device
-            )
+            totals = [float(raw_active), float(raw_valid), raw_steps_f]
+            if multipath:
+                totals.append(float(raw_paths))
+            denom_vec = torch.tensor(totals, dtype=torch.float64, device=device)
             dist.all_reduce(denom_vec, op=dist.ReduceOp.SUM)
-            g_act, g_val, g_steps = denom_vec.tolist()
+            g_act, g_val, g_steps, *g_paths = denom_vec.tolist()
+            if multipath:
+                total_paths = max(g_paths[0], 1.0) / dist_world
             total_active: float | int = max(g_act, 1.0) / float(dist_world)
             total_valid: float | int = max(g_val, 1.0) / float(dist_world)
             total_active_steps = torch.tensor(max(g_steps, 1.0) / float(dist_world), dtype=torch.float32, device=device)
@@ -1068,6 +1226,7 @@ def run_chunked_rnad_update(
                 else torch.tensor(1.0, device=device)
             )
             total_active_steps = base_steps * inv_scale
+            total_paths *= inv_scale
         else:
             total_active = max(raw_active, 1)
             total_valid = max(raw_valid, 1)
@@ -1079,6 +1238,7 @@ def run_chunked_rnad_update(
         chunk_metrics = []
         zero = torch.zeros((), device=device, dtype=torch.float32)
         loss_pub_value = zero
+        delta_l2 = zero
 
         for idx, (t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles)) in enumerate(chunks):
             act_flat = active_mask_t[t0:t1].reshape(-1)
@@ -1086,6 +1246,7 @@ def run_chunked_rnad_update(
             adv_flat = advantages[t0:t1].reshape(-1)
             vs_flat = vs[t0:t1].reshape(-1)
             beh_flat = behavior_t[t0:t1].reshape(-1)
+            replay = replays[idx]
 
             if use_bf16:
                 torch.clear_autocast_cache()
@@ -1098,12 +1259,12 @@ def run_chunked_rnad_update(
                 if idx in saved_chunks:
                     world, logits, scores, v_priv = saved_chunks.pop(idx)
                 else:
-                    if stage2_compiler is None:
-                        world = model.encode(w_batch)
-                        logits = model.decoder(world.h, world.valid, None, a_batch.targets)
+                    if stage2_compiler is None or replay is not None:
+                        world = model.encode(w_batch) if stage2_compiler is None else stage2_compiler.encode(w_batch)
+                        logits, scores = _score_chunk(model, world, a_batch, replay, timing, detach_z)
                     else:
                         world, logits = stage2_compiler.forward(w_batch, a_batch.targets)
-                    scores = model.decoder._scores(logits, a_batch, len(world.h))
+                        scores = model.decoder._scores(logits, a_batch, len(world.h))
                     # 特权 Critic 始终独立更新（H.detach() + project_cards.detach() 保证公开网零梯度）。
                     p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
                     v_priv = critic(world, p_tok, p_mask).float()
@@ -1112,7 +1273,15 @@ def run_chunked_rnad_update(
                 loss_priv_chunk = priv_terms.sum() / total_valid
 
                 legal = a_batch.legal
-                steps_mask = act_flat[:, None] & a_batch.valid
+                path_mask = act_flat if replay is None else act_flat[a_batch.frames]
+                steps_mask = path_mask[:, None] & a_batch.valid
+                log_pi = _selected_logp(scores, replay)
+                if replay is not None:
+                    entropy_sum = replay.entropy(scores).masked_fill(~act_flat, 0.0).sum()
+                    entropy_count = act_flat.sum()
+                else:
+                    entropy_sum = scores.entropy.masked_fill(~steps_mask, 0.0).sum()
+                    entropy_count = steps_mask.sum()
                 logits_f = logits.float()
                 loss_pol_chunk = loss_z_chunk = loss_l2_chunk = loss_bc_chunk = loss_pub_vt_chunk = gates = zero
                 chunk_loss = loss_priv_chunk
@@ -1131,6 +1300,9 @@ def run_chunked_rnad_update(
                         centered = logits_f.gather(-1, a_batch.targets[..., None]).squeeze(-1)
                         centered = centered - logits_f.masked_fill(~legal, 0.0).sum(-1) / legal.sum(-1).clamp_min(1)
                         score = centered.masked_fill(~steps_mask, 0.0).sum(-1)
+                        if replay is not None:
+                            assert scores.delta is not None
+                            score = (score + scores.delta)[replay.selected]
                         adv_scaled = (adv_flat / beh_flat.exp().clamp_min(neurd_p_min)).clamp(-neurd_clip, neurd_clip)
                         gate = act_flat & (
                             ((adv_scaled > 0) & (score.detach() < neurd_clip))
@@ -1140,7 +1312,13 @@ def run_chunked_rnad_update(
                         gates = gate.sum()
                     else:
                         adv_pg = adv_flat.clamp(-adv_clip, adv_clip) if adv_clip > 0.0 else adv_flat
-                        if neg_prob_floor > 0.0:
+                        if neg_prob_floor > 0.0 and replay is not None:
+                            # 先对最终整条路径的概率平滑，选择下标前的归一化梯度仍覆盖所有候选。
+                            floored = torch.logaddexp(
+                                log_pi + math.log1p(-neg_prob_floor), log_pi.new_tensor(math.log(neg_prob_floor))
+                            )
+                            eff_log_pi = torch.where(adv_pg < 0.0, floored, log_pi)
+                        elif neg_prob_floor > 0.0:
                             # 负优势逐步平滑概率下界 log((1 - eps) * p_t + eps)：中高概率区近无偏，
                             # 当 p_t << eps 时梯度随 p_t 平滑衰减至 0，消除 -log_pi * adv 无下界饱和 logit。
                             log_keep = math.log(1.0 - neg_prob_floor)
@@ -1152,7 +1330,7 @@ def run_chunked_rnad_update(
                             floored_log_pi = floored_step.masked_fill(~a_batch.valid, 0.0).sum(-1)
                             eff_log_pi = torch.where(adv_pg < 0.0, floored_log_pi, scores.log_pi)
                         else:
-                            eff_log_pi = scores.log_pi
+                            eff_log_pi = log_pi
                         loss_pol_chunk = -(eff_log_pi * adv_pg * act_flat.float()).sum() / total_active
                         gates = act_flat.sum()
 
@@ -1160,15 +1338,17 @@ def run_chunked_rnad_update(
                     loss_z_chunk = z_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
                     l2_terms = logits_f.masked_fill(~legal, 0.0).square().sum(-1) / legal.sum(-1).clamp_min(1)
                     loss_l2_chunk = l2_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
-                    loss_ent_chunk = (
-                        scores.entropy.masked_fill(~steps_mask, 0.0).sum() / total_active_steps
-                        if entropy_coef > 0.0
-                        else zero
-                    )
+                    ent_denom = total_active if replay is not None else total_active_steps
+                    loss_ent_chunk = entropy_sum / ent_denom if entropy_coef > 0.0 else zero
+                    if replay is not None:
+                        assert scores.delta is not None
+                        penalty = scores.delta.float().square().masked_fill(~path_mask, 0.0).sum() / total_paths
+                        chunk_loss = chunk_loss + 1e-4 * penalty
+                        delta_l2 = delta_l2 + penalty.detach()
 
                     if bc_logp is not None and bc_kl_weight > 0.0:
                         bc_ref_flat = bc_logp[t0:t1].reshape(-1)
-                        diff = scores.log_pi - bc_ref_flat
+                        diff = log_pi - bc_ref_flat
                         loss_bc_chunk = (diff.square() * act_flat.float()).sum() / total_active
 
                     chunk_loss = (
@@ -1188,8 +1368,8 @@ def run_chunked_rnad_update(
                             loss_z_chunk.detach(),
                             loss_l2_chunk.detach(),
                             loss_bc_chunk.detach(),
-                            scores.entropy.detach().masked_fill(~steps_mask, 0).sum(),
-                            steps_mask.sum(),
+                            entropy_sum.detach(),
+                            entropy_count,
                             gates,
                         )
                     )
@@ -1312,7 +1492,10 @@ def run_chunked_rnad_update(
         + fork_rank_weight * fk_stats["loss_fork_rank"]
         + consequence_weight * loss_consequence
     )
+    if multipath:
+        total_loss += 1e-4 * float(delta_l2)
     return {
+        **({"delta_l2": float(delta_l2)} if multipath else {}),
         "loss_total": total_loss,
         "loss_policy": acc_policy,
         "loss_v_priv": acc_priv,

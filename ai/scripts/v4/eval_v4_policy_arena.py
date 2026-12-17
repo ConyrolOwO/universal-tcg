@@ -37,6 +37,7 @@ from tcg_ai.v4.checkpoint import (
     read_v4_config_from_safetensors,
 )
 from tcg_ai.v4.decoder import beam_search
+from tcg_ai.v4.inference import transition_inputs
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
 from tcg_ai.v4.training.runtime import ROOT, bridge, inference_config
 
@@ -160,6 +161,16 @@ def _make_balanced_swap_schedule(num_decks: int, num_pairs: int, seed: int) -> l
     return games
 
 
+def _decode_report(requested: str, **configs: V4ModelConfig) -> dict:
+    modes = {
+        role: "leaf_greedy" if cfg.transition_dim and requested == "step_greedy" else requested
+        for role, cfg in configs.items()
+    }
+    if len(set(modes.values())) == 1:
+        return {"decode_mode": next(iter(modes.values()))}
+    return {"decode_mode": "mixed", "decode_modes": modes}
+
+
 def _pick_step_greedy(
     path_syms: np.ndarray,
     path_offs: np.ndarray,
@@ -243,6 +254,7 @@ def _choose_model_actions(
     world_batch = adapt_batch(batch["observation"], device=device, config=model.config)
     exhaustive = batch["exhaustive"].tolist()
     frame_offs = batch["frame_offsets"]
+    transition = transition_inputs(model, batch)
     seqs = batch["sequences"]
     masks = batch["masks"]
     log_pi_all: np.ndarray | None = None
@@ -250,19 +262,23 @@ def _choose_model_actions(
     with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
         encoded = model.encode(world_batch)
         if int(frame_offs[-1]) > 0:
-            lp_gpu, lpt_gpu = model.decoder.score_log_probs(encoded, seqs, frame_offs, masks, return_step_logp=True)
+            if transition:
+                lp_gpu = model.decoder.score_log_probs(encoded, seqs, frame_offs, masks, **transition)
+            else:
+                lp_gpu, lpt_gpu = model.decoder.score_log_probs(encoded, seqs, frame_offs, masks, return_step_logp=True)
+                log_p_t_all = lpt_gpu.float().cpu().numpy()
             log_pi_all = lp_gpu.float().cpu().numpy()
-            log_p_t_all = lpt_gpu.float().cpu().numpy()
 
     path_offs = seqs["offsets"]
     path_syms = seqs["symbols"]
     for i, slot in enumerate(m_slots):
         if exhaustive[i]:
-            assert log_pi_all is not None and log_p_t_all is not None
+            assert log_pi_all is not None
             a, b = int(frame_offs[i]), int(frame_offs[i + 1])
             lp = log_pi_all[a:b]
             if greedy or temperature <= 0.0:
-                if decode_mode == "step_greedy":
+                if decode_mode == "step_greedy" and not transition:
+                    assert log_p_t_all is not None
                     pick = _pick_step_greedy(path_syms, path_offs, log_p_t_all, a, b)
                 else:
                     pick = int(np.argmax(lp))
@@ -444,7 +460,9 @@ def run_arena(
         "feat_abi_version": "feat4",
         "feature_sets": {"candidate": model.config.feature_set},
         "opponent": opponent,
-        "decode_mode": decode_mode if (greedy or temperature <= 0.0) else f"sample_t{temperature}",
+        **_decode_report(
+            decode_mode if greedy or temperature <= 0 else f"sample_t{temperature}", candidate=model.config
+        ),
         "scheduled_games": total_games,
         "valid_games": valid_games,
         "error_games": error_games,
@@ -627,7 +645,11 @@ def run_heterogeneous_swap_arena(
             "opponent": opponent_model.config.feature_set,
         },
         "mode": "heterogeneous_swap_seat",
-        "decode_mode": decode_mode if (greedy or temperature <= 0.0) else f"sample_t{temperature}",
+        **_decode_report(
+            decode_mode if greedy or temperature <= 0 else f"sample_t{temperature}",
+            candidate=candidate_model.config,
+            opponent=opponent_model.config,
+        ),
         "scheduled_games": total_games,
         "deal_clusters": len(cluster_rates),
         "valid_games": valid_games,
@@ -928,7 +950,9 @@ def run_specialist_panel_eval(
         "mode": "specialist_panel",
         "target_deck_index": target_deck,
         "target_deck_id": deck_ids[target_deck],
-        "decode_mode": decode_mode,
+        **_decode_report(
+            decode_mode, candidate=candidate_model.config, baseline=baseline_model.config, rival=rival_model.config
+        ),
         "scheduled_games": total_games,
         "error_games": error_games,
         "cap_games": cap_games,
@@ -1064,6 +1088,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     pool_kwargs = rules.pool_kwargs()
     if any_deck_summary:
         pool_kwargs["use_deck_summary"] = True
+    if any(c.transition_dim for c in configs):
+        pool_kwargs["enable_transition"] = True
     pool = ext.Feat4EnvPool(str(args.pack), str(args.decks), args.num_envs, known_to_viewer=True, **pool_kwargs)
     rules.check_pool(pool)
     card_ids = list(pool.card_ids)

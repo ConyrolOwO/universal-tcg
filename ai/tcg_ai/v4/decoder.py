@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -14,6 +14,7 @@ from torch import Tensor, nn
 
 from .actions import VERBS, ActionBatch, PackedPaths, WireLayout, WirePath
 from .config import V4ModelConfig
+from .reranker import TransitionReranker, segment_log_softmax
 
 if TYPE_CHECKING:
     from .encoder import EncodedWorld
@@ -29,7 +30,7 @@ class SequenceScores:
     """四种文法共享的策略训练输出。
 
     Attributes:
-        log_pi: 各完整动作的原始联合对数概率。
+        log_pi: 各完整动作的最终联合对数概率，含可选的帧内重排。
         log_p_t: 逐步选中符号的对数概率，补齐位置为零。
         entropy: 每一步完整合法分布的熵。
         valid: 路径有效步，含最后的 STOP。
@@ -37,6 +38,7 @@ class SequenceScores:
         frames: 每条路径对应的输入帧行号。
         num_frames: 原始帧数。
         z_a: 可选的末个有效 STOP 预测位置的归一化隐藏向量 [K,D]。
+        delta: 可选的重排残差 [K]，逐步概率、熵和配分正则仍来自原始解码器。
     """
 
     log_pi: Tensor
@@ -47,6 +49,7 @@ class SequenceScores:
     frames: Tensor
     num_frames: int
     z_a: Tensor | None = None
+    delta: Tensor | None = None
 
 
 def exact_tree_entropy(scores: SequenceScores) -> Tensor:
@@ -58,7 +61,8 @@ def exact_tree_entropy(scores: SequenceScores) -> Tensor:
     Returns:
         各帧所有局部熵按目标策略占用加权后的和。每个前缀的占用等于其叶概率之和。
     """
-    contribution = scores.log_pi.exp() * scores.entropy.sum(-1)
+    entropy = scores.entropy.sum(-1) if scores.delta is None else -scores.log_pi
+    contribution = scores.log_pi.exp() * entropy
     return contribution.new_zeros(scores.num_frames).index_add(0, scores.frames, contribution)
 
 
@@ -213,6 +217,7 @@ class V4Decoder(nn.Module):
         self.cap = config.soft_logit_cap
         self.scale = d**-0.5
         self.register_buffer("frequency", 10000 ** (-torch.arange(0, d, 2).float() / d), persistent=False)
+        self.reranker = TransitionReranker(d, config.transition_dim) if config.transition_dim else None
 
     def enable_compile(self, mode: str = "default", *, backend: str = "inductor") -> None:
         """仅编译教师强制的纯张量前向，原生 CSR 校验和搜索调度留在图外。
@@ -326,6 +331,68 @@ class V4Decoder(nn.Module):
         z_loss = partition.square().masked_fill(~batch.valid, 0.0).sum() / batch.valid.sum()
         return SequenceScores(selected.sum(-1), selected, entropy, batch.valid, z_loss, batch.frames, num_frames, z_a)
 
+    def _with_stop(self, encoded, batch, alloc_ctx=None, *, compute_amount=True):
+        frames = None if batch.aligned else batch.frames
+        previous = F.pad(batch.targets[:, :-1], (1, 0), value=-1)
+        memory = [layer.memory(encoded.h) for layer in self.layers]
+        logits, _, z = self._decode(
+            encoded.h, encoded.valid, frames, previous, memory, alloc_ctx, compute_amount=compute_amount
+        )
+        # pack 已校验每条路径恰有一个末位 STOP。右移后该位置尚未读到 STOP。
+        rows = torch.arange(len(z), device=z.device)
+        return logits, z[rows, batch.valid.sum(1) - 1]
+
+    def _rerank(self, log_pi, z_a, frames, offsets, transition_feat, trans_valid, *, detach_z=False):
+        if transition_feat is None or trans_valid is None:
+            raise ValueError("transition_feat and trans_valid must be supplied together")
+        valid = torch.as_tensor(trans_valid, dtype=torch.bool).to(z_a.device, non_blocking=True)
+        delta = self.reranker(z_a, transition_feat, offsets, valid, detach_z=detach_z)
+        return segment_log_softmax(log_pi, delta, offsets, frames, valid), delta
+
+    def score_batch(
+        self,
+        encoded: EncodedWorld,
+        batch: ActionBatch,
+        frame_offsets: np.ndarray,
+        *,
+        transition_feat: Tensor | np.ndarray | None = None,
+        trans_valid: Tensor | np.ndarray | None = None,
+        detach_z: bool = False,
+        return_stop: bool = False,
+        alloc_ctx: Tensor | None = None,
+    ) -> tuple[Tensor, SequenceScores]:
+        """对已打包的多路径回放批次评分，复用同一次解码的逐步 logits 和 STOP 表征
+
+        Args:
+            encoded: 按帧编码一次的公开表征。
+            batch: 与表征对齐的动作和掩码。
+            frame_offsets: 打包时所用的 CPU 帧到路径边界。
+            transition_feat: 可选公开过渡摘要 [K,28]。
+            trans_valid: 与摘要配套的帧有效位 [B]。
+            detach_z: 仅阻断重排支路到解码器的梯度。
+            return_stop: 无重排时是否也返回 STOP 表征。
+            alloc_ctx: 可选的分配上下文。
+
+        Returns:
+            原始逐步 logits 及联合路径评分。
+
+        Raises:
+            ValueError: 过渡摘要与帧或路径不匹配。
+        """
+        rerank = self.reranker is not None and (transition_feat is not None or trans_valid is not None)
+        if not (rerank or return_stop):
+            frames = None if batch.aligned else batch.frames
+            logits = self(encoded.h, encoded.valid, frames, batch.targets, alloc_ctx)
+            return logits, self._scores(logits, batch, len(encoded.h))
+        logits, z_a = self._with_stop(encoded, batch, alloc_ctx)
+        scores = self._scores(logits, batch, len(encoded.h), z_a)
+        if rerank:
+            final, delta = self._rerank(
+                scores.log_pi, z_a, batch.frames, frame_offsets, transition_feat, trans_valid, detach_z=detach_z
+            )
+            scores = replace(scores, log_pi=final, delta=delta)
+        return logits, scores
+
     def score_sequences(
         self,
         encoded: EncodedWorld,
@@ -335,6 +402,9 @@ class V4Decoder(nn.Module):
         alloc_ctx: Tensor | None = None,
         *,
         return_stop: bool = False,
+        transition_feat: Tensor | np.ndarray | None = None,
+        trans_valid: Tensor | np.ndarray | None = None,
+        detach_z: bool = False,
     ) -> SequenceScores:
         """用同一次前向对所有帧的规范序列执行教师强制打分。
 
@@ -345,6 +415,9 @@ class V4Decoder(nn.Module):
             masks: 每个路径符号对应的原生合法候选 CSR。
             alloc_ctx: 由 allocation_context 生成的 [K,T,2D+6]，缺省为零。
             return_stop: 训练或诊断时同时收集每条路径预测 STOP 时的表征。
+            transition_feat: 可选公开过渡摘要 [K,28]。
+            trans_valid: 与摘要配套的帧有效位 [B]。
+            detach_z: 预热时仅阻断重排支路到解码器的梯度。
 
         Returns:
             逐步概率、熵、联合分数、配分函数正则和有效位掩码。
@@ -353,16 +426,16 @@ class V4Decoder(nn.Module):
             ValueError: CSR 损坏、指针作用域失效或标签不合法。
         """
         batch = ActionBatch.pack(encoded, sequences, sequence_offsets, masks)
-        frames = None if batch.aligned else batch.frames
-        if return_stop:
-            previous = F.pad(batch.targets[:, :-1], (1, 0), value=-1)
-            memory = [layer.memory(encoded.h) for layer in self.layers]
-            logits, _, z = self._decode(encoded.h, encoded.valid, frames, previous, memory, alloc_ctx)
-            # pack 已校验每条路径恰有一个末位 STOP。右移后该位置尚未读到 STOP。
-            rows = torch.arange(len(z), device=z.device)
-            return self._scores(logits, batch, encoded.h.shape[0], z[rows, batch.valid.sum(1) - 1])
-        logits = self(encoded.h, encoded.valid, frames, batch.targets, alloc_ctx)
-        return self._scores(logits, batch, encoded.h.shape[0])
+        return self.score_batch(
+            encoded,
+            batch,
+            sequence_offsets,
+            transition_feat=transition_feat,
+            trans_valid=trans_valid,
+            detach_z=detach_z,
+            return_stop=return_stop,
+            alloc_ctx=alloc_ctx,
+        )[1]
 
     def score_log_probs(
         self,
@@ -372,6 +445,8 @@ class V4Decoder(nn.Module):
         masks: PackedPaths,
         *,
         return_step_logp: bool = False,
+        transition_feat: Tensor | np.ndarray | None = None,
+        trans_valid: Tensor | np.ndarray | None = None,
     ) -> Tensor | tuple[Tensor, Tensor]:
         """纯评分剪枝接口（D1）：跳过无用熵/配分正则及未触发的整数 B 头，保持逐位零误差
 
@@ -384,6 +459,8 @@ class V4Decoder(nn.Module):
             sequence_offsets: 每个帧对应路径的起止边界。
             masks: 每个路径符号对应的原生合法候选 CSR。
             return_step_logp: 是否同时返回逐步选中符号的对数概率 `log_p_t`（供 `step_greedy` 使用）。
+            transition_feat: 可选公开过渡摘要 [K,28]。
+            trans_valid: 与摘要配套的帧有效位 [B]。
 
         Returns:
             默认返回联合对数概率 `log_pi` `[K]`；当 `return_step_logp=True` 时返回 `(log_pi, log_p_t)`。
@@ -397,10 +474,16 @@ class V4Decoder(nn.Module):
         batch = ActionBatch.pack(encoded, sequences, sequence_offsets, masks)
         has_integers = has_integer_candidates(masks)
         frames = None if batch.aligned else batch.frames
-        logits = self(encoded.h, encoded.valid, frames, batch.targets, compute_amount=has_integers)
+        rerank = self.reranker is not None and (transition_feat is not None or trans_valid is not None)
+        if rerank:
+            logits, z_a = self._with_stop(encoded, batch, compute_amount=has_integers)
+        else:
+            logits = self(encoded.h, encoded.valid, frames, batch.targets, compute_amount=has_integers)
         logp, _ = _distribution(logits, batch.legal)
         selected = logp.gather(-1, batch.targets[..., None]).squeeze(-1).masked_fill(~batch.valid, 0.0)
         log_pi = selected.sum(-1)
+        if rerank:
+            log_pi, _ = self._rerank(log_pi, z_a, batch.frames, sequence_offsets, transition_feat, trans_valid)
         if return_step_logp:
             return log_pi, selected
         return log_pi

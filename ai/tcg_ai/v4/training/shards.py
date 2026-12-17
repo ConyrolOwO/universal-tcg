@@ -80,6 +80,9 @@ class FrameRecord:
         teacher_probs: `[K]` 本帧每条路径的无噪声教师概率（归一至 1）；缺省 `None` 表示单路径 `[1.0]`。
         is_random_explore: 采集时环境执行步是否触发了 ε 随机探索。
         step_path: `[S_step, 4]` 实际用于推进环境的单条执行路径（仅运行期使用，不落盘）。
+        transition_feat: 在线重排回放的 `float16 [K, 28]` 公开摘要，顺序与路径一致。
+        trans_valid: 本帧是否启用摘要重排。
+        selected_path_index: 采样所选路径的帧内下标。
     """
 
     frame: np.ndarray
@@ -101,6 +104,9 @@ class FrameRecord:
     teacher_probs: np.ndarray | None = None
     is_random_explore: bool = False
     step_path: np.ndarray | None = None
+    transition_feat: np.ndarray | None = None
+    trans_valid: bool = False
+    selected_path_index: int = 0
 
 
 def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]:

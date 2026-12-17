@@ -52,6 +52,9 @@ def compact_public_record(record: Any) -> Any:
         path_lengths=None,
         teacher_probs=None,
         step_path=None,
+        transition_feat=None,
+        trans_valid=False,
+        selected_path_index=0,
     )
 
 

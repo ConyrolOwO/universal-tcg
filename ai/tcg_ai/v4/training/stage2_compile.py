@@ -79,7 +79,9 @@ class Stage2Compiler:
         if not hasattr(torch.compiler, "set_stance"):
             _LOG.warning("Stage 2 有界编译需要 PyTorch 2.6 或以上，当前使用 eager")
             return
-        if scope == "encoder":
+        # 多路径重排依赖 CPU 帧偏移，不能套用假设每帧一条路径的联合编译图。
+        # 保留昂贵的桶内编码图，轻解码与重排使用同一条多路径入口。
+        if scope == "encoder" or model.config.transition_dim:
             self._train_group = _CompileBounded(self._train_group_forward, backend, max_graphs=max_graphs)
         else:
             self._learner = _CompileBounded(self._learner_forward, backend, max_graphs=max_graphs)
@@ -120,11 +122,24 @@ class Stage2Compiler:
         if self._train_group is None:
             return self._learner_forward(batch, targets)
 
+        world = self.encode(batch)
+        return world, self._model.decoder(world.h, world.valid, None, targets)
+
+    def encode(self, batch: WorldBatch) -> EncodedWorld:
+        """对训练帧应用可选的桶内编译，供单路径和多路径解码共用
+
+        Args:
+            batch: 已校验并分桶的公开训练帧。
+
+        Returns:
+            与输入按帧对齐的公开编码。
+        """
+        if self._train_group is None or not self._model.training or not torch.is_grad_enabled():
+            return self._model.encode(batch)
         encoder = self._model.encoder
         previous = encoder._compiled_group
         encoder._compiled_group = self._train_group
         try:
-            world = self._model.encode(batch)
+            return self._model.encode(batch)
         finally:
             encoder._compiled_group = previous
-        return world, self._model.decoder(world.h, world.valid, None, targets)

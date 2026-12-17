@@ -50,7 +50,11 @@ def _v3(ext, files, table, candidate, device, games, envs):
 
     proxy = _raw_bridge(
         SimpleNamespace(
-            Feat4EnvPool=bind(ext.Feat4EnvPool, use_deck_summary=candidate.config.use_deck_summary),
+            Feat4EnvPool=bind(
+                ext.Feat4EnvPool,
+                use_deck_summary=candidate.config.use_deck_summary,
+                **({"enable_transition": True} if candidate.config.transition_dim else {}),
+            ),
             RiftboundEnvPool=bind(ext.RiftboundEnvPool),
         )
     )
@@ -72,7 +76,9 @@ def _v3(ext, files, table, candidate, device, games, envs):
     return {
         "mode": "feat3_lockstep",
         "action_rules": {"payment_version": 0, "fold_equivalent_runes": False, "suppress_basic_runes": "feat4_only"},
-        "decode_mode": "learned_open_then_step_greedy",
+        "decode_mode": "learned_open_then_leaf_greedy"
+        if candidate.config.transition_dim
+        else "learned_open_then_step_greedy",
         "synced_requests": sync,
         "scheduled_games": len(plan),
         "valid_games": len(rows),
@@ -102,17 +108,15 @@ def main(argv: list[str] | None = None) -> None:
         args.num_envs = min(args.num_envs, 2)
     device, files, ext, record = common._setup(args, ood=False)
     plans = _plans(files, args.smoke)
-    deck_summary = any(
-        read_v4_config_from_safetensors(files[key]).use_deck_summary
-        for key in ("candidate", *plans)
-        if key != "v3_u40000"
-    )
+    configs = {key: read_v4_config_from_safetensors(files[key]) for key in ("candidate", *plans) if key != "v3_u40000"}
+    record.update(common.arena._decode_report("step_greedy", **configs))
     pool = ext.Feat4EnvPool(
         str(files["main_pack"]),
         str(common.DECKS),
         args.num_envs,
         known_to_viewer=True,
-        use_deck_summary=deck_summary,
+        use_deck_summary=any(c.use_deck_summary for c in configs.values()),
+        **({"enable_transition": True} if any(c.transition_dim for c in configs.values()) else {}),
         **common.RULES.pool_kwargs(),
     )
     common.RULES.check_pool(pool)
