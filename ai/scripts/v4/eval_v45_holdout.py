@@ -13,14 +13,13 @@ from typing import Any
 
 import numpy as np
 import torch
-from safetensors import safe_open
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
-from tcg_ai.v4 import V4Model, V4ModelConfig, adapt_batch
-from tcg_ai.v4.checkpoint import load_v4_inference_safetensors
+from tcg_ai.v4 import V4Model, adapt_batch
+from tcg_ai.v4.checkpoint import build_v4_model_from_safetensors
 from tcg_ai.v4.training.chain_supervision import _load_obs_npz
 from tcg_ai.v4.training.runtime import ROOT, bridge
 
@@ -50,11 +49,8 @@ def _wilson95(hits: int, total: int) -> list[float] | None:
 
 
 def _load_model(ext: Any, pack: Path, decks: Path, emb: Path, weights: Path, device: torch.device) -> V4Model:
-    """按推理权重元数据严格加载冻结公开模型"""
+    """按推理权重元数据自动识别档位并严格加载冻结公开模型"""
     pool = ext.Feat4EnvPool(str(pack), str(decks), 1, known_to_viewer=True)
-    with safe_open(str(weights), framework="pt") as handle:
-        cfg_dict = json.loads(handle.metadata()["model_config_json"])
-    cfg_dict["buckets"] = tuple(cfg_dict["buckets"])
     table = load_aligned_card_features(
         pool.card_ids,
         emb,
@@ -62,14 +58,13 @@ def _load_model(ext: Any, pack: Path, decks: Path, emb: Path, weights: Path, dev
         fallback_emb_dim=1024,
     )
     emb_sha = table.embedding_sha256 or hashlib.sha256(table.frozen_embeddings.contiguous().numpy()).hexdigest()
-    model = V4Model(V4ModelConfig(**cfg_dict), table)
-    load_v4_inference_safetensors(
+    return build_v4_model_from_safetensors(
         weights,
-        model,
+        table,
         card_ids_sha256=compute_card_ids_sha256(pool.card_ids),
         embedding_sha256=emb_sha,
+        device=device,
     )
-    return model.to(device).eval()
 
 
 @torch.inference_mode()
@@ -105,8 +100,7 @@ def _score_pair_paths(
         "symbols": np.concatenate([pref_ms, disf_ms], axis=0),
     }
     world = model.encode(adapt_batch(obs, device=device, config=model.config))
-    scores = model.decoder.score_sequences(world, seqs, np.asarray([0, 2], dtype=np.int64), masks)
-    lp = scores.log_pi.float().cpu().tolist()
+    lp = model.decoder.score_log_probs(world, seqs, np.asarray([0, 2], dtype=np.int64), masks).float().cpu().tolist()
     return float(lp[0]), float(lp[1]), float(world.v_pub_logit.float().sigmoid().item())
 
 

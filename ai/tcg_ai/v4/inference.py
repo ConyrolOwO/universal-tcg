@@ -148,12 +148,12 @@ def evaluate_mcts_wave(
         mark("pack_h2d_us")
         encoded = model.encode(batch)
         mark("encoder_us")
-        values = encoded.value.tolist()
-        teacher = []
+        log_pi_gpu: torch.Tensor | None = None
         if offsets[-1]:
-            scores = model.decoder.score_sequences(encoded, wave["sequences"], offsets, wave["masks"])
-            teacher = scores.log_pi.tolist()
+            log_pi_gpu = model.decoder.score_log_probs(encoded, wave["sequences"], offsets, wave["masks"])
             mark("teacher_forcing_us")
+        values = encoded.value.tolist()
+        teacher = log_pi_gpu.tolist() if log_pi_gpu is not None else []
     replies = []
     for i, (slot, leaf_id, kind, width, _, _) in enumerate(rows):
         if kind not in ("beam", "protected", "enumerate"):

@@ -176,6 +176,21 @@ def _distribution(logits: Tensor, legal: Tensor) -> tuple[Tensor, Tensor]:
     return F.log_softmax(masked, dim=-1), masked
 
 
+def has_integer_candidates(masks: PackedPaths) -> bool:
+    """在 CPU 端检查合法候选掩码是否包含 `kind == 2` 整数符号
+
+    严禁按动词或 `Allocate` 推断，也严禁在 GPU 热路径调用 `.any().item()`。
+
+    Args:
+        masks: 每个路径符号对应的原生合法候选 CSR。
+
+    Returns:
+        若合法候选中存在至少一个 `kind == 2` 整数槽则返回 `True`。
+    """
+    symbols = np.asarray(masks["symbols"])
+    return bool(len(symbols) and (symbols[:, 0] == 2).any())
+
+
 class V4Decoder(nn.Module):
     """共享动词原型、完整帧指针和独立整数头的轻量解码器。
 
@@ -231,6 +246,7 @@ class V4Decoder(nn.Module):
         alloc_ctx: Tensor | None,
         offset: int = 0,
         past: list[_KV] | None = None,
+        compute_amount: bool = True,
     ) -> tuple[Tensor, list[_KV], Tensor]:
         x = self._embed(h, frames, previous, offset)
         key_mask = _frame_rows(valid, frames)[:, None, None, :]
@@ -243,14 +259,24 @@ class V4Decoder(nn.Module):
         q = self.action_query(z * self.scale)
         verbs = F.linear(q, self.verb_embedding.weight)
         pointers = torch.bmm(q, _frame_rows(h, frames).transpose(1, 2))
-        if alloc_ctx is None:
-            alloc_ctx = z.new_zeros((*z.shape[:-1], 2 * z.shape[-1] + 6))
-        integers = self.amount(torch.cat((z, alloc_ctx.to(z)), -1))
+        if compute_amount or alloc_ctx is not None:
+            if alloc_ctx is None:
+                alloc_ctx = z.new_zeros((*z.shape[:-1], 2 * z.shape[-1] + 6))
+            integers = self.amount(torch.cat((z, alloc_ctx.to(z)), -1))
+        else:
+            integers = verbs.new_zeros((*verbs.shape[:-1], self.integer_embedding.num_embeddings))
         logits = torch.cat((verbs, pointers, integers), -1).float()
         return self.cap * torch.tanh(logits / self.cap), cache, z
 
     def forward(
-        self, h: Tensor, valid: Tensor, frames: Tensor | None, targets: Tensor, alloc_ctx: Tensor | None = None
+        self,
+        h: Tensor,
+        valid: Tensor,
+        frames: Tensor | None,
+        targets: Tensor,
+        alloc_ctx: Tensor | None = None,
+        *,
+        compute_amount: bool = True,
     ) -> Tensor:
         """右移标签，用一次因果前向输出所有步骤的双头 logits。
 
@@ -260,13 +286,14 @@ class V4Decoder(nn.Module):
             frames: 每条路径对应的帧号 [K]，每帧恰好一条且同序时可传 None。
             targets: 每条路径的统一轴标签 [K,T]。
             alloc_ctx: 可选对齐至金额头的上下文 [K,T,2D+6]。
+            compute_amount: 是否执行整数/金额 B 头；仅纯评分且 CPU 确认无 `kind == 2` 候选时可置 False。
 
         Returns:
             软截断后的 [K,T,32+N+16] 原始分数，合法掩码由上层应用。
         """
         previous = F.pad(targets[:, :-1], (1, 0), value=-1)
         memory = [layer.memory(h) for layer in self.layers]
-        return self._decode(h, valid, frames, previous, memory, alloc_ctx)[0]
+        return self._decode(h, valid, frames, previous, memory, alloc_ctx, compute_amount=compute_amount)[0]
 
     def _stable_step(self, encoded, previous, memory, offset, past):
         # 同一前缀在加宽和补评时可能属于不同的批次。固定增量 GEMM 与 SDPA 的行数，
@@ -336,6 +363,47 @@ class V4Decoder(nn.Module):
             return self._scores(logits, batch, encoded.h.shape[0], z[rows, batch.valid.sum(1) - 1])
         logits = self(encoded.h, encoded.valid, frames, batch.targets, alloc_ctx)
         return self._scores(logits, batch, encoded.h.shape[0])
+
+    def score_log_probs(
+        self,
+        encoded: EncodedWorld,
+        sequences: PackedPaths,
+        sequence_offsets: np.ndarray,
+        masks: PackedPaths,
+        *,
+        return_step_logp: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """纯评分剪枝接口（D1）：跳过无用熵/配分正则及未触发的整数 B 头，保持逐位零误差
+
+        仅限无梯度纯推理、采样或蒸馏教师打标调用。利用 `encoded.host_keys` 在 CPU 端完成
+        `ActionBatch.pack` 与 `kind == 2` 候选判定，保留完整 `32 + N + 16` 轴与原归约序。
+
+        Args:
+            encoded: 原帧顺序的完整公开上下文。
+            sequences: Rust 规范路径 CSR。
+            sequence_offsets: 每个帧对应路径的起止边界。
+            masks: 每个路径符号对应的原生合法候选 CSR。
+            return_step_logp: 是否同时返回逐步选中符号的对数概率 `log_p_t`（供 `step_greedy` 使用）。
+
+        Returns:
+            默认返回联合对数概率 `log_pi` `[K]`；当 `return_step_logp=True` 时返回 `(log_pi, log_p_t)`。
+
+        Raises:
+            RuntimeError: 在启用梯度的训练上下文中调用纯评分剪枝接口。
+            ValueError: CSR 损坏、指针作用域失效或标签不合法。
+        """
+        if torch.is_grad_enabled():
+            raise RuntimeError("score_log_probs is restricted to no-grad inference/scoring")
+        batch = ActionBatch.pack(encoded, sequences, sequence_offsets, masks)
+        has_integers = has_integer_candidates(masks)
+        frames = None if batch.aligned else batch.frames
+        logits = self(encoded.h, encoded.valid, frames, batch.targets, compute_amount=has_integers)
+        logp, _ = _distribution(logits, batch.legal)
+        selected = logp.gather(-1, batch.targets[..., None]).squeeze(-1).masked_fill(~batch.valid, 0.0)
+        log_pi = selected.sum(-1)
+        if return_step_logp:
+            return log_pi, selected
+        return log_pi
 
     def score_serial(
         self,

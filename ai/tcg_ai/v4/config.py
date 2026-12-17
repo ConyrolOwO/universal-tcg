@@ -79,6 +79,11 @@ class V4ModelConfig:
         return replace(cls(), **options)
 
     @classmethod
+    def s2(cls, **options) -> Self:
+        """构造 S2 备选档（6L / 384d / 1032 d_ff），关键字参数可覆盖默认配置"""
+        return replace(cls(d_model=384, d_ff=1032, encoder_layers=6), **options)
+
+    @classmethod
     def base(cls, **options) -> Self:
         """构造 Base 档，关键字参数可覆盖默认配置"""
         return replace(cls(d_model=512, d_ff=1376, encoder_layers=8), **options)

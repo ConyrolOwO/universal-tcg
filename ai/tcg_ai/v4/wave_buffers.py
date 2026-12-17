@@ -6,7 +6,7 @@ import torch
 
 from .actions import ActionBatch
 from .batch import TokenBatch, WorldBatch
-from .decoder import _distribution
+from .decoder import _distribution, has_integer_candidates
 
 
 class _Transfer:
@@ -78,9 +78,16 @@ class WaveBuffers:
     def _score(self, decoder, encoded, world, wave):
         # 在 GPU 编码期间由 CPU 校验 CSR、指针、STOP 和掩码，避免价值先读回造成的同步。
         actions = ActionBatch.pack(world, wave["sequences"], wave["sequence_offsets"], wave["masks"])
+        has_integers = has_integer_candidates(wave["masks"])
         columns = [actions.frames, actions.targets, actions.valid, actions.legal]
         frames, targets, valid, legal = self.paths.copy(columns, self._device)
-        logits = decoder(encoded.h, encoded.valid, None if actions.aligned else frames, targets)
+        logits = decoder(
+            encoded.h,
+            encoded.valid,
+            None if actions.aligned else frames,
+            targets,
+            compute_amount=has_integers,
+        )
         # 逐项复用原生解码归一化和求和顺序。省去训练需要的熵和配分函数正则。
         logp, _ = _distribution(logits, legal)
         selected = logp.gather(-1, targets[..., None]).squeeze(-1).masked_fill(~valid, 0.0)

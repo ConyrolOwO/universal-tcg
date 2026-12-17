@@ -14,8 +14,9 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from tcg_ai.contracts import CARD_ID_OFFSET, compute_card_ids_sha256
+from tcg_ai.embeddings import CardFeatureTable
 from tcg_ai.v4.belief_net import BeliefNet
-from tcg_ai.v4.config import FEAT4_ABI_VERSION
+from tcg_ai.v4.config import FEAT4_ABI_VERSION, V4ModelConfig
 from tcg_ai.v4.model import V4Model
 
 _GATE = "encoder.deck_gate"
@@ -141,6 +142,112 @@ def load_v4_inference_safetensors(
         for key, p in params.items():
             p.copy_(tensors[key])
     return model.eval()
+
+
+def read_v4_config_from_safetensors(path: str | Path) -> V4ModelConfig:
+    """从公开推理 safetensors 元数据解析并校验 feat4 模型容量配置
+
+    Args:
+        path: 待读取的公开推理 `.safetensors` 路径。
+
+    Returns:
+        与文件元数据及门控键一致的 `V4ModelConfig`（自动覆盖 `tiny` / `s2` / `base` / `large` 等）。
+
+    Raises:
+        ValueError: 非 `feat4` 文件、缺少 `model_config_json`、JSON 非法或构筑摘要门控不一致。
+    """
+    with safe_open(str(path), framework="pt", device="cpu") as reader:
+        meta = reader.metadata() or {}
+        if meta.get("feat_abi_version") != FEAT4_ABI_VERSION or "model_config_json" not in meta:
+            raise ValueError("expected a feat4 inference safetensors with model_config_json")
+        raw = json.loads(meta["model_config_json"])
+        if not isinstance(raw, dict):
+            raise ValueError("invalid model_config_json object")
+        enabled = raw.get("use_deck_summary", False)
+        if type(enabled) is not bool or enabled != (_GATE in reader.keys()):
+            raise ValueError("inconsistent deck summary metadata and gate")
+    if "buckets" in raw and isinstance(raw["buckets"], list):
+        raw["buckets"] = tuple(raw["buckets"])
+    return V4ModelConfig(**raw)
+
+
+@torch.no_grad()
+def build_v4_model_from_safetensors(
+    path: str | Path,
+    table: CardFeatureTable | torch.Tensor,
+    *,
+    card_ids_sha256: str | None = None,
+    embedding_sha256: str | None = None,
+    card_ids: Sequence[str] | None = None,
+    device: torch.device | str = "cpu",
+) -> V4Model:
+    """从公开推理 safetensors 的 `model_config_json` 自动构建异构容量模型并完成严格核验加载
+
+    取消进程内单一容量档位假设，使 `tiny` / `s2` / `base` / `large` 可在同一蒸馏、热启动或换席评测进程内共存。
+
+    Args:
+        path: 输入公开推理 `.safetensors` 文件路径。
+        table: 与当前环境卡表顺序对齐的 `CardFeatureTable` 或已拼接卡表张量。
+        card_ids_sha256: 可选的有序卡牌标识 SHA-256；缺省时优先从 `card_ids` 或 `table` 读取。
+        embedding_sha256: 可选的外置卡文 SHA-256；缺省时从 `table` 读取或计算零底座内容摘要。
+        card_ids: 可选的有序卡牌标识序列，用于在离线零底座模式下派生 `card_ids_sha256`。
+        device: 加载完成后迁移的目标设备。
+
+    Returns:
+        已完成全量 `feat4` 元数据、卡表摘要与有限性核验、处于 `eval()` 模式的 `V4Model`。
+
+    Raises:
+        ValueError: ABI、配置、卡表/向量摘要、张量键集合、形状、精度或有限性校验失败。
+    """
+    config = read_v4_config_from_safetensors(path)
+
+    derived_card_sha = compute_card_ids_sha256([str(cid) for cid in card_ids]) if card_ids is not None else None
+    table_card_sha = table.card_ids_sha256 if isinstance(table, CardFeatureTable) else None
+    for candidate in (derived_card_sha, table_card_sha):
+        if card_ids_sha256 is not None and candidate is not None and card_ids_sha256 != candidate:
+            raise ValueError("feat4 metadata mismatch: card_ids_sha256")
+    resolved_card_sha = card_ids_sha256 or derived_card_sha or table_card_sha
+
+    table_emb_sha: str | None = None
+    if isinstance(table, CardFeatureTable):
+        table_emb_sha = (
+            table.embedding_sha256
+            or hashlib.sha256(table.frozen_embeddings.detach().cpu().contiguous().numpy()).hexdigest()
+        )
+        if (
+            embedding_sha256 is not None
+            and table.embedding_sha256 is not None
+            and embedding_sha256 != table.embedding_sha256
+        ):
+            raise ValueError("feat4 metadata mismatch: embedding_sha256")
+    resolved_emb_sha = embedding_sha256 or table_emb_sha
+
+    with safe_open(str(path), framework="pt", device="cpu") as reader:
+        meta = reader.metadata() or {}
+        if resolved_card_sha is None:
+            file_card_sha = meta.get("card_ids_sha256")
+            if not isinstance(file_card_sha, str) or len(file_card_sha) != 64:
+                raise ValueError("missing or invalid card_ids_sha256 in safetensors metadata")
+            if "card_ids_json" in meta:
+                raw_ids = [str(cid) for cid in json.loads(meta["card_ids_json"])]
+                if compute_card_ids_sha256(raw_ids) != file_card_sha:
+                    raise ValueError("card_ids_json does not match card_ids_sha256")
+            resolved_card_sha = file_card_sha
+        if resolved_emb_sha is None:
+            file_emb_sha = meta.get("embedding_sha256")
+            if not isinstance(file_emb_sha, str) or len(file_emb_sha) != 64:
+                raise ValueError("missing or invalid embedding_sha256 in safetensors metadata")
+            resolved_emb_sha = file_emb_sha
+
+    with torch.random.fork_rng(devices=[]):
+        model = V4Model(config, table)
+    load_v4_inference_safetensors(
+        path,
+        model,
+        card_ids_sha256=resolved_card_sha,
+        embedding_sha256=resolved_emb_sha,
+    )
+    return model.to(device).eval()
 
 
 @torch.no_grad()

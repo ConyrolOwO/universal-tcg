@@ -20,6 +20,7 @@ import shutil
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -35,7 +36,12 @@ from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.training.league import LeagueSnapshot, PFSPLeague
 from tcg_ai.v4 import FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
-from tcg_ai.v4.checkpoint import load_v4_inference_safetensors, save_v4_inference_safetensors
+from tcg_ai.v4.checkpoint import (
+    build_v4_model_from_safetensors,
+    load_v4_inference_safetensors,
+    read_v4_config_from_safetensors,
+    save_v4_inference_safetensors,
+)
 from tcg_ai.v4.decoder import beam_search
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
 from tcg_ai.v4.training import ChainAction, ChainDiagnostics, ValueReservoir, critical_frames, sample_chain_action
@@ -77,11 +83,115 @@ def _sha256_file(path: Path) -> str:
 def _build_config(tier: str) -> V4ModelConfig:
     if tier == "tiny":
         return V4ModelConfig.tiny()
+    if tier == "s2":
+        return V4ModelConfig.s2()
     if tier == "base":
         return V4ModelConfig.base()
     if tier == "large":
         return V4ModelConfig.large()
     raise ValueError(f"unknown tier: {tier!r}")
+
+
+def _infer_tier_name(config: V4ModelConfig) -> str:
+    shape = (config.encoder_layers, config.d_model, config.d_ff, config.nhead)
+    for name, ref in (
+        ("tiny", V4ModelConfig.tiny()),
+        ("s2", V4ModelConfig.s2()),
+        ("base", V4ModelConfig.base()),
+        ("large", V4ModelConfig.large()),
+    ):
+        if shape == (ref.encoder_layers, ref.d_model, ref.d_ff, ref.nhead):
+            return name
+    return "custom"
+
+
+def resolve_deck_index(raw_key: str, deck_ids: Sequence[str]) -> int:
+    """将构筑索引或精确构筑 ID 解析为 `0..N-1` 座位下标（严禁按传奇模糊匹配）
+
+    Args:
+        raw_key: 整数构筑下标字符串（如 `'30'`）或精确构筑标识（如 `'manila-kennen'`）。
+        deck_ids: 环境加载的有序构筑标识列表。
+
+    Returns:
+        精确匹配的 0 基构筑下标。
+
+    Raises:
+        ValueError: 构筑键为空、索引越界或未精确命中任何构筑标识。
+    """
+    key = raw_key.strip()
+    if not key:
+        raise ValueError("empty deck identifier")
+    if key.isdecimal():
+        idx = int(key)
+        if not 0 <= idx < len(deck_ids):
+            raise ValueError(f"deck index {idx} out of range [0, {len(deck_ids)})")
+        return idx
+    try:
+        return list(deck_ids).index(key)
+    except ValueError as exc:
+        raise ValueError(f"unknown deck_id {key!r}; must match exact deck index or deck_id") from exc
+
+
+def parse_deck_sampling_weights(
+    specs: Sequence[str] | None,
+    deck_ids: Sequence[str],
+    *,
+    max_specialist_share: float = 0.30,
+) -> list[float] | None:
+    """解析可选 `--deck-weights` 构筑抽样权重并执行总专精座位占比封顶
+
+    Args:
+        specs: 形如 `['30=3.0']` 或 `['manila-kennen=3.0,13=2.0']` 的列表；为空或 `None` 时返回 `None`。
+        deck_ids: 环境有序构筑标识列表。
+        max_specialist_share: 上权专精构筑（`weight > 1.0`）的合计抽样概率上限，默认 `0.30`。
+
+    Returns:
+        归一化的逐构筑座位抽样概率列表；未传入任何条目时返回 `None`（保持原均匀抽样与 RNG 序列）。
+
+    Raises:
+        ValueError: 条目语法非法、构筑重复或未知、权重非正或封顶比例越界。
+    """
+    if not specs:
+        return None
+    if not math.isfinite(max_specialist_share) or not 0.0 < max_specialist_share <= 1.0:
+        raise ValueError("max_specialist_share must be in (0, 1]")
+    num_decks = len(deck_ids)
+    if num_decks < 1:
+        raise ValueError("deck_ids must be non-empty")
+
+    weights = [1.0] * num_decks
+    seen: set[int] = set()
+    for raw_spec in specs:
+        for item in raw_spec.split(","):
+            token = item.strip()
+            if not token:
+                continue
+            if "=" not in token:
+                raise ValueError(f"invalid deck weight entry {token!r}; expected <deck_id>=<weight>")
+            raw_deck, raw_weight = token.split("=", 1)
+            idx = resolve_deck_index(raw_deck, deck_ids)
+            if idx in seen:
+                raise ValueError(f"duplicate deck weight specification for deck index {idx} ({deck_ids[idx]})")
+            seen.add(idx)
+            weight = float(raw_weight)
+            if not math.isfinite(weight) or weight <= 0.0:
+                raise ValueError(f"deck weight for {deck_ids[idx]} must be finite and positive, got {raw_weight!r}")
+            weights[idx] = weight
+
+    if not seen:
+        return None
+
+    upweighted = [i for i in seen if weights[i] > 1.0]
+    if upweighted and max_specialist_share < 1.0 and len(upweighted) < num_decks:
+        spec_mass = sum(weights[i] for i in upweighted)
+        other_mass = sum(weights[i] for i in range(num_decks) if i not in upweighted)
+        if other_mass > 0.0 and spec_mass / (spec_mass + other_mass) > max_specialist_share:
+            scale = (max_specialist_share / (1.0 - max_specialist_share)) * (other_mass / spec_mass)
+            for i in upweighted:
+                weights[i] *= scale
+
+    total = sum(weights)
+    return [w / total for w in weights]
 
 
 def _league_to_dict(league: PFSPLeague) -> dict[str, Any]:
@@ -209,16 +319,22 @@ def _reset_and_fold_slots(
     opp_mgr: _ActiveOpponentManager,
     exploiter_mode: bool,
     max_forced: int,
+    deck_weights: Sequence[float] | None = None,
 ) -> tuple[int, int]:
     """并行重置指定槽位并自动折叠开局可能存在的强制单步，返回 `(err_cnt, done_cnt)`"""
     err_cnt = 0
     done_cnt = 0
     pending = list(slots)
+    deck_indices = list(range(num_decks)) if deck_weights is not None else None
     while pending:
         games = []
         for s in pending:
-            d0 = rng.randrange(num_decks)
-            d1 = rng.randrange(num_decks)
+            if deck_weights is None:
+                d0 = rng.randrange(num_decks)
+                d1 = rng.randrange(num_decks)
+            else:
+                assert deck_indices is not None
+                d0, d1 = rng.choices(deck_indices, weights=deck_weights, k=2)
             seed = rng.getrandbits(63) or 1
             games.append((s, d0, d1, seed))
             gid = next_game_id[0]
@@ -329,14 +445,16 @@ def _select_group_actions(
         timing.start()
     with torch.inference_mode(), torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
         encoded = runner.encode(world_batch)
-        v_probs = encoded.v_pub_logit.float().sigmoid().cpu().numpy()
+        v_probs_gpu = encoded.v_pub_logit.float().sigmoid()
         frame_offs = batch["frame_offsets"]
         seqs = batch["sequences"]
         masks = batch["masks"]
         exhaustive = batch["exhaustive"].tolist()
-        log_pi_all: torch.Tensor | None = None
+        log_pi_gpu: torch.Tensor | None = None
         if int(frame_offs[-1]) > 0:
-            log_pi_all = runner.decoder.score_sequences(encoded, seqs, frame_offs, masks).log_pi.float().cpu()
+            log_pi_gpu = runner.decoder.score_log_probs(encoded, seqs, frame_offs, masks)
+        log_pi_all = log_pi_gpu.float().cpu() if log_pi_gpu is not None else None
+        v_probs = v_probs_gpu.cpu().numpy()
     if timing is not None:
         timing.stop("rollout_gpu_fwd")
 
@@ -530,6 +648,7 @@ def _collect_unroll(
     timing: Stage2Timing | None = None,
     error_log: Path | None = None,
     error_rules: Feat4Rules | None = None,
+    deck_weights: Sequence[float] | None = None,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
     """执行 `unroll_steps × num_envs` 并发自博弈采样并维护蓄水池与联赛结果"""
     num_envs = len(episodes)
@@ -784,6 +903,7 @@ def _collect_unroll(
                 opp_mgr=opp_mgr,
                 exploiter_mode=exploiter_mode,
                 max_forced=max_forced,
+                deck_weights=deck_weights,
             )
             if timing is not None:
                 timing.stop("rollout_rust")
@@ -929,8 +1049,19 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--pack", type=Path, required=True)
     cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament")
     cli.add_argument("--embeddings", type=Path, help="BGE-M3 外置卡文 .safetensors 路径")
-    cli.add_argument("--tier", choices=("tiny", "base", "large"), default="base")
-    cli.add_argument("--init-checkpoint", type=Path, help="Stage 1 BC 起点（.pt 或 .safetensors）")
+    cli.add_argument("--tier", choices=("auto", "tiny", "s2", "base", "large"), default="base")
+    cli.add_argument("--init-checkpoint", type=Path, help="Stage 1 BC 或蒸馏起点（.pt 或 .safetensors）")
+    cli.add_argument(
+        "--deck-weights",
+        action="append",
+        help="可选构筑抽样权重（如 30=3.0 或 manila-kennen=3.0，支持重复传入或逗号分隔）",
+    )
+    cli.add_argument(
+        "--max-specialist-share",
+        type=float,
+        default=0.30,
+        help="上权构筑合计座位抽样占比封顶上限（默认 0.30）",
+    )
     cli.add_argument("--reset-priv-critic", action="store_true", help="初始化特权 Critic 并执行预热")
     cli.add_argument("--critic-warmup-updates", type=int, default=80)
     cli.add_argument("--resume", type=Path, help="Stage 2 完整断点 latest.pt")
@@ -942,6 +1073,12 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--unroll-steps", type=int, default=16)
     cli.add_argument("--learner-chunk-steps", type=int, default=4)
     cli.add_argument("--total-updates", type=int, default=40000)
+    cli.add_argument(
+        "--max-wall-seconds",
+        type=float,
+        default=0.0,
+        help="本轮运行的最大墙钟秒数上限（>0 时在步尾全 rank 同步落盘退出，用于等 GPUh 分段对照）",
+    )
     cli.add_argument("--lr", type=float, default=1.5e-4)
     cli.add_argument("--weight-decay", type=float, default=1e-4)
     cli.add_argument("--warmup-frac", type=float, default=0.03)
@@ -1164,6 +1301,12 @@ def parse_args() -> argparse.Namespace:
         cli.error("pub-value-smoothing must be in [0, 1]")
     if args.compile_scope is None:
         args.compile_scope = "learner" if args.compile else "none"
+    if args.tier == "auto" and args.init_checkpoint is None and args.resume is None:
+        cli.error("--tier auto requires --init-checkpoint or --resume")
+    if not math.isfinite(args.max_specialist_share) or not 0.0 < args.max_specialist_share <= 1.0:
+        cli.error("--max-specialist-share must be in (0, 1]")
+    if not math.isfinite(args.max_wall_seconds) or args.max_wall_seconds < 0.0:
+        cli.error("--max-wall-seconds must be finite and nonnegative")
     return args
 
 
@@ -1282,16 +1425,70 @@ def main() -> None:
         )
         metadata = {"card_ids_sha256": card_ids_sha256, "embedding_sha256": embedding_sha256}
 
-        cfg = replace(
-            _build_config(args.tier), use_deck_summary=args.use_deck_summary, own_deck_only=args.own_deck_only
+        deck_weights = parse_deck_sampling_weights(
+            args.deck_weights,
+            pool.deck_ids,
+            max_specialist_share=args.max_specialist_share,
         )
+        resolved_tier = args.tier
+        if resolved_tier == "auto":
+            if args.resume is not None:
+                ckpt_meta = torch.load(args.resume, map_location="cpu", weights_only=False)
+                raw_cfg = dict(ckpt_meta["model_config"])
+                if "buckets" in raw_cfg and isinstance(raw_cfg["buckets"], list):
+                    raw_cfg["buckets"] = tuple(raw_cfg["buckets"])
+                base_cfg = V4ModelConfig(**raw_cfg)
+                del ckpt_meta
+            elif args.init_checkpoint is not None and args.init_checkpoint.suffix == ".safetensors":
+                base_cfg = read_v4_config_from_safetensors(args.init_checkpoint)
+            else:
+                assert args.init_checkpoint is not None
+                ckpt_meta = torch.load(args.init_checkpoint, map_location="cpu", weights_only=False)
+                raw_cfg = dict(ckpt_meta["model_config"])
+                if "buckets" in raw_cfg and isinstance(raw_cfg["buckets"], list):
+                    raw_cfg["buckets"] = tuple(raw_cfg["buckets"])
+                base_cfg = V4ModelConfig(**raw_cfg)
+                del ckpt_meta
+            resolved_tier = _infer_tier_name(base_cfg)
+            cfg = replace(
+                base_cfg,
+                card_id_dropout=0.0,
+                use_deck_summary=args.use_deck_summary,
+                own_deck_only=args.own_deck_only,
+            )
+        else:
+            cfg = replace(
+                _build_config(resolved_tier),
+                use_deck_summary=args.use_deck_summary,
+                own_deck_only=args.own_deck_only,
+            )
+        args.tier = resolved_tier
+
         model = V4Model(cfg, table).to(device)
         critic = PrivilegedCritic(cfg).to(device)
         reg_net = V4Model(cfg, table).to(device).requires_grad_(False).eval()
         bc_ref_net: V4Model | None = None
 
+        hotstart_from_safetensors = (
+            args.init_checkpoint is not None and args.resume is None and args.init_checkpoint.suffix == ".safetensors"
+        )
         if args.init_checkpoint is not None and args.resume is None:
-            _load_init_weights(args.init_checkpoint, model, metadata)
+            if hotstart_from_safetensors and not args.use_deck_summary:
+                loaded_public = build_v4_model_from_safetensors(
+                    args.init_checkpoint,
+                    table,
+                    card_ids_sha256=card_ids_sha256,
+                    embedding_sha256=embedding_sha256,
+                    device="cpu",
+                )
+                if replace(loaded_public.config, card_id_dropout=model.config.card_id_dropout) != model.config:
+                    raise ValueError(
+                        f"--tier {resolved_tier!r} does not match safetensors config: {loaded_public.config}"
+                    )
+                model.load_state_dict(loaded_public.state_dict())
+                del loaded_public
+            else:
+                _load_init_weights(args.init_checkpoint, model, metadata)
             if args.bc_kl_wean_frac > 0.0 and args.bc_kl_weight > 0.0:
                 bc_ref_net = deepcopy(model).requires_grad_(False).eval()
 
@@ -1343,6 +1540,10 @@ def main() -> None:
             if ((online_ap_pool is not None or chain_sup_ds is not None) and args.all_pass_aux_weight > 0.0)
             else None
         )
+        if all_pass_head is not None and hotstart_from_safetensors:
+            # 从小模型纯推理权重热启动时，将新建的全让过辅助头末层置零，防止首步随机预测冲击共享主干。
+            torch.nn.init.zeros_(all_pass_head.mlp[-1].weight)
+            torch.nn.init.zeros_(all_pass_head.mlp[-1].bias)
         all_pass_optimizer = (
             torch.optim.AdamW(
                 all_pass_head.parameters(),
@@ -1492,6 +1693,7 @@ def main() -> None:
             opp_mgr=opp_mgr,
             exploiter_mode=False,
             max_forced=args.max_forced,
+            deck_weights=deck_weights,
         )
         exp_pool = None
         exp_episodes: list[_SlotEpisode] = []
@@ -1516,6 +1718,7 @@ def main() -> None:
                 opp_mgr=opp_mgr,
                 exploiter_mode=True,
                 max_forced=args.max_forced,
+                deck_weights=deck_weights,
             )
 
         # 若为全新联赛起点，立即落盘 u000000 种子快照入池，确保早期 PFSP 有历史参照。
@@ -1564,8 +1767,10 @@ def main() -> None:
         window_samples = 0
         t_start = t_window
         reg_sync_skip_streak = 0
+        final_update = start_update
 
         for update in range(start_update + 1, args.total_updates + 1):
+            final_update = update
             timing = Stage2Timing(device) if args.profile_timing else None
             lr = (
                 relay.lr(update)
@@ -1620,6 +1825,7 @@ def main() -> None:
                     torch_rng=torch_rng,
                     next_game_id=next_game_id,
                     diagnostics=exp_diagnostics,
+                    deck_weights=deck_weights,
                 )
                 exp_metrics = run_chunked_rnad_update(
                     exploiter_model,
@@ -1728,6 +1934,7 @@ def main() -> None:
                 timing=timing,
                 error_log=args.out_dir / f"rejected_rank{rank}.jsonl" if relay is not None else None,
                 error_rules=rules,
+                deck_weights=deck_weights,
             )
 
             # 跨卡同步游戏统计与 PFSP 联赛胜负记录。
@@ -1900,7 +2107,19 @@ def main() -> None:
                             flush=True,
                         )
 
-            if update % args.snapshot_interval == 0 or update == args.total_updates:
+            wall_budget_reached = False
+            if args.max_wall_seconds > 0.0:
+                stop_t = torch.tensor(
+                    [int((time.perf_counter() - t_start) >= args.max_wall_seconds) if rank == 0 else 0],
+                    dtype=torch.int64,
+                    device=device,
+                )
+                if world_size > 1:
+                    dist.broadcast(stop_t, src=0)
+                wall_budget_reached = bool(stop_t.item())
+            is_final_update = update == args.total_updates or wall_budget_reached
+
+            if update % args.snapshot_interval == 0 or is_final_update:
                 snap_path = args.out_dir / "snapshots" / f"rnad_u{update:06d}.inference.safetensors"
                 if rank == 0:
                     save_v4_inference_safetensors(snap_path, model, card_ids=card_ids, **metadata)
@@ -1910,9 +2129,9 @@ def main() -> None:
                 if league is not None:
                     league.register(LeagueSnapshot(f"main_u{update:06d}", "main", update, str(snap_path)))
 
-            saved_latest_here = update % args.checkpoint_interval == 0 or update == args.total_updates
+            saved_latest_here = update % args.checkpoint_interval == 0 or is_final_update
             save_archive_here = args.archive_checkpoint_interval > 0 and (
-                update % args.archive_checkpoint_interval == 0 or update == args.total_updates
+                update % args.archive_checkpoint_interval == 0 or is_final_update
             )
             if saved_latest_here or save_archive_here:
                 f_state = None
@@ -1965,7 +2184,7 @@ def main() -> None:
                     dist.barrier()
 
             window_samples += args.num_envs * args.unroll_steps * world_size
-            if update % args.log_interval == 0 or update == args.total_updates:
+            if update % args.log_interval == 0 or is_final_update:
                 now = time.perf_counter()
                 sps = window_samples / max(now - t_window, 1e-6)
                 t_window = now
@@ -2030,6 +2249,8 @@ def main() -> None:
                         f"ess={row['ess']:.1f} expG={row['exploiter_generation']} vram={peak_vram:.2f}G{f_log}",
                         flush=True,
                     )
+            if wall_budget_reached:
+                break
 
         if rank == 0:
             elapsed = time.perf_counter() - t_start
@@ -2038,7 +2259,10 @@ def main() -> None:
                 "tier": args.tier,
                 "parameters": num_params,
                 "world_size": world_size,
-                "total_updates": args.total_updates,
+                "total_updates": final_update,
+                "target_total_updates": args.total_updates,
+                "wall_budget_reached": args.max_wall_seconds > 0.0 and final_update < args.total_updates,
+                "gpu_hours": round(elapsed * world_size / 3600.0, 4),
                 "completed_games": counters["completed_games"],
                 "error_games": counters["error_games"],
                 "cap_games": counters["cap_games"],
@@ -2062,7 +2286,7 @@ def main() -> None:
             (args.out_dir / "summary.json").write_text(
                 json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
-            print(f"[V4-Stage2 Complete] u{args.total_updates} elapsed={elapsed:.1f}s", flush=True)
+            print(f"[V4-Stage2 Complete] u{final_update} elapsed={elapsed:.1f}s", flush=True)
     finally:
         cleanup_distributed()
 
