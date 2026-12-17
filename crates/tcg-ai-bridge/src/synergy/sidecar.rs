@@ -2,10 +2,18 @@
 //!
 //! Binds strictly to a frozen `.tcgpak` via raw 32-byte SHA-256 and exact 1:1 `card_ids` alignment.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+};
 
 use serde::{Deserialize, Serialize};
-use tcg_core::CardDefId;
+use tcg_core::{
+    CardDefId,
+    random::{Xoshiro256PlusPlus, shuffle},
+};
 
 use crate::riftbound::pack_store::LoadedPack;
 
@@ -33,6 +41,22 @@ pub mod syn_bits {
 
     /// Same-turn continuation edge mask (`T -> C`) consumed by Stage 1A.2 E4 MCTS first-visit protection.
     pub const CONTINUATION_FWD: u16 = TRIGGERS_FWD | ENABLES_FWD | MODIFIES_FWD | FETCHES_FWD;
+
+    /// Reverse same-turn continuation edge mask (`C -> T`, stored as `*_REV` on `(T, C)`).
+    pub const CONTINUATION_REV: u16 = TRIGGERS_REV | ENABLES_REV | MODIFIES_REV | FETCHES_REV;
+
+    /// Bidirectional same-seat constructive synergy mask (`TRIGGERS | ENABLES | MODIFIES | FETCHES`
+    /// in either direction), covering both "setup first -> consumer later" and "engine first -> trigger later".
+    pub const SAME_SEAT_RELATIONS: u16 = CONTINUATION_FWD | CONTINUATION_REV;
+
+    /// Bidirectional causal/structural continuation mask (`TRIGGERS | ENABLES | FETCHES`), excluding
+    /// broad non-specific `MODIFIES` stat-aura edges that otherwise match every unit in hand.
+    pub const CAUSAL_SAME_SEAT_RELATIONS: u16 = TRIGGERS_FWD
+        | TRIGGERS_REV
+        | ENABLES_FWD
+        | ENABLES_REV
+        | FETCHES_FWD
+        | FETCHES_REV;
 }
 
 /// JSON metadata header embedded inside a `TCGSYN01` binary sidecar.
@@ -47,7 +71,7 @@ pub struct SynergySidecarMeta {
 }
 
 /// Static edge density and specificity metrics computed directly from a `u16` matrix.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct StaticRelationMetrics {
     pub static_directed_edges: usize,
     pub static_density: f64,
@@ -199,6 +223,159 @@ impl LoadedSynergySidecar {
     #[inline]
     pub fn is_continuation_partner(&self, prev: CardDefId, next: CardDefId) -> bool {
         self.bits(prev, next) & syn_bits::CONTINUATION_FWD != 0
+    }
+
+    /// Zero-allocation bidirectional same-seat constructive synergy check (`SAME_SEAT_RELATIONS`).
+    #[inline]
+    pub fn is_same_seat_synergy(&self, a: CardDefId, b: CardDefId) -> bool {
+        self.bits(a, b) & syn_bits::SAME_SEAT_RELATIONS != 0
+    }
+
+    /// Zero-allocation bidirectional causal continuation check (`TRIGGERS | ENABLES | FETCHES`).
+    #[inline]
+    pub fn is_causal_same_seat_synergy(&self, a: CardDefId, b: CardDefId) -> bool {
+        self.bits(a, b) & syn_bits::CAUSAL_SAME_SEAT_RELATIONS != 0
+    }
+
+    /// Zero-allocation check for high-specificity (`SPECIFIC`) bidirectional same-seat constructive synergy.
+    /// Checks `(a -> b)` and `(b -> a)` forward cells independently so mixed-direction flags never cross-bleed.
+    #[inline]
+    pub fn is_specific_same_seat_synergy(&self, a: CardDefId, b: CardDefId) -> bool {
+        let ab = self.bits(a, b);
+        if (ab & syn_bits::CONTINUATION_FWD != 0) && (ab & syn_bits::SPECIFIC != 0) {
+            return true;
+        }
+        let ba = self.bits(b, a);
+        (ba & syn_bits::CONTINUATION_FWD != 0) && (ba & syn_bits::SPECIFIC != 0)
+    }
+
+    /// Zero-allocation check for whether `(a, b)` participates in a constructive `LOOP` edge in either direction.
+    #[inline]
+    pub fn is_same_seat_loop(&self, a: CardDefId, b: CardDefId) -> bool {
+        let ab = self.bits(a, b);
+        if (ab & syn_bits::CONTINUATION_FWD != 0) && (ab & syn_bits::LOOP != 0) {
+            return true;
+        }
+        let ba = self.bits(b, a);
+        (ba & syn_bits::CONTINUATION_FWD != 0) && (ba & syn_bits::LOOP != 0)
+    }
+
+    /// Zero-allocation check for high-specificity (`ANSWERS_FWD & SPECIFIC`) cross-seat threat answer `(a -> b)`.
+    #[inline]
+    pub fn is_specific_answer(&self, a: CardDefId, b: CardDefId) -> bool {
+        let ab = self.bits(a, b);
+        (ab & syn_bits::ANSWERS_FWD != 0) && (ab & syn_bits::SPECIFIC != 0)
+    }
+
+    /// Build a deterministic card-slot-permuted copy of this sidecar (`G' = \pi(G)`) for E4-perm ablation.
+    ///
+    /// Permutes card indices via an isomorphism bijection `perm` seeded by `seed`, preserving exact edge density,
+    /// degree distribution, `SPECIFIC` share, `LOOP` components, and `FWD`/`REV` transpose consistency while
+    /// scrubbing card-specific semantic alignment.
+    pub fn with_permuted_cards(&self, seed: u64) -> Self {
+        let n = self.card_count;
+        let mut perm: Vec<usize> = (0..n).collect();
+        if n >= 2 {
+            let mut rng = Xoshiro256PlusPlus::from_seed(seed ^ 0x9E37_79B9_7F4A_7C15);
+            shuffle(&mut perm, &mut rng).expect("infallible Xoshiro256PlusPlus shuffle");
+            if perm.iter().enumerate().all(|(i, &p)| i == p) {
+                perm.swap(0, 1);
+            }
+        }
+        let mut matrix = vec![0u16; n * n];
+        for a in 0..n {
+            let pa = perm[a] * n;
+            let row = a * n;
+            for b in 0..n {
+                matrix[row + b] = self.matrix[pa + perm[b]];
+            }
+        }
+        let mut meta = self.meta.clone();
+        if meta.suppressed_rules_mask.len() == n {
+            meta.suppressed_rules_mask = perm
+                .iter()
+                .map(|&p| self.meta.suppressed_rules_mask[p])
+                .collect();
+        }
+        if meta.has_escape_hatch.len() == n {
+            meta.has_escape_hatch = perm
+                .iter()
+                .map(|&p| self.meta.has_escape_hatch[p])
+                .collect();
+        }
+        Self {
+            meta,
+            raw_sha256: self.raw_sha256,
+            card_count: n,
+            matrix,
+        }
+    }
+
+    /// Process-cached loader that strictly verifies `pack.sha256` and `pack.card_ids` on every call
+    /// while avoiding repeated disk reads and repeated matrix permutations across batch MCTS evaluations.
+    pub fn load_cached_for_pack(
+        sidecar_path: &Path,
+        pack: &LoadedPack,
+        permute_seed: Option<u64>,
+    ) -> Result<Arc<Self>, String> {
+        type RawCache = HashMap<PathBuf, Arc<LoadedSynergySidecar>>;
+        type PermCache = HashMap<(PathBuf, [u8; 32], u64), Arc<LoadedSynergySidecar>>;
+        static RAW_CACHE: OnceLock<Mutex<RawCache>> = OnceLock::new();
+        static PERM_CACHE: OnceLock<Mutex<PermCache>> = OnceLock::new();
+
+        let key_path = fs::canonicalize(sidecar_path).unwrap_or_else(|_| sidecar_path.to_path_buf());
+        let base = {
+            let mut guard = RAW_CACHE
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .map_err(|_| "synergy sidecar cache mutex poisoned".to_owned())?;
+            if let Some(existing) = guard.get(&key_path) {
+                Arc::clone(existing)
+            } else {
+                let bytes = fs::read(sidecar_path).map_err(|e| {
+                    format!(
+                        "failed to read synergy sidecar {}: {e}",
+                        sidecar_path.display()
+                    )
+                })?;
+                let parsed = Arc::new(Self::from_bytes(&bytes)?);
+                guard.insert(key_path.clone(), Arc::clone(&parsed));
+                parsed
+            }
+        };
+
+        if base.raw_sha256 != pack.sha256 {
+            return Err(format!(
+                "synergy sidecar pack_sha256 mismatch: sidecar={} vs pack={}",
+                hex_lower(&base.raw_sha256),
+                hex_lower(&pack.sha256)
+            ));
+        }
+        if base.card_count != pack.card_ids.len() {
+            return Err(format!(
+                "synergy sidecar card_count {} != pack card_ids.len() {}",
+                base.card_count,
+                pack.card_ids.len()
+            ));
+        }
+        if base.meta.card_ids != pack.card_ids {
+            return Err("synergy sidecar card_ids ordering does not match LoadedPack".to_owned());
+        }
+
+        let Some(seed) = permute_seed else {
+            return Ok(base);
+        };
+        let mut perm_guard = PERM_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .map_err(|_| "permuted synergy sidecar cache mutex poisoned".to_owned())?;
+        let perm_key = (key_path, pack.sha256, seed);
+        if let Some(existing) = perm_guard.get(&perm_key) {
+            return Ok(Arc::clone(existing));
+        }
+        let permuted = Arc::new(base.with_permuted_cards(seed));
+        perm_guard.insert(perm_key, Arc::clone(&permuted));
+        Ok(permuted)
     }
 
     /// Compute static edge counts, densities, `SPECIFIC` shares, and `LOOP` edge count directly from `matrix`.

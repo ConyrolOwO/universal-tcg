@@ -180,4 +180,111 @@ mod tests {
         .expect("mined combo replay check");
         assert_eq!(ds.replay_self_check_passed, ds.replay_self_check_sampled);
     }
+
+    fn build_synthetic_sidecar_bytes(
+        raw_sha256: [u8; 32],
+        card_ids: Vec<String>,
+        matrix: &[u16],
+    ) -> Vec<u8> {
+        use super::sidecar::{
+            SYNERGY_SIDECAR_MAGIC, SYNERGY_SIDECAR_VERSION, SynergySidecarMeta, hex_lower,
+        };
+        let n = card_ids.len();
+        assert_eq!(matrix.len(), n * n);
+        let meta = SynergySidecarMeta {
+            game_id: "riftbound".to_owned(),
+            pack_sha256: hex_lower(&raw_sha256),
+            card_count: n as u32,
+            card_ids,
+            suppressed_rules_mask: vec![0; n],
+            has_escape_hatch: vec![false; n],
+        };
+        let meta_json = serde_json::to_vec(&meta).expect("serialize meta");
+        let mut out = Vec::with_capacity(52 + meta_json.len() + matrix.len() * 2);
+        out.extend_from_slice(SYNERGY_SIDECAR_MAGIC);
+        out.extend_from_slice(&SYNERGY_SIDECAR_VERSION.to_le_bytes());
+        out.extend_from_slice(&raw_sha256);
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        out.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
+        out.extend_from_slice(&meta_json);
+        for &cell in matrix {
+            out.extend_from_slice(&cell.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn sidecar_same_seat_queries_permutation_invariants_and_pack_sha_rejection() {
+        use super::sidecar::syn_bits;
+        use tcg_core::CardDefId;
+
+        let n = 6usize;
+        let ids: Vec<String> = (0..n).map(|i| format!("riftbound:card-{i}")).collect();
+        let mut mat = vec![0u16; n * n];
+        // Card 1 -> Card 0 (`TRIGGERS_FWD | SPECIFIC | LOOP`); transpose cell (0, 1) holds `TRIGGERS_REV`.
+        mat[n] = syn_bits::TRIGGERS_FWD | syn_bits::SPECIFIC | syn_bits::LOOP;
+        mat[1] = syn_bits::TRIGGERS_REV;
+        // Mixed cell test: (2 -> 3) has non-specific ENABLES_FWD, while (3 -> 2) has SPECIFICANSWERS_FWD only.
+        // Ensure `is_specific_same_seat_synergy(2, 3)` does NOT misread ANSWERS SPECIFIC from (3 -> 2).
+        mat[2 * n + 3] = syn_bits::ENABLES_FWD | syn_bits::ANSWERS_REV;
+        mat[3 * n + 2] = syn_bits::ENABLES_REV | syn_bits::ANSWERS_FWD | syn_bits::SPECIFIC;
+
+        let raw_sha = [0x42u8; 32];
+        let bytes = build_synthetic_sidecar_bytes(raw_sha, ids, &mat);
+        let sidecar = LoadedSynergySidecar::from_bytes(&bytes).expect("parse synthetic sidecar");
+
+        // Bidirectional same-seat query must catch engine-first (0 -> 1 has only TRIGGERS_REV).
+        assert!(sidecar.is_same_seat_synergy(CardDefId(0), CardDefId(1)));
+        assert!(sidecar.is_specific_same_seat_synergy(CardDefId(0), CardDefId(1)));
+        assert!(sidecar.is_same_seat_loop(CardDefId(0), CardDefId(1)));
+        assert!(sidecar.is_specific_same_seat_synergy(CardDefId(1), CardDefId(0)));
+
+        // Mixed-direction non-bleed assertion:
+        assert!(sidecar.is_same_seat_synergy(CardDefId(2), CardDefId(3)));
+        assert!(!sidecar.is_specific_same_seat_synergy(CardDefId(2), CardDefId(3)));
+        assert!(sidecar.answers(CardDefId(3), CardDefId(2)));
+        assert!(sidecar.is_specific_answer(CardDefId(3), CardDefId(2)));
+        assert!(!sidecar.is_specific_answer(CardDefId(2), CardDefId(3)));
+
+        // Deterministic permutation invariants (`G' = \pi(G)`):
+        let perm_a1 = sidecar.with_permuted_cards(20261218);
+        let perm_a2 = sidecar.with_permuted_cards(20261218);
+        let perm_b = sidecar.with_permuted_cards(20261219);
+        assert_eq!(perm_a1.matrix, perm_a2.matrix, "same seed must be bit-exact");
+        assert_ne!(perm_a1.matrix, sidecar.matrix, "permutation must be non-identity");
+        assert_ne!(perm_a1.matrix, perm_b.matrix, "distinct seeds must permute differently");
+        assert_eq!(
+            sidecar.compute_static_summary(),
+            perm_a1.compute_static_summary(),
+            "graph isomorphism must preserve all edge counts, densities, SPECIFIC ratios, and LOOP counts"
+        );
+
+        // Wrong pack SHA-256 rejection test against real pack if present:
+        if let Some((v6_pack_path, tour_decks_dir)) = crate::tests::real_pack_and_decks() {
+            let (v6_pack, _) =
+                load_pack_and_decks_recursive(&v6_pack_path, &tour_decks_dir).expect("load V6");
+            let mut wrong_sha = v6_pack.sha256;
+            wrong_sha[0] ^= 0xFF;
+            let bad_bytes = build_synthetic_sidecar_bytes(
+                wrong_sha,
+                v6_pack.card_ids.clone(),
+                &vec![0u16; v6_pack.card_ids.len() * v6_pack.card_ids.len()],
+            );
+            let tmp_path = std::env::temp_dir().join(format!(
+                "v7_1a2_bad_sha_{}.synergy.bin",
+                std::process::id()
+            ));
+            std::fs::write(&tmp_path, &bad_bytes).expect("write temp bad sidecar");
+            let err = LoadedSynergySidecar::load_for_pack(&tmp_path, v6_pack)
+                .expect_err("wrong pack_sha256 must be rejected");
+            assert!(err.contains("pack_sha256 mismatch"), "unexpected error: {err}");
+            let err_cached = LoadedSynergySidecar::load_cached_for_pack(&tmp_path, v6_pack, None)
+                .expect_err("cached loader must also reject wrong pack_sha256");
+            assert!(
+                err_cached.contains("pack_sha256 mismatch"),
+                "unexpected cached error: {err_cached}"
+            );
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+    }
 }

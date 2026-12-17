@@ -8,17 +8,18 @@ use super::{
 };
 use crate::{
     riftbound::pack_store::{LoadedDeck, LoadedPack},
+    synergy::LoadedSynergySidecar,
     v4::{
-        Verb,
+        EntityRole, HistoryCard, Relation, TokenKind, UniversalWorldIr, Verb,
         mcts::{Position, Projection, Search, Successor, V4SearchBudget},
     },
 };
 use std::{
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use tcg_core::{
-    SeatId,
+    CardDefId, SeatId,
     random::{RngSource, Xoshiro256PlusPlus},
 };
 use tcg_riftbound::duel::{RiftboundSession, SessionProgress, SessionRequest};
@@ -26,6 +27,152 @@ use tcg_riftbound::duel::{RiftboundSession, SessionProgress, SessionRequest};
 pub type Action = Vec<Symbol>;
 pub type RiftSearch = Search<RiftPosition>;
 type Session = RiftboundSession<'static, Xoshiro256PlusPlus>;
+
+/// Cached per-node public token card definitions and board sets derived once from `UniversalWorldIr`.
+///
+/// Built strictly from the acting seat's public/projected `UniversalWorldIr` during `project()`,
+/// avoiding any extra `encode_request()` calls and skipping all face-down hidden or unknown tokens.
+#[derive(Clone, Debug, Default)]
+struct PublicSynergyFrameCache {
+    token_public_defs: Vec<Option<u32>>,
+    token_kinds: Vec<TokenKind>,
+    opp_public_threats: Vec<u32>,
+    own_board_permanents: Vec<u32>,
+    prior_turn_public_own_cards: Vec<u32>,
+    available_energy: u32,
+    /// `(token_idx, card_def, min_energy_cost)` for own visible actionable cards/permanents.
+    affordable_own_actions: Vec<(usize, u32, u32)>,
+}
+
+impl PublicSynergyFrameCache {
+    fn from_world(world: &UniversalWorldIr, pack: &LoadedPack) -> Self {
+        let n = world.tokens.len();
+        let mut token_public_defs = vec![None; n];
+        let mut token_kinds = Vec::with_capacity(n);
+        let mut field_containers = Vec::with_capacity(8);
+
+        for (i, tok) in world.tokens.iter().enumerate() {
+            let kind = tok.header.kind;
+            token_kinds.push(kind);
+            if matches!(kind, TokenKind::Base | TokenKind::Battlefield) {
+                field_containers.push(i);
+            }
+            if !matches!(
+                kind,
+                TokenKind::Card
+                    | TokenKind::Battlefield
+                    | TokenKind::ChainItem
+                    | TokenKind::ChoiceOption
+            ) {
+                continue;
+            }
+            if tok.entity.is_face_down_hidden || tok.entity.is_resource_card {
+                continue;
+            }
+            let Some(def) = tok.header.definition else {
+                continue;
+            };
+            if pack.quick_meta(CardDefId(def)).is_rune {
+                continue;
+            }
+            token_public_defs[i] = Some(def);
+        }
+
+        let in_field = |idx: usize| {
+            let mask = 1u16 << (Relation::InZone as u8);
+            field_containers
+                .iter()
+                .any(|&z| world.relations.get(idx, z) & mask != 0)
+        };
+
+        let mut opp_public_threats = Vec::new();
+        let mut own_board_permanents = Vec::new();
+        let mut prior_turn_public_own_cards = Vec::new();
+        let mut affordable_own_actions = Vec::new();
+        let available_energy = world.players[0].available_resources;
+
+        for tok in &world.tokens {
+            if let Some(ev) = &tok.event
+                && !ev.is_draw
+                && ev.actor_is_own
+                && ev.turns_ago == 0
+                && !matches!(
+                    ev.verb,
+                    Some(
+                        Verb::Pass
+                            | Verb::EndTurn
+                            | Verb::HideOrSet
+                            | Verb::ResourceTap
+                            | Verb::ResourceRecycle
+                            | Verb::DeclineOrSkip
+                    )
+                )
+                && let HistoryCard::Public(def) = ev.card
+                && !pack.quick_meta(CardDefId(def)).is_rune
+                && !prior_turn_public_own_cards.contains(&def)
+            {
+                prior_turn_public_own_cards.push(def);
+            }
+        }
+
+        for (i, tok) in world.tokens.iter().enumerate() {
+            let Some(def) = token_public_defs[i] else {
+                continue;
+            };
+            let kind = tok.header.kind;
+            if kind == TokenKind::Battlefield {
+                if tok.entity.controller_is_own == Some(true)
+                    && !own_board_permanents.contains(&def)
+                {
+                    own_board_permanents.push(def);
+                }
+                affordable_own_actions.push((i, def, 0));
+                continue;
+            }
+            if !tok.entity.is_own {
+                let is_threat =
+                    (kind == TokenKind::Card && in_field(i)) || kind == TokenKind::ChainItem;
+                if is_threat && !opp_public_threats.contains(&def) {
+                    opp_public_threats.push(def);
+                }
+                continue;
+            }
+            if kind == TokenKind::Card {
+                let on_board = in_field(i) || tok.header.role == EntityRole::Legend;
+                if on_board && !own_board_permanents.contains(&def) {
+                    own_board_permanents.push(def);
+                }
+                let min_play_quote = tok.entity.quotes.iter().map(|q| q.0).min();
+                let min_act_quote = tok.entity.activation_quotes.iter().map(|(_, q)| q.0).min();
+                let cost = match (min_play_quote, min_act_quote) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) if on_board && !tok.entity.is_exhausted => Some(0),
+                    (None, None) if tok.entity.can_afford == Some(true) => {
+                        Some(tok.entity.curr_cost.max(0) as u32)
+                    }
+                    _ => None,
+                };
+                if let Some(c) = cost
+                    && c <= available_energy
+                {
+                    affordable_own_actions.push((i, def, c));
+                }
+            }
+        }
+
+        Self {
+            token_public_defs,
+            token_kinds,
+            opp_public_threats,
+            own_board_permanents,
+            prior_turn_public_own_cards,
+            available_energy,
+            affordable_own_actions,
+        }
+    }
+}
 
 pub struct RiftPosition {
     fold_equivalent_runes: bool,
@@ -37,6 +184,8 @@ pub struct RiftPosition {
     pack: &'static LoadedPack,
     /// Closed tournaments never retain a reference to either actual list.
     decks: Option<Arc<[LoadedDeck; 2]>>,
+    synergy: Option<Arc<LoadedSynergySidecar>>,
+    synergy_cache: OnceLock<PublicSynergyFrameCache>,
 }
 
 impl RiftPosition {
@@ -63,6 +212,16 @@ impl RiftPosition {
             self.suppress_basic_runes,
         )
     }
+    fn frame_cache(&self) -> Option<&PublicSynergyFrameCache> {
+        if let Some(cached) = self.synergy_cache.get() {
+            return Some(cached);
+        }
+        let codec = self.codec().ok()?;
+        Some(
+            self.synergy_cache
+                .get_or_init(|| PublicSynergyFrameCache::from_world(&codec.world, self.pack)),
+        )
+    }
 }
 impl Position for RiftPosition {
     type Action = Action;
@@ -77,6 +236,228 @@ impl Position for RiftPosition {
             SessionPhase::Priority(PriorityPrompt::Choice { .. })
         ) && matches!(turn.priority().window(), Window::Main(_)))
         .then(|| turn.turn())
+    }
+    fn turn_number(&self) -> Option<u32> {
+        Some(self.session.duel().turn().turn())
+    }
+    fn action_public_card_defs(&self, seq: &Action) -> Vec<u32> {
+        if matches!(
+            seq.first(),
+            Some(Symbol::Verb(
+                Verb::Pass
+                    | Verb::EndTurn
+                    | Verb::HideOrSet
+                    | Verb::ResourceTap
+                    | Verb::ResourceRecycle
+                    | Verb::DeclineOrSkip
+            ))
+        ) {
+            return Vec::new();
+        }
+        let Some(cache) = self.frame_cache() else {
+            return Vec::new();
+        };
+        let mut defs = Vec::new();
+        for sym in seq {
+            if let Symbol::Pointer(k) = sym
+                && let Some(Some(def)) = cache.token_public_defs.get(k.index)
+                && !defs.contains(def)
+            {
+                defs.push(*def);
+            }
+        }
+        defs
+    }
+    fn synergy_continuation_tier(&self, acted_this_turn: &[u32], seq: &Action) -> (u8, bool) {
+        let Some(sidecar) = &self.synergy else {
+            return (0, false);
+        };
+        let Some(Symbol::Verb(verb)) = seq.first() else {
+            return (0, false);
+        };
+        if matches!(
+            verb,
+            Verb::Pass
+                | Verb::EndTurn
+                | Verb::HideOrSet
+                | Verb::ResourceTap
+                | Verb::ResourceRecycle
+                | Verb::DeclineOrSkip
+        ) {
+            return (0, false);
+        }
+        let Some(cache) = self.frame_cache() else {
+            return (0, false);
+        };
+        if acted_this_turn.is_empty() && cache.prior_turn_public_own_cards.is_empty() {
+            return (0, false);
+        }
+        let include_battlefield = *verb == Verb::Move;
+        let mut cand_buf = [0u32; 8];
+        let mut cand_len = 0usize;
+        for sym in seq {
+            if let Symbol::Pointer(k) = sym {
+                if !include_battlefield
+                    && cache.token_kinds.get(k.index) == Some(&TokenKind::Battlefield)
+                {
+                    continue;
+                }
+                if let Some(Some(def)) = cache.token_public_defs.get(k.index)
+                    && !cand_buf[..cand_len].contains(def)
+                    && cand_len < cand_buf.len()
+                {
+                    cand_buf[cand_len] = *def;
+                    cand_len += 1;
+                }
+            }
+        }
+        if cand_len == 0 {
+            return (0, false);
+        }
+        let mut best_tier = 0u8;
+        let mut best_loop = false;
+        let mut promote = |tier: u8, on_loop: bool| {
+            if (tier, on_loop) > (best_tier, best_loop) {
+                best_tier = tier;
+                best_loop = on_loop;
+            }
+        };
+        for &c_raw in &cand_buf[..cand_len] {
+            let c = CardDefId(c_raw);
+            for &t_raw in acted_this_turn
+                .iter()
+                .chain(cache.prior_turn_public_own_cards.iter())
+            {
+                let t = CardDefId(t_raw);
+                if sidecar.is_same_seat_synergy(t, c) {
+                    let on_loop = sidecar.is_same_seat_loop(t, c);
+                    if sidecar.is_specific_same_seat_synergy(t, c) {
+                        promote(3, on_loop);
+                    } else if sidecar.is_causal_same_seat_synergy(t, c) {
+                        promote(2, on_loop);
+                    } else {
+                        promote(1, on_loop);
+                    }
+                }
+            }
+            for &opp_raw in &cache.opp_public_threats {
+                let opp = CardDefId(opp_raw);
+                if sidecar.answers(c, opp) {
+                    if sidecar.is_specific_answer(c, opp) {
+                        promote(3, false);
+                    } else {
+                        promote(2, false);
+                    }
+                }
+            }
+            for &eng_raw in &cache.own_board_permanents {
+                let eng = CardDefId(eng_raw);
+                if sidecar.is_specific_same_seat_synergy(eng, c) {
+                    let on_loop = sidecar.is_same_seat_loop(eng, c);
+                    promote(1, on_loop);
+                }
+            }
+        }
+        (best_tier, best_loop)
+    }
+    fn synergy_dedup_key(&self, seq: &Action) -> Option<(u8, u32)> {
+        let (verb, ptr_idx) = self.tactical_key(seq)?;
+        let cache = self.frame_cache()?;
+        let def = (*cache.token_public_defs.get(ptr_idx)?)?;
+        Some((verb, def))
+    }
+    fn synergy_root_proposal_depth(&self, seq: &Action) -> u8 {
+        let Some(sidecar) = &self.synergy else {
+            return 0;
+        };
+        let Some(Symbol::Verb(verb)) = seq.first() else {
+            return 0;
+        };
+        if matches!(
+            verb,
+            Verb::Pass
+                | Verb::EndTurn
+                | Verb::HideOrSet
+                | Verb::ResourceTap
+                | Verb::ResourceRecycle
+                | Verb::DeclineOrSkip
+        ) {
+            return 0;
+        }
+        let Some(cache) = self.frame_cache() else {
+            return 0;
+        };
+        let Some(first_idx) = seq.iter().find_map(|s| match s {
+            Symbol::Pointer(k) => Some(k.index),
+            _ => None,
+        }) else {
+            return 0;
+        };
+        let Some(Some(start_def)) = cache.token_public_defs.get(first_idx).copied() else {
+            return 0;
+        };
+        let start_cost = cache
+            .affordable_own_actions
+            .iter()
+            .find_map(|&(idx, _, cost)| (idx == first_idx).then_some(cost))
+            .unwrap_or(0);
+        if start_cost > cache.available_energy {
+            return 0;
+        }
+        fn dfs(
+            sidecar: &LoadedSynergySidecar,
+            pool: &[(usize, u32, u32)],
+            curr_def: u32,
+            rem_energy: u32,
+            used_tokens: &mut [usize; 4],
+            used_defs: &mut [u32; 4],
+            depth: usize,
+        ) -> u8 {
+            if depth >= 4 {
+                return depth as u8;
+            }
+            let mut best = depth as u8;
+            for &(idx, next_def, cost) in pool {
+                if cost > rem_energy
+                    || used_tokens[..depth].contains(&idx)
+                    || used_defs[..depth].contains(&next_def)
+                {
+                    continue;
+                }
+                if !sidecar.is_specific_same_seat_synergy(CardDefId(curr_def), CardDefId(next_def))
+                {
+                    continue;
+                }
+                used_tokens[depth] = idx;
+                used_defs[depth] = next_def;
+                best = best.max(dfs(
+                    sidecar,
+                    pool,
+                    next_def,
+                    rem_energy - cost,
+                    used_tokens,
+                    used_defs,
+                    depth + 1,
+                ));
+                if best >= 4 {
+                    return 4;
+                }
+            }
+            best
+        }
+        let mut used_tokens = [0usize; 4];
+        let mut used_defs = [0u32; 4];
+        used_tokens[0] = first_idx;
+        used_defs[0] = start_def;
+        dfs(
+            sidecar,
+            &cache.affordable_own_actions,
+            start_def,
+            cache.available_energy - start_cost,
+            &mut used_tokens,
+            &mut used_defs,
+            1,
+        )
     }
     fn response(&self) -> bool {
         use tcg_riftbound::duel::{PriorityPrompt, SessionPhase};
@@ -162,6 +543,19 @@ impl Position for RiftPosition {
                     )
             )
     }
+    fn proposal_parameter(&self) -> bool {
+        use tcg_riftbound::duel::{PriorityPrompt as Q, SessionPhase as S};
+        self.review_parameter()
+            || matches!(
+                self.request.phase,
+                S::Priority(
+                    Q::DeploymentResources { .. }
+                        | Q::SpellResources { .. }
+                        | Q::TriggerFee { .. }
+                        | Q::TriggerTarget(_)
+                )
+            )
+    }
     fn local_parameter(&self) -> bool {
         use tcg_riftbound::duel::{PriorityPrompt as Q, SessionPhase as S};
         // Declaration ballots only. In particular, do not run through arbitrary effects,
@@ -224,6 +618,11 @@ impl Position for RiftPosition {
             let count = paths.len();
             (paths, count, complete)
         };
+        if self.synergy.is_some() {
+            let _ = self
+                .synergy_cache
+                .set(PublicSynergyFrameCache::from_world(&codec.world, self.pack));
+        }
         Ok(Projection {
             world: codec.world,
             actions,
@@ -263,6 +662,8 @@ impl Position for RiftPosition {
                 first: self.first,
                 pack: self.pack,
                 decks: self.decks.clone(),
+                synergy: self.synergy.clone(),
+                synergy_cache: OnceLock::new(),
             })),
         }
     }
@@ -282,6 +683,8 @@ pub struct SearchInput<'a> {
     pub budget: V4SearchBudget,
     /// Time already spent on the current request, e.g. external Belief inference.
     pub elapsed: Duration,
+    /// Optional verified `TCGSYN01` synergy sidecar bound to `root.pack` (off by default).
+    pub synergy: Option<Arc<LoadedSynergySidecar>>,
 }
 
 pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch, String> {
@@ -373,6 +776,8 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
             first: root.first,
             pack: root.pack,
             decks: decks.clone(),
+            synergy: input.synergy.clone(),
+            synergy_cache: OnceLock::new(),
         });
     }
     let weights = if positions.len() == m {

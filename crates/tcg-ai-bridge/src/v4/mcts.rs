@@ -48,6 +48,12 @@ pub struct V4SearchBudget {
     pub risk_lambda: f32,
     /// Exploration affects selection only, never the model mass or reported priors.
     pub root_gumbel_scale: f32,
+    /// Stage 1A.2 E4: opt-in synergy-guided same-turn continuation ordering & quota protection.
+    pub synergy_continuation: bool,
+    /// Stage 1A.2 E4: depth-decayed high-tier synergy slots reserved inside `first_budget` (0 = auto/full sort).
+    pub synergy_quota: usize,
+    /// Stage 1A.2 E4: opt-in root bounded synergy chain proposal (`<= 4` hops) prioritizing multi-hop starters.
+    pub synergy_dfs_proposal: bool,
 }
 impl Default for V4SearchBudget {
     fn default() -> Self {
@@ -81,6 +87,9 @@ impl Default for V4SearchBudget {
             c_puct: 1.5,
             risk_lambda: 0.05,
             root_gumbel_scale: 0.,
+            synergy_continuation: false,
+            synergy_quota: 0,
+            synergy_dfs_proposal: false,
         }
     }
 }
@@ -102,6 +111,7 @@ impl V4SearchBudget {
             self.exploration.as_str(),
             "" | "puct" | "first_visit" | "gumbel_sh"
         ) || self.first_budget > 64
+            || self.synergy_quota > 64
         {
             return Err("unknown exploration mode or first_budget > 64".into());
         }
@@ -149,6 +159,25 @@ pub trait Position: Sized + Send {
     fn main_turn(&self) -> Option<u32> {
         None
     }
+    fn turn_number(&self) -> Option<u32> {
+        self.main_turn()
+    }
+    fn action_public_card_defs(&self, _action: &Self::Action) -> Vec<u32> {
+        Vec::new()
+    }
+    fn synergy_continuation_tier(
+        &self,
+        _acted_this_turn: &[u32],
+        _action: &Self::Action,
+    ) -> (u8, bool) {
+        (0, false)
+    }
+    fn synergy_root_proposal_depth(&self, _action: &Self::Action) -> u8 {
+        0
+    }
+    fn synergy_dedup_key(&self, _action: &Self::Action) -> Option<(u8, u32)> {
+        None
+    }
     fn response(&self) -> bool {
         false
     }
@@ -169,6 +198,9 @@ pub trait Position: Sized + Send {
     }
     fn review_parameter(&self) -> bool {
         self.local_parameter()
+    }
+    fn proposal_parameter(&self) -> bool {
+        self.review_parameter()
     }
     fn pass_action(&self, _: &Self::Action) -> bool {
         false
@@ -479,6 +511,34 @@ impl<P: Position> Tree<P> {
             rng: Xoshiro256PlusPlus::from_seed(seed),
         }
     }
+    pub(super) fn acted_on_path(
+        nodes: &[Node<P>],
+        path: &[(usize, P::Action)],
+        target_node: usize,
+    ) -> Vec<u32> {
+        let curr = &nodes[target_node].state;
+        let Some(turn) = curr.turn_number() else {
+            return Vec::new();
+        };
+        let actor = curr.actor();
+        let mut acted = Vec::new();
+        for (anc_id, act) in path {
+            let anc = &nodes[*anc_id].state;
+            if anc.actor() != actor || anc.turn_number() != Some(turn) {
+                continue;
+            }
+            if anc.pass_action(act) || anc.end_turn(act) {
+                continue;
+            }
+            for def in anc.action_public_card_defs(act) {
+                if !acted.contains(&def) {
+                    acted.push(def);
+                }
+            }
+        }
+        acted
+    }
+
     fn backup(&mut self, seat: u8, value: f32) {
         let account = self.g0.account();
         self.finish_probe(seat, value);
@@ -539,10 +599,14 @@ impl<P: Position> Tree<P> {
                 self.backup(node.state.actor(), node.value);
                 break;
             }
+            let allow_proposal_param = b.synergy_dfs_proposal && !self.g0.changed;
+            let is_param = |n: &Node<P>| {
+                n.state.local_parameter() || (allow_proposal_param && n.state.proposal_parameter())
+            };
             let local = b.local_parameters
                 && self.quiet.is_some()
                 && !node.auto
-                && node.state.local_parameter()
+                && is_param(node)
                 && node.policy.exhausted
                 && node.policy.edges.len() <= 4
                 && self
@@ -551,7 +615,7 @@ impl<P: Position> Tree<P> {
                     .rev()
                     .take(4)
                     .take_while(|(i, _)| self.nodes[*i].state.actor() == node.state.actor())
-                    .find(|(i, _)| !self.nodes[*i].state.local_parameter())
+                    .find(|(i, _)| !is_param(&self.nodes[*i]))
                     .is_some_and(|(i, a)| self.nodes[*i].state.tactical_key(a).is_some());
             if depth >= usize::from(b.max_depth)
                 || (!scripted
@@ -596,8 +660,13 @@ impl<P: Position> Tree<P> {
                 && (!self.g0.split || (self.cursor == 0 && node.visits >= 2))
                 && matches!(b.exploration.as_str(), "first_visit" | "gumbel_sh")
             {
+                let acted = if b.synergy_continuation && self.nodes[self.cursor].explore.is_none() {
+                    Self::acted_on_path(&self.nodes, &self.path, self.cursor)
+                } else {
+                    Vec::new()
+                };
                 let node = &mut self.nodes[self.cursor];
-                if let Some(a) = node.explore_action(b, depth, &mut self.rng) {
+                if let Some(a) = node.explore_action(b, depth, &acted, &mut self.rng) {
                     self.g0.scout = true;
                     a
                 } else {
@@ -616,7 +685,9 @@ impl<P: Position> Tree<P> {
                 && node.state.actor() == self.nodes[0].state.actor()
                 && ((node.state.main_turn().is_some()
                     && node.state.tactical_key(&action).is_some())
-                    || ((local || scripted || auto) && node.state.review_parameter()))
+                    || ((local || scripted || auto)
+                        && (node.state.review_parameter()
+                            || (allow_proposal_param && node.state.proposal_parameter()))))
                 && (self.g0.split || node.policy.edges[&action].child.is_none())
             {
                 self.g0.left = b.fast_pass;
