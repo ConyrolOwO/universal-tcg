@@ -5,6 +5,11 @@ mod activation_receipts;
 mod battlefield_exchange;
 mod board_grants;
 mod board_resolution;
+pub mod causal;
+pub use causal::{
+    CausalAnswerFact, CausalIntentEventFact, CausalLedger, CausalModifyFact, CausalObserver,
+    CausalRecord, CausalTriggerFact,
+};
 mod chain_spells;
 mod combat_consequences;
 mod completed_play;
@@ -100,7 +105,7 @@ use tcg_core::{
     ZoneSpec,
     choice::ChoiceSchema,
     derived::LayerRule,
-    events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
+    events::{Event, EventCause, EventKind, IntentKind, LkiSnapshot, TimingFlag},
     observation::{
         Ballot as ProjectionBallot, CandidateAction, ObservationCache, ObservationView,
         ObservedCard,
@@ -892,6 +897,8 @@ pub struct DuelRules<'p> {
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
+    event_names: std::collections::BTreeMap<EventKind, &'p str>,
+    static_specs: std::collections::BTreeMap<CardDefId, Vec<causal::CachedStaticSpec<'p>>>,
     board_catalog: Arc<BoardCatalog<'p>>,
     site_relation: u32,
     battlefield_exchange_op: Option<u16>,
@@ -971,14 +978,39 @@ impl<'p> DuelRules<'p> {
                 events.entry(name.as_str()).or_insert(symbol.id.to_native());
             }
         }
-        let events = events
+        let events: std::collections::BTreeMap<&'p str, EventKind> = events
             .into_iter()
             .filter_map(|(name, id)| Some((name, EventKind(u16::try_from(id).ok()?))))
             .collect();
+        let event_names: std::collections::BTreeMap<EventKind, &'p str> =
+            events.iter().map(|(&name, &kind)| (kind, name)).collect();
+        let mut static_specs: std::collections::BTreeMap<
+            CardDefId,
+            Vec<causal::CachedStaticSpec<'p>>,
+        > = std::collections::BTreeMap::new();
+        for (index, card) in pack.body.cards.iter().enumerate() {
+            let definition = CardDefId(index as u32);
+            let start = card.slots.start.to_native();
+            for slot in start..start + card.slots.len.to_native() {
+                let entry = &pack.body.bytecode.slots[slot as usize];
+                if matches!(entry.kind, tcg_pack::ArchivedSlotKind::StaticAbility)
+                    && matches!(entry.status, tcg_pack::ArchivedSlotStatus::Executable)
+                    && let Ok(spec) =
+                        tcg_ir::static_spec::read_static_spec(pack.body, definition, slot)
+                {
+                    static_specs
+                        .entry(definition)
+                        .or_default()
+                        .push(causal::CachedStaticSpec::from_spec(pack.body, spec));
+                }
+            }
+        }
         Ok(Arc::new(Self {
             pack_sha256: pack.header.content_sha256,
             zones,
             events,
+            event_names,
+            static_specs,
             board_catalog: BoardCatalog::from_archive(pack.body)?,
             hunt: pack_symbol(pack.body, "keyword", "Hunt")
                 .map(|_| HuntRules::from_pack(pack.body))
@@ -1203,6 +1235,7 @@ pub struct Duel<'p, R> {
     projected_choice: ProjectedChoice,
     priority_buffers: PriorityBallotBuffers,
     priority_sequence: u32,
+    causal: causal::CausalState,
 }
 
 struct ObserverVisibility<'a, 'p> {
@@ -1339,6 +1372,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             projected_choice: ProjectedChoice::None,
             priority_buffers: PriorityBallotBuffers::default(),
             priority_sequence: 0,
+            causal: causal::CausalState::default(),
         };
         game.refresh_victory_target();
         game.prepare_extra_legends()?;
@@ -1428,6 +1462,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         event: &Event<Committed<'_>>,
         additional_instances: impl Fn(u32, &LkiSnapshot) -> u16,
     ) -> Result<usize> {
+        let pending_start = self.pending_triggers.len();
         let captures = self.rules.triggers.capture(
             &self.entry.world,
             &self.view(),
@@ -1436,7 +1471,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             additional_instances,
         )?;
         let count = self.append_trigger_captures(captures)?;
-        Ok(count + self.capture_delayed_event(event)?)
+        let delayed = self.capture_delayed_event(event)?;
+        self.observe_causal_from_pending(event, pending_start);
+        Ok(count + delayed)
     }
 
     fn capture_death_event(
@@ -1444,6 +1481,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         event: &Event<Committed<'_>>,
         before: crate::combat_apply::UnitBeforeCombatEvent,
     ) -> Result<usize> {
+        let pending_start = self.pending_triggers.len();
         self.release_borrowed_gear(before.lki.entity)?;
         self.turn.history_mut().record_death(before.controller())?;
         if self.event_kind("unit_dies") == Some(event.kind) {
@@ -1464,7 +1502,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             captures.extend(self.capture_death_watchers(before.lki));
         }
         let count = self.append_trigger_captures(captures)?;
-        Ok(count + self.capture_delayed_with_snapshot(event, Some(before))?)
+        let delayed = self.capture_delayed_with_snapshot(event, Some(before))?;
+        self.observe_causal_from_pending(event, pending_start);
+        Ok(count + delayed)
     }
 
     fn append_trigger_captures(&mut self, mut captures: Vec<CapturedTrigger>) -> Result<usize> {
@@ -1557,12 +1597,26 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     /// Dispatch the receipt from an Applied standard move before entering the Showdown.
     pub fn capture_moved(&mut self, moved: &MoveReceipt) -> Result<()> {
-        self.capture_exhaust_batch(
-            moved.command.actor,
-            moved.units.iter().map(|u| u.before.entity),
-        )?;
+        let first_mover = moved.units.first().map(|u| u.before.entity);
+        if let Some(source) = first_mover {
+            let cause = self.make_entity_cause(moved.command.actor, source, None);
+            self.with_active_cause(Some(cause), |this| {
+                this.capture_exhaust_batch(
+                    moved.command.actor,
+                    moved.units.iter().map(|u| u.before.entity),
+                )
+            })?;
+        } else {
+            self.capture_exhaust_batch(
+                moved.command.actor,
+                moved.units.iter().map(|u| u.before.entity),
+            )?;
+        }
         for unit in &moved.units {
-            self.capture_orientation_change(moved.command.actor, unit.before.entity)?;
+            let cause = self.make_entity_cause(moved.command.actor, unit.before.entity, None);
+            self.with_active_cause(Some(cause), |this| {
+                this.capture_orientation_change(moved.command.actor, unit.before.entity)
+            })?;
         }
         for event in moved.unit_events() {
             let unit = event.payload;
@@ -1572,6 +1626,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 kind: event.kind,
                 intent_kind: event.intent_kind,
                 actor: event.actor,
+                cause: event.cause,
                 audience: event.audience,
                 timing: event.timing,
                 payload: Committed {
@@ -1591,6 +1646,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.capture_move_receipt(captured)?;
             self.capture_battlefield_origin_move(&unit)?;
         }
+        self.observe_live_static_modifiers();
         Ok(())
     }
 
@@ -2952,11 +3008,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 .battlefield_sources()
                 .find(|site| site.site == score.site)
         {
-            let mut event = board_event(kind, score.actor, Some(site.card));
+            let mut event = self.caused_board_event(kind, score.actor, Some(site.card), None);
             event.payload.to = Some(score.site);
             let source = site.card;
             let legends = [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()]
                 .map(|seat| self.zones().owned(seat, SeatZone::Legend));
+            let pending_start = self.pending_triggers.len();
             let captured = self.rules.triggers.capture_filtered(
                 &self.entry.world,
                 &self.view(),
@@ -2971,6 +3028,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 },
             )?;
             self.pending_triggers.extend(captured);
+            self.observe_causal_from_pending(&event, pending_start);
             self.capture_delayed_event(&event)?;
         }
         let uncontrolled = matches!(score.kind, UnitScoringKind::Conquer)
@@ -2993,7 +3051,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     self.facts
                         .unit_scoring_this_turn
                         .insert((object, u32::from(kind.0)));
-                    let mut event = board_event(kind, score.actor, Some(object));
+                    let mut event =
+                        self.caused_board_event(kind, score.actor, Some(object), Some(object));
                     event.payload.to = Some(score.site);
                     self.capture_event(&event, |_, _| 0)?;
                     // Mirror only this unit's ability declarations. This does not
@@ -3014,8 +3073,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                             let Some(alias) = self.event_kind(name) else {
                                 continue;
                             };
-                            let mut mirrored = board_event(alias, score.actor, Some(object));
+                            let mut mirrored = self.caused_board_event(
+                                alias,
+                                score.actor,
+                                Some(object),
+                                Some(object),
+                            );
                             mirrored.payload.to = Some(score.site);
+                            let pending_start = self.pending_triggers.len();
                             let captures = self.rules.triggers.capture_filtered(
                                 &self.entry.world,
                                 &self.view(),
@@ -3025,6 +3090,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                                 |source| source == object || self.attachment_live(source, object),
                             )?;
                             self.append_trigger_captures(captures)?;
+                            self.observe_causal_from_pending(&mirrored, pending_start);
                         }
                     }
                     self.capture_hunt(kind, score, object)?;
@@ -3035,13 +3101,23 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                         && let Some(alias) = self.event_kind("hold_with_hidden")
                     {
                         self.capture_event(
-                            &board_event(alias, score.actor, Some(object)),
+                            &self.caused_board_event(
+                                alias,
+                                score.actor,
+                                Some(object),
+                                Some(object),
+                            ),
                             |_, _| 0,
                         )?;
                     }
                     if uncontrolled && let Some(alias) = self.event_kind("uncontrolled_conquer") {
                         self.capture_event(
-                            &board_event(alias, score.actor, Some(object)),
+                            &self.caused_board_event(
+                                alias,
+                                score.actor,
+                                Some(object),
+                                Some(object),
+                            ),
                             |_, _| 0,
                         )?;
                     }
@@ -3137,7 +3213,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 to: Some(site),
                 ..Committed::default()
             },
-            ..board_event(kind, actor, None)
+            ..self.caused_board_event(kind, actor, None, None)
         };
         self.capture_event(&event, |_, _| 0)?;
         Ok(())
@@ -3317,6 +3393,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.capture_showdown_beginning(showdown.attacker, showdown.battlefield)?;
         self.capture_showdown_role_gains()?;
         self.capture_mighty_crossings()?;
+        self.observe_live_static_modifiers();
         Ok(())
     }
 
@@ -3456,6 +3533,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 kind: event.kind,
                 intent_kind: event.intent_kind,
                 actor: event.actor,
+                cause: event.cause,
                 audience: event.audience,
                 timing: event.timing,
                 payload: Committed {
@@ -3502,7 +3580,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     if self.entity_zone(member) == Some(result.site)
                         && self.controller(member) == Some(winner)
                     {
-                        let mut event = board_event(kind, winner, Some(member));
+                        let mut event =
+                            self.caused_board_event(kind, winner, Some(member), Some(member));
                         event.payload.to = Some(result.site);
                         self.capture_event(&event, |_, _| 0)?;
                     }
@@ -3741,6 +3820,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .expect("ready item exists")
             .payload
             .clone();
+        if let Some(card) = self.live_chain_item_card_def(id.get()) {
+            self.causal.record_chain_card(id.get(), card);
+        }
         match payload {
             Item::Token(token) => self.resolve_fixed_token_entry(id, token),
             Item::Activation(activation) => {
@@ -3821,7 +3903,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 }
                 self.capture_completed_deployment(id, &item, entered)?;
                 self.recall_entered_hidden_gear(&item, entered)?;
-                self.capture_mighty_crossings()?;
+                let entered_cause =
+                    self.make_entity_cause(entered.actor, entered.object, Some(id.get()));
+                self.with_active_cause(Some(entered_cause), |this| {
+                    this.capture_mighty_crossings()
+                })?;
+                self.observe_live_static_modifiers();
                 Ok(ChainProgress::CleaningUp {
                     id,
                     entered: Some(entered),
@@ -3947,7 +4034,20 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         self.recall_unattached_equipment()?;
         self.capture_recycled_runes()?;
-        self.capture_mighty_crossings()?;
+        let stat_cause = self
+            .causal
+            .last_chain_stat_cause
+            .filter(|&(item, _)| item == id.get())
+            .map(|(_, cause)| cause);
+        self.with_active_cause(stat_cause, |this| this.capture_mighty_crossings())?;
+        if self
+            .causal
+            .last_chain_stat_cause
+            .is_some_and(|(item, _)| item == id.get())
+        {
+            self.causal.last_chain_stat_cause = None;
+        }
+        self.observe_live_static_modifiers();
         self.finish_split_damage_cleanup(id);
         if self.open_token_destination()? {
             return Ok(Window::CleaningUp(id));
@@ -4101,7 +4201,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 match self.continue_spell(id) {
                     Ok(progress) => {
                         if matches!(progress, ChainProgress::CleaningUp { .. }) {
-                            self.capture_mighty_crossings()?;
+                            let stat_cause = self
+                                .causal
+                                .last_chain_stat_cause
+                                .filter(|&(item, _)| item == id.get())
+                                .map(|(_, cause)| cause);
+                            self.with_active_cause(stat_cause, |this| {
+                                this.capture_mighty_crossings()
+                            })?;
+                            self.observe_live_static_modifiers();
                         }
                         Ok(progress)
                     }
@@ -4896,6 +5004,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.facts.retain_live(world);
         for &(card, _, destination, before, _) in &moves {
             if let Some(before) = before {
+                let target_controller = before
+                    .derived
+                    .map_or(before.state.controller, |state| state.controller);
+                let answer_kind = self
+                    .causal
+                    .active
+                    .and_then(|active| active.intent_name)
+                    .unwrap_or("move_to_owner");
+                self.observe_causal_answer(
+                    answer_kind,
+                    None,
+                    before.entity,
+                    before.card_definition(),
+                    target_controller,
+                );
                 if recycle {
                     self.observe_board_departure(before.location.zone, destination, None)?;
                 }
@@ -4960,94 +5083,14 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         op: u16,
         arguments: &[tcg_ir::vm::Immediate],
     ) -> std::result::Result<HostStep<()>, VmError> {
-        if self.rules.temporary_control_op == Some(op) {
-            return self.borrow_declared_unit(origin, arguments);
+        let active = self.make_active_cause(origin, None);
+        let step = self.with_active_cause(Some(active), |this| {
+            this.start_dialect_inner(origin, op, arguments)
+        })?;
+        if matches!(step, HostStep::NeedChoice { .. }) {
+            self.causal.pending_dialect = Some(active);
         }
-        if self.rules.linked_banish.handles(op) {
-            return self.start_linked_banish(origin, op, arguments);
-        }
-        if self.rules.turn_operations.handles(op) {
-            return self.apply_turn_operation(origin, op, arguments);
-        }
-        if self.damage_operation(op) {
-            return self.register_damage_prevention(origin, op, arguments);
-        }
-        if self.rules.action_observers.reveal_top == Some(op) {
-            return self.reveal_top_and_draw_spell(origin, arguments);
-        }
-        if self.rules.action_observers.detach == Some(op) {
-            return self.start_equipment_detach(origin, arguments);
-        }
-        if self.rules.draw_from_origin_op == Some(op) {
-            return self.draw_if_cast_from(origin, arguments);
-        }
-        if self.rules.disclosed_secondary_op == Some(op) {
-            return self.ready_disclosed_selection(origin, arguments);
-        }
-        if self.rules.disclosed_predict_op == Some(op) {
-            return self.start_shown_prediction(origin, arguments);
-        }
-        if self.rules.signed_prefix_predict_op == Some(op) {
-            return self.start_signed_prefix_prediction(origin, arguments);
-        }
-        if self.rules.optional_zone_move_op == Some(op) {
-            return self.offer_optional_zone_move(origin, arguments);
-        }
-        if self.rules.play_unit_copy_op == Some(op) {
-            return self.play_unit_copy_token(origin, arguments);
-        }
-        if self.rules.apply_unit_copy_op == Some(op) {
-            return self.apply_unit_copy_token(origin, arguments);
-        }
-        if self.rules.split_damage_op == Some(op) {
-            return self.start_split_damage(origin, arguments);
-        }
-        if self.rules.apply_paid_stat_op == Some(op) {
-            return self.apply_paid_stat(origin, arguments);
-        }
-        if self.rules.instructed_units.handles(op) {
-            return self.start_instructed_unit(origin, op, arguments);
-        }
-        if self.rules.next_card_discount_op == Some(op) {
-            return self.grant_next_card_discount(origin, arguments);
-        }
-        if self.rules.counter_energy_op == Some(op) {
-            return self.start_counter_energy(origin, arguments);
-        }
-        if self.rules.temporary_flow_op == Some(op) {
-            return self.grant_temporary_flow(origin, arguments);
-        }
-        if self.rules.token_producer_op == Some(op) {
-            return self.start_token_producer(origin, arguments);
-        }
-        if self.rules.showdown_recall_op == Some(op) {
-            return self
-                .resolve_showdown_recall(origin, arguments)
-                .map_err(|error| VmError::HostFailure(error.to_string()));
-        }
-        if self.rules.combat_might_bonus_op == Some(op) {
-            return self
-                .add_combat_might_bonus(origin, arguments)
-                .map_err(|error| VmError::HostFailure(error.to_string()));
-        }
-        if self.rules.spell_turn_lock_op == Some(op) {
-            return self
-                .counter_and_lock_spell_player(origin, arguments)
-                .map_err(|error| VmError::HostFailure(error.to_string()));
-        }
-        if self.rules.battlefield_gear_token_op == Some(op) {
-            return self.choose_battlefield_gear_token(origin, arguments);
-        }
-        if self.rules.watch_declared_death_op == Some(op) {
-            return self.watch_declared_death(origin, arguments);
-        }
-        if self.rules.weaponmaster_op == Some(op) {
-            return self.start_weaponmaster(origin, arguments);
-        }
-        if self.rules.borrow_gear_op == Some(op) {
-            return self.borrow_declared_gear(origin, arguments);
-        }
-        self.start_battlefield_exchange(origin, op, arguments)
+        Ok(step)
     }
 
     fn resume_dialect(
@@ -5057,41 +5100,19 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         payload: ResumePayload,
         answer: &ChoiceAnswer,
     ) -> std::result::Result<HostStep<()>, VmError> {
-        if self.equipment_copies.waiting_for(payload) {
-            return self
-                .resume_attachment_copy(origin, answer)
-                .map(equipment_copy::discard_outcome);
+        let active = self
+            .causal
+            .pending_dialect
+            .take()
+            .filter(|p| p.cause.source == origin.source && p.cause.chain_item == origin.chain_item)
+            .unwrap_or_else(|| self.make_active_cause(origin, None));
+        let step = self.with_active_cause(Some(active), |this| {
+            this.resume_dialect_inner(origin, op, payload, answer)
+        })?;
+        if matches!(step, HostStep::NeedChoice { .. }) {
+            self.causal.pending_dialect = Some(active);
         }
-        if self.rules.weaponmaster_op == Some(op) {
-            return self.resume_weaponmaster(origin, payload, answer);
-        }
-        if self.rules.counter_energy_op == Some(op) {
-            return self.resume_counter_energy(origin, payload, answer);
-        }
-        if self.rules.token_producer_op == Some(op) {
-            return self.resume_token_producer(origin, payload, answer);
-        }
-        if [
-            self.rules.disclosed_predict_op,
-            self.rules.signed_prefix_predict_op,
-        ]
-        .contains(&Some(op))
-        {
-            return self.resume_shown_prediction(origin, payload, answer);
-        }
-        if self.rules.optional_zone_move_op == Some(op) {
-            return self.resolve_optional_zone_move(origin, payload, answer);
-        }
-        if self.rules.action_observers.detach == Some(op) {
-            return self.resume_equipment_detach(origin, payload, answer);
-        }
-        if self.rules.split_damage_op == Some(op) {
-            return self.resume_split_damage(origin, payload, answer);
-        }
-        if self.rules.instructed_units.handles(op) {
-            return self.resume_instructed_unit(origin, payload, answer);
-        }
-        self.resume_battlefield_exchange(origin, op, payload, answer)
+        Ok(step)
     }
 
     fn register_trigger(
@@ -5219,6 +5240,183 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         origin: Origin,
         intent: VmIntent,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        let active = self.make_active_cause(origin, Some(intent.kind_name()));
+        let step = self.with_active_cause(Some(active), |this| this.emit_inner(origin, intent))?;
+        if matches!(step, HostStep::NeedChoice { .. }) {
+            self.causal.pending_vm_intent = Some(active);
+        }
+        Ok(step)
+    }
+
+    fn resume_intent(
+        &mut self,
+        origin: Origin,
+        payload: ResumePayload,
+        answer: &ChoiceAnswer,
+    ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        let active = self
+            .causal
+            .pending_vm_intent
+            .take()
+            .filter(|p| p.cause.source == origin.source && p.cause.chain_item == origin.chain_item)
+            .unwrap_or_else(|| self.make_active_cause(origin, None));
+        let step = self.with_active_cause(Some(active), |this| {
+            this.resume_intent_inner(origin, payload, answer)
+        })?;
+        if matches!(step, HostStep::NeedChoice { .. }) {
+            self.causal.pending_vm_intent = Some(active);
+        }
+        Ok(step)
+    }
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    fn resume_dialect_inner(
+        &mut self,
+        origin: Origin,
+        op: u16,
+        payload: ResumePayload,
+        answer: &ChoiceAnswer,
+    ) -> std::result::Result<HostStep<()>, VmError> {
+        if self.equipment_copies.waiting_for(payload) {
+            return self
+                .resume_attachment_copy(origin, answer)
+                .map(equipment_copy::discard_outcome);
+        }
+        if self.rules.weaponmaster_op == Some(op) {
+            return self.resume_weaponmaster(origin, payload, answer);
+        }
+        if self.rules.counter_energy_op == Some(op) {
+            return self.resume_counter_energy(origin, payload, answer);
+        }
+        if self.rules.token_producer_op == Some(op) {
+            return self.resume_token_producer(origin, payload, answer);
+        }
+        if [
+            self.rules.disclosed_predict_op,
+            self.rules.signed_prefix_predict_op,
+        ]
+        .contains(&Some(op))
+        {
+            return self.resume_shown_prediction(origin, payload, answer);
+        }
+        if self.rules.optional_zone_move_op == Some(op) {
+            return self.resolve_optional_zone_move(origin, payload, answer);
+        }
+        if self.rules.action_observers.detach == Some(op) {
+            return self.resume_equipment_detach(origin, payload, answer);
+        }
+        if self.rules.split_damage_op == Some(op) {
+            return self.resume_split_damage(origin, payload, answer);
+        }
+        if self.rules.instructed_units.handles(op) {
+            return self.resume_instructed_unit(origin, payload, answer);
+        }
+        self.resume_battlefield_exchange(origin, op, payload, answer)
+    }
+
+    fn start_dialect_inner(
+        &mut self,
+        origin: Origin,
+        op: u16,
+        arguments: &[tcg_ir::vm::Immediate],
+    ) -> std::result::Result<HostStep<()>, VmError> {
+        if self.rules.temporary_control_op == Some(op) {
+            return self.borrow_declared_unit(origin, arguments);
+        }
+        if self.rules.linked_banish.handles(op) {
+            return self.start_linked_banish(origin, op, arguments);
+        }
+        if self.rules.turn_operations.handles(op) {
+            return self.apply_turn_operation(origin, op, arguments);
+        }
+        if self.damage_operation(op) {
+            return self.register_damage_prevention(origin, op, arguments);
+        }
+        if self.rules.action_observers.reveal_top == Some(op) {
+            return self.reveal_top_and_draw_spell(origin, arguments);
+        }
+        if self.rules.action_observers.detach == Some(op) {
+            return self.start_equipment_detach(origin, arguments);
+        }
+        if self.rules.draw_from_origin_op == Some(op) {
+            return self.draw_if_cast_from(origin, arguments);
+        }
+        if self.rules.disclosed_secondary_op == Some(op) {
+            return self.ready_disclosed_selection(origin, arguments);
+        }
+        if self.rules.disclosed_predict_op == Some(op) {
+            return self.start_shown_prediction(origin, arguments);
+        }
+        if self.rules.signed_prefix_predict_op == Some(op) {
+            return self.start_signed_prefix_prediction(origin, arguments);
+        }
+        if self.rules.optional_zone_move_op == Some(op) {
+            return self.offer_optional_zone_move(origin, arguments);
+        }
+        if self.rules.play_unit_copy_op == Some(op) {
+            return self.play_unit_copy_token(origin, arguments);
+        }
+        if self.rules.apply_unit_copy_op == Some(op) {
+            return self.apply_unit_copy_token(origin, arguments);
+        }
+        if self.rules.split_damage_op == Some(op) {
+            return self.start_split_damage(origin, arguments);
+        }
+        if self.rules.apply_paid_stat_op == Some(op) {
+            return self.apply_paid_stat(origin, arguments);
+        }
+        if self.rules.instructed_units.handles(op) {
+            return self.start_instructed_unit(origin, op, arguments);
+        }
+        if self.rules.next_card_discount_op == Some(op) {
+            return self.grant_next_card_discount(origin, arguments);
+        }
+        if self.rules.counter_energy_op == Some(op) {
+            return self.start_counter_energy(origin, arguments);
+        }
+        if self.rules.temporary_flow_op == Some(op) {
+            return self.grant_temporary_flow(origin, arguments);
+        }
+        if self.rules.token_producer_op == Some(op) {
+            return self.start_token_producer(origin, arguments);
+        }
+        if self.rules.showdown_recall_op == Some(op) {
+            return self
+                .resolve_showdown_recall(origin, arguments)
+                .map_err(|error| VmError::HostFailure(error.to_string()));
+        }
+        if self.rules.combat_might_bonus_op == Some(op) {
+            self.record_stat_change_cause();
+            return self
+                .add_combat_might_bonus(origin, arguments)
+                .map_err(|error| VmError::HostFailure(error.to_string()));
+        }
+        if self.rules.spell_turn_lock_op == Some(op) {
+            return self
+                .counter_and_lock_spell_player(origin, arguments)
+                .map_err(|error| VmError::HostFailure(error.to_string()));
+        }
+        if self.rules.battlefield_gear_token_op == Some(op) {
+            return self.choose_battlefield_gear_token(origin, arguments);
+        }
+        if self.rules.watch_declared_death_op == Some(op) {
+            return self.watch_declared_death(origin, arguments);
+        }
+        if self.rules.weaponmaster_op == Some(op) {
+            return self.start_weaponmaster(origin, arguments);
+        }
+        if self.rules.borrow_gear_op == Some(op) {
+            return self.borrow_declared_gear(origin, arguments);
+        }
+        self.start_battlefield_exchange(origin, op, arguments)
+    }
+
+    fn emit_inner(
+        &mut self,
+        origin: Origin,
+        intent: VmIntent,
+    ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
         if let VmIntent::Attach {
             relation,
             attachment,
@@ -5306,6 +5504,11 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
                 .is_some_and(|zone| self.zones().is_concealed(self.world(), zone))
             && pack_symbol(self.pack, "zone", "hand") == Some(*zone_kind)
         {
+            if let Some(target_card) = self.entity_card_def(*card)
+                && let Some(owner) = self.owner(*card)
+            {
+                self.observe_causal_answer("return_to_owner", None, *card, target_card, owner);
+            }
             let result = self
                 .return_to_owners(origin.actor, cards, *zone_kind)
                 .map_err(|error| VmError::HostFailure(error.to_string()))?;
@@ -5549,7 +5752,7 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             .map_err(|error: Box<dyn Error + Send + Sync>| VmError::HostFailure(error.to_string()))
     }
 
-    fn resume_intent(
+    fn resume_intent_inner(
         &mut self,
         origin: Origin,
         payload: ResumePayload,
@@ -5613,10 +5816,20 @@ fn board_event(
     actor: SeatId,
     subject: Option<EntityRef>,
 ) -> Event<Committed<'static>> {
+    board_event_caused(kind, actor, subject, None)
+}
+
+fn board_event_caused(
+    kind: EventKind,
+    actor: SeatId,
+    subject: Option<EntityRef>,
+    cause: Option<EventCause>,
+) -> Event<Committed<'static>> {
     Event {
         kind,
         intent_kind: IntentKind(kind.0),
         actor: Some(actor),
+        cause,
         audience: tcg_core::SeatMask::from_bits(3),
         timing: TimingFlag::Last,
         payload: Committed {
@@ -5627,5 +5840,25 @@ fn board_event(
             ..Committed::default()
         },
         lki: Vec::new(),
+    }
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    #[inline]
+    pub(super) fn caused_board_event(
+        &self,
+        kind: EventKind,
+        actor: SeatId,
+        subject: Option<EntityRef>,
+        fallback_source: Option<EntityRef>,
+    ) -> Event<Committed<'static>> {
+        let cause = self.current_event_cause().or_else(|| {
+            fallback_source.map(|source| EventCause {
+                actor,
+                source,
+                chain_item: None,
+            })
+        });
+        board_event_caused(kind, actor, subject, cause)
     }
 }

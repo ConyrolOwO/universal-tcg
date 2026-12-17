@@ -142,7 +142,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(event) = self.event_kind(ENDING_EMPOWER) else {
             return Err(invalid());
         };
-        let event = board_event(event, origin.actor, Some(target));
+        let event = self.caused_board_event(event, origin.actor, Some(target), Some(origin.source));
         let captures = self
             .rules
             .triggers
@@ -175,7 +175,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let kind = self
             .event_kind("scheduled_ending_ability")
             .ok_or_else(|| VmError::HostFailure("missing scheduled ending event".into()))?;
-        let event = board_event(kind, origin.actor, Some(origin.source));
+        let event =
+            self.caused_board_event(kind, origin.actor, Some(origin.source), Some(origin.source));
         let captures = self
             .rules
             .triggers

@@ -112,6 +112,7 @@ fn event(
         kind: EventKind(symbol(pack, "event", kind) as u16),
         intent_kind: IntentKind(0),
         actor: Some(actor),
+        cause: None,
         audience: ALL,
         timing: TimingFlag::Last,
         payload: Committed {

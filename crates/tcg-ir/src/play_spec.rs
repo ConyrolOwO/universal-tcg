@@ -3355,6 +3355,7 @@ mod tests {
             kind: EventKind(17),
             intent_kind: IntentKind(3),
             actor: Some(SeatId::new(0).unwrap()),
+            cause: None,
             audience: Default::default(),
             timing: TimingFlag::Last,
             payload: (),

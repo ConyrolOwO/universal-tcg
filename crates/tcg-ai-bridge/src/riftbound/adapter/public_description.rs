@@ -802,6 +802,7 @@ mod tests {
                     kind: EventKind(kind),
                     intent_kind: IntentKind(kind),
                     actor: Some(actor),
+                    cause: None,
                     audience: SeatMask::from_bits(3),
                     timing: TimingFlag::Last,
                     payload: Committed {

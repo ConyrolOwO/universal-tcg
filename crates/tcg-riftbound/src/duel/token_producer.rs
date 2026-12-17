@@ -255,6 +255,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     ready: false,
                 };
                 let play = TokenRequest::from_intent(&intent, None).map_err(producer_host_error)?;
+                self.causal
+                    .record_token_producer(id.get(), self.causal.active);
                 self.token_plays
                     .enqueue(self.pack, &mut self.entry.world, zones, id, play, false)
                     .map_err(producer_host_error)?;

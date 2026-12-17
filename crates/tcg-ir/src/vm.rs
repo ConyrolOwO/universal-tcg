@@ -116,6 +116,40 @@ pub struct Origin {
     pub chain_item: Option<u32>,
 }
 
+impl Origin {
+    #[inline]
+    pub const fn to_event_cause(self) -> tcg_core::events::EventCause {
+        tcg_core::events::EventCause {
+            actor: self.actor,
+            source: self.source,
+            chain_item: self.chain_item,
+        }
+    }
+
+    #[inline]
+    pub const fn from_event_cause(cause: tcg_core::events::EventCause) -> Self {
+        Self {
+            actor: cause.actor,
+            source: cause.source,
+            chain_item: cause.chain_item,
+        }
+    }
+}
+
+impl From<Origin> for tcg_core::events::EventCause {
+    #[inline]
+    fn from(origin: Origin) -> Self {
+        origin.to_event_cause()
+    }
+}
+
+impl From<tcg_core::events::EventCause> for Origin {
+    #[inline]
+    fn from(cause: tcg_core::events::EventCause) -> Self {
+        Self::from_event_cause(cause)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeclarationRef {
     pub slot: u32,

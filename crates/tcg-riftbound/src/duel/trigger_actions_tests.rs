@@ -296,6 +296,7 @@ fn recurve_attack<'p>(
         kind: EventKind(pack_symbol(duel.pack, "event", "attack").unwrap() as u16),
         intent_kind: IntentKind(0),
         actor: Some(A),
+        cause: None,
         audience: SeatMask::from_bits(3),
         timing: TimingFlag::Last,
         payload: Committed {

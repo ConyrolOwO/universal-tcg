@@ -238,7 +238,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if immediate && !self.rules.triggers.card_observes(play.definition, kind) {
                 continue;
             }
-            let basis = board_event(kind, actor, None);
+            let basis = self.caused_board_event(kind, actor, None, Some(play.object));
             let event = Event {
                 payload: Committed {
                     subject: Some(subject),
@@ -265,8 +265,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if immediate {
                 self.apply_immediate_entry(captures, play.object)?;
             } else {
+                self.observe_causal_event_and_triggers(&event, &captures);
                 captured.extend(captures);
+                let pending_start = self.pending_triggers.len();
                 self.capture_delayed_event(&event)?;
+                self.observe_causal_triggers_only(&event, pending_start);
             }
         }
         Ok(captured)

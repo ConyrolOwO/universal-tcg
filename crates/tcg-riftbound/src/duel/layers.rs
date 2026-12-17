@@ -296,6 +296,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let view = self.view();
         let mut additions = Vec::new();
+        let mut modified_targets = Vec::new();
         let mut count = 0;
         for &target in targets {
             if view.has_card_type(target, *card_type) != Some(true)
@@ -316,6 +317,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     card_type: *card_type,
                 });
             }
+            if !grants.is_empty() && !modified_targets.contains(&target) {
+                modified_targets.push(target);
+            }
             count += 1;
         }
         if let Some(temporary) = pack_symbol(self.pack, "keyword", "Temporary") {
@@ -332,6 +336,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         self.facts.grant_keywords(additions);
+        self.observe_causal_modify_targets(&modified_targets);
         Ok(applied(count, None))
     }
 
@@ -407,8 +412,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             modifier,
             VmModifier::AddType(kind) if pack_symbol(self.pack, "card_type", "unit") == Some(kind)
         );
+        let is_set_stat = matches!(modifier, VmModifier::SetStat { .. });
+        let operation = layer_operation(self.pack, modifier)?;
+        let is_positive = causal::is_positive_layer_op(&operation);
         rules.push(LayerRule {
-            layer: if matches!(modifier, VmModifier::SetStat { .. }) {
+            layer: if is_set_stat {
                 u8::try_from(
                     pack_symbol(self.pack, "layer", "set_might")
                         .ok_or(MatchError::MissingSymbol("set_might"))?,
@@ -420,11 +428,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             source: Some(source),
             duration: LayerDuration::Ongoing,
             predicate: LayerPredicate::Entity(target),
-            operation: layer_operation(self.pack, modifier)?,
+            operation,
         });
         self.install_board_layers(rules.iter().cloned())?;
         self.runtime_layers = rules;
         self.layer_sequence = sequence;
+        if is_positive {
+            let actor = self
+                .controller(source)
+                .unwrap_or_else(|| self.turn.active());
+            self.observe_causal_modify_explicit(false, actor, source, None, target);
+            self.record_stat_change_cause();
+        } else {
+            self.record_sweep_cause();
+        }
         if becomes_unit
             && let Some(relation) = self.rules.action_observers.attached
             && let Some(host) = self.facts.relation_target(relation, target)
@@ -452,9 +469,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             let mut count = 0;
             for &object in targets {
-                if !self.is_live(object) || self.controller(object) == Some(player) {
+                let Some(prev_controller) = self.controller(object) else {
+                    continue;
+                };
+                if !self.is_live(object) || prev_controller == player {
                     continue;
                 }
+                let def = self.entity_card_def(object);
                 let world = &mut self.entry.world;
                 let mark = world.begin()?;
                 if let Err(error) = world.set_controller(object.entity, player) {
@@ -462,10 +483,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     return Err(error.into());
                 }
                 world.commit(mark)?;
+                if let Some(def) = def {
+                    self.observe_causal_answer(
+                        "set_controller",
+                        None,
+                        object,
+                        def,
+                        prev_controller,
+                    );
+                }
                 count += 1;
             }
             self.refresh_witness_layers()?;
             self.board_resolution.affects_lethality(player);
+            self.record_sweep_cause();
             return Ok(applied(count, None));
         }
         if modifier == VmModifier::RestrictOpponentTargeting {
@@ -473,12 +504,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return Err(VmError::Malformed("unsupported target restriction duration").into());
             }
             let mut count = 0;
+            let mut protected = Vec::new();
             for (index, &target) in targets.iter().enumerate() {
                 if self.is_live(target) && !targets[..index].contains(&target) {
                     self.facts.protect_from_opponent_targeting(target);
+                    protected.push(target);
                     count += 1;
                 }
             }
+            self.observe_causal_modify_targets(&protected);
             return Ok(applied(count, None));
         }
         let operation = layer_operation(self.pack, modifier)?;
@@ -514,10 +548,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .collect();
         let count = i32::try_from(rules.len())?;
         if count > 0 {
+            let positive_targets: Vec<EntityRef> = rules
+                .iter()
+                .filter_map(|rule| {
+                    match (
+                        &rule.predicate,
+                        causal::is_positive_layer_op(&rule.operation),
+                    ) {
+                        (&LayerPredicate::Entity(target), true) => Some(target),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let has_negative = rules
+                .iter()
+                .any(|rule| !causal::is_positive_layer_op(&rule.operation));
             self.install_board_layers(self.runtime_layers.iter().chain(&rules).cloned())?;
             self.runtime_layers.extend(rules);
             self.layer_sequence = sequence;
             self.board_resolution.affects_lethality(self.turn.active());
+            if !positive_targets.is_empty() {
+                self.record_stat_change_cause();
+            }
+            if has_negative {
+                self.record_sweep_cause();
+            }
+            self.observe_causal_modify_targets(&positive_targets);
         }
         Ok(applied(count, None))
     }

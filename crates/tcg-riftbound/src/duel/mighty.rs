@@ -80,9 +80,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 {
                     for &(threshold, kind) in &tracker.thresholds {
                         if before < threshold && threshold <= might {
-                            let mut event = board_event(kind, controller, Some(unit));
-                            event.payload.amount = Some(might);
-                            crossings.push(event);
+                            crossings.push((kind, controller, unit, might));
                         }
                     }
                 }
@@ -92,8 +90,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .as_mut()
             .expect("a Mighty tracker has just been read")
             .previous = values;
-        crossings.iter().try_fold(0, |total, event| {
-            Ok(total + self.capture_event(event, |_, _| 0)?)
-        })
+        crossings
+            .into_iter()
+            .try_fold(0, |total, (kind, controller, unit, might)| {
+                let mut event = if self.current_event_cause().is_some() {
+                    self.caused_board_event(kind, controller, Some(unit), Some(unit))
+                } else if let Some((aura_actor, aura_source)) = self.find_static_might_cause(unit) {
+                    board_event_caused(
+                        kind,
+                        controller,
+                        Some(unit),
+                        Some(EventCause {
+                            actor: aura_actor,
+                            source: aura_source,
+                            chain_item: None,
+                        }),
+                    )
+                } else {
+                    self.caused_board_event(kind, controller, Some(unit), Some(unit))
+                };
+                event.payload.amount = Some(might);
+                Ok(total + self.capture_event(&event, |_, _| 0)?)
+            })
     }
 }

@@ -124,6 +124,7 @@ impl<'p> Fixture<'p> {
             kind: EventKind(pack_symbol(self.pack, "event", name).unwrap() as u16),
             intent_kind: IntentKind(0),
             actor: Some(actor),
+            cause: None,
             audience: BOTH,
             timing: TimingFlag::Last,
             payload: Committed {

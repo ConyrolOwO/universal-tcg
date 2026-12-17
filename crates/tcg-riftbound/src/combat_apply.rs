@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fmt};
 use tcg_core::{
     CardDefId, EntityRef, IncarnationChange, Location, SeatId, SeatMask, WorldError, WorldState,
     ZoneId,
-    events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
+    events::{Event, EventCause, EventKind, IntentKind, LkiSnapshot, TimingFlag},
     play::ResourcePools,
 };
 use tcg_ir::{
@@ -167,6 +167,11 @@ impl CombatReceipt {
             kind: self.death_event,
             intent_kind: IntentKind(self.death_event.0),
             actor: Some(death.before.controller()),
+            cause: Some(EventCause {
+                actor: death.before.controller(),
+                source: death.before.lki.entity,
+                chain_item: None,
+            }),
             audience: ALL,
             timing: TimingFlag::Last,
             payload: death,

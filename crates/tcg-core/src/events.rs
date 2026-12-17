@@ -18,10 +18,18 @@ pub struct IntentKind(pub u16);
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct EventKind(pub u16);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EventCause {
+    pub actor: SeatId,
+    pub source: EntityRef,
+    pub chain_item: Option<u32>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Intent<P> {
     pub kind: IntentKind,
     pub actor: Option<SeatId>,
+    pub cause: Option<EventCause>,
     pub payload: P,
 }
 
@@ -392,6 +400,7 @@ pub enum TimingFlag {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventDraft<E> {
     pub kind: EventKind,
+    pub cause: Option<EventCause>,
     pub audience: SeatMask,
     pub timing: TimingFlag,
     pub payload: E,
@@ -402,6 +411,7 @@ pub struct Event<E> {
     pub kind: EventKind,
     pub intent_kind: IntentKind,
     pub actor: Option<SeatId>,
+    pub cause: Option<EventCause>,
     pub audience: SeatMask,
     pub timing: TimingFlag,
     pub payload: E,
@@ -663,6 +673,7 @@ pub fn commit_intent<P, E, T, L: LedgerSink<E>>(
         .collect::<Result<Vec<_>, _>>()?;
     let actor = prepared.intent.actor;
     let intent_kind = prepared.intent.kind;
+    let intent_cause = prepared.intent.cause;
     let mark = world.begin().map_err(CommitError::World)?;
     let mut context = CommitContext {
         world,
@@ -680,6 +691,7 @@ pub fn commit_intent<P, E, T, L: LedgerSink<E>>(
         kind: draft.kind,
         intent_kind,
         actor,
+        cause: draft.cause.or(intent_cause),
         audience: draft.audience,
         timing: draft.timing,
         payload: draft.payload,
@@ -758,6 +770,7 @@ mod tests {
         Intent {
             kind: IntentKind(1),
             actor,
+            cause: None,
             payload,
         }
     }
@@ -916,6 +929,7 @@ mod tests {
     fn draft(audience: SeatMask, timing: TimingFlag) -> EventDraft<()> {
         EventDraft {
             kind: EventKind(7),
+            cause: None,
             audience,
             timing,
             payload: (),
@@ -1137,5 +1151,79 @@ mod tests {
                 .collect::<Vec<_>>(),
             [TriggerId(9)]
         );
+    }
+
+    #[test]
+    fn commit_intent_propagates_intent_cause_and_allows_draft_override() {
+        let Fixture {
+            mut world,
+            entity,
+            controller,
+            ..
+        } = fixture();
+        let rules = ReplacementRules::new(&[]).unwrap();
+        let triggers = TriggerCollector::new(&[]);
+        let mut ledger = FullLedger::default();
+        let cause = EventCause {
+            actor: controller,
+            source: entity,
+            chain_item: Some(42),
+        };
+        let prepared = ready(
+            rules
+                .start(
+                    &world,
+                    Intent {
+                        kind: IntentKind(3),
+                        actor: Some(controller),
+                        cause: Some(cause),
+                        payload: (),
+                    },
+                )
+                .unwrap(),
+        );
+        let inherited = commit_intent(
+            &mut world,
+            prepared,
+            &[],
+            |_, _| Ok::<_, WorldError>(draft(SeatMask::one(controller), TimingFlag::Last)),
+            &mut ledger,
+            &triggers,
+        )
+        .unwrap();
+        assert_eq!(inherited.event.cause, Some(cause));
+
+        let override_cause = EventCause {
+            chain_item: None,
+            ..cause
+        };
+        let prepared = ready(
+            rules
+                .start(
+                    &world,
+                    Intent {
+                        kind: IntentKind(4),
+                        actor: Some(controller),
+                        cause: Some(cause),
+                        payload: (),
+                    },
+                )
+                .unwrap(),
+        );
+        let overridden = commit_intent(
+            &mut world,
+            prepared,
+            &[],
+            |_, _| {
+                Ok::<_, WorldError>(EventDraft {
+                    cause: Some(override_cause),
+                    ..draft(SeatMask::one(controller), TimingFlag::Last)
+                })
+            },
+            &mut ledger,
+            &triggers,
+        )
+        .unwrap();
+        assert_eq!(overridden.event.cause, Some(override_cause));
     }
 }

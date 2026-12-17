@@ -535,6 +535,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 remaining,
                 source,
             });
+            self.observe_causal_modify_targets(&[*target]);
         }
         Ok(HostStep::Complete(()))
     }

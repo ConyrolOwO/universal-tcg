@@ -92,7 +92,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !self.rules.triggers.card_observes(card, kind) {
             return Ok(());
         }
-        let mut receipt = board_event(kind, event.actor.unwrap_or(self.turn.active()), None);
+        let mut receipt = self.caused_board_event(
+            kind,
+            event.actor.unwrap_or(self.turn.active()),
+            None,
+            event.cause.map(|c| c.source),
+        );
+        receipt.cause = event.cause.or(receipt.cause);
         receipt.payload.subject = event.payload.subject;
         receipt.payload.from = event.payload.from;
         receipt.payload.to = event.payload.to;

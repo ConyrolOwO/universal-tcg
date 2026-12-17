@@ -346,6 +346,7 @@ fn successive_optional_trigger_order() {
             kind: EventKind(kind),
             intent_kind: IntentKind(kind),
             actor: Some(A),
+            cause: None,
             audience: SeatMask::from_bits(3),
             timing: TimingFlag::Last,
             payload: Committed {

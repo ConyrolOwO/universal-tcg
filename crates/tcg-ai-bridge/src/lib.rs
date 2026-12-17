@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod common;
 pub mod mcts;
 pub mod riftbound;
+pub mod synergy;
 pub mod tactical_bot;
 pub mod v4;
 

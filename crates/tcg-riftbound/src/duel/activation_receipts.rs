@@ -107,7 +107,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(kind) = self.event_kind("completed_activation") else {
             return Ok(());
         };
-        let mut event = board_event(kind, activation.paid.actor, Some(activation.paid.source));
+        let mut event = self.caused_board_event(
+            kind,
+            activation.paid.actor,
+            Some(activation.paid.source),
+            Some(activation.paid.source),
+        );
         event.payload.amount = activation.base_energy;
         self.capture_event(&event, |_, _| 0)?;
         Ok(())

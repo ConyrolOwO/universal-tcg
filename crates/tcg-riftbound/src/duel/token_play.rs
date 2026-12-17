@@ -1031,8 +1031,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if entry.kind == DeploymentKind::Unit {
             self.queue_move_contest(entry.actor, entry.destination);
         }
-        self.capture_completed_board_play(play, entry, None)?;
-        self.capture_copy_token(token, entry.object)?;
+        let producer_cause = self.causal.lookup_token_producer(token.producer.get());
+        self.with_active_cause(producer_cause, |this| -> Result<()> {
+            this.capture_completed_board_play(play, entry, None)?;
+            this.capture_copy_token(token, entry.object)
+        })?;
+        self.observe_live_static_modifiers();
         self.rebuild_observers(None)?;
         Ok(ChainProgress::CleaningUp {
             id,
@@ -1049,6 +1053,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         unit_play_restricted: bool,
     ) -> Result<VmOutcome> {
         let producer = self.token_producer(origin)?;
+        self.causal
+            .record_token_producer(producer.get(), self.causal.active);
         let request = TokenRequest::from_intent(intent, locked_zone)?;
         let unit_play_restricted = unit_play_restricted
             || self.view().restricts_site_action(
@@ -1072,6 +1078,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         request: TokenChoiceRequest,
     ) -> Result<VmOutcome> {
         let producer = self.token_producer(origin)?;
+        self.causal
+            .record_token_producer(producer.get(), self.causal.active);
         Ok(self.token_plays.enqueue_choose_legal(
             self.pack,
             &mut self.entry.world,

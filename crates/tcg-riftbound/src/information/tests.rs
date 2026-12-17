@@ -437,6 +437,7 @@ fn v136_scuttle_death_requires_private_opponent_before_chain_and_executes_archiv
         kind: EventKind(pack_symbol(pack.body, "event", "unit_dies").unwrap() as u16),
         intent_kind: IntentKind(0),
         actor: Some(B),
+        cause: None,
         audience: BOTH,
         timing: TimingFlag::Last,
         payload: Committed {

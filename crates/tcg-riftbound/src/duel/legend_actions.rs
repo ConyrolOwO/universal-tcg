@@ -237,7 +237,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     ..Committed::default()
                 },
                 lki: vec![before],
-                ..board_event(kind, state.controller, None)
+                ..self.caused_board_event(kind, state.controller, None, Some(added.source))
             };
             self.capture_death_event(
                 &event,
@@ -275,7 +275,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .or_else(|| self.world().entity(source.entity))
             && crate::has_type(&self.pack.cards[state.definition.0 as usize], gear)
         {
-            let mut event = board_event(kind, actor, None);
+            let mut event = self.caused_board_event(kind, actor, None, Some(source));
             event.lki.extend(before);
             event.payload.subject = Some(TriggerSubject {
                 object: source,
@@ -306,7 +306,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             {
                 seen.push(target);
                 if seen.len() == 3 {
-                    self.capture_event(&board_event(kind, actor, None), |_, _| 0)?;
+                    self.capture_event(
+                        &self.caused_board_event(kind, actor, None, seen.first().copied()),
+                        |_, _| 0,
+                    )?;
                     break;
                 }
             }
@@ -322,7 +325,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if let Some(kind) = self.event_kind("orientation_changed")
             && let Some(controller) = self.controller(source)
         {
-            let mut event = board_event(kind, actor, None);
+            let mut event = self.caused_board_event(kind, actor, None, Some(source));
             event.payload.subject = Some(TriggerSubject {
                 object: source,
                 controller,

@@ -59,6 +59,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     || matches!(&entry.payload, Item::Spell(spell)
                         if self.view().restricts_action_on(entry.controller, spell.paid.source, spell.paid.source, "counter_spell"))
             });
+        let target_info = self
+            .turn
+            .priority()
+            .chain()
+            .iter()
+            .find(|entry| entry.id.get() == item)
+            .and_then(|entry| {
+                let (entity, def) = match &entry.payload {
+                    Item::Spell(spell) => (spell.paid.source, Some(spell.definition)),
+                    Item::Deployment(dep) => (dep.paid.source, Some(dep.definition)),
+                    Item::Trigger { prepared, .. } => (
+                        prepared.capture.origin.source,
+                        Some(prepared.capture.donor_definition),
+                    ),
+                    Item::Activation(act) => (act.paid.source, Some(act.definition)),
+                    Item::Token(tok) => (tok.object, self.entity_card_def(tok.object)),
+                };
+                def.map(|card| (entity, card, entry.controller))
+            });
         let outcome = self.rules.spells.counter(
             &mut self.entry.world,
             self.turn.priority_mut(),
@@ -67,6 +86,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         )?;
         if matches!(outcome, Some(CounterResult::Removed { .. })) {
             self.facts.fury_spell_targets.remove(&item);
+            if let Some((target_entity, target_card, target_controller)) = target_info {
+                self.observe_causal_answer(
+                    "counter_chain_item",
+                    None,
+                    target_entity,
+                    target_card,
+                    target_controller,
+                );
+            }
         }
         Ok(outcome)
     }

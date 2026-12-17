@@ -2409,33 +2409,38 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .turn
             .priority_mut()
             .announce(choice.actor, timing, Item::Activation(item))?;
+        self.causal.record_chain_card(id.get(), definition);
         if let Some(usage) = usage {
             self.usage = usage;
         }
         if disempowered {
             self.refresh_witness_layers()?;
         }
-        if let Some((_, donor)) = donor
-            && donor != choice.source
-        {
-            self.capture_orientation_change(choice.actor, donor)?;
-        }
-        if !destroy
-            && was_ready
-            && self
-                .entry
-                .world
-                .resolve_entity(choice.source)
-                .is_some_and(|source| source.orientation == EXHAUSTED)
-        {
-            self.capture_orientation_change(choice.actor, choice.source)?;
-        }
-        if equipment == Some(EquipPrice::Exhaust)
-            && let Some(host) = target
-        {
-            self.capture_orientation_change(choice.actor, host)?;
-        }
-        self.capture_gear_activation(choice.actor, choice.source)?;
+        let act_cause = self.make_entity_cause(choice.actor, choice.source, Some(id.get()));
+        self.with_active_cause(Some(act_cause), |this| -> Result<()> {
+            if let Some((_, donor)) = donor
+                && donor != choice.source
+            {
+                this.capture_orientation_change(choice.actor, donor)?;
+            }
+            if !destroy
+                && was_ready
+                && this
+                    .entry
+                    .world
+                    .resolve_entity(choice.source)
+                    .is_some_and(|source| source.orientation == EXHAUSTED)
+            {
+                this.capture_orientation_change(choice.actor, choice.source)?;
+            }
+            if equipment == Some(EquipPrice::Exhaust)
+                && let Some(host) = target
+            {
+                this.capture_orientation_change(choice.actor, host)?;
+            }
+            this.capture_gear_activation(choice.actor, choice.source)?;
+            Ok(())
+        })?;
         Ok(PrioritySubmission::Activation(id))
     }
 

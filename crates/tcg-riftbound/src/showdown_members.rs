@@ -5,7 +5,7 @@ use std::fmt;
 use tcg_core::{
     CardDefId, EntityRef, SeatId, SeatMask, WorldState, ZoneId,
     derived::{LayerDuration, LayerOp, LayerPredicate, LayerRule},
-    events::{Event, EventKind, IntentKind, TimingFlag},
+    events::{Event, EventCause, EventKind, IntentKind, TimingFlag},
 };
 use tcg_ir::{
     eval::ExprHost,
@@ -310,6 +310,11 @@ impl<'p> ShowdownMemberRules<'p> {
                     kind,
                     intent_kind: IntentKind(kind.0),
                     actor: Some(controller),
+                    cause: Some(EventCause {
+                        actor: controller,
+                        source: object,
+                        chain_item: None,
+                    }),
                     audience: SeatMask::from_bits(3),
                     timing: TimingFlag::Last,
                     payload: Committed {

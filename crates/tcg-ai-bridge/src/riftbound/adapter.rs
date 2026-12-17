@@ -277,7 +277,7 @@ pub(crate) fn rune_representatives<R: RngSource + Clone>(
     groups
 }
 
-fn candidate_native_indices<R: RngSource + Clone>(
+pub(crate) fn candidate_native_indices<R: RngSource + Clone>(
     session: &RiftboundSession<'_, R>,
     pack: &LoadedPack,
     request: SessionRequest,

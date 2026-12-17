@@ -18,6 +18,7 @@ use tcg_db::{
     releases::publish_release,
     rule_blobs::migrate_rule_blobs,
     snapshots::build_snapshots,
+    synergy::export::{export_synergy_from_files, write_synergy_outputs},
     v136::{
         EditorialAuditInputs, MigrationInputs, YamlAuditInputs, audit_v136_editorial,
         audit_v136_yaml, describe_v136_yaml_cards, export_v136_yaml_ledger, migrate_v136,
@@ -41,7 +42,8 @@ const USAGE: &str = "用法:
   tcg-db export-v136-yaml-ledger <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <historical-coverage.json> <attested-coverage-sha256> <attested-pack-sha256>
   tcg-db describe-v136-yaml <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <card-id>...
   tcg-db audit-v136-editorial <legacy.sqlite3> <legacy-release-id> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <cards-directory> <reviewed-manifest.yaml> <reviewed-manifest-sha256> <witness-root> [<historical-ledger.json> <attested-ledger-sha256>] [--dialect-capabilities <native-capabilities.yaml> <attested-capabilities-sha256>]
-  tcg-db migrate-v136 <legacy.sqlite3> <legacy-release-id> <legacy-project> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output-directory>";
+  tcg-db migrate-v136 <legacy.sqlite3> <legacy-release-id> <legacy-project> <catalog.sqlite3> <snapshot-id> <schema-dict.yaml> <output-directory>
+  tcg-db export-synergy <frozen.tcgpak> <schema-dict.yaml> <intent-events.yaml> <dialect-op-signatures.yaml> <cards-directory> <output.synergy.bin> [<summary.json>] [<signatures.json>]";
 
 fn main() -> ExitCode {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
@@ -127,6 +129,48 @@ fn main() -> ExitCode {
             })())
         }
         [command, path] if command == "inspect-pack" => cli_result(inspect_pack(Path::new(path))),
+        [
+            command,
+            pack_path,
+            schema_dict,
+            intent_events,
+            dialect_ops,
+            cards_dir,
+            output_sidecar,
+            optional @ ..,
+        ] if command == "export-synergy" && optional.len() <= 2 => cli_result((|| {
+            let started = Instant::now();
+            let bundle = export_synergy_from_files(
+                Path::new(pack_path),
+                Path::new(schema_dict),
+                Path::new(intent_events),
+                Path::new(dialect_ops),
+                Path::new(cards_dir),
+            )?;
+            let summary_path = optional.first().map(Path::new);
+            let signatures_path = optional.get(1).map(Path::new);
+            write_synergy_outputs(
+                &bundle,
+                Path::new(output_sidecar),
+                summary_path,
+                signatures_path,
+            )?;
+            println!(
+                "{} · {} 张卡（卡池可打出 {} 张）· 非零协同单元 {} ({:.2}%) · SPECIFIC 单元 {} · LOOP 边 {} · 逃生舱卡 {} 张 · {} 字节 · SHA-256 {} · {:.1} ms",
+                bundle.meta.game_id,
+                bundle.meta.card_count,
+                bundle.report.summary.playable_pool_cards,
+                bundle.report.summary.non_zero_cells,
+                bundle.report.summary.overall_non_zero_density * 100.0,
+                bundle.report.summary.specific_cells,
+                bundle.report.summary.loop_directed_edges,
+                bundle.report.summary.escape_hatch_cards,
+                bundle.sidecar_bytes.len(),
+                bundle.meta.pack_sha256,
+                started.elapsed().as_secs_f64() * 1000.0,
+            );
+            Ok(())
+        })()),
         [
             command,
             source,
