@@ -772,6 +772,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.facts.attached_this_turn.insert(gear);
         self.refresh_witness_layers()?;
         self.board_resolution.affects_lethality(actor);
+        self.record_stat_change_cause();
+        self.record_sweep_cause();
+        self.observe_causal_modify_explicit(false, actor, gear, None, host);
         self.rebuild_observers(None)?;
         // The Equipment tag still applies while the attached card's Equip
         // ability is inactive. The attaching player may differ from the host's controller.
@@ -783,13 +786,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .and_then(|card| crate::board_view::printed_list(self.pack, card, "tags"))
                 .is_some_and(|tags| tags.contains(&"Equipment"))
         {
-            let mut event = board_event(kind, actor, None);
+            let mut event = self.caused_board_event(kind, actor, None, Some(gear));
             event.payload.subject = Some(TriggerSubject {
                 object: host,
                 controller,
             });
             self.capture_event(&event, |_, _| 0)?;
         }
+        self.observe_live_static_modifiers();
         Ok(applied(1, Some(destination)))
     }
 }

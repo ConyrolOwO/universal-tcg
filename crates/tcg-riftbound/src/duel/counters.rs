@@ -46,6 +46,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         if Some(counter) == pack_symbol(self.pack, "counter", "double_damage") {
             let mut added = 0;
+            let mut modified = Vec::new();
             for &target in targets {
                 if let Some(prior) = self.view().counter(target, counter) {
                     self.facts.set_counter(
@@ -53,9 +54,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         counter,
                         prior.saturating_add(i32::from(amount)),
                     );
+                    if amount > 0 {
+                        modified.push(target);
+                    }
                     added += 1;
                 }
             }
+            self.observe_causal_modify_targets(&modified);
             return Ok(applied(added, None));
         }
         if Some(counter) != pack_symbol(self.pack, "counter", "buff") {
@@ -98,12 +103,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             },
             Duration::Static,
         )?;
+        let grant_active = self
+            .causal
+            .active
+            .or_else(|| Some(self.make_active_cause(origin, None)));
         for &target in &fresh {
             self.facts.set_counter(target, counter, 1);
             self.facts.buff_layers.insert(target, self.layer_sequence);
+            self.causal.record_buff_grant(target, grant_active);
         }
         if self.facts.buff_bonus != [0; 2] {
             self.refresh_witness_layers()?;
+        }
+        if !fresh.is_empty() {
+            self.record_stat_change_cause();
         }
         if let Some(kind) = self.event_kind("unit_buffed") {
             for target in fresh {
@@ -119,7 +132,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         }),
                         ..Committed::default()
                     },
-                    ..board_event(kind, origin.actor, None)
+                    ..self.caused_board_event(kind, origin.actor, None, Some(target))
                 };
                 self.capture_event(&event, |_, _| 0)?;
             }
@@ -137,10 +150,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             });
         }
         self.facts.set_counter(target, buff, 0);
+        let grant_cause = self.causal.take_buff_grant(target);
         if let Some(actor) = self.controller(target)
             && let Some(kind) = self.event_kind("buff_spent")
         {
-            self.capture_event(&board_event(kind, actor, Some(target)), |_, _| 0)?;
+            if self.current_event_cause().is_none() && grant_cause.is_some() {
+                self.with_active_cause(grant_cause, |this| {
+                    this.capture_event(
+                        &this.caused_board_event(kind, actor, Some(target), Some(target)),
+                        |_, _| 0,
+                    )
+                })?;
+            } else {
+                self.capture_event(
+                    &self.caused_board_event(kind, actor, Some(target), Some(target)),
+                    |_, _| 0,
+                )?;
+            }
         }
         self.refresh_witness_layers()
     }

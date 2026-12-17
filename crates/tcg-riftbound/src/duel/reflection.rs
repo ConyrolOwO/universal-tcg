@@ -257,7 +257,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             });
             return Ok(());
         }
-        let mut event = board_event(kind, token.actor, Some(object));
+        let mut event = self.caused_board_event(kind, token.actor, Some(object), Some(source));
         event.payload.to = Some(token.destination);
         let captures = self.rules.triggers.capture_filtered(
             self.world(),

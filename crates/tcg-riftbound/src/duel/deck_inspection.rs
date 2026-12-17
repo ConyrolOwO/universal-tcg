@@ -225,7 +225,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !self.rules.triggers.card_observes(definition, kind) {
             return Ok(());
         }
-        let event = board_event(kind, player, Some(object));
+        let event = self.caused_board_event(kind, player, Some(object), Some(object));
         let captures = self.rules.triggers.capture_filtered(
             self.world(),
             &self.view(),

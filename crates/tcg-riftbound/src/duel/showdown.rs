@@ -48,7 +48,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Ok(0);
         };
-        let mut event = board_event(kind, actor, Some(source.card));
+        let mut event = self.caused_board_event(kind, actor, Some(source.card), None);
         event.payload.to = Some(field);
         self.capture_event(&event, |_, _| 0)
     }
@@ -78,7 +78,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.facts.set_attacking_excess(excess);
         let result = (|| {
             for unit in participants {
-                let mut event = board_event(kind, score.actor, Some(unit));
+                let mut event = self.caused_board_event(kind, score.actor, Some(unit), Some(unit));
                 event.payload.to = Some(score.site);
                 self.capture_event(&event, |_, _| 0)?;
             }
@@ -148,7 +148,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             for name in events.into_iter().flatten() {
                 if let Some(kind) = self.event_kind(name) {
                     let subject = gain.subject;
-                    let mut event = board_event(kind, subject.controller, Some(subject.object));
+                    let mut event = self.caused_board_event(
+                        kind,
+                        subject.controller,
+                        Some(subject.object),
+                        Some(subject.object),
+                    );
                     event.payload.to = Some(field);
                     count += self.capture_event(&event, |_, _| 0)?;
                 }
@@ -256,6 +261,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let changed = changed.is_some() || stack.is_some();
         if changed {
             self.refresh_witness_layers()?;
+            if amount > 0 {
+                self.record_stat_change_cause();
+                self.observe_causal_modify_targets(&[target]);
+            }
             if amount == 1
                 && let Some(kind) = self.event_kind("became_empowered")
             {
@@ -268,7 +277,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         }),
                         ..Committed::default()
                     },
-                    ..board_event(kind, actor, None)
+                    ..self.caused_board_event(kind, actor, None, Some(target))
                 };
                 self.capture_event(&event, |_, _| 0)?;
             }
@@ -484,6 +493,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.sync_site_controllers();
         self.refresh_witness_layers()?;
         self.board_resolution.affects_lethality(actor);
+        self.record_sweep_cause();
+
+        for route in &moves {
+            let before = &route.before;
+            let controller = before
+                .derived
+                .map_or(before.state.controller, |state| state.controller);
+            self.observe_causal_answer(
+                "move_board_unit",
+                None,
+                before.entity,
+                before.card_definition(),
+                controller,
+            );
+        }
 
         if let Some(kind) = self.event_kind("move") {
             for route in &moves {
@@ -503,7 +527,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         ..Committed::default()
                     },
                     lki: vec![*before],
-                    ..board_event(kind, actor, None)
+                    ..self.caused_board_event(kind, actor, None, Some(before.entity))
                 };
                 self.capture_move_receipt(event)?;
                 self.capture_battlefield_origin_move(route)?;

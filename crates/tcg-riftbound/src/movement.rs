@@ -8,7 +8,7 @@ use std::fmt;
 use tcg_core::{
     EntityRef, IncarnationChange, SeatId, SeatMask, WorldState, ZoneId,
     choice::ChoiceSchema,
-    events::{Event, EventKind, IntentKind, LkiSnapshot, TimingFlag},
+    events::{Event, EventCause, EventKind, IntentKind, LkiSnapshot, TimingFlag},
     observation::ActionSpec,
     play::{
         CostBundle, Delivery, Payment, PaymentContext, PaymentReceipt, PlayError, PlayGrant,
@@ -100,6 +100,11 @@ impl MoveReceipt {
             kind: self.move_event,
             intent_kind: IntentKind(self.move_event.0),
             actor: Some(self.command.actor),
+            cause: Some(EventCause {
+                actor: self.command.actor,
+                source: payload.before.entity,
+                chain_item: None,
+            }),
             audience: ALL,
             timing: TimingFlag::Last,
             payload,

@@ -49,6 +49,7 @@ fn a_zone_change_captures_effective_properties_before_the_continuous_rule_expire
     let intent = Intent {
         kind: IntentKind(0),
         actor: Some(actor),
+        cause: None,
         payload,
     };
     let ReplacementProgress::Ready(prepared) = replacements.start(&world, intent).unwrap() else {
@@ -67,6 +68,7 @@ fn a_zone_change_captures_effective_properties_before_the_continuous_rule_expire
             context.move_entity(entity, intent.payload, IncarnationChange::Advance)?;
             Ok::<_, WorldError>(EventDraft {
                 kind: EventKind(0),
+                cause: None,
                 audience: SeatMask::one(actor),
                 timing: TimingFlag::Last,
                 payload: intent.payload,

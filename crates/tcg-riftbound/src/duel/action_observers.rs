@@ -97,7 +97,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !observes {
             return Ok(());
         }
-        let mut event = board_event(kind, attacker, None);
+        let mut event = self.caused_board_event(kind, attacker, None, None);
         event.payload.to = Some(battlefield);
         self.capture_event(&event, |_, _| 0)?;
         Ok(())
@@ -144,7 +144,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(arrived) = arrived else {
             return Ok(());
         };
-        let mut event = board_event(kind, receiver, Some(arrived));
+        let mut event = self.caused_board_event(kind, receiver, Some(arrived), Some(arrived));
         event.payload.from = Some(site.site);
         event.payload.to = Some(destination);
         event.lki.push(before);
@@ -156,6 +156,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             |_, _| 0,
             |donor| donor == site.card,
         )?;
+        self.observe_causal_event_and_triggers(&event, &captures);
         self.append_trigger_captures(captures)?;
         Ok(())
     }

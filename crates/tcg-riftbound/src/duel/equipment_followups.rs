@@ -369,6 +369,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(error);
         }
         world.commit(savepoint)?;
+        if source_live {
+            self.observe_causal_answer(
+                "borrow_gear",
+                Some(origin.to_event_cause()),
+                gear,
+                definition,
+                previous_controller,
+            );
+        }
         if let Some(relation) = relation
             && let Some(previous) = self.facts.relation_target(relation, gear)
         {

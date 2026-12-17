@@ -169,6 +169,7 @@ impl BoardEffectReceipt {
                 kind,
                 intent_kind: IntentKind(kind.0),
                 actor: Some(exited.draft.before.controller()),
+                cause: None,
                 audience: EVERYONE,
                 timing: TimingFlag::Last,
                 payload: exited,

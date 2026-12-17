@@ -304,7 +304,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     return Err(BallotError::StaleRequest.into());
                 }
                 match self.continue_deaths(index)? {
-                    DeathProgress::Applied(receipt) => self.commit_death_receipt(&receipt)?,
+                    DeathProgress::Applied(receipt) => {
+                        let sweep = self.causal.sweep_cause;
+                        self.with_active_cause(sweep, |this| this.commit_death_receipt(&receipt))?;
+                    }
                     DeathProgress::Awaiting(next) => {
                         self.board_resolution.pending = Some(next);
                         self.issue_death_request(RequestSource::Cleanup(id))?;
@@ -456,7 +459,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<PrioritySubmission> {
         match next {
             DeathProgress::Applied(receipt) => {
-                self.commit_death_receipt(&receipt)?;
+                let (cost_actor, cost_source, _) = paid.source_and_target();
+                let cost_cause = self.make_entity_cause(cost_actor, cost_source, None);
+                self.with_active_cause(Some(cost_cause), |this| {
+                    this.commit_death_receipt(&receipt)
+                })?;
                 let submission = match paid {
                     PaidCardDestroy::Equipment(item, timing, _) => {
                         let actor = item.paid.actor;
@@ -533,7 +540,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 if !receipt.original.departures.is_empty() || !receipt.replacements.is_empty() {
                     self.board_resolution.affects_lethality(self.turn.active());
                 }
-                self.commit_death_receipt(&receipt)?;
+                let trig_cause = self.make_active_cause(paid.prepared.capture.origin, None);
+                self.with_active_cause(Some(trig_cause), |this| {
+                    this.commit_death_receipt(&receipt)
+                })?;
                 let chain = self.finish_prepared_trigger(paid.index, Some(paid.prepared))?;
                 self.finish_targeted_trigger(chain)
             }
@@ -650,6 +660,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .shields
             .retain(|shield| shield.has_remaining());
         for mark in &receipt.marks {
+            if mark.placed > 0 {
+                self.observe_causal_answer(
+                    "deal_damage",
+                    None,
+                    mark.draft.target.lki.entity,
+                    mark.draft.target.lki.card_definition(),
+                    mark.draft.target.controller(),
+                );
+            }
             self.capture_unit_damage(mark.draft.target, mark.placed)
                 .map_err(host_error)?;
             self.damage_effects
@@ -658,8 +677,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         if !receipt.marks.is_empty() || !receipt.departures.is_empty() {
             self.board_resolution.needs_sweep = Some(origin.actor);
+            self.record_sweep_cause();
         }
         for exit in &receipt.departures {
+            if exit.draft.cause == crate::battlefield_effects::DepartureKind::Return {
+                self.observe_causal_answer(
+                    "return_from_board",
+                    None,
+                    exit.draft.before.lki.entity,
+                    exit.draft.before.lki.card_definition(),
+                    exit.draft.before.controller(),
+                );
+            }
             self.observe_board_departure(
                 exit.draft.before.lki.location.zone,
                 exit.draft.destination,
@@ -753,9 +782,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 DeathProgress::Applied(receipt) => {
                     if receipt.original.departures.is_empty() && receipt.replacements.is_empty() {
                         self.board_resolution.needs_sweep = None;
+                        self.causal.sweep_cause = None;
                         return Ok(true);
                     }
-                    self.commit_death_receipt(&receipt)?;
+                    let sweep = self.causal.sweep_cause;
+                    self.with_active_cause(sweep, |this| this.commit_death_receipt(&receipt))?;
                 }
             }
         }
@@ -873,10 +904,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.record_split_damage_death(event.payload);
             self.record_death_move(event.payload)?;
             let before = event.payload.draft.before;
+            if event.payload.draft.cause == crate::battlefield_effects::DepartureKind::Destroy {
+                self.observe_causal_answer(
+                    "destroy",
+                    None,
+                    before.lki.entity,
+                    before.lki.card_definition(),
+                    before.controller(),
+                );
+            }
+            let effect_cause = self.current_event_cause();
+            let death_cause = effect_cause.or(Some(EventCause {
+                actor: before.controller(),
+                source: before.lki.entity,
+                chain_item: None,
+            }));
             let captured = Event {
                 kind: event.kind,
                 intent_kind: event.intent_kind,
                 actor: event.actor,
+                cause: death_cause,
                 audience: event.audience,
                 timing: event.timing,
                 payload: Committed {
@@ -905,8 +952,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     kind,
                     intent_kind: IntentKind(kind.0),
                     actor: Some(event.payload.draft.actor),
+                    cause: effect_cause,
                     ..captured
                 };
+                let pending_start = self.pending_triggers.len();
                 let observers = self.rules.triggers.capture_death(
                     &self.entry.world,
                     self,
@@ -916,6 +965,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 )?;
                 self.append_trigger_captures(observers)?;
                 self.capture_delayed_with_snapshot(&killed, Some(before))?;
+                self.observe_causal_from_pending(&killed, pending_start);
             }
         }
         self.capture_unit_deaths(casualties)
@@ -930,7 +980,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             for seat in (0..self.entry.world.seat_count()).filter_map(SeatId::new) {
                 if casualties.contains(seat) {
-                    self.capture_event(&board_event(kind, seat, None), |_, _| 0)?;
+                    self.capture_event(&self.caused_board_event(kind, seat, None, None), |_, _| 0)?;
                 }
             }
         }
@@ -959,12 +1009,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         for replacement in replacements.iter().filter(|replacement| {
             replacement.choice.kind == crate::battlefield_effects::ReplacementKind::LegendRecall
         }) {
-            self.spend_unit_buff(replacement.choice.target)?;
             let controller = replacement.before.controller();
-            self.capture_orientation_change(controller, replacement.choice.source)?;
-            if replacement.exhausted {
-                self.capture_orientation_change(controller, replacement.choice.target)?;
-            }
+            let rep_cause = self.make_entity_cause(controller, replacement.choice.source, None);
+            self.with_active_cause(Some(rep_cause), |this| -> Result<()> {
+                this.spend_unit_buff(replacement.choice.target)?;
+                this.capture_orientation_change(controller, replacement.choice.source)?;
+                if replacement.exhausted {
+                    this.capture_orientation_change(controller, replacement.choice.target)?;
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -974,9 +1028,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         replacements: &[crate::battlefield_effects::AppliedDeathReplacement],
     ) -> Result<()> {
         for replaced in replacements {
+            let rep_controller = replaced.choice.replacement_controller();
+            self.observe_causal_modify_explicit(
+                false,
+                rep_controller,
+                replaced.choice.source,
+                None,
+                replaced.choice.target,
+            );
+            let rep_cause = self.make_entity_cause(rep_controller, replaced.choice.source, None);
             if let Some(receipt) = &replaced.sacrifice {
-                self.capture_death_exits(receipt)?;
-                self.capture_death_events(receipt)?;
+                self.with_active_cause(Some(rep_cause), |this| -> Result<()> {
+                    this.capture_death_exits(receipt)?;
+                    this.capture_death_events(receipt)
+                })?;
             }
             self.damage_effects
                 .credits

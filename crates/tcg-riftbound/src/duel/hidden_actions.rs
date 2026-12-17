@@ -189,7 +189,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             // The printed battlefield is the public subject. The covered card
             // stays in its owner's private view.
-            self.capture_event(&board_event(kind, choice.actor, Some(site.card)), |_, _| 0)?;
+            self.capture_event(
+                &self.caused_board_event(kind, choice.actor, Some(site.card), Some(choice.source)),
+                |_, _| 0,
+            )?;
         }
         Ok(receipt)
     }

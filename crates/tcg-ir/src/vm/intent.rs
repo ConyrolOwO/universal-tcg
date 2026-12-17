@@ -425,6 +425,60 @@ pub enum VmIntent {
     },
 }
 
+impl VmIntent {
+    #[inline]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::PayCost { .. } => "pay_cost",
+            Self::RestrictPlayUntilTurnEnd { .. } => "restrict_play_until_turn_end",
+            Self::CounterChainItem { .. } => "counter_chain_item",
+            Self::DealDamage { .. } => "deal_damage",
+            Self::DealAllocatedDamage { .. } => "deal_allocated_damage",
+            Self::DealDamageBatch { .. } => "deal_damage_batch",
+            Self::Draw { .. } => "draw",
+            Self::DiscardDeckTop { .. } => "discard_deck_top",
+            Self::AwardPoints { .. } => "award_points",
+            Self::GrantPlayModifierUntilTurnEnd { .. } => "grant_play_modifier_until_turn_end",
+            Self::GrantNextPlayRepeatUntilTurnEnd { .. } => "grant_next_play_repeat_until_turn_end",
+            Self::InspectTop { .. } => "inspect_top",
+            Self::InspectReorder { .. } => "inspect_reorder",
+            Self::WinGame { .. } => "win_game",
+            Self::InspectPrefix { .. } => "inspect_prefix",
+            Self::PlayUnitTokens { .. } => "play_unit_tokens",
+            Self::QueueTokenPlays { .. } | Self::QueueTokenPlaysInKind { .. } => {
+                "queue_token_plays"
+            }
+            Self::Move { .. } => "move",
+            Self::MoveAlongRoutes { .. } => "move_along_routes",
+            Self::MovePrefix { .. } => "move_prefix",
+            Self::ReturnToOwner { .. } => "return_to_owner",
+            Self::MoveToOwner { .. } => "move_to_owner",
+            Self::Attach { .. } => "attach",
+            Self::Detach { .. } => "detach",
+            Self::Destroy { .. } => "destroy",
+            Self::DestroyBy { .. } => "destroy_by",
+            Self::RegisterTurnReplacement(_) => "register_turn_replacement",
+            Self::QueueExtraTurn { .. } => "queue_extra_turn",
+            Self::AddResource { .. } => "add_resource",
+            Self::ChangeKeyword { .. } => "change_keyword",
+            Self::GrantKeywords { .. } => "grant_keywords",
+            Self::AddModifier { .. } => "add_modifier",
+            Self::AddGroupModifier { .. } => "add_group_modifier",
+            Self::SetCounter { .. } => "set_counter",
+            Self::AddCounters { .. } => "add_counters",
+            Self::SetOrientation { .. } => "set_orientation",
+            Self::SetGroupOrientation { .. } => "set_group_orientation",
+            Self::Reveal { .. } => "reveal",
+            Self::RevealZoneForResolution { .. } => "reveal_zone_for_resolution",
+            Self::GrantControlledZoneVisibilityUntilTurnEnd { .. } => {
+                "grant_controlled_zone_visibility_until_turn_end"
+            }
+            Self::Shuffle { .. } => "shuffle",
+            Self::GainLife { .. } => "gain_life",
+        }
+    }
+}
+
 pub(super) struct IntentReader<'a, 'p, H> {
     pub pack: &'p ArchivedGamePack,
     pub program: RuleProgram<'p>,

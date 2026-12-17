@@ -67,11 +67,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         placed: u32,
     ) -> Result<()> {
         if placed > 0
-            && self.reflexive_play.queue.delayed_len() != 0
             && let Some(kind) = self.event_kind("unit_damaged")
         {
-            let event = board_event(kind, before.controller(), Some(before.lki.entity));
-            self.capture_delayed_with_snapshot(&event, Some(before))?;
+            self.observe_intent_event_kind(kind);
+            if self.reflexive_play.queue.delayed_len() != 0 {
+                let event = self.caused_board_event(
+                    kind,
+                    before.controller(),
+                    Some(before.lki.entity),
+                    Some(before.lki.entity),
+                );
+                let pending_start = self.pending_triggers.len();
+                self.capture_delayed_with_snapshot(&event, Some(before))?;
+                self.observe_causal_triggers_only(&event, pending_start);
+            }
         }
         Ok(())
     }

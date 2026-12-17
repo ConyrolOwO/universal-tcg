@@ -17,7 +17,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if self.world().same_object(card, prior)
                 && self.entity_zone(card) == self.zones().owned(actor, SeatZone::RuneDeck)
             {
-                count += self.capture_event(&board_event(kind, actor, Some(card)), |_, _| 0)?;
+                count += self.capture_event(
+                    &self.caused_board_event(kind, actor, Some(card), Some(card)),
+                    |_, _| 0,
+                )?;
             }
         }
         for actor in [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()] {

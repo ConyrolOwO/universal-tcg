@@ -206,6 +206,7 @@ impl<'p> Fixture<'p> {
             kind,
             intent_kind: IntentKind(kind.0),
             actor: Some(A),
+            cause: None,
             audience: SeatMask::from_bits(3),
             timing: TimingFlag::Last,
             payload: Committed {

@@ -13,6 +13,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .chain()
             .last()
             .filter(|entry| entry.id == id);
+        let declared_cause = declared.map(|entry| {
+            let source = match &entry.payload {
+                Item::Spell(spell) => spell.paid.source,
+                Item::Deployment(deployment) => deployment.paid.source,
+                Item::Trigger { prepared, .. } => prepared.capture.origin.source,
+                Item::Activation(ability) => ability.paid.source,
+                Item::Token(token) => token.object,
+            };
+            EventCause {
+                actor,
+                source,
+                chain_item: Some(entry.id.get()),
+            }
+        });
         let targets = declared
             .and_then(|entry| entry.payload.finalized(entry.id, entry.controller))
             .map(|item| item.declared_objects.to_vec())
@@ -64,7 +78,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             {
                 self.turn.history_mut().record_enemy_target(actor)?;
             }
-            let mut event = board_event(kind, actor, None);
+            let mut event = self.caused_board_event(kind, actor, None, None);
+            if event.cause.is_none() {
+                event.cause = declared_cause;
+            }
             event.payload.subject = Some(TriggerSubject { object, controller });
             self.capture_event(&event, |_, _| 0)?;
         }
@@ -90,7 +107,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && !ended
             && let Some(kind) = self.event_kind("second_card_drawn")
         {
-            self.capture_event(&board_event(kind, actor, None), |_, _| 0)?;
+            self.capture_event(&self.caused_board_event(kind, actor, None, None), |_, _| 0)?;
         }
         Ok(())
     }
@@ -134,7 +151,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 ..Committed::default()
             },
             lki: vec![before],
-            ..board_event(kind, actor, None)
+            ..self.caused_board_event(kind, actor, None, Some(before.entity))
         };
         let captured = self.rules.triggers.capture_filtered(
             &self.entry.world,
@@ -144,6 +161,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             |_, _| 0,
             |donor| donor == site.card,
         )?;
+        self.observe_causal_event_and_triggers(&event, &captured);
         self.append_trigger_captures(captured)?;
         Ok(())
     }
@@ -163,7 +181,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && self.owner(arrived) == Some(actor)
             && self.is_token(arrived) == Some(false)
         {
-            self.capture_event(&board_event(kind, actor, Some(arrived)), |_, _| 0)?;
+            self.capture_event(
+                &self.caused_board_event(kind, actor, Some(arrived), Some(arrived)),
+                |_, _| 0,
+            )?;
         }
         Ok(())
     }
@@ -195,7 +216,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     ..Committed::default()
                 },
                 lki: vec![before],
-                ..board_event(kind, actor, None)
+                ..self.caused_board_event(kind, actor, None, Some(before.entity))
             };
             self.capture_event(&event, |_, _| 0)?;
         }

@@ -230,6 +230,21 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
         &self.duel
     }
 
+    /// Enable optional copy-on-write causal recording on this session's match.
+    pub fn enable_causal_ledger(&mut self) {
+        self.duel.enable_causal_ledger();
+    }
+
+    /// Disable causal recording and return to zero-overhead mode.
+    pub fn disable_causal_ledger(&mut self) {
+        self.duel.disable_causal_ledger();
+    }
+
+    /// Detach and return the accumulated causal ledger.
+    pub fn take_causal_ledger(&mut self) -> Option<CausalLedger> {
+        self.duel.take_causal_ledger()
+    }
+
     pub fn observe(&self, actor: SeatId) -> Option<DuelObservation<'_>> {
         self.duel.observe(actor)
     }

@@ -78,6 +78,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(error.into());
         }
         world.commit(mark)?;
+        self.observe_causal_answer(
+            "borrow_unit",
+            None,
+            object,
+            state.definition,
+            state.controller,
+        );
         self.borrowed_units.push(BorrowedUnit {
             object,
             previous_controller: state.controller,
