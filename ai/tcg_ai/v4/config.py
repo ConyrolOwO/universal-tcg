@@ -31,6 +31,10 @@ class V4ModelConfig:
         player_dialect_dim: 玩家方言特征数。
         use_deck_summary: 把可见构筑的剩余副本加权汇总到两个玩家节点。
         own_deck_only: 开启摘要时仅向己方玩家节点注入，不改变其余公开输入。
+        num_syn_bits: feat4.1 协同关系位数，独立于冻结的 16 位世界图关系。
+        syn_entity_scalars: 与协同关系一同启用的实体聚合标量数。
+        deck_graph: 构筑图开关，首版保留为关闭状态。
+        transition_dim: 公开边界前向摘要维度，0 表示禁用。
     """
 
     d_model: int = 256
@@ -52,6 +56,10 @@ class V4ModelConfig:
     player_dialect_dim: int = 15
     use_deck_summary: bool = False
     own_deck_only: bool = False
+    num_syn_bits: int = 0
+    syn_entity_scalars: int = 0
+    deck_graph: bool = False
+    transition_dim: int = 0
 
     def __post_init__(self) -> None:
         if type(self.own_deck_only) is not bool or (self.own_deck_only and not self.use_deck_summary):
@@ -72,6 +80,23 @@ class V4ModelConfig:
             raise ValueError("配置与 feat4 的固定槽位不兼容")
         if self.buckets != (64, 128, 192, 256) or self.max_tokens != 256:
             raise ValueError("分桶配置须与 Rust feat4 一致")
+        if self.deck_graph is not False:
+            raise ValueError("首版 feat4.1 要求 deck_graph=False")
+        synergy = self.num_syn_bits, self.syn_entity_scalars
+        if any(type(n) is not int for n in synergy) or synergy not in ((0, 0), (16, 5)):
+            raise ValueError("num_syn_bits 与 syn_entity_scalars 必须同时关闭或使用 feat4.1 的 (16, 5)")
+        if type(self.transition_dim) is not int or self.transition_dim not in (0, 28):
+            raise ValueError("transition_dim 必须为 0 或 28")
+
+    @property
+    def feature_set(self) -> list[str]:
+        """按固定顺序返回公开权重的特征版本列表"""
+        features = [FEAT4_ABI_VERSION]
+        if self.num_syn_bits:
+            features.append("feat4.1")
+        if self.transition_dim:
+            features.append("trans28.v1")
+        return features
 
     @classmethod
     def tiny(cls, **options) -> Self:

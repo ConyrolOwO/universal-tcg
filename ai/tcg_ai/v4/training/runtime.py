@@ -13,12 +13,12 @@ import sys
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
 
 from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.v4 import FEAT4_COLUMNS, V4Model, V4ModelConfig
 from tcg_ai.v4.belief_net import BeliefNet
+from tcg_ai.v4.checkpoint import read_v4_config_from_safetensors
 from tcg_ai.v4.rules import Feat4Rules
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -78,18 +78,9 @@ def inference_config(path: Path) -> V4ModelConfig:
         与快照匹配的网络配置。旧快照不启用构筑输入。
 
     Raises:
-        ValueError: 非 feat4 文件、构筑开关非法或门控与元数据不符。
+        ValueError: ABI、特征版本、配置、摘要或构筑门控与元数据不符。
     """
-    with safe_open(path, framework="pt") as archive:
-        meta = archive.metadata() or {}
-        if meta.get("feat_abi_version") != "feat4" or "model_config_json" not in meta:
-            raise ValueError("expected a feat4 inference snapshot")
-        raw = json.loads(meta["model_config_json"])
-        enabled = raw.get("use_deck_summary", False)
-        if type(enabled) is not bool or enabled != ("encoder.deck_gate" in archive.keys()):
-            raise ValueError("inconsistent deck summary metadata and gate")
-    raw["buckets"] = tuple(raw["buckets"])
-    return V4ModelConfig(**raw)
+    return read_v4_config_from_safetensors(path)
 
 
 def setup(args, *, privileged=False, model_config=None):

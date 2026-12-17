@@ -442,6 +442,7 @@ def run_arena(
     weak_decks = [name for name, row in per_deck.items() if row["games"] > 0 and row["winrate"] < 0.40]
     return {
         "feat_abi_version": "feat4",
+        "feature_sets": {"candidate": model.config.feature_set},
         "opponent": opponent,
         "decode_mode": decode_mode if (greedy or temperature <= 0.0) else f"sample_t{temperature}",
         "scheduled_games": total_games,
@@ -621,6 +622,10 @@ def run_heterogeneous_swap_arena(
     }
     out: dict[str, Any] = {
         "feat_abi_version": "feat4",
+        "feature_sets": {
+            "candidate": candidate_model.config.feature_set,
+            "opponent": opponent_model.config.feature_set,
+        },
         "mode": "heterogeneous_swap_seat",
         "decode_mode": decode_mode if (greedy or temperature <= 0.0) else f"sample_t{temperature}",
         "scheduled_games": total_games,
@@ -915,6 +920,11 @@ def run_specialist_panel_eval(
 
     result: dict[str, Any] = {
         "feat_abi_version": "feat4",
+        "feature_sets": {
+            "candidate": candidate_model.config.feature_set,
+            "baseline": baseline_model.config.feature_set,
+            "rival": rival_model.config.feature_set,
+        },
         "mode": "specialist_panel",
         "target_deck_index": target_deck,
         "target_deck_id": deck_ids[target_deck],
@@ -967,7 +977,8 @@ def _load_controller(
 ) -> tuple[V4Model, dict[str, int] | None]:
     if compat_load:
         cfg = read_v4_config_from_safetensors(weights_path)
-        model = V4Model(cfg, table).to(device)
+        with torch.random.fork_rng(devices=[]):
+            model = V4Model(cfg, table).to(device)
         model, stats = load_v4_inference_safetensors_compat(weights_path, model, target_card_ids=card_ids)
         return model, stats
     model = build_v4_model_from_safetensors(

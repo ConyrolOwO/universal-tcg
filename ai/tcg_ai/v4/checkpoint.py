@@ -5,8 +5,8 @@ import json
 import math
 import os
 import tempfile
-from collections.abc import Sequence
-from dataclasses import asdict
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
@@ -20,15 +20,49 @@ from tcg_ai.v4.config import FEAT4_ABI_VERSION, V4ModelConfig
 from tcg_ai.v4.model import V4Model
 
 _GATE = "encoder.deck_gate"
+_FEATURE_FIELDS = ("num_syn_bits", "syn_entity_scalars", "deck_graph", "transition_dim")
 
 
-def _config_json(model: V4Model, *, legacy: bool = False) -> str:
-    config = asdict(model.config)
+def _inference_config(cfg: V4ModelConfig, *, legacy: bool = False) -> dict:
+    config = asdict(cfg)
     if legacy or not config["own_deck_only"]:
         del config["own_deck_only"]
     if legacy or not config["use_deck_summary"]:
         del config["use_deck_summary"]
-    return json.dumps(config, sort_keys=True, separators=(",", ":"))
+    # 关闭扩展时保持 V4–V6 的 model_config_json 逐字节不变，开启任一扩展则写全四个字段。
+    if not cfg.num_syn_bits and not cfg.transition_dim:
+        for key in _FEATURE_FIELDS:
+            del config[key]
+    return config
+
+
+def _config_json(model: V4Model, *, legacy: bool = False) -> str:
+    return json.dumps(_inference_config(model.config, legacy=legacy), sort_keys=True, separators=(",", ":"))
+
+
+def _check_digest(name: str, value: str | None) -> None:
+    if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        raise ValueError(f"expected lowercase SHA-256 digest: {name}")
+
+
+def _check_inference_metadata(meta: dict[str, str], config: V4ModelConfig) -> None:
+    # 旧权重缺省只允许 feat4。完整版本列表必须与配置一致，包括顺序和重复项。
+    try:
+        features = json.loads(meta["feature_set"]) if "feature_set" in meta else [FEAT4_ABI_VERSION]
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid feat4 metadata: feature_set") from exc
+    if features != config.feature_set:
+        raise ValueError("feat4 metadata mismatch: feature_set")
+    if "parent_sha256" in meta:
+        _check_digest("parent_sha256", meta["parent_sha256"])
+    for name in ("card_ids_sha256", "embedding_sha256", "card_table_sha256"):
+        _check_digest(name, meta.get(name))
+    if "card_ids_json" in meta:
+        ids = json.loads(meta["card_ids_json"])
+        if not isinstance(ids, list) or not all(isinstance(card, str) for card in ids):
+            raise ValueError("invalid card_ids_json")
+        if compute_card_ids_sha256(ids) != meta["card_ids_sha256"]:
+            raise ValueError("card_ids_json does not match card_ids_sha256")
 
 
 def _hot_start(model: V4Model, metadata: dict[str, str]) -> bool:
@@ -39,9 +73,8 @@ def _hot_start(model: V4Model, metadata: dict[str, str]) -> bool:
 def _metadata(model: V4Model, card_ids_sha256: str, embedding_sha256: str) -> dict[str, str]:
     if not isinstance(model, V4Model) or model.feat_abi_version != FEAT4_ABI_VERSION:
         raise ValueError("expected a feat4 public V4Model")
-    for digest in (card_ids_sha256, embedding_sha256):
-        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-            raise ValueError("expected lowercase SHA-256 digest")
+    _check_digest("card_ids_sha256", card_ids_sha256)
+    _check_digest("embedding_sha256", embedding_sha256)
     # 加验实际加载的结构槽和向量，避免仅凭同名元数据接受不同底座。
     table = model.encoder.tokens.card_table.detach().cpu().contiguous().view(torch.uint8).numpy()
     return {
@@ -68,6 +101,7 @@ def save_v4_inference_safetensors(
     card_ids_sha256: str,
     embedding_sha256: str,
     card_ids: Sequence[str] | None = None,
+    parent_sha256: str | None = None,
 ) -> None:
     """以同目录原子替换方式导出公开网络和可核验的 feat4 元数据
 
@@ -77,11 +111,16 @@ def save_v4_inference_safetensors(
         card_ids_sha256: 有序卡牌标识摘要。
         embedding_sha256: 外置卡文文件摘要，零底座采用向量内容摘要。
         card_ids: 可选的有序卡牌标识列表，写入后支持跨扩卡卡包的按名零样本加载。
+        parent_sha256: 可选的父权重文件摘要。特征版本由当前模型配置自动生成。
 
     Raises:
         ValueError: 模型、哈希、卡牌清单或参数无效。
     """
     metadata = _metadata(model, card_ids_sha256, embedding_sha256)
+    metadata["feature_set"] = json.dumps(model.config.feature_set, separators=(",", ":"))
+    if parent_sha256 is not None:
+        _check_digest("parent_sha256", parent_sha256)
+        metadata["parent_sha256"] = parent_sha256
     if card_ids is not None:
         ordered = [str(cid) for cid in card_ids]
         if compute_card_ids_sha256(ordered) != card_ids_sha256:
@@ -123,6 +162,7 @@ def load_v4_inference_safetensors(
         meta = reader.metadata() or {}
         if meta.get("feat_abi_version") != FEAT4_ABI_VERSION:
             raise ValueError("expected feat4 ABI")
+        _check_inference_metadata(meta, model.config)
         hot = _hot_start(model, meta)
         for key, value in _metadata(model, card_ids_sha256, embedding_sha256).items():
             if hot and key == "model_config_json":
@@ -154,7 +194,7 @@ def read_v4_config_from_safetensors(path: str | Path) -> V4ModelConfig:
         与文件元数据及门控键一致的 `V4ModelConfig`（自动覆盖 `tiny` / `s2` / `base` / `large` 等）。
 
     Raises:
-        ValueError: 非 `feat4` 文件、缺少 `model_config_json`、JSON 非法或构筑摘要门控不一致。
+        ValueError: ABI、配置、特征版本、摘要或构筑摘要门控不匹配。
     """
     with safe_open(str(path), framework="pt", device="cpu") as reader:
         meta = reader.metadata() or {}
@@ -168,7 +208,14 @@ def read_v4_config_from_safetensors(path: str | Path) -> V4ModelConfig:
             raise ValueError("inconsistent deck summary metadata and gate")
     if "buckets" in raw and isinstance(raw["buckets"], list):
         raw["buckets"] = tuple(raw["buckets"])
-    return V4ModelConfig(**raw)
+    try:
+        config = V4ModelConfig(**raw)
+    except TypeError as exc:
+        raise ValueError("invalid feat4 metadata: model_config_json") from exc
+    if raw != _inference_config(config):
+        raise ValueError("incomplete or inconsistent feat4 metadata: model_config_json")
+    _check_inference_metadata(meta, config)
+    return config
 
 
 @torch.no_grad()
@@ -228,10 +275,6 @@ def build_v4_model_from_safetensors(
             file_card_sha = meta.get("card_ids_sha256")
             if not isinstance(file_card_sha, str) or len(file_card_sha) != 64:
                 raise ValueError("missing or invalid card_ids_sha256 in safetensors metadata")
-            if "card_ids_json" in meta:
-                raw_ids = [str(cid) for cid in json.loads(meta["card_ids_json"])]
-                if compute_card_ids_sha256(raw_ids) != file_card_sha:
-                    raise ValueError("card_ids_json does not match card_ids_sha256")
             resolved_card_sha = file_card_sha
         if resolved_emb_sha is None:
             file_emb_sha = meta.get("embedding_sha256")
@@ -248,6 +291,72 @@ def build_v4_model_from_safetensors(
         embedding_sha256=resolved_emb_sha,
     )
     return model.to(device).eval()
+
+
+@torch.no_grad()
+def warm_start_with_new_modules(
+    parent_path: str | Path,
+    target_config: V4ModelConfig,
+    table: CardFeatureTable | torch.Tensor,
+    *,
+    strict_zero_parity_fn: Callable[[V4Model, V4Model], bool | None] | None = None,
+) -> V4Model:
+    """严格继承父网参数，只保留本次启用的协同投影和重排头的初始化值
+
+    Args:
+        parent_path: 父网公开推理权重，必须能独立严格加载。
+        target_config: 仅允许在原配置上启用 feat4.1 或 trans28.v1。
+        table: 与父权重严格匹配的卡表。
+        strict_zero_parity_fn: 可选的前向自检，依次接收父网和目标网，失败时返回 False 或抛异常。
+            即使未提供样本，仍逐项核对继承参数和新增零输出层。
+
+    Returns:
+        保持共享动词原型、处于推理模式的目标网。
+
+    Raises:
+        ValueError: 父权重不完整、改变已有配置或参数、出现白名单外键、非零初始化或自检失败。
+    """
+    parent = build_v4_model_from_safetensors(parent_path, table)
+    previous = parent.config
+    restored = replace(target_config, **{name: getattr(previous, name) for name in _FEATURE_FIELDS})
+    if restored != previous or not set(previous.feature_set).issubset(target_config.feature_set):
+        raise ValueError("warm start only allows additive feature_set changes")
+    with torch.random.fork_rng(devices=[]):
+        target = V4Model(target_config, table).eval()
+
+    source, params = _public(parent), _public(target)
+    if source.keys() - params.keys() or params.keys() != dict(target.named_parameters()).keys():
+        raise ValueError("unexpected or missing public parameters in warm start")
+    added = params.keys() - source.keys()
+    allowed = set()
+    if target_config.num_syn_bits and not previous.num_syn_bits:
+        allowed.update(f"encoder.layers.{i}.syn_bias.weight" for i in range(target_config.encoder_layers))
+        allowed.add("encoder.tokens.syn_film.weight")
+    if target_config.transition_dim and not previous.transition_dim:
+        allowed.update(key for key in added if key.startswith("decoder.reranker."))
+    if added - allowed:
+        raise ValueError(f"unexpected warm start parameters: {sorted(added - allowed)}")
+    for key in added:
+        # B 只需将输出投影置零，保留其上游随机初值以便第一步反传。单层投影则整体为零。
+        hidden = (
+            "decoder.reranker.out.weight" in added
+            and key.startswith("decoder.reranker.")
+            and not key.startswith("decoder.reranker.out.")
+        )
+        if not torch.isfinite(params[key]).all() or (not hidden and torch.count_nonzero(params[key])):
+            raise ValueError(f"invalid zero initialization: {key}")
+    for key, weight in source.items():
+        param = params[key]
+        if param.shape != weight.shape or param.dtype != weight.dtype:
+            raise ValueError(f"incompatible warm start parameter: {key}")
+        param.copy_(weight)
+        if not torch.equal(param, weight):
+            raise ValueError(f"warm start changed parameter: {key}")
+    if strict_zero_parity_fn is not None:
+        passed = strict_zero_parity_fn(parent, target)
+        if passed is not None and not passed:
+            raise ValueError("warm start parity check failed")
+    return target
 
 
 @torch.no_grad()
@@ -281,6 +390,7 @@ def load_v4_inference_safetensors_compat(
         meta = reader.metadata() or {}
         if meta.get("feat_abi_version") != FEAT4_ABI_VERSION:
             raise ValueError("expected feat4 ABI")
+        _check_inference_metadata(meta, model.config)
         hot = _hot_start(model, meta)
         if not hot and meta.get("model_config_json") != _config_json(model):
             raise ValueError("feat4 metadata mismatch: model_config_json")
