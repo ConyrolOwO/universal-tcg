@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
+import threading
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+import torch.distributed as dist
 from safetensors import safe_open
 from safetensors.torch import load_file
 from torch import Tensor
@@ -40,6 +43,9 @@ if TYPE_CHECKING:
     from tcg_ai.v4.training.g1 import ConsequenceHead
     from tcg_ai.v4.training.stage2_compile import Stage2Compiler
     from tcg_ai.v4.training.stage2_timing import Stage2Timing
+
+
+_CHAIN_WINDOW_COL = FEAT4_COLUMNS["global"].index("is_chain_window")
 
 
 @dataclass(frozen=True)
@@ -73,6 +79,8 @@ class RolloutBatch:
     next_privileged: list[np.ndarray | None]
     next_actors: np.ndarray
     next_valid: np.ndarray
+    rare_mask: np.ndarray | None = None
+    role_ids: np.ndarray | None = None
 
 
 def split_obs_to_frame_records(
@@ -366,11 +374,22 @@ def decision_vtrace_batch(
     return vs, advantages
 
 
-class CompiledSnapshotCache:
-    """按快照 ID 缓存只读推理执行器，分别限制设备和主机驻留数量
+@dataclass
+class _GpuRunnerSlot:
+    """单个 GPU 驻留推理快照槽位的借用租约与流同步事件"""
 
-    执行器被设备 LRU 淘汰时原位复用。CUDA 调用方须在同一流取用执行器和前向，
-    并在下一次可能淘汰执行器的调用前提交前向。
+    runner: V4Model
+    lease_count: int = 0
+    load_done_event: torch.cuda.Event | None = None
+    read_done_event: torch.cuda.Event | None = None
+
+
+class CompiledSnapshotCache:
+    """按快照 ID 缓存只读推理执行器，支持显式借用租约（Lease）与 CUDA 读完成事件同步
+
+    当槽位被 LRU 淘汰复用时，仅允许回收 `lease_count == 0` 的空闲槽，并在加载流等待该槽
+    上一次前向的 `read_done_event` 完成后才执行原位权重写入；若全部常驻槽均处于活跃借用中，
+    自动临时扩容溢出槽并在借用归还后回收，彻底杜绝 `gpu_cache_size=1` 等低容量下的原位覆写风险。
 
     Args:
         config: 公开网络配置。
@@ -378,7 +397,7 @@ class CompiledSnapshotCache:
         device: 执行器所在设备。
         compile_net: 是否单独编译各执行器，碎批 Rollout 默认使用 eager。
         cpu_cache_size: 主机上保留的快照数。
-        gpu_cache_size: 设备上保留的执行器数，按需分配。
+        gpu_cache_size: 设备上常驻保留的执行器数上限，按需分配。
         dtype: 推理执行器精度，缺省保留模型的默认精度。
         pin_memory: CUDA 未命中时是否使用页锁定暂存和流内异步传输。
         metadata: 使用构筑摘要时需要与主训一致的卡表和嵌入摘要。
@@ -412,14 +431,27 @@ class CompiledSnapshotCache:
         self._compile_net = compile_net
         self._dtype = dtype
         self._pin_memory = pin_memory and device.type == "cuda"
+        self._lock = threading.RLock()
         self._cpu_states: OrderedDict[str, dict[str, Tensor]] = OrderedDict()
-        self._gpu_runners: OrderedDict[str, V4Model] = OrderedDict()
+        self._gpu_slots: OrderedDict[str, _GpuRunnerSlot] = OrderedDict()
         self._initial_runner: V4Model | None = self._new_runner()
         self._param_shapes = {key: param.shape for key, param in self._initial_runner.named_parameters()}
         if config.use_deck_summary:
             self._deck_config = _config_json(self._initial_runner)
             self._legacy_config = _config_json(self._initial_runner, legacy=True)
             self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
+
+    @property
+    def active_lease_count(self) -> int:
+        """返回当前所有驻留快照槽的活跃借用计数总和"""
+        with self._lock:
+            return sum(slot.lease_count for slot in self._gpu_slots.values())
+
+    @property
+    def resident_gpu_count(self) -> int:
+        """返回当前驻留于设备的推理快照槽总数（含临时溢出槽）"""
+        with self._lock:
+            return len(self._gpu_slots)
 
     def _read_snapshot(self, path: str | Path) -> dict[str, Tensor]:
         if not self._config.use_deck_summary:
@@ -440,33 +472,15 @@ class CompiledSnapshotCache:
         return state
 
     def _new_runner(self) -> V4Model:
-        # 缓存何时扩容不应改变训练后续抽样或 dropout 的 CPU 随机数序列。
-        with torch.random.fork_rng(devices=[]):
+        # 缓存何时扩容不应改变训练后续抽样或 dropout 的 CPU 随机数序列；禁用 inference_mode 以支持后续原位权重刷新。
+        with torch.inference_mode(False), torch.random.fork_rng(devices=[]):
             runner = V4Model(self._config, self._card_table)
-        runner.to(device=self.device, dtype=self._dtype).requires_grad_(False).eval()
+            runner.to(device=self.device, dtype=self._dtype).requires_grad_(False).eval()
         if self._compile_net:
             runner.enable_compile()
         return runner
 
-    @torch.no_grad()
-    def get_runner(self, snapshot_id: str, checkpoint_path: str | Path) -> V4Model:
-        """获取指定快照的驻留推理模型，设备未命中时补载
-
-        Args:
-            snapshot_id: 不可变公开快照的唯一标识。
-            checkpoint_path: 快照首次进入主机缓存时读取的文件。
-
-        Returns:
-            当前快照对应的推理模型，可借用至该设备槽被淘汰。
-
-        Raises:
-            ValueError: 快照参数键或形状与模型不匹配。
-        """
-        runner = self._gpu_runners.get(snapshot_id)
-        if runner is not None:
-            self._gpu_runners.move_to_end(snapshot_id)
-            return runner
-
+    def _load_cpu_state_locked(self, snapshot_id: str, checkpoint_path: str | Path) -> dict[str, Tensor]:
         state = self._cpu_states.get(snapshot_id)
         if state is None:
             state = self._read_snapshot(checkpoint_path)
@@ -481,22 +495,131 @@ class CompiledSnapshotCache:
                 self._cpu_states.popitem(last=False)
         else:
             self._cpu_states.move_to_end(snapshot_id)
+        return state
 
-        if len(self._gpu_runners) == self.gpu_cache_size:
-            _, runner = self._gpu_runners.popitem(last=False)
-        elif self._initial_runner is not None:
-            runner, self._initial_runner = self._initial_runner, None
-        else:
-            runner = self._new_runner()
+    def _trim_overflow_locked(self) -> None:
+        while len(self._gpu_slots) > self.gpu_cache_size:
+            evict_key = next((k for k, s in self._gpu_slots.items() if s.lease_count == 0), None)
+            if evict_key is None:
+                break
+            slot = self._gpu_slots.pop(evict_key)
+            if slot.read_done_event is not None:
+                slot.read_done_event.synchronize()
 
-        for key, param in runner.named_parameters():
-            source = state[key]
-            if self._pin_memory:
-                # 主机 LRU 常驻普通内存。PyTorch 的页锁定分配器在本次流拷贝完成前保留暂存。
-                source = source.to(dtype=param.dtype).pin_memory()
-            param.copy_(source, non_blocking=self._pin_memory)
-        self._gpu_runners[snapshot_id] = runner
-        return runner
+    @torch.no_grad()
+    def _acquire_slot(
+        self,
+        snapshot_id: str,
+        checkpoint_path: str | Path,
+        *,
+        add_lease: bool,
+        stream: torch.cuda.Stream | None = None,
+    ) -> _GpuRunnerSlot:
+        use_cuda = self.device.type == "cuda"
+        target_stream = (stream or torch.cuda.current_stream(self.device)) if use_cuda else None
+        with self._lock:
+            slot = self._gpu_slots.get(snapshot_id)
+            if slot is not None:
+                self._gpu_slots.move_to_end(snapshot_id)
+                if add_lease:
+                    slot.lease_count += 1
+                if use_cuda and target_stream is not None and slot.load_done_event is not None:
+                    target_stream.wait_event(slot.load_done_event)
+                return slot
+
+            state = self._load_cpu_state_locked(snapshot_id, checkpoint_path)
+            reused_slot: _GpuRunnerSlot | None = None
+            if len(self._gpu_slots) >= self.gpu_cache_size:
+                evict_key = next((k for k, s in self._gpu_slots.items() if s.lease_count == 0), None)
+                if evict_key is not None:
+                    reused_slot = self._gpu_slots.pop(evict_key)
+
+            if reused_slot is not None:
+                runner = reused_slot.runner
+                prev_read_ev = reused_slot.read_done_event
+            elif self._initial_runner is not None:
+                runner, self._initial_runner = self._initial_runner, None
+                prev_read_ev = None
+            else:
+                runner = self._new_runner()
+                prev_read_ev = None
+
+            if use_cuda and target_stream is not None:
+                with torch.cuda.stream(target_stream):
+                    if prev_read_ev is not None:
+                        target_stream.wait_event(prev_read_ev)
+                    for key, param in runner.named_parameters():
+                        source = state[key]
+                        if self._pin_memory:
+                            source = source.to(dtype=param.dtype).pin_memory()
+                        param.copy_(source, non_blocking=self._pin_memory)
+                    load_ev = torch.cuda.Event()
+                    load_ev.record(target_stream)
+            else:
+                for key, param in runner.named_parameters():
+                    param.copy_(state[key], non_blocking=False)
+                load_ev = None
+
+            new_slot = _GpuRunnerSlot(
+                runner=runner,
+                lease_count=1 if add_lease else 0,
+                load_done_event=load_ev,
+                read_done_event=None,
+            )
+            self._gpu_slots[snapshot_id] = new_slot
+            if not add_lease:
+                self._trim_overflow_locked()
+            return new_slot
+
+    @contextlib.contextmanager
+    def lease_runner(
+        self,
+        snapshot_id: str,
+        checkpoint_path: str | Path,
+        *,
+        stream: torch.cuda.Stream | None = None,
+    ) -> Iterator[V4Model]:
+        """以显式租约借用指定快照的 GPU 推理执行器，退出时记录读完成 CUDA Event 并释放租约
+
+        Args:
+            snapshot_id: 不可变公开快照的唯一标识。
+            checkpoint_path: 快照文件路径。
+            stream: 执行前向读取的 CUDA 流；缺省取当前线程活跃 CUDA 流。
+
+        Yields:
+            借用期间受保护、绝不会被 LRU 原位覆写的 `V4Model`。
+        """
+        slot = self._acquire_slot(snapshot_id, checkpoint_path, add_lease=True, stream=stream)
+        try:
+            yield slot.runner
+        finally:
+            use_cuda = self.device.type == "cuda"
+            read_ev: torch.cuda.Event | None = None
+            if use_cuda:
+                eff_stream = stream or torch.cuda.current_stream(self.device)
+                read_ev = torch.cuda.Event()
+                read_ev.record(eff_stream)
+            with self._lock:
+                if read_ev is not None:
+                    slot.read_done_event = read_ev
+                slot.lease_count = max(0, slot.lease_count - 1)
+                self._trim_overflow_locked()
+
+    @torch.no_grad()
+    def get_runner(self, snapshot_id: str, checkpoint_path: str | Path) -> V4Model:
+        """获取指定快照的驻留推理模型（兼容同步单流无租约调用）
+
+        Args:
+            snapshot_id: 不可变公开快照的唯一标识。
+            checkpoint_path: 快照首次进入主机缓存时读取的文件。
+
+        Returns:
+            当前快照对应的推理模型。
+
+        Raises:
+            ValueError: 快照参数键或形状与模型不匹配。
+        """
+        return self._acquire_slot(snapshot_id, checkpoint_path, add_lease=False).runner
 
 
 def run_chunked_rnad_update(
@@ -549,6 +672,9 @@ def run_chunked_rnad_update(
     provably_lost_pub_weight: float = 0.5,
     fork_samples: list[ForkRankingSample] | None = None,
     fork_rank_weight: float = 0.0,
+    keep_k_chunks: int = 0,
+    denominator_mode: str = "per_rank_equal",
+    logical_shards: int = 3,
 ) -> dict[str, float]:
     """执行完整 `[T, B]` 目标回算 + 按时间分块反传的分布式 V4 R-NaD 更新
 
@@ -612,6 +738,12 @@ def run_chunked_rnad_update(
         or entropy_coef < 0.0
     ):
         raise ValueError("invalid R-NaD numerical guardrail or entropy parameters")
+    if type(keep_k_chunks) is not int:
+        raise ValueError("keep_k_chunks must be an integer")
+    if denominator_mode not in {"per_rank_equal", "compat_3shard", "global_token_mean"}:
+        raise ValueError(f"unsupported denominator_mode {denominator_mode!r}")
+    if logical_shards < 1:
+        raise ValueError("logical_shards must be positive")
     if pub_value_mode == "onpolicy_vtrace" or not pub_value_weight or update % pub_value_interval or critic_warmup:
         value_sample = None
     use_onpolicy_pub = pub_value_mode in {"onpolicy_vtrace", "hybrid"} and pub_vtrace_weight > 0.0 and not critic_warmup
@@ -644,9 +776,17 @@ def run_chunked_rnad_update(
     if timing is not None:
         timing.stop("learner_merge_pack")
 
-    # Phase 1：全轨迹无梯度前向，构建精确 V-trace 目标与 R-NaD 正则化奖励。
-    model.eval()
-    critic.eval()
+    # Phase 1：全轨迹前向（前 eff_keep_k 块逐块隔离 AMP 缓存直接带梯度保留计算图，其余块无梯度前向），
+    # 构建精确 V-trace 目标与 R-NaD 正则化奖励；reg_net 严格保持原活跃子批计算（禁止 A2 切 x_4）。
+    num_chunks = len(chunks)
+    if keep_k_chunks == 0 or policy_card_id_dropout or stage2_compiler is not None:
+        eff_keep_k = 0
+    elif keep_k_chunks < 0:
+        eff_keep_k = num_chunks
+    else:
+        eff_keep_k = min(keep_k_chunks, num_chunks)
+
+    saved_chunks: dict[int, tuple[Any, Tensor, Any, Tensor]] = {}
     reg_net.eval()
     curr_logp = torch.zeros((t_len, batch), dtype=torch.float32, device=device)
     curr_v_priv = torch.zeros((t_len, batch), dtype=torch.float32, device=device)
@@ -658,296 +798,427 @@ def run_chunked_rnad_update(
         else None
     )
 
-    with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+    try:
         if timing is not None:
             timing.start()
-        for t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles) in chunks:
-            span = t1 - t0
-            world = model.encode(w_batch)
-            logits = model.decoder(world.h, world.valid, None, a_batch.targets)
-            scores = model.decoder._scores(logits, a_batch, len(world.h))
-            curr_logp[t0:t1] = scores.log_pi.float().view(span, batch)
-            if curr_v_pub is not None:
-                curr_v_pub[t0:t1] = (2.0 * world.v_pub_logit.float().sigmoid() - 1.0).view(span, batch)
+        if eff_keep_k > 0:
+            model.train()
+            model.encoder.tokens.eval()
+            critic.train()
+            for chunk_idx in range(eff_keep_k):
+                t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles) = chunks[chunk_idx]
+                span = t1 - t0
+                if use_bf16:
+                    torch.clear_autocast_cache()
+                with (
+                    torch.enable_grad(),
+                    torch.amp.autocast(
+                        device_type=device.type,
+                        dtype=torch.bfloat16,
+                        enabled=use_bf16,
+                        cache_enabled=True,
+                    ),
+                ):
+                    world = model.encode(w_batch)
+                    logits = model.decoder(world.h, world.valid, None, a_batch.targets)
+                    scores = model.decoder._scores(logits, a_batch, len(world.h))
+                    p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
+                    v_priv = critic(world, p_tok, p_mask).float()
+                    saved_chunks[chunk_idx] = (world, logits, scores, v_priv)
+                if use_bf16:
+                    torch.clear_autocast_cache()
+                curr_logp[t0:t1] = scores.log_pi.detach().float().view(span, batch)
+                if curr_v_pub is not None:
+                    curr_v_pub[t0:t1] = (2.0 * world.v_pub_logit.detach().float().sigmoid() - 1.0).view(span, batch)
+                curr_v_priv[t0:t1] = v_priv.detach().view(span, batch)
 
-            p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
-            curr_v_priv[t0:t1] = critic(world, p_tok, p_mask).float().view(span, batch)
+        model.eval()
+        critic.eval()
+        with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+            for chunk_idx in range(eff_keep_k, num_chunks):
+                t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles) = chunks[chunk_idx]
+                span = t1 - t0
+                world = model.encode(w_batch)
+                logits = model.decoder(world.h, world.valid, None, a_batch.targets)
+                scores = model.decoder._scores(logits, a_batch, len(world.h))
+                curr_logp[t0:t1] = scores.log_pi.float().view(span, batch)
+                if curr_v_pub is not None:
+                    curr_v_pub[t0:t1] = (2.0 * world.v_pub_logit.float().sigmoid() - 1.0).view(span, batch)
 
-        bootstrap = torch.zeros(batch, dtype=torch.float32, device=device)
-        boot_v_pub = torch.zeros(batch, dtype=torch.float32, device=device) if use_onpolicy_pub else None
-        boot_indices = [b for b in range(batch) if rollout.next_valid[b] and rollout.next_records[b] is not None]
-        if boot_indices:
-            boot_recs = [rollout.next_records[b] for b in boot_indices]
-            boot_privs = [rollout.next_privileged[b] for b in boot_indices]
-            assert all(r is not None for r in boot_recs) and all(p is not None for p in boot_privs)
-            boot_world = adapt_batch(merge_frame_records_to_obs(boot_recs), device=device, config=model.config)  # type: ignore[arg-type]
-            b_enc = model.encode(boot_world)
-            bp_ids, bp_valid, bp_roles = pack_privileged_batch(boot_privs, device=device)  # type: ignore[arg-type]
-            bp_tok, bp_mask = _private_tokens(model, bp_ids, bp_valid, bp_roles, b_enc)
-            b_vals = critic(b_enc, bp_tok, bp_mask).float()
-            boot_idx_t = torch.as_tensor(boot_indices, dtype=torch.long, device=device)
-            bootstrap[boot_idx_t] = b_vals
-            if boot_v_pub is not None:
-                boot_v_pub[boot_idx_t] = 2.0 * b_enc.v_pub_logit.float().sigmoid() - 1.0
-        if timing is not None:
-            timing.stop("learner_phase1_model")
+                p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
+                curr_v_priv[t0:t1] = critic(world, p_tok, p_mask).float().view(span, batch)
 
-        for (t0, t1, w_batch, a_batch, _), (indices, prepared) in zip(chunks, reference_inputs, strict=True):
-            if not len(indices):
-                continue
-            if prepared is not None:
+            bootstrap = torch.zeros(batch, dtype=torch.float32, device=device)
+            boot_v_pub = torch.zeros(batch, dtype=torch.float32, device=device) if use_onpolicy_pub else None
+            boot_indices = [b for b in range(batch) if rollout.next_valid[b] and rollout.next_records[b] is not None]
+            if boot_indices:
+                boot_recs = [rollout.next_records[b] for b in boot_indices]
+                boot_privs = [rollout.next_privileged[b] for b in boot_indices]
+                assert all(r is not None for r in boot_recs) and all(p is not None for p in boot_privs)
+                boot_world = adapt_batch(merge_frame_records_to_obs(boot_recs), device=device, config=model.config)  # type: ignore[arg-type]
+                b_enc = model.encode(boot_world)
+                bp_ids, bp_valid, bp_roles = pack_privileged_batch(boot_privs, device=device)  # type: ignore[arg-type]
+                bp_tok, bp_mask = _private_tokens(model, bp_ids, bp_valid, bp_roles, b_enc)
+                b_vals = critic(b_enc, bp_tok, bp_mask).float()
+                boot_idx_t = torch.as_tensor(boot_indices, dtype=torch.long, device=device)
+                bootstrap[boot_idx_t] = b_vals
+                if boot_v_pub is not None:
+                    boot_v_pub[boot_idx_t] = 2.0 * b_enc.v_pub_logit.float().sigmoid() - 1.0
+            if timing is not None:
+                timing.stop("learner_phase1_model")
+
+            for (t0, t1, w_batch, a_batch, _), (indices, prepared) in zip(chunks, reference_inputs, strict=True):
+                if not len(indices):
+                    continue
+                if prepared is not None:
+                    if timing is not None:
+                        timing.start()
+                    active_rows = torch.as_tensor(indices, device=device)
+                    w_batch = prepared.world(device, rows=indices)
+                    a_batch = ActionBatch(
+                        torch.arange(len(indices), device=device),
+                        *(
+                            tensor.index_select(0, active_rows)
+                            for tensor in (a_batch.targets, a_batch.valid, a_batch.legal)
+                        ),
+                        aligned=True,
+                    )
+                    if timing is not None:
+                        timing.stop("learner_merge_pack")
+                else:
+                    active_rows = slice(None)
+
                 if timing is not None:
                     timing.start()
-                active_rows = torch.as_tensor(indices, device=device)
-                w_batch = prepared.world(device, rows=indices)
-                a_batch = ActionBatch(
-                    torch.arange(len(indices), device=device),
-                    *(
-                        tensor.index_select(0, active_rows)
-                        for tensor in (a_batch.targets, a_batch.valid, a_batch.legal)
-                    ),
-                    aligned=True,
-                )
+                reg_w = reg_net.encode(w_batch)
+                reg_logits = reg_net.decoder(reg_w.h, reg_w.valid, None, a_batch.targets)
+                reg_scores = reg_net.decoder._scores(reg_logits, a_batch, len(reg_w.h))
+                reg_logp[t0:t1].view(-1)[active_rows] = reg_scores.log_pi.float()
+
+                if bc_logp is not None and bc_ref_net is not None:
+                    bc_w = bc_ref_net.encode(w_batch)
+                    bc_logits = bc_ref_net.decoder(bc_w.h, bc_w.valid, None, a_batch.targets)
+                    bc_scores = bc_ref_net.decoder._scores(bc_logits, a_batch, len(bc_w.h))
+                    bc_logp[t0:t1].view(-1)[active_rows] = bc_scores.log_pi.float()
                 if timing is not None:
-                    timing.stop("learner_merge_pack")
-            else:
-                active_rows = slice(None)
+                    timing.stop("learner_phase1_reg")
+            reference_inputs.clear()
+            del prepared
 
             if timing is not None:
                 timing.start()
-            reg_w = reg_net.encode(w_batch)
-            reg_logits = reg_net.decoder(reg_w.h, reg_w.valid, None, a_batch.targets)
-            reg_scores = reg_net.decoder._scores(reg_logits, a_batch, len(reg_w.h))
-            reg_logp[t0:t1].view(-1)[active_rows] = reg_scores.log_pi.float()
-
-            if bc_logp is not None and bc_ref_net is not None:
-                bc_w = bc_ref_net.encode(w_batch)
-                bc_logits = bc_ref_net.decoder(bc_w.h, bc_w.valid, None, a_batch.targets)
-                bc_scores = bc_ref_net.decoder._scores(bc_logits, a_batch, len(bc_w.h))
-                bc_logp[t0:t1].view(-1)[active_rows] = bc_scores.log_pi.float()
-            if timing is not None:
-                timing.stop("learner_phase1_reg")
-        reference_inputs.clear()
-        del prepared
-
-        if timing is not None:
-            timing.start()
-        raw_log_ratio = torch.where(active_mask_t, curr_logp - reg_logp, 0.0)
-        log_ratio = raw_log_ratio.clamp(-log_ratio_clip, log_ratio_clip) if log_ratio_clip > 0.0 else raw_log_ratio
-        target_logp = torch.where(active_mask_t, curr_logp, behavior_t)
-        shaped = rewards_t - eta * log_ratio
-        boot_actors_t = torch.as_tensor(rollout.next_actors, dtype=torch.long, device=device)
-        vs, advantages = decision_vtrace_batch(
-            target_logp,
-            behavior_t,
-            shaped,
-            curr_v_priv,
-            done_t | ~valid_mask_t,
-            actors_t,
-            bootstrap=bootstrap,
-            bootstrap_actors=boot_actors_t,
-            gamma=gamma,
-            rho_bar=rho_bar,
-            c_bar=c_bar,
-            value_clip=vtrace_value_clip if vtrace_value_clip > 0.0 else None,
-        )
-        pub_vtrace_targets: Tensor | None = None
-        if use_onpolicy_pub:
-            assert curr_v_pub is not None and boot_v_pub is not None
-            # 同流公开 V-trace 使用未施加 R-NaD 策略惩罚的纯胜负终局奖励，直接监督真实胜率。
-            pub_vs, _ = decision_vtrace_batch(
+            raw_log_ratio = torch.where(active_mask_t, curr_logp - reg_logp, 0.0)
+            log_ratio = raw_log_ratio.clamp(-log_ratio_clip, log_ratio_clip) if log_ratio_clip > 0.0 else raw_log_ratio
+            target_logp = torch.where(active_mask_t, curr_logp, behavior_t)
+            shaped = rewards_t - eta * log_ratio
+            boot_actors_t = torch.as_tensor(rollout.next_actors, dtype=torch.long, device=device)
+            vs, advantages = decision_vtrace_batch(
                 target_logp,
                 behavior_t,
-                rewards_t,
-                curr_v_pub,
+                shaped,
+                curr_v_priv,
                 done_t | ~valid_mask_t,
                 actors_t,
-                bootstrap=boot_v_pub,
+                bootstrap=bootstrap,
                 bootstrap_actors=boot_actors_t,
                 gamma=gamma,
                 rho_bar=rho_bar,
                 c_bar=c_bar,
+                value_clip=vtrace_value_clip if vtrace_value_clip > 0.0 else None,
             )
-            pub_vtrace_targets = (pub_vs.clamp(-1.0, 1.0) + 1.0) * 0.5
-            if pub_value_smoothing:
-                pub_vtrace_targets = pub_vtrace_targets * (1.0 - pub_value_smoothing) + 0.5 * pub_value_smoothing
-
-        # 诊断统计：KL(pi || pi_reg)、未截断 ESS、V-trace 截断率与 log_ratio 截断率。
-        if active_mask.any():
-            log_rho = (target_logp - behavior_t)[active_mask_t].double()
-            rel = (log_rho - log_rho.max()).exp()
-            ess = float((rel.sum().square() / rel.square().sum()).item())
-            d_val = log_ratio[active_mask_t].double()
-            rho_w = log_rho.clamp(-10.0, 10.0).exp().clamp(max=1.0)
-            kl_to_reg = float((rho_w * (torch.expm1(-d_val) + d_val)).mean().clamp_min(0.0).item())
-            vtrace_clip = float((log_rho > math.log(rho_bar) + 1e-6).float().mean().item())
-            # advantages 已乘截断后的 rho。固定同一批下一步价值，反推单步因截断丢失的绝对优势质量。
-            kept = advantages[active_mask_t].double().abs()
-            lost = kept * (log_rho - math.log(rho_bar)).clamp(0, 50).expm1()
-            vtrace_mass_lost = float((lost.sum() / (kept + lost).sum().clamp_min(1e-12)).item())
-            log_ratio_clip_rate = (
-                float((raw_log_ratio[active_mask_t].abs() > log_ratio_clip + 1e-6).float().mean().item())
-                if log_ratio_clip > 0.0
-                else 0.0
-            )
-        else:
-            ess, kl_to_reg, vtrace_clip, log_ratio_clip_rate = 0.0, 0.0, 0.0, 0.0
-            vtrace_mass_lost = 0.0
-        if timing is not None:
-            timing.stop("learner_phase1_model")
-
-    # Phase 2：按分块反传（全轨迹统一分母），梯度精确累积。
-    if timing is not None:
-        timing.start()
-    model.train()
-    critic.train()
-    if not policy_card_id_dropout:
-        # 采集与 Phase 1 均在 eval() 下禁用 card_id_dropout；Phase 2 同步关闭卡表子模块 dropout，
-        # 防止丢卡 ID 引发 p2 - p1 ≈ -50 的离分布尖峰，同时不改 model.config 以保持 feat4 权重 ABI。
-        model.encoder.tokens.eval()
-    params = [*model.parameters(), *critic.parameters()]
-    optimizer.zero_grad(set_to_none=True)
-    if all_pass_optimizer is not None:
-        all_pass_optimizer.zero_grad(set_to_none=True)
-    if consequence_optimizer is not None:
-        consequence_optimizer.zero_grad(set_to_none=True)
-
-    total_active = max(int(active_mask.sum()), 1)
-    total_valid = max(int(rollout.valid_mask.sum()), 1)
-    total_active_steps_t = sum(
-        (active_mask_t[t0:t1].reshape(-1)[:, None] & a_batch.valid).float().sum() for t0, t1, _, a_batch, _ in chunks
-    )
-    total_active_steps = (
-        total_active_steps_t.clamp_min(1.0)
-        if isinstance(total_active_steps_t, Tensor)
-        else torch.tensor(1.0, device=device)
-    )
-    chunk_metrics = []
-    zero = torch.zeros((), device=device, dtype=torch.float32)
-    loss_pub_value = zero
-
-    for idx, (t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles)) in enumerate(chunks):
-        act_flat = active_mask_t[t0:t1].reshape(-1)
-        val_flat = valid_mask_t[t0:t1].reshape(-1)
-        adv_flat = advantages[t0:t1].reshape(-1)
-        vs_flat = vs[t0:t1].reshape(-1)
-        beh_flat = behavior_t[t0:t1].reshape(-1)
-
-        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
-            if stage2_compiler is None:
-                world = model.encode(w_batch)
-                logits = model.decoder(world.h, world.valid, None, a_batch.targets)
-            else:
-                world, logits = stage2_compiler.forward(w_batch, a_batch.targets)
-            scores = model.decoder._scores(logits, a_batch, len(world.h))
-
-            # 特权 Critic 始终独立更新（H.detach() + project_cards.detach() 保证公开网零梯度）。
-            p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
-            v_priv = critic(world, p_tok, p_mask).float()
-            priv_terms = F.smooth_l1_loss(v_priv, vs_flat, reduction="none") * val_flat.float()
-            loss_priv_chunk = priv_terms.sum() / total_valid
-
-            legal = a_batch.legal
-            steps_mask = act_flat[:, None] & a_batch.valid
-            logits_f = logits.float()
-            loss_pol_chunk = loss_z_chunk = loss_l2_chunk = loss_bc_chunk = loss_pub_vt_chunk = gates = zero
-            chunk_loss = loss_priv_chunk
-
-            if pub_vtrace_targets is not None:
-                pub_vt_flat = pub_vtrace_targets[t0:t1].reshape(-1)
-                pub_vt_terms = (
-                    F.binary_cross_entropy_with_logits(world.v_pub_logit.float(), pub_vt_flat, reduction="none")
-                    * val_flat.float()
+            pub_vtrace_targets: Tensor | None = None
+            if use_onpolicy_pub:
+                assert curr_v_pub is not None and boot_v_pub is not None
+                # 同流公开 V-trace 使用未施加 R-NaD 策略惩罚的纯胜负终局奖励，直接监督真实胜率。
+                pub_vs, _ = decision_vtrace_batch(
+                    target_logp,
+                    behavior_t,
+                    rewards_t,
+                    curr_v_pub,
+                    done_t | ~valid_mask_t,
+                    actors_t,
+                    bootstrap=boot_v_pub,
+                    bootstrap_actors=boot_actors_t,
+                    gamma=gamma,
+                    rho_bar=rho_bar,
+                    c_bar=c_bar,
                 )
-                loss_pub_vt_chunk = pub_vt_terms.sum() / total_valid
-                chunk_loss = chunk_loss + pub_vtrace_weight * loss_pub_vt_chunk
+                pub_vtrace_targets = (pub_vs.clamp(-1.0, 1.0) + 1.0) * 0.5
+                if pub_value_smoothing:
+                    pub_vtrace_targets = pub_vtrace_targets * (1.0 - pub_value_smoothing) + 0.5 * pub_value_smoothing
 
-            if not critic_warmup and active_mask[t0:t1].any():
-                if policy_mode == "neurd":
-                    centered = logits_f.gather(-1, a_batch.targets[..., None]).squeeze(-1)
-                    centered = centered - logits_f.masked_fill(~legal, 0.0).sum(-1) / legal.sum(-1).clamp_min(1)
-                    score = centered.masked_fill(~steps_mask, 0.0).sum(-1)
-                    adv_scaled = (adv_flat / beh_flat.exp().clamp_min(neurd_p_min)).clamp(-neurd_clip, neurd_clip)
-                    gate = act_flat & (
-                        ((adv_scaled > 0) & (score.detach() < neurd_clip))
-                        | ((adv_scaled < 0) & (score.detach() > -neurd_clip))
-                    )
-                    loss_pol_chunk = -(score * adv_scaled * gate.float()).sum() / total_active
-                    gates = gate.sum()
+            # 诊断统计：KL(pi || pi_reg)、未截断 ESS、Learner 侧当前全帧/链窗口/稀有响应/分角色 ESS。
+            chain_win_mask = np.array(
+                [[bool(rec.global_row[_CHAIN_WINDOW_COL]) for rec in step_row] for step_row in rollout.steps],
+                dtype=np.bool_,
+            )
+            active_chain_t = active_mask_t & torch.as_tensor(chain_win_mask, dtype=torch.bool, device=device)
+            active_rare_t = (
+                active_chain_t & torch.as_tensor(rollout.rare_mask, dtype=torch.bool, device=device)
+                if rollout.rare_mask is not None
+                else None
+            )
+            role_ids_t = (
+                torch.as_tensor(rollout.role_ids, dtype=torch.long, device=device)
+                if rollout.role_ids is not None
+                else None
+            )
+
+            def _ess_moments(w_vec: Tensor) -> tuple[float, float, float, float]:
+                cnt = float(w_vec.numel())
+                if cnt <= 0.0:
+                    return 0.0, 0.0, 0.0, 1.0
+                sw = float(w_vec.sum().item())
+                sw2 = float(w_vec.square().sum().item())
+                return cnt, sw, sw2, (sw * sw) / max(cnt * sw2, 1e-30)
+
+            role_moments: dict[int, tuple[float, float, float, float]] = {
+                0: (0.0, 0.0, 0.0, 1.0),
+                1: (0.0, 0.0, 0.0, 1.0),
+                2: (0.0, 0.0, 0.0, 1.0),
+            }
+            if active_mask.any():
+                log_rho_full = (target_logp - behavior_t).double()
+                log_rho = log_rho_full[active_mask_t]
+                rel = (log_rho - log_rho.max()).exp()
+                ess = float((rel.sum().square() / rel.square().sum()).item())
+                p99_abs_log_ratio = float(torch.quantile(log_rho.abs(), 0.99).item())
+                all_w = log_rho.clamp(-50.0, 50.0).exp()
+                all_cnt, all_sum_w, all_sum_w2, learner_all_ess = _ess_moments(all_w)
+                d_val = log_ratio[active_mask_t].double()
+                rho_w = log_rho.clamp(-10.0, 10.0).exp().clamp(max=1.0)
+                kl_to_reg = float((rho_w * (torch.expm1(-d_val) + d_val)).mean().clamp_min(0.0).item())
+                vtrace_clip = float((log_rho > math.log(rho_bar) + 1e-6).float().mean().item())
+                # advantages 已乘截断后的 rho。固定同一批下一步价值，反推单步因截断丢失的绝对优势质量。
+                kept = advantages[active_mask_t].double().abs()
+                lost = kept * (log_rho - math.log(rho_bar)).clamp(0, 50).expm1()
+                vtrace_mass_lost = float((lost.sum() / (kept + lost).sum().clamp_min(1e-12)).item())
+                log_ratio_clip_rate = (
+                    float((raw_log_ratio[active_mask_t].abs() > log_ratio_clip + 1e-6).float().mean().item())
+                    if log_ratio_clip > 0.0
+                    else 0.0
+                )
+                if bool(active_chain_t.any().item()):
+                    chain_w = log_rho_full[active_chain_t].clamp(-50.0, 50.0).exp()
+                    chain_cnt, chain_sum_w, chain_sum_w2, learner_chain_ess = _ess_moments(chain_w)
                 else:
-                    adv_pg = adv_flat.clamp(-adv_clip, adv_clip) if adv_clip > 0.0 else adv_flat
-                    if neg_prob_floor > 0.0:
-                        # 负优势逐步平滑概率下界 log((1 - eps) * p_t + eps)：中高概率区近无偏，
-                        # 当 p_t << eps 时梯度随 p_t 平滑衰减至 0，消除 -log_pi * adv 无下界饱和 logit。
-                        log_keep = math.log(1.0 - neg_prob_floor)
-                        log_floor = math.log(neg_prob_floor)
-                        floored_step = torch.logaddexp(
-                            scores.log_p_t + log_keep,
-                            scores.log_p_t.new_full(scores.log_p_t.shape, log_floor),
-                        )
-                        floored_log_pi = floored_step.masked_fill(~a_batch.valid, 0.0).sum(-1)
-                        eff_log_pi = torch.where(adv_pg < 0.0, floored_log_pi, scores.log_pi)
+                    chain_cnt, chain_sum_w, chain_sum_w2, learner_chain_ess = 0.0, 0.0, 0.0, 1.0
+                if active_rare_t is not None and bool(active_rare_t.any().item()):
+                    rare_w = log_rho_full[active_rare_t].clamp(-50.0, 50.0).exp()
+                    rare_cnt, rare_sum_w, rare_sum_w2, learner_rare_ess = _ess_moments(rare_w)
+                else:
+                    rare_cnt, rare_sum_w, rare_sum_w2, learner_rare_ess = 0.0, 0.0, 0.0, 1.0
+                if role_ids_t is not None:
+                    for rid in (0, 1, 2):
+                        rmask = active_mask_t & (role_ids_t == rid)
+                        if bool(rmask.any().item()):
+                            role_moments[rid] = _ess_moments(log_rho_full[rmask].clamp(-50.0, 50.0).exp())
+            else:
+                ess, kl_to_reg, vtrace_clip, log_ratio_clip_rate = 0.0, 0.0, 0.0, 0.0
+                vtrace_mass_lost, p99_abs_log_ratio = 0.0, 0.0
+                all_cnt, all_sum_w, all_sum_w2, learner_all_ess = 0.0, 0.0, 0.0, 1.0
+                chain_cnt, chain_sum_w, chain_sum_w2, learner_chain_ess = 0.0, 0.0, 0.0, 1.0
+                rare_cnt, rare_sum_w, rare_sum_w2, learner_rare_ess = 0.0, 0.0, 0.0, 1.0
+            if timing is not None:
+                timing.stop("learner_phase1_model")
+
+        # Phase 2：按分块反传（全轨迹统一分母），已留图块直接弹出消费并立即释放，其余块重算。
+        if timing is not None:
+            timing.start()
+        model.train()
+        critic.train()
+        if not policy_card_id_dropout:
+            # 采集与 Phase 1 均在 eval() 下禁用 card_id_dropout；Phase 2 同步关闭卡表子模块 dropout，
+            # 防止丢卡 ID 引发 p2 - p1 ≈ -50 的离分布尖峰，同时不改 model.config 以保持 feat4 权重 ABI。
+            model.encoder.tokens.eval()
+        params = [*model.parameters(), *critic.parameters()]
+        optimizer.zero_grad(set_to_none=True)
+        if all_pass_optimizer is not None:
+            all_pass_optimizer.zero_grad(set_to_none=True)
+        if consequence_optimizer is not None:
+            consequence_optimizer.zero_grad(set_to_none=True)
+
+        raw_active = int(active_mask.sum())
+        raw_valid = int(rollout.valid_mask.sum())
+        total_active_steps_t = sum(
+            (active_mask_t[t0:t1].reshape(-1)[:, None] & a_batch.valid).float().sum()
+            for t0, t1, _, a_batch, _ in chunks
+        )
+        raw_steps_f = float(total_active_steps_t.item()) if isinstance(total_active_steps_t, Tensor) else 0.0
+        dist_world = dist.get_world_size() if (dist.is_available() and dist.is_initialized()) else 1
+
+        if denominator_mode == "global_token_mean" and dist_world > 1:
+            denom_vec = torch.tensor(
+                [float(raw_active), float(raw_valid), raw_steps_f], dtype=torch.float64, device=device
+            )
+            dist.all_reduce(denom_vec, op=dist.ReduceOp.SUM)
+            g_act, g_val, g_steps = denom_vec.tolist()
+            total_active: float | int = max(g_act, 1.0) / float(dist_world)
+            total_valid: float | int = max(g_val, 1.0) / float(dist_world)
+            total_active_steps = torch.tensor(max(g_steps, 1.0) / float(dist_world), dtype=torch.float32, device=device)
+        elif denominator_mode == "compat_3shard":
+            local_logical = max(batch / 64.0, 1.0) if batch >= 96 else 1.0
+            compat_scale = (local_logical / float(logical_shards)) * float(dist_world)
+            inv_scale = 1.0 / max(compat_scale, 1e-12)
+            total_active = float(max(raw_active, 1)) * inv_scale
+            total_valid = float(max(raw_valid, 1)) * inv_scale
+            base_steps = (
+                total_active_steps_t.clamp_min(1.0)
+                if isinstance(total_active_steps_t, Tensor)
+                else torch.tensor(1.0, device=device)
+            )
+            total_active_steps = base_steps * inv_scale
+        else:
+            total_active = max(raw_active, 1)
+            total_valid = max(raw_valid, 1)
+            total_active_steps = (
+                total_active_steps_t.clamp_min(1.0)
+                if isinstance(total_active_steps_t, Tensor)
+                else torch.tensor(1.0, device=device)
+            )
+        chunk_metrics = []
+        zero = torch.zeros((), device=device, dtype=torch.float32)
+        loss_pub_value = zero
+
+        for idx, (t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles)) in enumerate(chunks):
+            act_flat = active_mask_t[t0:t1].reshape(-1)
+            val_flat = valid_mask_t[t0:t1].reshape(-1)
+            adv_flat = advantages[t0:t1].reshape(-1)
+            vs_flat = vs[t0:t1].reshape(-1)
+            beh_flat = behavior_t[t0:t1].reshape(-1)
+
+            if use_bf16:
+                torch.clear_autocast_cache()
+            with torch.amp.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=use_bf16,
+                cache_enabled=True,
+            ):
+                if idx in saved_chunks:
+                    world, logits, scores, v_priv = saved_chunks.pop(idx)
+                else:
+                    if stage2_compiler is None:
+                        world = model.encode(w_batch)
+                        logits = model.decoder(world.h, world.valid, None, a_batch.targets)
                     else:
-                        eff_log_pi = scores.log_pi
-                    loss_pol_chunk = -(eff_log_pi * adv_pg * act_flat.float()).sum() / total_active
-                    gates = act_flat.sum()
+                        world, logits = stage2_compiler.forward(w_batch, a_batch.targets)
+                    scores = model.decoder._scores(logits, a_batch, len(world.h))
+                    # 特权 Critic 始终独立更新（H.detach() + project_cards.detach() 保证公开网零梯度）。
+                    p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
+                    v_priv = critic(world, p_tok, p_mask).float()
 
-                z_terms = logits_f.masked_fill(~legal, -torch.inf).logsumexp(-1).square()
-                loss_z_chunk = z_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
-                l2_terms = logits_f.masked_fill(~legal, 0.0).square().sum(-1) / legal.sum(-1).clamp_min(1)
-                loss_l2_chunk = l2_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
-                loss_ent_chunk = (
-                    scores.entropy.masked_fill(~steps_mask, 0.0).sum() / total_active_steps
-                    if entropy_coef > 0.0
-                    else zero
-                )
+                priv_terms = F.smooth_l1_loss(v_priv, vs_flat, reduction="none") * val_flat.float()
+                loss_priv_chunk = priv_terms.sum() / total_valid
 
-                if bc_logp is not None and bc_kl_weight > 0.0:
-                    bc_ref_flat = bc_logp[t0:t1].reshape(-1)
-                    diff = scores.log_pi - bc_ref_flat
-                    loss_bc_chunk = (diff.square() * act_flat.float()).sum() / total_active
+                legal = a_batch.legal
+                steps_mask = act_flat[:, None] & a_batch.valid
+                logits_f = logits.float()
+                loss_pol_chunk = loss_z_chunk = loss_l2_chunk = loss_bc_chunk = loss_pub_vt_chunk = gates = zero
+                chunk_loss = loss_priv_chunk
 
-                chunk_loss = (
-                    chunk_loss
-                    + loss_pol_chunk
-                    + z_weight * loss_z_chunk
-                    + logit_l2_weight * loss_l2_chunk
-                    + bc_kl_weight * loss_bc_chunk
-                    - entropy_coef * loss_ent_chunk
-                )
-            chunk_metrics.append(
-                torch.stack(
-                    (
-                        loss_pol_chunk.detach(),
-                        loss_priv_chunk.detach(),
-                        loss_pub_vt_chunk.detach(),
-                        loss_z_chunk.detach(),
-                        loss_l2_chunk.detach(),
-                        loss_bc_chunk.detach(),
-                        scores.entropy.detach().masked_fill(~steps_mask, 0).sum(),
-                        steps_mask.sum(),
-                        gates,
+                if pub_vtrace_targets is not None:
+                    pub_vt_flat = pub_vtrace_targets[t0:t1].reshape(-1)
+                    pub_vt_terms = (
+                        F.binary_cross_entropy_with_logits(world.v_pub_logit.float(), pub_vt_flat, reduction="none")
+                        * val_flat.float()
+                    )
+                    loss_pub_vt_chunk = pub_vt_terms.sum() / total_valid
+                    chunk_loss = chunk_loss + pub_vtrace_weight * loss_pub_vt_chunk
+
+                if not critic_warmup and active_mask[t0:t1].any():
+                    if policy_mode == "neurd":
+                        centered = logits_f.gather(-1, a_batch.targets[..., None]).squeeze(-1)
+                        centered = centered - logits_f.masked_fill(~legal, 0.0).sum(-1) / legal.sum(-1).clamp_min(1)
+                        score = centered.masked_fill(~steps_mask, 0.0).sum(-1)
+                        adv_scaled = (adv_flat / beh_flat.exp().clamp_min(neurd_p_min)).clamp(-neurd_clip, neurd_clip)
+                        gate = act_flat & (
+                            ((adv_scaled > 0) & (score.detach() < neurd_clip))
+                            | ((adv_scaled < 0) & (score.detach() > -neurd_clip))
+                        )
+                        loss_pol_chunk = -(score * adv_scaled * gate.float()).sum() / total_active
+                        gates = gate.sum()
+                    else:
+                        adv_pg = adv_flat.clamp(-adv_clip, adv_clip) if adv_clip > 0.0 else adv_flat
+                        if neg_prob_floor > 0.0:
+                            # 负优势逐步平滑概率下界 log((1 - eps) * p_t + eps)：中高概率区近无偏，
+                            # 当 p_t << eps 时梯度随 p_t 平滑衰减至 0，消除 -log_pi * adv 无下界饱和 logit。
+                            log_keep = math.log(1.0 - neg_prob_floor)
+                            log_floor = math.log(neg_prob_floor)
+                            floored_step = torch.logaddexp(
+                                scores.log_p_t + log_keep,
+                                scores.log_p_t.new_full(scores.log_p_t.shape, log_floor),
+                            )
+                            floored_log_pi = floored_step.masked_fill(~a_batch.valid, 0.0).sum(-1)
+                            eff_log_pi = torch.where(adv_pg < 0.0, floored_log_pi, scores.log_pi)
+                        else:
+                            eff_log_pi = scores.log_pi
+                        loss_pol_chunk = -(eff_log_pi * adv_pg * act_flat.float()).sum() / total_active
+                        gates = act_flat.sum()
+
+                    z_terms = logits_f.masked_fill(~legal, -torch.inf).logsumexp(-1).square()
+                    loss_z_chunk = z_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
+                    l2_terms = logits_f.masked_fill(~legal, 0.0).square().sum(-1) / legal.sum(-1).clamp_min(1)
+                    loss_l2_chunk = l2_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
+                    loss_ent_chunk = (
+                        scores.entropy.masked_fill(~steps_mask, 0.0).sum() / total_active_steps
+                        if entropy_coef > 0.0
+                        else zero
+                    )
+
+                    if bc_logp is not None and bc_kl_weight > 0.0:
+                        bc_ref_flat = bc_logp[t0:t1].reshape(-1)
+                        diff = scores.log_pi - bc_ref_flat
+                        loss_bc_chunk = (diff.square() * act_flat.float()).sum() / total_active
+
+                    chunk_loss = (
+                        chunk_loss
+                        + loss_pol_chunk
+                        + z_weight * loss_z_chunk
+                        + logit_l2_weight * loss_l2_chunk
+                        + bc_kl_weight * loss_bc_chunk
+                        - entropy_coef * loss_ent_chunk
+                    )
+                chunk_metrics.append(
+                    torch.stack(
+                        (
+                            loss_pol_chunk.detach(),
+                            loss_priv_chunk.detach(),
+                            loss_pub_vt_chunk.detach(),
+                            loss_z_chunk.detach(),
+                            loss_l2_chunk.detach(),
+                            loss_bc_chunk.detach(),
+                            scores.entropy.detach().masked_fill(~steps_mask, 0).sum(),
+                            steps_mask.sum(),
+                            gates,
+                        )
                     )
                 )
-            )
 
-            # 末块顺带执行一次分层蓄水池密度校正公开价值监督（梯度回传编码器）。
-            if idx == len(chunks) - 1 and value_sample is not None:
-                if timing is not None:
-                    timing.stop("learner_phase2_fwd_bwd")
-                    timing.start()
-                val_obs = merge_frame_records_to_obs(value_sample.records)
-                val_world = adapt_batch(val_obs, device=device, config=model.config)
-                pub_logits = model.encode(val_world).v_pub_logit
-                loss_pub_value = _public_loss(
-                    pub_logits, value_sample.targets, value_sample.weights, smoothing=pub_value_smoothing
-                )
-                chunk_loss = chunk_loss + pub_value_weight * loss_pub_value
-                if timing is not None:
-                    timing.stop("learner_pub_value")
-                    timing.start()
+                # 末块顺带执行一次分层蓄水池密度校正公开价值监督（独立隔离 AMP 权重缓存保证全 k 逐位零误差）。
+                if idx == len(chunks) - 1 and value_sample is not None:
+                    if timing is not None:
+                        timing.stop("learner_phase2_fwd_bwd")
+                        timing.start()
+                    if use_bf16:
+                        torch.clear_autocast_cache()
+                    val_obs = merge_frame_records_to_obs(value_sample.records)
+                    val_world = adapt_batch(val_obs, device=device, config=model.config)
+                    pub_logits = model.encode(val_world).v_pub_logit
+                    loss_pub_value = _public_loss(
+                        pub_logits, value_sample.targets, value_sample.weights, smoothing=pub_value_smoothing
+                    )
+                    chunk_loss = chunk_loss + pub_value_weight * loss_pub_value
+                    if timing is not None:
+                        timing.stop("learner_pub_value")
+                        timing.start()
 
-        chunk_loss.backward()
+            if use_bf16:
+                torch.clear_autocast_cache()
+            chunk_loss.backward()
+            del world, logits, scores, v_priv, chunk_loss
+    finally:
+        saved_chunks.clear()
 
     ap_stats = {"loss_all_pass_aux": 0.0, "loss_all_pass_pub_lost": 0.0}
     ran_all_pass = bool(not critic_warmup and all_pass_head is not None and all_pass_samples and all_pass_weight > 0.0)
@@ -1059,10 +1330,32 @@ def run_chunked_rnad_update(
         "entropy": mean_entropy,
         "kl_to_reg": kl_to_reg,
         "ess": ess,
+        "learner_all_ess": learner_all_ess,
+        "learner_all_sum_w": all_sum_w,
+        "learner_all_sum_w2": all_sum_w2,
+        "learner_all_count": all_cnt,
+        "learner_chain_ess": learner_chain_ess,
+        "learner_chain_sum_w": chain_sum_w,
+        "learner_chain_sum_w2": chain_sum_w2,
+        "learner_chain_count": chain_cnt,
+        "learner_rare_ess": learner_rare_ess,
+        "learner_rare_sum_w": rare_sum_w,
+        "learner_rare_sum_w2": rare_sum_w2,
+        "learner_rare_count": rare_cnt,
+        "learner_self_sum_w": role_moments[0][1],
+        "learner_self_sum_w2": role_moments[0][2],
+        "learner_self_count": role_moments[0][0],
+        "learner_history_sum_w": role_moments[1][1],
+        "learner_history_sum_w2": role_moments[1][2],
+        "learner_history_count": role_moments[1][0],
+        "learner_exploiter_sum_w": role_moments[2][1],
+        "learner_exploiter_sum_w2": role_moments[2][2],
+        "learner_exploiter_count": role_moments[2][0],
+        "p99_abs_log_ratio": p99_abs_log_ratio,
         "vtrace_clip_rate": vtrace_clip,
         "vtrace_adv_mass_lost": vtrace_mass_lost,
         "log_ratio_clip_rate": log_ratio_clip_rate,
-        "neurd_gate_rate": acc_gate / total_active,
+        "neurd_gate_rate": acc_gate / max(raw_active, 1),
         "pre_clip_grad_norm": grad_norm,
         "value_ess": float(value_sample.ess) if value_sample is not None else 0.0,
         "value_max_weight": float(value_sample.max_weight) if value_sample is not None else 0.0,

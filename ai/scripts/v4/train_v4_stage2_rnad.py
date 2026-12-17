@@ -316,7 +316,7 @@ def _reset_and_fold_slots(
     rng: random.Random,
     next_game_id: list[int],
     league: PFSPLeague | None,
-    opp_mgr: _ActiveOpponentManager,
+    opp_mgr: Any,
     exploiter_mode: bool,
     max_forced: int,
     deck_weights: Sequence[float] | None = None,
@@ -325,43 +325,62 @@ def _reset_and_fold_slots(
     err_cnt = 0
     done_cnt = 0
     pending = list(slots)
+    specialist_pool = hasattr(opp_mgr, "draw_many")
+    if specialist_pool and (exploiter_mode or league is not None):
+        raise ValueError("specialist OpponentPool cannot be combined with general PFSPLeague or exploiter_mode")
     deck_indices = list(range(num_decks)) if deck_weights is not None else None
     while pending:
         games = []
-        for s in pending:
-            if deck_weights is None:
-                d0 = rng.randrange(num_decks)
-                d1 = rng.randrange(num_decks)
-            else:
-                assert deck_indices is not None
-                d0, d1 = rng.choices(deck_indices, weights=deck_weights, k=2)
-            seed = rng.getrandbits(63) or 1
-            games.append((s, d0, d1, seed))
-            gid = next_game_id[0]
-            next_game_id[0] += 1
-            if exploiter_mode:
+        if specialist_pool:
+            for s, match in zip(pending, opp_mgr.draw_many(len(pending)), strict=True):
+                d0, d1 = int(match.d0), int(match.d1)
+                seed = rng.getrandbits(63) or 1
+                gid = next_game_id[0]
+                next_game_id[0] += 1
+                games.append((s, d0, d1, seed))
                 episodes[s] = _SlotEpisode(
-                    role="exploiter_train",
-                    snapshot_id="main_frozen",
-                    snapshot_path=None,
-                    learner_seat=rng.randrange(2),
+                    role=match.role,
+                    snapshot_id=match.snapshot_id,
+                    snapshot_path=str(match.snapshot_path),
+                    learner_seat=int(match.learner_seat),
                     game_id=gid,
+                    setup=(d0, d1, seed),
                 )
-            elif league is None:
-                episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
-            else:
-                role, snap = opp_mgr.sample_match(league, rng)
-                if snap is None:
-                    episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
+        else:
+            for s in pending:
+                if deck_weights is None:
+                    d0 = rng.randrange(num_decks)
+                    d1 = rng.randrange(num_decks)
                 else:
+                    assert deck_indices is not None
+                    d0, d1 = rng.choices(deck_indices, weights=deck_weights, k=2)
+                seed = rng.getrandbits(63) or 1
+                games.append((s, d0, d1, seed))
+                gid = next_game_id[0]
+                next_game_id[0] += 1
+                if exploiter_mode:
                     episodes[s] = _SlotEpisode(
-                        role=role,
-                        snapshot_id=snap.snapshot_id,
-                        snapshot_path=snap.checkpoint_path,
+                        role="exploiter_train",
+                        snapshot_id="main_frozen",
+                        snapshot_path=None,
                         learner_seat=rng.randrange(2),
                         game_id=gid,
                     )
-            episodes[s].setup = (d0, d1, seed)
+                elif league is None:
+                    episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
+                else:
+                    role, snap = opp_mgr.sample_match(league, rng)
+                    if snap is None:
+                        episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
+                    else:
+                        episodes[s] = _SlotEpisode(
+                            role=role,
+                            snapshot_id=snap.snapshot_id,
+                            snapshot_path=snap.checkpoint_path,
+                            learner_seat=rng.randrange(2),
+                            game_id=gid,
+                        )
+                episodes[s].setup = (d0, d1, seed)
         pool.reset_slots(games)
         winners, errors, _ = pool.fold_forced_slots(pending, max_forced=max_forced)
         retry = []
@@ -627,7 +646,7 @@ def _collect_unroll(
     snapshot_cache: CompiledSnapshotCache,
     reservoir: ValueReservoir | None,
     league: PFSPLeague | None,
-    opp_mgr: _ActiveOpponentManager,
+    opp_mgr: Any,
     exploiter_mode: bool,
     unroll_steps: int,
     temperature: float,
@@ -881,6 +900,8 @@ def _collect_unroll(
                         elif ep.role == "exploiter":
                             exploiter_games += 1
                             league_results.append((ep.snapshot_id, float(int(winner) == ep.learner_seat)))
+                        elif ep.role in ("parent", "mirror", "legacy"):
+                            league_results.append((ep.role, float(int(winner) == ep.learner_seat)))
                     reset_needed.append(s)
                 elif ep.steps >= max_game_steps:
                     _record_rejected_episode(error_log, ep, "step_cap", max_forced, error_rules)
