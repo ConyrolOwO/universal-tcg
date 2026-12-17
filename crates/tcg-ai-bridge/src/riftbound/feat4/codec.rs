@@ -137,7 +137,13 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
         }
         (Q(P::TokenProducer { .. }), 0x2a0) => Mode1,
         (Q(P::TokenProducer { .. }), 0x2a1) => Mode2,
-        (Q(P::InstructedUnit { .. }), 0x291) if c.flags & 1 != 0 => PlayAlt1,
+        (Q(P::InstructedUnit { .. }), 0x291)
+        | (Q(P::TokenDestination { .. }), 261)
+        | (Q(P::LinkedReplay { .. }), 0x27f)
+            if c.flags & 1 != 0 =>
+        {
+            PlayAlt1
+        }
         (Q(P::InstructedUnit { .. }), 0x291) | (Q(P::InstructedSpellPlay { .. }), 0x292) => Play,
         (Q(P::SplitDamage { .. }), 0x285) | (Phase::Combat, 0x346 | 0x348) => ChooseAllocate,
         (Phase::Effect, 0x344) if c.flags & 1 != 0 => ChooseAllocate,
@@ -249,6 +255,12 @@ pub(super) struct ActivationRoute {
     pub(super) definition: u32,
     pub(super) verb: Verb,
     pub(super) needs_option: bool,
+}
+
+fn acceleration_mode(verb: Verb, c: &CandidateAction) -> Option<Verb> {
+    let accelerated = (verb == Verb::PlayAlt1 && matches!(c.kind, 0x200 | 0x291 | 0x27f | 261))
+        || (verb == Verb::RevealOrFlip && c.kind == 0x200 && c.flags & 1 != 0);
+    accelerated.then(|| mode((c.flags >> 4) & 3).unwrap())
 }
 
 fn amount_choice(c: &CandidateAction) -> bool {
@@ -432,8 +444,8 @@ impl<'s, 'p, R: RngSource + Clone> RequestCodec<'s, 'p, R> {
                     path.push(ptr(index.cards[&h]));
                     path.push(Symbol::Verb(mode(c.aux).ok_or("unknown combat role")?));
                 }
-                if verb == Verb::PlayAlt1 && matches!(c.kind, 0x200 | 0x291) {
-                    path.push(Symbol::Verb(mode((c.flags >> 4) & 3).unwrap()))
+                if let Some(accel) = acceleration_mode(verb, c) {
+                    path.push(Symbol::Verb(accel))
                 }
                 if let Some(domain) = domains.get(&group(c)) {
                     path.extend(
@@ -1224,5 +1236,68 @@ mod tests {
             classify(phase, &gear(5)).unwrap(),
             CandidateClass::Executable(Verb::PlayAlt1)
         );
+    }
+
+    #[test]
+    fn token_linked_and_revealed_accelerations_keep_distinct_paths() {
+        let req = NonZeroU32::new(4).unwrap();
+        let actor = SeatId::new(0).unwrap();
+        let subject = tcg_core::observation::OpaqueHandle::new(7);
+        let mk = |kind, flags| CandidateAction {
+            kind,
+            aux: 3,
+            cost_ref: 0,
+            flags,
+            subject,
+            target: None,
+        };
+        let cases = [
+            (
+                Phase::Priority(P::TokenDestination {
+                    request: req,
+                    actor,
+                }),
+                261u16,
+                0u16,
+                Verb::SelectTarget,
+                Verb::PlayAlt1,
+            ),
+            (
+                Phase::Priority(P::LinkedReplay {
+                    request: req,
+                    actor,
+                    step: tcg_riftbound::duel::LinkedReplayStep::Destination,
+                }),
+                0x27f,
+                0,
+                Verb::SelectTarget,
+                Verb::PlayAlt1,
+            ),
+            (
+                Phase::Priority(P::Choice {
+                    request: req,
+                    actor,
+                }),
+                0x200,
+                2,
+                Verb::RevealOrFlip,
+                Verb::RevealOrFlip,
+            ),
+        ];
+        for (phase, kind, base_flags, normal_verb, accel_verb) in cases {
+            let mut seen = BTreeSet::new();
+            for offset in [0u16, 1, 0x11, 0x21, 0x31] {
+                let c = mk(kind, base_flags | offset);
+                let CandidateClass::Executable(verb) = classify(phase, &c).unwrap() else {
+                    panic!("expected executable verb");
+                };
+                let expected_verb = if offset == 0 { normal_verb } else { accel_verb };
+                assert_eq!(verb, expected_verb);
+                let extra = acceleration_mode(verb, &c);
+                assert_eq!(extra.is_some(), offset != 0);
+                assert!(seen.insert((verb, extra)));
+            }
+            assert_eq!(seen.len(), 5);
+        }
     }
 }
