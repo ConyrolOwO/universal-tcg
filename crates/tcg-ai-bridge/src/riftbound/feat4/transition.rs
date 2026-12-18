@@ -9,7 +9,7 @@ use crate::{
         pack_store::LoadedPack,
     },
 };
-use std::{collections::VecDeque, rc::Rc};
+use std::rc::Rc;
 use tcg_core::{
     CardDefId, EntityId, SeatId, ZoneId, choice::ChoiceSchema, observation::CandidateAction,
     random::Xoshiro256PlusPlus,
@@ -62,8 +62,8 @@ impl Default for TransitionBudget {
     fn default() -> Self {
         Self {
             max_paths: 32,
-            max_choice_depth: 2,
-            max_sim_steps: 12,
+            max_choice_depth: 6,
+            max_sim_steps: 20,
             max_branch: 6,
             max_leaves: 8,
         }
@@ -598,7 +598,10 @@ impl Search<'_> {
     }
 
     fn run(&self, first: Node) -> Result<Features, String> {
-        let mut frontier = VecDeque::from([first]);
+        // Clear-stack-first (LIFO): finish the current branch all the way to `quiet()`
+        // before exploring siblings so a shared `max_sim_steps` budget does not starve
+        // every sibling simultaneously mid-chain.
+        let mut frontier = vec![first];
         let mut leaves = Summary::default();
         let mut steps = 0;
         while let Some(Node {
@@ -606,7 +609,7 @@ impl Search<'_> {
             request,
             action,
             mut trail,
-        }) = frontier.pop_front()
+        }) = frontier.pop()
         {
             let mut leaf = |state: &Session, trail, reason| -> Result<(), String> {
                 let end = PublicState::at(state, self.pack, self.actor)?;
@@ -671,7 +674,7 @@ impl Search<'_> {
                 .position(|c| c.kind == PriorityActionKind::Pass as u16)
             {
                 trail.crossed |= opponent;
-                frontier.push_back(Node {
+                frontier.push(Node {
                     session,
                     request,
                     action: BridgeAction::Option(i as u16),
@@ -681,12 +684,24 @@ impl Search<'_> {
             }
 
             let schema = schema.ok_or("missing child schema")?;
-            let limit = if opponent {
+            let branch_limit = if opponent {
                 2
             } else {
-                self.budget.max_branch.max(2)
+                let tapered = match trail.depth {
+                    0 => self.budget.max_branch,
+                    1 => self.budget.max_branch.min(3),
+                    _ => self.budget.max_branch.min(2),
+                };
+                tapered.max(2)
             };
-            let mut actions = continuations(next, request, schema, candidates, limit);
+            let mut actions = continuations(
+                next,
+                self.pack,
+                request,
+                schema,
+                candidates,
+                branch_limit,
+            );
             if actions.is_empty() {
                 leaf(next, trail, Stop::Capped)?;
                 continue;
@@ -700,19 +715,20 @@ impl Search<'_> {
                     leaf(next, trail, Stop::Capped)?;
                     continue;
                 }
-                trail.depth += 1;
                 let available = self.budget.max_leaves - leaves.rows - frontier.len();
-                actions.truncate(available.min(self.budget.max_branch));
+                actions.truncate(available.min(branch_limit));
+                if actions.len() > 1 {
+                    trail.depth += 1;
+                }
             }
             let mut session = Some(session);
-            let last = actions.len() - 1;
-            for (idx, action) in actions.into_iter().enumerate() {
-                let child_session = if idx == last {
+            for (idx, action) in actions.into_iter().enumerate().rev() {
+                let child_session = if idx == 0 {
                     session.take().unwrap()
                 } else {
                     Rc::clone(session.as_ref().unwrap())
                 };
-                frontier.push_back(Node {
+                frontier.push(Node {
                     session: child_session,
                     request,
                     action,
@@ -724,26 +740,87 @@ impl Search<'_> {
     }
 }
 
+fn is_rune_payment_phase(phase: SessionPhase) -> bool {
+    matches!(
+        phase,
+        SessionPhase::Priority(
+            PriorityPrompt::DeploymentResources { .. }
+                | PriorityPrompt::DeploymentPayment { .. }
+                | PriorityPrompt::SpellResources { .. }
+                | PriorityPrompt::TriggerFee { .. }
+                | PriorityPrompt::EquipmentCost { .. }
+                | PriorityPrompt::EmpowerCost { .. }
+                | PriorityPrompt::RuneRecycle { .. }
+                | PriorityPrompt::ReadyRunes { .. }
+                | PriorityPrompt::TokenProducer { paying: true, .. }
+        )
+    )
+}
+
+fn all_candidates_are_runes(
+    session: &Session,
+    pack: &LoadedPack,
+    actor: SeatId,
+    candidates: &[CandidateAction],
+) -> bool {
+    if candidates.is_empty() {
+        return false;
+    }
+    let duel = session.duel();
+    let world = duel.world();
+    candidates.iter().all(|c| {
+        if is_rune_action(c) {
+            return true;
+        }
+        let Some(handle) = c.target else {
+            return false;
+        };
+        let Some(visible) = duel.visible_choice_entity(actor, handle) else {
+            return false;
+        };
+        let Some(entity) = world.entity(visible.entity) else {
+            return false;
+        };
+        pack.quick_meta(entity.definition).rune_domain_mask != 0
+    })
+}
+
 /// Traverse native ballots only. A single candidate does not imply a single
 /// legal answer: optional selections can include e.g. both [] and [0].
+/// Pure rune-payment ballots collapse to a canonical legal payment (plus
+/// empty-set decline if optional) so equivalent rune combinations do not burn
+/// depth, leaf slots, or simulation steps.
 fn continuations(
     session: &Session,
+    pack: &LoadedPack,
     req: SessionRequest,
     schema: ChoiceSchema,
     candidates: &[CandidateAction],
     limit: usize,
 ) -> Vec<BridgeAction> {
+    let rune_payment =
+        is_rune_payment_phase(req.phase) || all_candidates_are_runes(session, pack, req.actor, candidates);
     match schema {
-        ChoiceSchema::Option => candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| !is_rune_action(c))
-            .take(limit)
-            .map(|(i, c)| match c.kind {
-                0x285 | 0x348 => BridgeAction::Amount(u32::from(c.aux)),
-                _ => BridgeAction::Option(i as u16),
-            })
-            .collect(),
+        ChoiceSchema::Option => {
+            let mut out: Vec<BridgeAction> = candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| !is_rune_action(c))
+                .take(limit)
+                .map(|(i, c)| match c.kind {
+                    0x285 | 0x348 => BridgeAction::Amount(u32::from(c.aux)),
+                    _ => BridgeAction::Option(i as u16),
+                })
+                .collect();
+            if out.is_empty() && rune_payment && !candidates.is_empty() {
+                let c = &candidates[0];
+                out.push(match c.kind {
+                    0x285 | 0x348 => BridgeAction::Amount(u32::from(c.aux)),
+                    _ => BridgeAction::Option(0),
+                });
+            }
+            out
+        }
         ChoiceSchema::Allocate {
             budget,
             min_each,
@@ -778,6 +855,8 @@ fn continuations(
         }
         ChoiceSchema::Set { .. } | ChoiceSchema::Ordered { .. } => {
             let mut out = Vec::new();
+            let mut rune_empty: Option<BridgeAction> = None;
+            let mut rune_nonempty: Option<BridgeAction> = None;
             let order: Vec<_> = (0..candidates.len() as u16).collect();
             let mut stack = vec![vec![]];
             while let Some(prefix) = stack.pop() {
@@ -787,20 +866,31 @@ fn continuations(
                     session.set_prefix_legality(req, &prefix, candidates.len())
                 };
                 if stop {
-                    out.push(if matches!(schema, ChoiceSchema::Set { .. }) {
+                    let act = if matches!(schema, ChoiceSchema::Set { .. }) {
                         BridgeAction::Set(prefix.clone())
                     } else {
                         BridgeAction::Ordered(prefix.clone())
-                    });
-                    if out.len() == limit {
-                        break;
+                    };
+                    if rune_payment {
+                        if prefix.is_empty() {
+                            rune_empty = Some(act);
+                        } else {
+                            rune_nonempty = Some(act);
+                            break;
+                        }
+                    } else {
+                        out.push(act);
+                        if out.len() == limit {
+                            break;
+                        }
                     }
                 }
+                let take_n = if rune_payment { mask.len() } else { limit };
                 for (i, _) in mask
                     .iter()
                     .enumerate()
                     .filter(|(_, ok)| **ok)
-                    .take(limit)
+                    .take(take_n)
                     .collect::<Vec<_>>()
                     .into_iter()
                     .rev()
@@ -808,6 +898,14 @@ fn continuations(
                     let mut next = prefix.clone();
                     next.push(i as u16);
                     stack.push(next);
+                }
+            }
+            if rune_payment {
+                if let Some(act) = rune_nonempty {
+                    out.push(act);
+                }
+                if let Some(act) = rune_empty {
+                    out.push(act);
                 }
             }
             out

@@ -267,3 +267,83 @@ fn compute_transition_false_skips_sidecar_with_identical_ballot() {
     assert_eq!(with.exhaustive, without.exhaustive);
     assert!(without.errors.is_empty());
 }
+
+#[test]
+fn clear_stack_rune_folding_slashed_capping_and_preserves_privacy_on_irelia_nasus() {
+    use tcg_riftbound::resources::PaymentVersion;
+    let (pack, decks) = crate::tests::real_pack_and_decks().expect("signed V136 pack required");
+    let mut pool = EnvPool::new_with_payment(
+        &pack,
+        &decks,
+        4,
+        OppDecklistVisibility::KnownToViewer,
+        PaymentVersion::Auto,
+    )
+    .unwrap()
+    .with_privileged(true)
+    .with_fold_equivalent_runes(true)
+    .with_transition(TransitionBudget::default())
+    .unwrap();
+    let irelia = pool
+        .catalog
+        .iter()
+        .position(|d| d.deck_id == "budapest-irelia")
+        .unwrap();
+    let nasus = pool
+        .catalog
+        .iter()
+        .position(|d| d.deck_id == "shanghai-nasus")
+        .unwrap();
+    pool.reset_slots(&[(0, irelia, nasus, 770001)], Some(0), None)
+        .unwrap();
+
+    let mut total_paths = 0usize;
+    let mut capped_sum = 0.0f64;
+    let mut settled_sum = 0.0f64;
+    let mut checked_privacy = false;
+    for step in 0..120 {
+        let batch = pool.observe_and_legal_batch(&[0], 4096).unwrap();
+        assert!(batch.errors.is_empty(), "{:?}", batch.errors);
+        if !batch.forced_slots.is_empty() {
+            pool.step(&[(0, batch.forced_paths[0].clone())]).unwrap();
+            continue;
+        }
+        if batch.model_slots.is_empty() {
+            break;
+        }
+        let trans = batch.transition.as_ref().unwrap();
+        if trans.valid[0] {
+            for row in &trans.features {
+                total_paths += 1;
+                settled_sum += f64::from(row[23]);
+                capped_sum += f64::from(row[27]);
+            }
+            if step >= 15 && !checked_privacy && pool.root(0).is_ok() {
+                pool.diagnostic_worlds(0, &[11, 29, 47]).unwrap();
+                let priv_batch = pool.observe_and_legal_batch(&[0, 1, 2, 3], 4096).unwrap();
+                assert!(priv_batch.errors.is_empty());
+                let feats = &priv_batch.transition.as_ref().unwrap().features;
+                let k = (priv_batch.frame_offsets[1] - priv_batch.frame_offsets[0]) as usize;
+                for s in 1..4 {
+                    let s0 = priv_batch.frame_offsets[s] as usize;
+                    let s1 = priv_batch.frame_offsets[s + 1] as usize;
+                    assert_eq!(s1 - s0, k);
+                    assert_eq!(&feats[0..k], &feats[s0..s1]);
+                }
+                checked_privacy = true;
+            }
+        }
+        let pick = step % batch.paths.len();
+        pool.step(&[(0, batch.paths[pick].clone())]).unwrap();
+    }
+    assert!(total_paths >= 30, "expected >=30 measured paths, got {total_paths}");
+    assert!(checked_privacy, "expected dark-zone privacy check to run");
+    let capped_rate = capped_sum / total_paths as f64;
+    let settled_rate = settled_sum / total_paths as f64;
+    assert!(
+        capped_rate < 0.10,
+        "expected capped_rate < 10% after rune folding + clear-stack DFS, got {:.2}% (settled {:.2}%)",
+        capped_rate * 100.0,
+        settled_rate * 100.0
+    );
+}
