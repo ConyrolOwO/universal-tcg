@@ -611,17 +611,11 @@ impl Search<'_> {
             mut trail,
         }) = frontier.pop()
         {
-            let has_leaves = leaves.rows > 0;
-            let mut leaf = |state: &Session, trail, reason| -> Result<(), String> {
-                let end = PublicState::at(state, self.pack, self.actor)?;
-                leaves.add(&self.root, &end, self.actor, trail, reason);
-                Ok(())
-            };
             if steps == self.budget.max_sim_steps {
-                if has_leaves {
-                    continue;
+                if leaves.rows == 0 {
+                    let end = PublicState::at(&session, self.pack, self.actor)?;
+                    leaves.add(&self.root, &end, self.actor, trail, Stop::Capped);
                 }
-                leaf(&session, trail, Stop::Capped)?;
                 continue;
             }
             steps += 1;
@@ -629,15 +623,32 @@ impl Search<'_> {
             // all-Pass chains advance the same sanitized session in place.
             let next = Rc::make_mut(&mut session);
             let input = to_session_input(next, request, &action);
-            next.submit(request.actor, request.request, &input)
-                .map_err(|e| e.to_string())?;
-            let progress = next
-                .advance_observing_combat(|_, roster| {
+            let progress = match next.submit(request.actor, request.request, &input) {
+                Ok(()) => match next.advance_observing_combat(|_, roster| {
                     if trail.combat.is_none() {
                         trail.combat = combat_difference(self.actor, roster);
                     }
-                })
-                .map_err(|e| e.to_string())?;
+                }) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        if leaves.rows == 0 && frontier.is_empty() {
+                            leaves.add(&self.root, &self.root, self.actor, trail, Stop::Capped);
+                        }
+                        continue;
+                    }
+                },
+                Err(_) => {
+                    if leaves.rows == 0 && frontier.is_empty() {
+                        leaves.add(&self.root, &self.root, self.actor, trail, Stop::Capped);
+                    }
+                    continue;
+                }
+            };
+            let mut leaf = |state: &Session, trail, reason| -> Result<(), String> {
+                let end = PublicState::at(state, self.pack, self.actor)?;
+                leaves.add(&self.root, &end, self.actor, trail, reason);
+                Ok(())
+            };
             let request = match progress {
                 SessionProgress::Finished { winner } => {
                     leaf(next, trail, Stop::Terminal(winner))?;
