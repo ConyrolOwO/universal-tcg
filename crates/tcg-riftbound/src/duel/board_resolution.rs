@@ -1061,9 +1061,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 )?;
             }
             if replaced.exhausted
-                && (replaced.sacrifice.is_some()
-                    || replaced.choice.kind
-                        == crate::battlefield_effects::ReplacementKind::RegisteredRecall)
+                && replaced.choice.kind != crate::battlefield_effects::ReplacementKind::LegendRecall
             {
                 self.capture_orientation_change(
                     replaced.choice.replacement_controller(),
@@ -1073,14 +1071,42 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if let Some(gear) = replaced.gear_death {
                 // Replacement gear leaves in a separate batch, outside the
                 // death events for the unit that was saved.
-                self.turn
-                    .history_mut()
-                    .record_death(gear.draft.before.controller())?;
                 self.capture_board_exit(
                     gear.draft.actor,
                     gear.draft.before.lki,
                     gear.draft.destination,
                 )?;
+                if let Some(kind) = self.event_kind("gear_dies") {
+                    let before = gear.draft.before;
+                    self.with_active_cause(Some(rep_cause), |this| -> Result<()> {
+                        let captured = Event {
+                            kind,
+                            intent_kind: IntentKind(kind.0),
+                            actor: Some(before.controller()),
+                            cause: this.current_event_cause(),
+                            audience: tcg_core::SeatMask::from_bits(
+                                (1u8 << this.entry.world.seat_count()) - 1,
+                            ),
+                            timing: tcg_core::events::TimingFlag::Last,
+                            payload: Committed {
+                                subject: Some(TriggerSubject {
+                                    object: before.lki.entity,
+                                    controller: before.controller(),
+                                }),
+                                from: Some(before.lki.location.zone),
+                                to: Some(gear.draft.destination),
+                                ..Committed::default()
+                            },
+                            lki: vec![before.lki],
+                        };
+                        this.capture_death_event(&captured, before)?;
+                        Ok(())
+                    })?;
+                } else {
+                    self.turn
+                        .history_mut()
+                        .record_death(gear.draft.before.controller())?;
+                }
             }
         }
         Ok(())

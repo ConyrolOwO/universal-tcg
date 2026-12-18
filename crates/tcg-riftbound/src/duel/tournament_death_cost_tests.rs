@@ -806,3 +806,323 @@ fn v136_altar_quotes_empower_and_akali_keeps_both_captured_sites() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires real V136 Guardian Angel"]
+fn v136_two_guardian_angels_consume_only_one_and_second_follows_host_to_base() {
+    use crate::{
+        battlefield_effects::ReplacementKind,
+        duel::session::{RiftboundSession, SessionInput, SessionPhase, SessionProgress},
+    };
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Cause {
+        SpellDestroy,
+        LethalDamage,
+        Combat,
+    }
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let might = pack_symbol(pack.body, "stat", "might").unwrap();
+
+    for cause in [Cause::SpellDestroy, Cause::LethalDamage, Cause::Combat] {
+        let mut duel = setup_duel(&pack, DECK);
+        let zones = duel.zones();
+        let hand = zones.owned(A, SeatZone::Hand).unwrap();
+        let base = zones.owned(A, SeatZone::Base).unwrap();
+        let trash = zones.owned(A, SeatZone::Trash).unwrap();
+        let site = zones.fields[0];
+        let host = place(&mut duel, "riftbound:veteran-poro", A, base);
+        if cause == Cause::Combat {
+            place(&mut duel, "riftbound:tryndamere-barbarian", B, site);
+            duel.fields[0].controller = Some(B);
+            duel.sync_site_controllers();
+        }
+        fund(&mut duel, A);
+
+        // Deploy and equip two Guardian Angels onto the same unit.
+        let mut angels = Vec::new();
+        for _ in 0..2 {
+            let source = place(&mut duel, "riftbound:guardian-angel", A, hand);
+            let id = duel
+                .deploy(DeploymentChoice {
+                    actor: A,
+                    source,
+                    destination: base,
+                    accelerate: false,
+                })
+                .unwrap();
+            let ChainProgress::CleaningUp {
+                entered: Some(entry),
+                ..
+            } = duel
+                .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+                .unwrap()
+            else {
+                panic!("Guardian Angel should deploy normally");
+            };
+            let angel = entry.object;
+            duel.finish_chain_cleanup(id).unwrap();
+            let equip = duel
+                .discover_gear_activations(A)
+                .unwrap()
+                .into_iter()
+                .find(|choice| choice.source == angel)
+                .unwrap();
+            let PrioritySubmission::EquipmentHost(request) =
+                duel.select_gear_activation(equip).unwrap()
+            else {
+                panic!("Equip should request a host");
+            };
+            let option = choose(&duel, host);
+            let id = duel
+                .submit_equipment_host(A, PriorityResponse { request, option })
+                .unwrap();
+            pass_to_resolution(&mut duel, A, id);
+            assert_eq!(
+                duel.advance_effect(64).unwrap(),
+                ChainProgress::CleaningUp { id, entered: None }
+            );
+            duel.finish_chain_cleanup(id).unwrap();
+            angels.push(angel);
+        }
+        let [angel1, angel2]: [EntityRef; 2] = angels.try_into().unwrap();
+        assert_eq!(duel.derived_stat(host, might), Some(4));
+
+        // Move the double-equipped host to the battlefield; both Angels follow.
+        let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
+        let mut movement = duel
+            .prepare_move(
+                MoveCommand {
+                    actor: A,
+                    destination: site,
+                },
+                routes,
+            )
+            .unwrap();
+        let MoveCommit::Applied(moved) = duel.commit_move(&mut movement, &[0], routes).unwrap()
+        else {
+            panic!("host should move to battlefield");
+        };
+        duel.capture_moved(moved).unwrap();
+        assert_eq!(duel.entity_zone(host), Some(site));
+        assert_eq!(duel.entity_zone(angel1), Some(site));
+        assert_eq!(duel.entity_zone(angel2), Some(site));
+
+        match cause {
+            Cause::Combat => {
+                assert!(duel.open_move_showdown(moved, false).unwrap());
+            }
+            Cause::SpellDestroy => {
+                let vengeance = place(&mut duel, "riftbound:vengeance", A, hand);
+                duel.cast(SpellChoice {
+                    actor: A,
+                    source: vengeance,
+                    targets: &[vec![host]],
+                    chain_target: None,
+                })
+                .unwrap();
+            }
+            Cause::LethalDamage => {
+                let seeker = place(&mut duel, "riftbound:void-seeker", A, hand);
+                duel.cast(SpellChoice {
+                    actor: A,
+                    source: seeker,
+                    targets: &[vec![host]],
+                    chain_target: None,
+                })
+                .unwrap();
+            }
+        }
+
+        let mut session = RiftboundSession::new(duel);
+        // Pass priority until the two-Guardian-Angel death replacement choice opens.
+        let req = loop {
+            let SessionProgress::Choice(req) = session.advance().unwrap() else {
+                panic!("expected choice during death replacement (cause={cause:?})");
+            };
+            if matches!(
+                req.phase,
+                SessionPhase::Priority(
+                    PriorityPrompt::DeathReplacement { .. }
+                        | PriorityPrompt::CombatDeathReplacement { .. }
+                )
+            ) {
+                break req;
+            }
+            let view = session.observe(req.actor).unwrap();
+            let pass_idx = view
+                .candidates()
+                .unwrap()
+                .iter()
+                .position(|c| c.kind == PriorityActionKind::Pass as u16)
+                .unwrap() as u16;
+            session
+                .submit(req.actor, req.request, &SessionInput::Option(pass_idx))
+                .unwrap();
+        };
+
+        assert_eq!(req.actor, A);
+        assert!(session.observe(B).unwrap().death_replacement().is_none());
+        let (consumed, survivor, pick_idx) = {
+            let view = session.observe(A).unwrap();
+            let (_, options) = view.death_replacement().unwrap();
+            assert_eq!(options.len(), 2);
+            assert!(
+                options
+                    .iter()
+                    .all(|opt| opt.kind == ReplacementKind::AttachedRecall && opt.target == host)
+            );
+            let pick = if cause == Cause::SpellDestroy { 1 } else { 0 };
+            let consumed = options[pick].source;
+            let survivor = options[1 - pick].source;
+            assert_ne!(consumed, survivor);
+            (consumed, survivor, pick as u16)
+        };
+        session
+            .submit(A, req.request, &SessionInput::Option(pick_idx))
+            .unwrap();
+
+        // Settle back to Main priority.
+        loop {
+            let SessionProgress::Choice(req) = session.advance().unwrap() else {
+                panic!("expected Main priority after saving host");
+            };
+            if session.duel().turn().priority().window() == Window::Main(A) {
+                break;
+            }
+            let view = session.observe(req.actor).unwrap();
+            let pass_idx = view
+                .candidates()
+                .unwrap()
+                .iter()
+                .position(|c| c.kind == PriorityActionKind::Pass as u16)
+                .unwrap() as u16;
+            session
+                .submit(req.actor, req.request, &SessionInput::Option(pass_idx))
+                .unwrap();
+        }
+
+        let duel = session.duel();
+        assert_eq!(duel.entity_zone(host), Some(base));
+        assert_eq!(duel.world().locate(consumed.entity).unwrap().zone, trash);
+        assert_eq!(duel.entity_zone(survivor), Some(base));
+        assert!(duel.attachment_live(survivor, host));
+        assert_eq!(duel.derived_stat(host, might), Some(3));
+
+        // Killing the host a second time must automatically consume the surviving Guardian Angel.
+        let mut duel = duel.clone();
+        duel.invalidate_priority_ballot();
+        let vengeance2 = place(&mut duel, "riftbound:vengeance", A, hand);
+        let id = duel
+            .cast(SpellChoice {
+                actor: A,
+                source: vengeance2,
+                targets: &[vec![host]],
+                chain_target: None,
+            })
+            .unwrap();
+        pass_to_resolution(&mut duel, A, id);
+        assert_eq!(
+            duel.advance_effect(64).unwrap(),
+            ChainProgress::CleaningUp { id, entered: None }
+        );
+        duel.finish_chain_cleanup(id).unwrap();
+        assert_eq!(duel.entity_zone(host), Some(base));
+        assert_eq!(duel.world().locate(survivor.entity).unwrap().zone, trash);
+        assert_eq!(duel.derived_stat(host, might), Some(2));
+    }
+}
+
+#[test]
+#[ignore = "requires real V136 Guardian Angel"]
+fn v136_guardian_angel_exhausting_a_ready_ally_triggers_riven_deserter() {
+    use crate::duel::session::{RiftboundSession, SessionInput, SessionProgress};
+
+    let bytes = archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel(&pack, DECK);
+    let zones = duel.zones();
+    let hand = zones.owned(A, SeatZone::Hand).unwrap();
+    let base = zones.owned(A, SeatZone::Base).unwrap();
+    let site = zones.fields[0];
+    let riven = place(&mut duel, "riftbound:riven-deserter", A, base);
+    let host = place(&mut duel, "riftbound:veteran-poro", A, site);
+    fund(&mut duel, A);
+
+    let source = place(&mut duel, "riftbound:guardian-angel", A, hand);
+    let id = duel
+        .deploy(DeploymentChoice {
+            actor: A,
+            source,
+            destination: base,
+            accelerate: false,
+        })
+        .unwrap();
+    let ChainProgress::CleaningUp {
+        entered: Some(entry),
+        ..
+    } = duel
+        .begin_chain_resolution(FizzlePolicy::KeepIndependentEffects)
+        .unwrap()
+    else {
+        panic!("Guardian Angel should deploy");
+    };
+    let angel = entry.object;
+    duel.finish_chain_cleanup(id).unwrap();
+    let equip = duel
+        .discover_gear_activations(A)
+        .unwrap()
+        .into_iter()
+        .find(|choice| choice.source == angel)
+        .unwrap();
+    let PrioritySubmission::EquipmentHost(request) = duel.select_gear_activation(equip).unwrap()
+    else {
+        panic!("Equip should ask for a host");
+    };
+    let option = choose(&duel, host);
+    let id = duel
+        .submit_equipment_host(A, PriorityResponse { request, option })
+        .unwrap();
+    pass_to_resolution(&mut duel, A, id);
+    assert_eq!(
+        duel.advance_effect(64).unwrap(),
+        ChainProgress::CleaningUp { id, entered: None }
+    );
+    duel.finish_chain_cleanup(id).unwrap();
+
+    // Host is READY at battlefield; Guardian Angel exhausts it on save, which
+    // must fire orientation_changed(exhausted) and give Riven, Deserter +1 Might.
+    let might = pack_symbol(pack.body, "stat", "might").unwrap();
+    let before = duel.derived_stat(riven, might).unwrap();
+    let vengeance = place(&mut duel, "riftbound:vengeance", A, hand);
+    duel.cast(SpellChoice {
+        actor: A,
+        source: vengeance,
+        targets: &[vec![host]],
+        chain_target: None,
+    })
+    .unwrap();
+    let mut session = RiftboundSession::new(duel);
+    loop {
+        let SessionProgress::Choice(req) = session.advance().unwrap() else {
+            panic!("expected choice");
+        };
+        if session.duel().turn().priority().window() == Window::Main(A) {
+            break;
+        }
+        let view = session.observe(req.actor).unwrap();
+        let idx = view
+            .candidates()
+            .unwrap()
+            .iter()
+            .position(|c| c.kind == PriorityActionKind::Pass as u16)
+            .unwrap_or(0) as u16;
+        session
+            .submit(req.actor, req.request, &SessionInput::Option(idx))
+            .unwrap();
+    }
+    assert_eq!(session.duel().entity_zone(host), Some(base));
+    assert_eq!(session.duel().derived_stat(riven, might), Some(before + 1));
+}

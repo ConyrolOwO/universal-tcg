@@ -1639,3 +1639,96 @@ pub(super) fn forced_spell_target() -> (Session, &'static LoadedPack, SessionReq
     let r = next(&mut s);
     (s, pack, r)
 }
+
+#[test]
+#[ignore = "requires signed V136 card data"]
+fn two_guardian_angels_encode_distinct_replacement_options_without_collision() {
+    use tcg_riftbound::duel::PriorityPrompt;
+
+    let mut setup = Setup::new();
+    let pack = setup.pack;
+    let site = setup.entry.zones.fields[0];
+    let base = setup.entry.zones.owned(A, SeatZone::Base).unwrap();
+    let host = setup.add("veteran-poro", A, site);
+    let angel1_card = setup.owned("guardian-angel", A, SeatZone::Hand);
+    let angel2_card = setup.owned("guardian-angel", A, SeatZone::Hand);
+    let vengeance = setup.owned("vengeance", A, SeatZone::Hand);
+    let mut d = setup.duel();
+    fund(&mut d, pack, vengeance, A, 20);
+    let mut s = Session::new(d);
+    let mut angels = Vec::new();
+    for card in [angel1_card, angel2_card] {
+        let r = next(&mut s);
+        choose(&mut s, r, pack, 0x201, Some(card));
+        let mut r = next(&mut s);
+        while s.duel().turn().priority().window() != tcg_riftbound::priority::Window::Main(A) {
+            choose(&mut s, r, pack, 0x204, None);
+            r = next(&mut s);
+        }
+        let gear = s.duel().world().bind_entity(card.entity).unwrap();
+        choose(&mut s, r, pack, 0x208, Some(gear));
+        let r = next(&mut s);
+        choose(&mut s, r, pack, 0x287, Some(host));
+        let mut r = next(&mut s);
+        while s.duel().turn().priority().window() != tcg_riftbound::priority::Window::Main(A) {
+            choose(&mut s, r, pack, 0x204, None);
+            r = next(&mut s);
+        }
+        angels.push(gear);
+    }
+    let r = next(&mut s);
+    choose(&mut s, r, pack, 0x206, Some(vengeance));
+    let r = next(&mut s);
+    let n = pick(&s, r, 0x220, Some(host));
+    s.submit(
+        r.actor,
+        r.request,
+        &tcg_riftbound::duel::SessionInput::Set(vec![n]),
+    )
+    .unwrap();
+    let r = loop {
+        let r = next(&mut s);
+        if matches!(
+            r.phase,
+            SessionPhase::Priority(PriorityPrompt::DeathReplacement { .. })
+        ) {
+            break r;
+        }
+        choose(&mut s, r, pack, 0x204, None);
+    };
+    let codec = encode_request(
+        &s,
+        r,
+        pack,
+        Some(A),
+        Decklist::UnknownToViewer,
+        HistoryView::default(),
+    )
+    .unwrap();
+    let p0 = codec.encode(&BridgeAction::Option(0)).unwrap();
+    let p1 = codec.encode(&BridgeAction::Option(1)).unwrap();
+    assert_ne!(p0, p1);
+    assert_eq!(codec.decode(&p0).unwrap(), BridgeAction::Option(0));
+    assert_eq!(codec.decode(&p1).unwrap(), BridgeAction::Option(1));
+    let mut history = PublicHistory::from_opening();
+    history
+        .step(&mut s, r, pack, Some(A), Decklist::UnknownToViewer, &p0)
+        .unwrap();
+    let mut r = next(&mut s);
+    while s.duel().turn().priority().window() != tcg_riftbound::priority::Window::Main(A) {
+        choose(&mut s, r, pack, 0x204, None);
+        r = next(&mut s);
+    }
+    let trash = s.duel().zones().owned(A, SeatZone::Trash).unwrap();
+    let d = s.duel();
+    assert_eq!(d.world().locate(host.entity).unwrap().zone, base);
+    let in_trash = angels
+        .iter()
+        .filter(|&&a| d.world().locate(a.entity).unwrap().zone == trash)
+        .count();
+    let at_base = angels
+        .iter()
+        .filter(|&&a| d.world().locate(a.entity).unwrap().zone == base)
+        .count();
+    assert_eq!((in_trash, at_base), (1, 1));
+}

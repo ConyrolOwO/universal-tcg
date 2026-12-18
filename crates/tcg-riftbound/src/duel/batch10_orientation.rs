@@ -365,3 +365,38 @@ fn not_alone_recruits_to_base_and_counts_other_friendly_exhausted_units() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn guardian_angel_replacement_fires_gear_dies_at_battlefield() {
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut g = funded(&pack);
+    let site = g.zones().fields[0];
+    let base = g.zones().owned(A, SeatZone::Base).unwrap();
+    let hand = g.zones().owned(A, SeatZone::Hand).unwrap();
+    put(&mut g, "battlefield-armorer", A, SeatZone::Base);
+    let host = place(&mut g, "riftbound:veteran-poro", A, site);
+    let angel_card = put(&mut g, "guardian-angel", A, SeatZone::Hand);
+    let vengeance = put(&mut g, "vengeance", A, SeatZone::Hand);
+    let mut s = Session::new(g);
+    act(&mut s, angel_card, PriorityActionKind::PlayGear, Some(base));
+    settle(&mut s);
+    let angel = s.duel().world().bind_entity(angel_card.entity).unwrap();
+    act(&mut s, angel, PriorityActionKind::ActivateGear, None);
+    select(&mut s, host);
+    settle(&mut s);
+    assert_eq!(s.duel().entity_zone(angel), Some(site));
+    act(&mut s, vengeance, PriorityActionKind::PlaySpell, None);
+    select(&mut s, host);
+    settle(&mut s);
+    // Battlefield Armorer observes gear_dies for Guardian Angel at the battlefield
+    // and offers the optional 1-energy recovery back to hand.
+    choose(&mut s, |a| {
+        a.kind == crate::duel::trigger_fee::PAY_TRIGGER_FEE
+    });
+    settle(&mut s);
+    let recovered = s.duel().world().bind_entity(angel.entity).unwrap();
+    assert_eq!(s.duel().entity_zone(recovered), Some(hand));
+    assert_eq!(s.duel().entity_zone(host), Some(base));
+}
