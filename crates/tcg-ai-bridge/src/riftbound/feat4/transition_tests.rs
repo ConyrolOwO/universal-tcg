@@ -341,8 +341,8 @@ fn clear_stack_rune_folding_slashed_capping_and_preserves_privacy_on_irelia_nasu
     let capped_rate = capped_sum / total_paths as f64;
     let settled_rate = settled_sum / total_paths as f64;
     assert!(
-        capped_rate < 0.10,
-        "expected capped_rate < 10% after rune folding + clear-stack DFS, got {:.2}% (settled {:.2}%)",
+        capped_rate < 0.01,
+        "expected capped_rate < 1% under zero-cap clear-stack budget, got {:.2}% (settled {:.2}%)",
         capped_rate * 100.0,
         settled_rate * 100.0
     );

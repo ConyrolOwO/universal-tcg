@@ -62,8 +62,8 @@ impl Default for TransitionBudget {
     fn default() -> Self {
         Self {
             max_paths: 32,
-            max_choice_depth: 6,
-            max_sim_steps: 20,
+            max_choice_depth: 8,
+            max_sim_steps: 256,
             max_branch: 6,
             max_leaves: 8,
         }
@@ -611,12 +611,16 @@ impl Search<'_> {
             mut trail,
         }) = frontier.pop()
         {
+            let has_leaves = leaves.rows > 0;
             let mut leaf = |state: &Session, trail, reason| -> Result<(), String> {
                 let end = PublicState::at(state, self.pack, self.actor)?;
                 leaves.add(&self.root, &end, self.actor, trail, reason);
                 Ok(())
             };
             if steps == self.budget.max_sim_steps {
+                if has_leaves {
+                    continue;
+                }
                 leaf(&session, trail, Stop::Capped)?;
                 continue;
             }
