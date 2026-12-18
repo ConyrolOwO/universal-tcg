@@ -4,7 +4,7 @@ use super::{
     Decklist, PublicHistory, RequestCodec, Symbol,
     belief::{OpponentDeck, WorldAssignment, WorldPlan},
     encode_request,
-    env::SearchRoot,
+    env::{SearchRoot, SynergyRuntime},
 };
 use crate::{
     riftbound::pack_store::{LoadedDeck, LoadedPack},
@@ -15,6 +15,7 @@ use crate::{
     },
 };
 use std::{
+    collections::BTreeMap,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
@@ -184,6 +185,8 @@ pub struct RiftPosition {
     pack: &'static LoadedPack,
     /// Closed tournaments never retain a reference to either actual list.
     decks: Option<Arc<[LoadedDeck; 2]>>,
+    seat_main_counts: [Arc<BTreeMap<CardDefId, u16>>; 2],
+    world_synergy: Option<SynergyRuntime>,
     synergy: Option<Arc<LoadedSynergySidecar>>,
     synergy_cache: OnceLock<PublicSynergyFrameCache>,
 }
@@ -623,8 +626,13 @@ impl Position for RiftPosition {
                 .synergy_cache
                 .set(PublicSynergyFrameCache::from_world(&codec.world, self.pack));
         }
+        let mut world = codec.world;
+        if let Some(ref syn) = self.world_synergy {
+            let own_counts = &self.seat_main_counts[usize::from(self.request.actor.index())];
+            syn.populate(&mut world, Some(own_counts), exact.then_some(&actions));
+        }
         Ok(Projection {
-            world: codec.world,
+            world,
             actions,
             protected,
             count,
@@ -662,6 +670,8 @@ impl Position for RiftPosition {
                 first: self.first,
                 pack: self.pack,
                 decks: self.decks.clone(),
+                seat_main_counts: self.seat_main_counts.clone(),
+                world_synergy: self.world_synergy.clone(),
                 synergy: self.synergy.clone(),
                 synergy_cache: OnceLock::new(),
             })),
@@ -720,6 +730,8 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
         return Err("invalid world weights".into());
     }
     let decks = root.decks.map(|pair| Arc::new(pair.map(Clone::clone)));
+    let root_actor_idx = usize::from(root.request.actor.index());
+    let own_counts_arc = Arc::new(root.own.main_counts.clone());
     let mut positions = Vec::new();
     let mut rng = Xoshiro256PlusPlus::from_seed(input.seed);
     let mut cached = None;
@@ -734,13 +746,12 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
             break;
         }
         let different = input.hypotheses.is_some_and(|h| h.len() > 1);
+        let hyp_deck = input.hypotheses.map(|h| h[if different { i } else { 0 }]);
         if i == 0 || different {
             let opponent = if let Some(pair) = root.decks {
-                OpponentDeck::KnownToViewer(pair[1 - usize::from(root.request.actor.index())])
+                OpponentDeck::KnownToViewer(pair[1 - root_actor_idx])
             } else {
-                OpponentDeck::UnknownToViewer(
-                    input.hypotheses.map(|h| h[if different { i } else { 0 }]),
-                )
+                OpponentDeck::UnknownToViewer(hyp_deck)
             };
             cached = Some(WorldPlan::new(
                 root.session,
@@ -752,6 +763,20 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
                 opponent,
             )?);
         }
+        let opp_counts_arc = if let Some(pair) = root.decks {
+            Arc::new(pair[1 - root_actor_idx].main_counts.clone())
+        } else {
+            Arc::new(
+                hyp_deck
+                    .map(|d| d.main_counts.clone())
+                    .unwrap_or_default(),
+            )
+        };
+        let seat_main_counts = if root_actor_idx == 0 {
+            [Arc::clone(&own_counts_arc), opp_counts_arc]
+        } else {
+            [opp_counts_arc, Arc::clone(&own_counts_arc)]
+        };
         let plan = cached.as_ref().unwrap();
         let sample_seed = rng.next_u64().map_err(|e| format!("{e:?}"))?;
         let world_seed = rng.next_u64().map_err(|e| format!("{e:?}"))?;
@@ -776,7 +801,12 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
             first: root.first,
             pack: root.pack,
             decks: decks.clone(),
-            synergy: input.synergy.clone(),
+            seat_main_counts,
+            world_synergy: root.world_synergy.clone(),
+            synergy: input
+                .synergy
+                .clone()
+                .or_else(|| root.world_synergy.as_ref().map(|rt| Arc::clone(&rt.sidecar))),
             synergy_cache: OnceLock::new(),
         });
     }

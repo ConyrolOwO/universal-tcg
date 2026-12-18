@@ -40,6 +40,9 @@ def _parser(description: str) -> argparse.ArgumentParser:
     cli.add_argument("--num-envs", type=int, default=144)
     cli.add_argument("--device", choices=("cpu", "cuda", "auto"), default="auto")
     cli.add_argument("--smoke", action="store_true", help="每个面板仅跑一个开发簇")
+    cli.add_argument("--enable-synergy", action="store_true", help="显式开启 feat4.1 动态协同侧车池通道")
+    cli.add_argument("--synergy-sidecar", type=Path, help="TCGSYN01 协同侧车路径（缺省按卡包自动匹配）")
+    cli.add_argument("--synergy-permute-seed", type=int, help="E3 对照臂卡槽随机重排确定性种子")
     return cli
 
 
@@ -103,6 +106,30 @@ def _setup(args: argparse.Namespace, *, ood: bool):
         "cards": lock["card_count"],
     }
     return device, files, ext, record
+
+
+def _synergy_pool_kwargs(
+    pack_path: Path,
+    configs: dict[str, Any],
+    args: argparse.Namespace,
+    record: dict[str, Any],
+) -> dict[str, Any]:
+    needs_synergy = bool(args.enable_synergy or any(c.num_syn_bits for c in configs.values()))
+    if args.synergy_permute_seed is not None and not needs_synergy:
+        raise ValueError("--synergy-permute-seed requires a feat4.1 model or --enable-synergy")
+    if not needs_synergy:
+        return {}
+    sidecar = arena.resolve_synergy_sidecar(pack_path, args.synergy_sidecar)
+    record["paths"]["synergy_sidecar"] = str(sidecar)
+    record["sha256"]["synergy_sidecar"] = compute_file_sha256(sidecar)
+    out: dict[str, Any] = {
+        "enable_synergy": True,
+        "synergy_sidecar": str(sidecar),
+    }
+    if args.synergy_permute_seed is not None:
+        record["synergy_permute_seed"] = int(args.synergy_permute_seed)
+        out["synergy_permute_seed"] = int(args.synergy_permute_seed)
+    return out
 
 
 def _table(pool, files: dict[str, Path], record: dict) -> CardFeatureTable:

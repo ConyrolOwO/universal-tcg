@@ -13,13 +13,16 @@ use crate::{
         pack_store::LoadedDeck,
     },
     v4::{
-        OppDecklistVisibility, UniversalWorldIr,
+        EntityRole, FEAT_ABI_VERSION, GlobalStateVec, OppDecklistVisibility, PlayerHeaderVec,
+        RelBitmaskMatrix, TokenKind, UniversalWorldIr, Verb, WorldToken, WorldTokenHeader,
+        ZoneTopology,
         pack::{NumericBuffer, PackedWorldBatch},
     },
 };
-use numpy::{PyArray1, PyArray2, PyArrayMethods};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Mutex, MutexGuard},
 };
@@ -48,6 +51,10 @@ pub(super) fn pack_worlds<'py>(
                 out.set_item(name, PyArray1::from_vec(py, v).reshape([rows, n])?)?;
             }
             NumericBuffer::U16(v) => out.set_item(name, PyArray1::from_vec(py, v))?,
+            NumericBuffer::F32(v) => {
+                let rows = v.len() / n;
+                out.set_item(name, PyArray1::from_vec(py, v).reshape([rows, n])?)?;
+            }
         }
     }
     Ok(out)
@@ -129,7 +136,7 @@ impl LockedPool<'_> {
 #[pymethods]
 impl Feat4EnvPool {
     #[new]
-    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false,suppress_basic_runes=None,enable_transition=false))]
+    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false,suppress_basic_runes=None,enable_transition=false,enable_synergy=false,synergy_sidecar=None,synergy_permute_seed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pack_path: &str,
@@ -143,7 +150,15 @@ impl Feat4EnvPool {
         use_deck_summary: bool,
         suppress_basic_runes: Option<bool>,
         enable_transition: bool,
+        enable_synergy: bool,
+        synergy_sidecar: Option<String>,
+        synergy_permute_seed: Option<u64>,
     ) -> PyResult<Self> {
+        if !enable_synergy && (synergy_sidecar.is_some() || synergy_permute_seed.is_some()) {
+            return Err(invalid(
+                "synergy_sidecar and synergy_permute_seed require enable_synergy=True",
+            ));
+        }
         let payment_version = match payment_version {
             0 => PaymentVersion::Legacy,
             1 => PaymentVersion::Overlap,
@@ -159,7 +174,7 @@ impl Feat4EnvPool {
         } else {
             OppDecklistVisibility::UnknownToViewer
         };
-        let pool = EnvPool::new_with_payment(
+        let mut pool = EnvPool::new_with_payment(
             Path::new(pack_path),
             Path::new(decks_dir),
             num_envs,
@@ -174,13 +189,28 @@ impl Feat4EnvPool {
         )
         .with_deck_summary(use_deck_summary)
         .with_fold_equivalent_runes(fold_equivalent_runes);
+        if enable_transition {
+            pool = pool.with_transition(Default::default()).map_err(invalid)?;
+        }
+        if enable_synergy {
+            let Some(sidecar_path) = synergy_sidecar.as_deref() else {
+                return Err(invalid("enable_synergy=True requires synergy_sidecar"));
+            };
+            pool = pool
+                .with_synergy_path(Path::new(sidecar_path), synergy_permute_seed)
+                .map_err(invalid)?;
+        }
         Ok(Self {
-            core: Mutex::new(if enable_transition {
-                pool.with_transition(Default::default()).map_err(invalid)?
-            } else {
-                pool
-            }),
+            core: Mutex::new(pool),
         })
+    }
+    #[getter]
+    fn enable_transition(&self) -> PyResult<bool> {
+        Ok(self.lock()?.core.transition_enabled())
+    }
+    #[getter]
+    fn enable_synergy(&self) -> PyResult<bool> {
+        Ok(self.lock()?.core.synergy().is_some())
     }
     #[getter]
     fn fold_equivalent_runes(&self) -> PyResult<bool> {
@@ -352,8 +382,14 @@ impl Feat4EnvPool {
     }
     /// Return exact-length active frames in slot order, with slot_ids for scatter.
     /// Winners is indexed by original slot (-1 live, 0/1 finished, -2 errored).
-    fn observe<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let observed = py.allow_threads(|| self.lock()?.core.observe_active().map_err(invalid))?;
+    #[pyo3(signature=(*, compute_synergy=true))]
+    fn observe<'py>(&self, py: Python<'py>, compute_synergy: bool) -> PyResult<Bound<'py, PyDict>> {
+        let observed = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .observe_active_with_synergy(compute_synergy)
+                .map_err(invalid)
+        })?;
         let refs: Vec<_> = observed.worlds.iter().collect();
         let d = pack_worlds(py, &refs)?;
         d.set_item("slot_ids", PyArray1::from_vec(py, observed.slot_ids))?;
@@ -361,13 +397,19 @@ impl Feat4EnvPool {
         Ok(d)
     }
     /// Parallel feat4 observation encoding for a caller-selected subset of active slots.
+    #[pyo3(signature=(slots, *, compute_synergy=true))]
     fn observe_for_slots<'py>(
         &self,
         py: Python<'py>,
         slots: Vec<usize>,
+        compute_synergy: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let worlds =
-            py.allow_threads(|| self.lock()?.core.observe_for_slots(&slots).map_err(invalid))?;
+        let worlds = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .observe_for_slots_with_synergy(&slots, compute_synergy)
+                .map_err(invalid)
+        })?;
         let refs: Vec<_> = worlds.iter().collect();
         let d = pack_worlds(py, &refs)?;
         let slot_ids: Vec<u64> = slots.into_iter().map(|s| s as u64).collect();
@@ -599,18 +641,24 @@ impl Feat4EnvPool {
         Ok(out)
     }
     /// One-pass Rayon observation + legal action enumeration + deduplicated prefix masks for batched policy inference.
-    #[pyo3(signature=(slots, limit=4096, *, compute_transition=true))]
+    #[pyo3(signature=(slots, limit=4096, *, compute_transition=true, compute_synergy=true))]
     fn observe_and_legal_batch<'py>(
         &self,
         py: Python<'py>,
         slots: Vec<usize>,
         limit: usize,
         compute_transition: bool,
+        compute_synergy: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let batch = py.allow_threads(|| {
             self.lock()?
                 .core
-                .observe_and_legal_batch_with_transition(&slots, limit, compute_transition)
+                .observe_and_legal_batch_with_options(
+                    &slots,
+                    limit,
+                    compute_transition,
+                    compute_synergy,
+                )
                 .map_err(invalid)
         })?;
         let refs: Vec<_> = batch.worlds.iter().collect();
@@ -778,6 +826,325 @@ impl Feat4EnvPool {
                 .fold_forced_slots(&slots, max_forced)
                 .map_err(invalid)
         })
+    }
+    /// Enrich an offline packed `feat4` observation dictionary (e.g. frozen holdout `.npz` frames)
+    /// in-place with native `feat4.1` `syn_bitmask_u16` and `syn_entity_scalars`.
+    #[pyo3(signature=(obs, *, sequences=None, frame_offsets=None))]
+    fn enrich_obs_synergy<'py>(
+        &self,
+        py: Python<'py>,
+        obs: &Bound<'py, PyDict>,
+        sequences: Option<&Bound<'py, PyDict>>,
+        frame_offsets: Option<Vec<usize>>,
+    ) -> PyResult<()> {
+        let (syn, catalog, id_to_def) = {
+            let guard = self.lock()?;
+            let syn = guard
+                .core
+                .synergy()
+                .cloned()
+                .ok_or_else(|| invalid("synergy is not enabled on this Feat4EnvPool"))?;
+            (syn, guard.core.catalog.clone(), &guard.core.pack.id_to_def)
+        };
+        let get_u64_2 = |key: &str| -> PyResult<PyReadonlyArray2<'py, u64>> {
+            obs.get_item(key)?
+                .ok_or_else(|| invalid(format!("missing {key}")))?
+                .extract()
+        };
+        let get_i64_2 = |key: &str| -> PyResult<PyReadonlyArray2<'py, i64>> {
+            obs.get_item(key)?
+                .ok_or_else(|| invalid(format!("missing {key}")))?
+                .extract()
+        };
+        let frames_arr = get_u64_2("frames")?;
+        let gp_arr = get_i64_2("global_player")?;
+        let th_arr = get_i64_2("token_header")?;
+        let ed_arr = get_i64_2("entity_dyn")?;
+        let q_arr = get_i64_2("quotes")?;
+        let aq_arr = get_i64_2("activation_quotes")?;
+        let opp_arr = get_i64_2("opp_pool")?;
+        let rel_arr: PyReadonlyArray1<'py, u16> = obs
+            .get_item("rel_bitmask_u16")?
+            .ok_or_else(|| invalid("missing rel_bitmask_u16"))?
+            .extract()?;
+        let own_arr: Option<PyReadonlyArray2<'py, i64>> = match obs.get_item("own_pool")? {
+            Some(v) => Some(v.extract()?),
+            None => None,
+        };
+
+        let frames = frames_arr.as_array();
+        let gp = gp_arr.as_array();
+        let th = th_arr.as_array();
+        let ed = ed_arr.as_array();
+        let q = q_arr.as_array();
+        let aq = aq_arr.as_array();
+        let opp = opp_arr.as_array();
+        let rel = rel_arr.as_slice()?;
+        let num_frames = frames.nrows();
+        let total_tokens = th.nrows();
+
+        let decoded_paths: Option<Vec<Vec<Vec<Symbol>>>> = if let Some(seq_dict) = sequences {
+            let offs_arr: PyReadonlyArray1<'py, u64> = seq_dict
+                .get_item("offsets")?
+                .ok_or_else(|| invalid("missing sequences.offsets"))?
+                .extract()?;
+            let syms_arr: PyReadonlyArray2<'py, u64> = seq_dict
+                .get_item("symbols")?
+                .ok_or_else(|| invalid("missing sequences.symbols"))?
+                .extract()?;
+            let offs = offs_arr.as_slice()?;
+            let syms = syms_arr.as_array();
+            let f_offs = frame_offsets.unwrap_or_else(|| vec![0, offs.len().saturating_sub(1)]);
+            if f_offs.len() != num_frames + 1 {
+                return Err(invalid("frame_offsets length must equal num_frames + 1"));
+            }
+            let mut per_frame = Vec::with_capacity(num_frames);
+            for f in 0..num_frames {
+                let p0 = f_offs[f];
+                let p1 = f_offs[f + 1];
+                let mut fp = Vec::with_capacity(p1.saturating_sub(p0));
+                for p in p0..p1 {
+                    let s0 = offs[p] as usize;
+                    let s1 = offs[p + 1] as usize;
+                    let mut wire = Vec::with_capacity(s1.saturating_sub(s0));
+                    for s in s0..s1 {
+                        wire.push([syms[[s, 0]], syms[[s, 1]], syms[[s, 2]], syms[[s, 3]]]);
+                    }
+                    fp.push(from_wire(&wire).map_err(invalid)?);
+                }
+                per_frame.push(fp);
+            }
+            Some(per_frame)
+        } else {
+            None
+        };
+
+        const KINDS: [TokenKind; 14] = [
+            TokenKind::GameState,
+            TokenKind::Player,
+            TokenKind::LegendChampion,
+            TokenKind::Base,
+            TokenKind::Battlefield,
+            TokenKind::Hand,
+            TokenKind::Chain,
+            TokenKind::Temporary,
+            TokenKind::Graveyard,
+            TokenKind::History,
+            TokenKind::Card,
+            TokenKind::ChainItem,
+            TokenKind::Event,
+            TokenKind::ChoiceOption,
+        ];
+        const ROLES: [EntityRole; 8] = [
+            EntityRole::Unit,
+            EntityRole::Spell,
+            EntityRole::Gear,
+            EntityRole::Legend,
+            EntityRole::Champion,
+            EntityRole::Battlefield,
+            EntityRole::Container,
+            EntityRole::TempOption,
+        ];
+        const TOPOS: [ZoneTopology; 3] = [
+            ZoneTopology::UnorderedSet,
+            ZoneTopology::Ordered1D,
+            ZoneTopology::Grid2D,
+        ];
+
+        let mut all_syn_bits = Vec::with_capacity(rel.len());
+        let mut all_scalars: Vec<[f32; 5]> = Vec::with_capacity(total_tokens);
+
+        for f in 0..num_frames {
+            let viewer = frames[[f, 0]] as u8;
+            let request = frames[[f, 1]];
+            let vis = if frames[[f, 2]] == 0 {
+                OppDecklistVisibility::KnownToViewer
+            } else {
+                OppDecklistVisibility::UnknownToViewer
+            };
+            let t_start = frames[[f, 3]] as usize;
+            let n = frames[[f, 4]] as usize;
+            let untrimmed_len = frames[[f, 5]] as usize;
+            let r_start = frames[[f, 7]] as usize;
+
+            let mut tokens = Vec::with_capacity(n);
+            for k in t_start..t_start + n {
+                let kind = *KINDS
+                    .get(th[[k, 0]] as usize)
+                    .ok_or_else(|| invalid("invalid token kind"))?;
+                let role = *ROLES
+                    .get(th[[k, 1]] as usize)
+                    .ok_or_else(|| invalid("invalid token role"))?;
+                let topology = *TOPOS
+                    .get(th[[k, 2]] as usize)
+                    .ok_or_else(|| invalid("invalid token topology"))?;
+                let local_position = th[[k, 3]] as usize;
+                let definition = (th[[k, 4]] >= 0).then(|| th[[k, 4]] as u32);
+                let ent = crate::v4::EntityTokenVec {
+                    curr_cost: ed[[k, 4]] as i32,
+                    is_own: ed[[k, 8]] != 0,
+                    is_resource_card: ed[[k, 9]] != 0,
+                    is_exhausted: ed[[k, 10]] != 0,
+                    is_face_down_hidden: ed[[k, 13]] != 0,
+                    is_on_chain: ed[[k, 14]] != 0,
+                    controller_is_own: match ed[[k, 16]] {
+                        0 => Some(false),
+                        1 => Some(true),
+                        _ => None,
+                    },
+                    can_afford: match ed[[k, 23]] {
+                        0 => Some(false),
+                        1 => Some(true),
+                        _ => None,
+                    },
+                    is_prompt_source: ed[[k, 25]] != 0,
+                    ..Default::default()
+                };
+                tokens.push(WorldToken {
+                    header: WorldTokenHeader {
+                        kind,
+                        role,
+                        topology,
+                        local_position,
+                        definition,
+                    },
+                    entity: ent,
+                    event: None,
+                });
+            }
+            for row in q.rows() {
+                let k = row[0] as usize;
+                if k >= t_start && k < t_start + n {
+                    tokens[k - t_start]
+                        .entity
+                        .quotes
+                        .push((row[1] as u32, row[2] as u32));
+                }
+            }
+            for row in aq.rows() {
+                let k = row[0] as usize;
+                if k >= t_start && k < t_start + n {
+                    let v = crate::riftbound::feat4::env::from_wire(&[[0, row[1] as u64, 0, 0]])
+                        .ok()
+                        .and_then(|s| match s.first() {
+                            Some(Symbol::Verb(vb)) => Some(*vb),
+                            _ => None,
+                        })
+                        .unwrap_or(Verb::Activate1);
+                    tokens[k - t_start]
+                        .entity
+                        .activation_quotes
+                        .push((v, (row[2] as u32, row[3] as u32)));
+                }
+            }
+
+            let mut opp_pool = BTreeMap::new();
+            for row in opp.rows() {
+                if row[0] == f as i64 {
+                    opp_pool.insert(row[1] as u32, row[2] as u16);
+                }
+            }
+            let own_pool = own_arr.as_ref().map(|arr| {
+                let mut m = BTreeMap::new();
+                for row in arr.as_array().rows() {
+                    if row[0] == f as i64 {
+                        m.insert(row[1] as u32, row[2] as u16);
+                    }
+                }
+                m
+            });
+
+            // Public catalog inference of viewer's own registered list when `own_pool` was omitted:
+            // match viewer's own Legend + seen own cards against `catalog`.
+            let own_legend = tokens.iter().find_map(|t| {
+                (t.entity.is_own && t.header.role == EntityRole::Legend)
+                    .then_some(t.header.definition)
+                    .flatten()
+            });
+            let mut seen_own = BTreeMap::<u32, u16>::new();
+            for t in &tokens {
+                if matches!(t.header.kind, TokenKind::Card | TokenKind::ChainItem)
+                    && t.entity.is_own
+                    && !t.entity.is_resource_card
+                    && t.header.role != EntityRole::Legend
+                    && let Some(def) = t.header.definition
+                {
+                    *seen_own.entry(def).or_default() += 1;
+                }
+            }
+            let matched_own_counts = if own_pool.is_none() {
+                catalog
+                    .iter()
+                    .find(|d| {
+                        let legend_ok = match own_legend {
+                            Some(leg_def) => d.spec.sections.get("legend").is_some_and(|rows| {
+                                rows.iter().any(|r| {
+                                    id_to_def.get(&r.card_id).map(|c| c.0) == Some(leg_def)
+                                })
+                            }),
+                            None => true,
+                        };
+                        legend_ok
+                            && seen_own.iter().all(|(&def, &cnt)| {
+                                d.main_counts
+                                    .get(&tcg_core::CardDefId(def))
+                                    .copied()
+                                    .unwrap_or(0)
+                                    >= cnt
+                            })
+                    })
+                    .map(|d| &d.main_counts)
+            } else {
+                None
+            };
+
+            let p0 = PlayerHeaderVec {
+                is_own: true,
+                available_resources: gp[[2 * f, 7]].max(0) as u32,
+                deck_left: gp[[2 * f, 10]].max(0) as u16,
+                ..Default::default()
+            };
+            let p1 = PlayerHeaderVec {
+                is_own: false,
+                available_resources: gp[[2 * f + 1, 7]].max(0) as u32,
+                deck_left: gp[[2 * f + 1, 10]].max(0) as u16,
+                ..Default::default()
+            };
+            let mut relations = RelBitmaskMatrix::new(n);
+            relations
+                .bits
+                .copy_from_slice(&rel[r_start..r_start + n * n]);
+
+            let mut world = UniversalWorldIr {
+                abi: FEAT_ABI_VERSION,
+                viewer,
+                request,
+                global: GlobalStateVec::default(),
+                players: [p0, p1],
+                tokens,
+                relations,
+                ordered_targets: Vec::new(),
+                decklist_visibility: vis,
+                opp_pool,
+                own_pool,
+                syn_bitmask_u16: None,
+                syn_entity_scalars: None,
+                known_deck_positions: Vec::new(),
+                revealed_faces: Vec::new(),
+                untrimmed_len,
+            };
+            let f_paths = decoded_paths.as_ref().map(|v| v[f].as_slice());
+            syn.populate(&mut world, matched_own_counts, f_paths);
+            all_syn_bits.extend(world.syn_bitmask_u16.unwrap());
+            all_scalars.extend(world.syn_entity_scalars.unwrap());
+        }
+
+        obs.set_item("syn_bitmask_u16", PyArray1::from_vec(py, all_syn_bits))?;
+        obs.set_item(
+            "syn_entity_scalars",
+            PyArray1::from_vec(py, all_scalars.into_flattened()).reshape([total_tokens, 5])?,
+        )?;
+        Ok(())
     }
 }
 

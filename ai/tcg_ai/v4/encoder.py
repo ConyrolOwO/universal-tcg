@@ -102,13 +102,24 @@ class _GraphLayer(nn.Module):
         self.out = nn.Linear(d, d, bias=False)
         self.rel_bias = nn.Linear(cfg.num_rel_bits, cfg.nhead, bias=False)
         nn.init.zeros_(self.rel_bias.weight)
+        self.syn_bias = nn.Linear(cfg.num_syn_bits, cfg.nhead, bias=False) if cfg.num_syn_bits else None
+        if self.syn_bias is not None:
+            nn.init.zeros_(self.syn_bias.weight)
         self.ordered = _OrderedBias(cfg)
         self.ff_norm = nn.RMSNorm(d, eps=1e-6)
         self.gate_up = nn.Linear(d, 2 * cfg.d_ff, bias=False)
         self.down = nn.Linear(cfg.d_ff, d, bias=False)
 
-    def _bias(self, multi_hot: Tensor, links: Tensor, offsets: Tensor) -> Tensor:
+    def _bias(
+        self,
+        multi_hot: Tensor,
+        links: Tensor,
+        offsets: Tensor,
+        syn_multi_hot: Tensor | None = None,
+    ) -> Tensor:
         bias = self.rel_bias(multi_hot)
+        if self.syn_bias is not None and syn_multi_hot is not None:
+            bias = bias + self.syn_bias(syn_multi_hot)
         # 显式 > 0 避免 PyTorch 2.6 Dynamo 对 SymInt 隐式 bool 求值而按边数静态特化重编译。
         if links.shape[0] > 0:
             # index_add 对重复端点累加，索引包含批次号，不同链的局部序号互不干扰。
@@ -116,18 +127,32 @@ class _GraphLayer(nn.Module):
             bias = bias.reshape(-1, self.heads).index_add(0, offsets, values).view_as(bias)
         return bias
 
-    def forward(self, x: Tensor, valid: Tensor, multi_hot: Tensor, links: Tensor, offsets: Tensor) -> Tensor:
+    def forward(
+        self,
+        x: Tensor,
+        valid: Tensor,
+        multi_hot: Tensor,
+        links: Tensor,
+        offsets: Tensor,
+        syn_multi_hot: Tensor | None = None,
+    ) -> Tensor:
         b, n, d = x.shape
         qkv = self.qkv(self.norm(x)).view(b, n, 3, self.heads, d // self.heads)
         q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
-        mask = self._bias(multi_hot, links, offsets).permute(0, 3, 1, 2)
+        mask = self._bias(multi_hot, links, offsets, syn_multi_hot).permute(0, 3, 1, 2)
         mask = mask.masked_fill(~valid[:, None, None, :], -torch.inf)
         attn = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
         x = x + self.out(attn.transpose(1, 2).reshape(b, n, d))
         gate, up = self.gate_up(self.ff_norm(x)).chunk(2, dim=-1)
         return x + self.down(F.silu(gate) * up)
 
-    def cross_page(self, h: Tensor, edges: Tensor, links: Tensor) -> Tensor:
+    def cross_page(
+        self,
+        h: Tensor,
+        edges: Tensor,
+        links: Tensor,
+        syn_edges: Tensor | None = None,
+    ) -> Tensor:
         """仅为页内无法共现的端点补一次稀疏双节点注意力。"""
         # 复用末层权重。不建立 N_full² 的注意力矩阵，每条边在自身和对端之间归一。
         b, n, d = h.shape
@@ -140,7 +165,12 @@ class _GraphLayer(nn.Module):
         keys = source * n + dst
         sorted_keys, permutation = keys.sort()
         offsets = permutation[torch.searchsorted(sorted_keys, _edge_indices(links, n))]
-        bias = self._bias(unpack_relations(bits, h.dtype), links, offsets)
+        syn_mh = (
+            unpack_relations(syn_edges[:, 3], h.dtype)
+            if (self.syn_bias is not None and syn_edges is not None)
+            else None
+        )
+        bias = self._bias(unpack_relations(bits, h.dtype), links, offsets, syn_mh)
         mask = torch.stack((torch.zeros_like(bias), bias), dim=-1).unsqueeze(2)
         mixed = F.scaled_dot_product_attention(q[:, :, :1], k, v, attn_mask=mask)
         delta = self.out((mixed - v[:, :, :1]).reshape(-1, d)).to(h.dtype)
@@ -234,10 +264,26 @@ class V4Encoder(nn.Module):
         card_ids: Tensor,
         keywords: Tensor,
         summary: Tensor,
+        syn_relations: Tensor | None = None,
+        syn_scalars: Tensor | None = None,
         deck: Tensor | None = None,
     ) -> Tensor:
         group = TokenBatch(
-            valid, keys, owners, relations, links, game, players, header, entity, history, card_ids, keywords, summary
+            valid,
+            keys,
+            owners,
+            relations,
+            links,
+            game,
+            players,
+            header,
+            entity,
+            history,
+            card_ids,
+            keywords,
+            summary,
+            syn_relations if self.tokens.config.num_syn_bits else None,
+            syn_scalars if self.tokens.config.syn_entity_scalars else None,
         )
         x = self.tokens(group)
         if deck is not None:
@@ -246,9 +292,14 @@ class V4Encoder(nn.Module):
             x = torch.cat((x[:, :1], players, x[:, 3:]), dim=1)
         dtype = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
         multi_hot = unpack_relations(relations, dtype)
+        syn_multi_hot = (
+            unpack_relations(syn_relations, dtype)
+            if (self.tokens.config.num_syn_bits and syn_relations is not None)
+            else None
+        )
         offsets = _edge_indices(links, x.shape[1])
         for layer in self.layers:
-            x = layer(x, valid, multi_hot, links, offsets)
+            x = layer(x, valid, multi_hot, links, offsets, syn_multi_hot)
         return x
 
     def _group(self, group: TokenBatch) -> Tensor:
@@ -266,6 +317,8 @@ class V4Encoder(nn.Module):
             group.card_ids,
             group.keywords,
             group.summary,
+            group.syn_relations,
+            group.syn_scalars,
         )
 
     def forward(self, batch: WorldBatch) -> EncodedWorld:
@@ -306,6 +359,8 @@ class V4Encoder(nn.Module):
                 group.card_ids,
                 group.keywords,
                 group.summary,
+                group.syn_relations,
+                group.syn_scalars,
                 deck,
             )
             rows.append(encoded.flatten(0, 1).index_select(0, local))
@@ -314,6 +369,6 @@ class V4Encoder(nn.Module):
         flat = rows[0].new_zeros((b * n, rows[0].size(-1)))
         h = flat.index_copy(0, torch.cat(positions), torch.cat(rows)).view(b, n, -1)
         if batch.cross_relations.shape[0]:
-            h = self.layers[-1].cross_page(h, batch.cross_relations, batch.cross_links)
+            h = self.layers[-1].cross_page(h, batch.cross_relations, batch.cross_links, batch.cross_syn_relations)
         h = self.norm(h)
         return EncodedWorld(h, batch.valid, batch.scope, self.value_head(h, batch.valid), batch.host_keys)

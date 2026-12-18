@@ -30,7 +30,7 @@ def _plans(files: dict, smoke: bool):
 
 
 @torch.inference_mode()
-def _v3(ext, files, table, candidate, device, games, envs):
+def _v3(ext, files, table, candidate, device, games, envs, *, synergy_kwargs=None):
     # feat3 的选票无法用于 V2 自动支付。沿用 V5 的双引擎逐请求校验，仅对 feat4 侧过滤基础符文。
     from v5_relay_v3 import _games, _raw_bridge, _select
 
@@ -54,6 +54,7 @@ def _v3(ext, files, table, candidate, device, games, envs):
                 ext.Feat4EnvPool,
                 use_deck_summary=candidate.config.use_deck_summary,
                 **({"enable_transition": True} if candidate.config.transition_dim else {}),
+                **(synergy_kwargs if candidate.config.num_syn_bits and synergy_kwargs else {}),
             ),
             RiftboundEnvPool=bind(ext.RiftboundEnvPool),
         )
@@ -110,6 +111,7 @@ def main(argv: list[str] | None = None) -> None:
     plans = _plans(files, args.smoke)
     configs = {key: read_v4_config_from_safetensors(files[key]) for key in ("candidate", *plans) if key != "v3_u40000"}
     record.update(common.arena._decode_report("step_greedy", **configs))
+    synergy_kwargs = common._synergy_pool_kwargs(files["main_pack"], configs, args, record)
     pool = ext.Feat4EnvPool(
         str(files["main_pack"]),
         str(common.DECKS),
@@ -117,6 +119,7 @@ def main(argv: list[str] | None = None) -> None:
         known_to_viewer=True,
         use_deck_summary=any(c.use_deck_summary for c in configs.values()),
         **({"enable_transition": True} if any(c.transition_dim for c in configs.values()) else {}),
+        **synergy_kwargs,
         **common.RULES.pool_kwargs(),
     )
     common.RULES.check_pool(pool)
@@ -136,7 +139,7 @@ def main(argv: list[str] | None = None) -> None:
     record["anchors"] = {}
     for key, (seed, games) in plans.items():
         if key == "v3_u40000":
-            result = _v3(ext, files, table, candidate, device, games, args.num_envs)
+            result = _v3(ext, files, table, candidate, device, games, args.num_envs, synergy_kwargs=synergy_kwargs)
         else:
             rival = common._controller(key, pool, files, table, device, record)
             result = common.arena.run_heterogeneous_swap_arena(

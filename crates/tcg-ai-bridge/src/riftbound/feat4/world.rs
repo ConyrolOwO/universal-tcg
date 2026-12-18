@@ -988,6 +988,8 @@ pub(super) fn encode_indexed_ballot<'s, 'p, R: RngSource + Clone>(
         ordered_targets: g.links,
         decklist_visibility,
         own_pool,
+        syn_bitmask_u16: None,
+        syn_entity_scalars: None,
         opp_pool,
         known_deck_positions,
         revealed_faces,

@@ -233,6 +233,7 @@ impl EnvPool {
             visibility: self.visibility,
             enable_privileged: false,
             transition: self.transition,
+            synergy: self.synergy.clone(),
             fold_equivalent_runes: self.fold_equivalent_runes,
             skip_forced: self.skip_forced,
             suppress_basic_runes: self.suppress_basic_runes,

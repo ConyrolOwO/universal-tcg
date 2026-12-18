@@ -61,6 +61,8 @@ fn synthetic_world() -> UniversalWorldIr {
         ordered_targets: vec![],
         decklist_visibility: OppDecklistVisibility::KnownToViewer,
         own_pool: None,
+        syn_bitmask_u16: None,
+        syn_entity_scalars: None,
         opp_pool: BTreeMap::from([(0, 2), (1, 1)]),
         known_deck_positions: vec![(false, 0, 1)],
         revealed_faces: vec![(true, 4)],
@@ -495,6 +497,14 @@ fn unpack(b: &PackedWorldBatch, i: usize) -> UniversalWorldIr {
                 .map(|r| (r[1] as u32, r[2] as u16))
                 .collect()
         }),
+        syn_bitmask_u16: b
+            .syn_bitmask_u16
+            .as_ref()
+            .map(|bits| bits[offset..offset + n * n].to_vec()),
+        syn_entity_scalars: b
+            .syn_entity_scalars
+            .as_ref()
+            .map(|rows| rows[first..first + n].to_vec()),
         opp_pool: b
             .opp_pool
             .iter()
@@ -538,4 +548,42 @@ fn feat4_all_world_fields_round_trip_without_serde() {
     let batch = PackedWorldBatch::pack(&[&a, &b]).unwrap();
     assert_eq!(unpack(&batch, 0), a);
     assert_eq!(unpack(&batch, 1), b);
+}
+
+#[test]
+fn optional_synergy_channels_round_trip_omit_when_off_and_reject_mixed_modes() {
+    let off = synthetic_world();
+    let off_buffers = PackedWorldBatch::pack(&[&off]).unwrap().into_buffers();
+    assert!(
+        off_buffers
+            .iter()
+            .all(|(name, _, _)| *name != "syn_bitmask_u16" && *name != "syn_entity_scalars"),
+        "disabled synergy mode must not emit syn_bitmask_u16 or syn_entity_scalars"
+    );
+
+    let n = off.tokens.len();
+    let mut on_a = off.clone();
+    on_a.syn_bitmask_u16 = Some((0..n * n).map(|k| (k % 65535) as u16).collect());
+    on_a.syn_entity_scalars = Some(
+        (0..n)
+            .map(|k| [k as f32, 0.25, 0.5, 0.75, (k % 2) as f32])
+            .collect(),
+    );
+    assert!(PackedWorldBatch::pack(&[&off, &on_a]).is_err());
+
+    let mut on_b = on_a.clone();
+    on_b.request = 77;
+    on_b.syn_bitmask_u16.as_mut().unwrap()[5] ^= 0x0401;
+    on_b.syn_entity_scalars.as_mut().unwrap()[4] = [3.0, 0.125, 1.5, 1.0, 1.0];
+
+    let packed = PackedWorldBatch::pack(&[&on_a, &on_b]).unwrap();
+    assert_eq!(unpack(&packed, 0), on_a);
+    assert_eq!(unpack(&packed, 1), on_b);
+
+    let bufs = packed.into_buffers();
+    assert!(bufs.iter().any(|(name, _, _)| *name == "syn_bitmask_u16"));
+    assert!(
+        bufs.iter()
+            .any(|(name, _, _)| *name == "syn_entity_scalars")
+    );
 }

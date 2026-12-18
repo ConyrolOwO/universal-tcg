@@ -114,6 +114,8 @@ def split_obs_to_frame_records(
     token_header = np.asarray(obs["token_header"], dtype=np.int64)
     entity_dyn = np.asarray(obs["entity_dyn"], dtype=np.int64)
     rel = np.asarray(obs["rel_bitmask_u16"], dtype=np.uint16)
+    syn_rel = np.asarray(obs["syn_bitmask_u16"], dtype=np.uint16) if "syn_bitmask_u16" in obs else None
+    syn_sc = np.asarray(obs["syn_entity_scalars"], dtype=np.float32) if "syn_entity_scalars" in obs else None
     pages = np.asarray(obs["pages"], dtype=np.uint64)
     page_keys = np.asarray(obs["page_keys"], dtype=np.uint64)
 
@@ -187,6 +189,8 @@ def split_obs_to_frame_records(
                 actor=int(f_row[0]),
                 is_forced=bool(is_forced[i]) if is_forced is not None else False,
                 persona_id=int(persona_ids[i]) if persona_ids is not None else 0,
+                syn_bitmask_u16=syn_rel[r_start : r_start + t_len * t_len].copy() if syn_rel is not None else None,
+                syn_entity_scalars=syn_sc[t_start : t_start + t_len].copy() if syn_sc is not None else None,
             )
         )
     return records
@@ -199,7 +203,7 @@ def _concat_rows(arrays: list[np.ndarray], cols: int, dtype: np.dtype) -> np.nda
     return np.concatenate(non_empty, axis=0)
 
 
-def merge_frame_records_to_obs(records: Sequence[FrameRecord]) -> dict[str, Any]:
+def merge_frame_records_to_obs(records: Sequence[FrameRecord], *, include_synergy: bool = False) -> dict[str, Any]:
     """将若干 `FrameRecord` 直接拼接为标准 `feat4` 观察字典（零磁盘开销）"""
     n_frames = len(records)
     if n_frames == 0:
@@ -238,6 +242,21 @@ def merge_frame_records_to_obs(records: Sequence[FrameRecord]) -> dict[str, Any]
         "pages": pages,
         "page_keys": page_keys,
     }
+    if include_synergy or any(r.syn_bitmask_u16 is not None for r in records):
+        syn_bits_parts = [
+            r.syn_bitmask_u16
+            if r.syn_bitmask_u16 is not None
+            else np.zeros(int(r.frame[4]) * int(r.frame[4]), dtype=np.uint16)
+            for r in records
+        ]
+        syn_sc_parts = [
+            r.syn_entity_scalars
+            if r.syn_entity_scalars is not None
+            else np.zeros((int(r.frame[4]), 5), dtype=np.float32)
+            for r in records
+        ]
+        obs["syn_bitmask_u16"] = np.concatenate(syn_bits_parts, axis=0).astype(np.uint16, copy=False)
+        obs["syn_entity_scalars"] = _concat_rows(syn_sc_parts, 5, np.dtype(np.float32))
     for name in shared_frame_tables(r.side_tables for r in records):
         cols = 3 if name == "own_pool" else len(FEAT4_COLUMNS[name])
         lens = np.asarray([len(r.side_tables[name]) for r in records], dtype=np.int64)
@@ -263,7 +282,7 @@ def pack_records_world_and_actions(
     config: V4ModelConfig,
 ) -> tuple[WorldBatch, ActionBatch]:
     """将 `FrameRecord` 列表打包为可直接送入 V4 Encoder/Decoder 的 `(WorldBatch, ActionBatch)`"""
-    obs = merge_frame_records_to_obs(records)
+    obs = merge_frame_records_to_obs(records, include_synergy=bool(config.num_syn_bits))
     world = adapt_batch(obs, device=device, config=config)
     return world, _pack_record_actions(records, world, multipath=bool(config.transition_dim))[0]
 
@@ -544,15 +563,26 @@ class CompiledSnapshotCache:
         self._lock = threading.RLock()
         self._cpu_states: OrderedDict[str, dict[str, Tensor]] = OrderedDict()
         self._snapshot_uses_reranker: dict[str, bool] = {}
+        self._snapshot_uses_synergy: dict[str, bool] = {}
         self._gpu_slots: OrderedDict[str, _GpuRunnerSlot] = OrderedDict()
         self._initial_runner: V4Model | None = self._new_runner()
         self._param_shapes = {key: param.shape for key, param in self._initial_runner.named_parameters()}
+        self._zero_head: dict[str, Tensor] = {}
+        self._zero_syn: dict[str, Tensor] = {}
         if config.transition_dim:
             self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
             self._zero_head = {
                 key: param.detach().cpu().clone()
                 for key, param in self._initial_runner.named_parameters()
                 if key.startswith("decoder.reranker.")
+            }
+        if config.num_syn_bits:
+            self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
+            self._zero_syn = {
+                key: param.detach().cpu().clone()
+                for key, param in self._initial_runner.named_parameters()
+                if key == "encoder.tokens.syn_film.weight"
+                or (key.startswith("encoder.layers.") and key.endswith(".syn_bias.weight"))
             }
         if config.use_deck_summary:
             self._deck_config = _config_json(self._initial_runner)
@@ -572,20 +602,34 @@ class CompiledSnapshotCache:
             return len(self._gpu_slots)
 
     def _read_snapshot(self, path: str | Path) -> dict[str, Tensor]:
-        if self._config.transition_dim:
+        if self._config.transition_dim or self._config.num_syn_bits:
             source = read_v4_config_from_safetensors(path)
-            if replace(source, transition_dim=self._config.transition_dim) != self._config:
+            if (
+                (source.transition_dim and not self._config.transition_dim)
+                or (source.num_syn_bits and not self._config.num_syn_bits)
+                or replace(
+                    source,
+                    transition_dim=self._config.transition_dim,
+                    num_syn_bits=self._config.num_syn_bits,
+                    syn_entity_scalars=self._config.syn_entity_scalars,
+                )
+                != self._config
+            ):
                 raise ValueError("snapshot model config mismatch")
             with safe_open(str(path), framework="pt", device="cpu") as src:
                 meta = src.metadata() or {}
                 if any(meta.get(k) != v for k, v in self._metadata.items()):
                     raise ValueError("snapshot ABI or assets mismatch")
                 state = {key: src.get_tensor(key) for key in src.keys()}
-            if not source.transition_dim:
+            if not source.transition_dim and self._config.transition_dim:
                 if self._zero_head.keys() & state.keys():
                     raise ValueError("legacy snapshot contains undeclared reranker")
                 # 复用已装载同臂快照的槽时，旧对手必须重新获得严格为零的残差。
                 state.update(self._zero_head)
+            if not source.num_syn_bits and self._config.num_syn_bits:
+                if self._zero_syn.keys() & state.keys():
+                    raise ValueError("legacy snapshot contains undeclared synergy modules")
+                state.update(self._zero_syn)
             return state
         if not self._config.use_deck_summary:
             return load_file(str(path), device="cpu")
@@ -628,6 +672,9 @@ class CompiledSnapshotCache:
             self._snapshot_uses_reranker[snapshot_id] = bool(
                 self._config.transition_dim and reranker_w is not None and reranker_w.count_nonzero().item() > 0
             )
+            self._snapshot_uses_synergy[snapshot_id] = bool(
+                self._config.num_syn_bits and any(state[k].count_nonzero().item() > 0 for k in self._zero_syn)
+            )
             while len(self._cpu_states) > self.cpu_cache_size:
                 self._cpu_states.popitem(last=False)
         else:
@@ -652,6 +699,25 @@ class CompiledSnapshotCache:
                 return cached
             self._load_cpu_state_locked(snapshot_id, checkpoint_path)
             return self._snapshot_uses_reranker[snapshot_id]
+
+    def snapshot_uses_synergy(self, snapshot_id: str, checkpoint_path: str | Path) -> bool:
+        """返回指定不可变快照是否具有非零 `feat4.1` 协同偏置或 FiLM 权重（零 CUDA 同步）
+
+        Args:
+            snapshot_id: 不可变公开快照的唯一标识。
+            checkpoint_path: 快照文件路径。
+
+        Returns:
+            快照启用 `num_syn_bits > 0` 且至少一个协同投影参数非全零时为真，否则为假。
+        """
+        if not self._config.num_syn_bits:
+            return False
+        with self._lock:
+            cached = self._snapshot_uses_synergy.get(snapshot_id)
+            if cached is not None:
+                return cached
+            self._load_cpu_state_locked(snapshot_id, checkpoint_path)
+            return self._snapshot_uses_synergy[snapshot_id]
 
     def _trim_overflow_locked(self) -> None:
         while len(self._gpu_slots) > self.gpu_cache_size:
@@ -927,7 +993,12 @@ def run_chunked_rnad_update(
         t1 = min(t_len, t0 + chunk_steps)
         flat_recs = [rec for t in range(t0, t1) for rec in rollout.steps[t]]
         flat_priv = [p for t in range(t0, t1) for p in rollout.privileged[t]]
-        prepared = _prepare_batch(merge_frame_records_to_obs(flat_recs), None, model.config, True)
+        prepared = _prepare_batch(
+            merge_frame_records_to_obs(flat_recs, include_synergy=bool(model.config.num_syn_bits)),
+            None,
+            model.config,
+            True,
+        )
         w_batch = prepared.world(device)
         a_batch, frame_offs = _pack_record_actions(flat_recs, w_batch, multipath=multipath)
         replays.append(_Replay.pack(flat_recs, frame_offs, device) if multipath else None)
@@ -1018,7 +1089,11 @@ def run_chunked_rnad_update(
                 boot_recs = [rollout.next_records[b] for b in boot_indices]
                 boot_privs = [rollout.next_privileged[b] for b in boot_indices]
                 assert all(r is not None for r in boot_recs) and all(p is not None for p in boot_privs)
-                boot_world = adapt_batch(merge_frame_records_to_obs(boot_recs), device=device, config=model.config)  # type: ignore[arg-type]
+                boot_world = adapt_batch(
+                    merge_frame_records_to_obs(boot_recs, include_synergy=bool(model.config.num_syn_bits)),
+                    device=device,
+                    config=model.config,
+                )  # type: ignore[arg-type]
                 b_enc = model.encode(boot_world)
                 bp_ids, bp_valid, bp_roles = pack_privileged_batch(boot_privs, device=device)  # type: ignore[arg-type]
                 bp_tok, bp_mask = _private_tokens(model, bp_ids, bp_valid, bp_roles, b_enc)
@@ -1406,7 +1481,9 @@ def run_chunked_rnad_update(
                         timing.start()
                     if use_bf16:
                         torch.clear_autocast_cache()
-                    val_obs = merge_frame_records_to_obs(value_sample.records)
+                    val_obs = merge_frame_records_to_obs(
+                        value_sample.records, include_synergy=bool(model.config.num_syn_bits)
+                    )
                     val_world = adapt_batch(val_obs, device=device, config=model.config)
                     pub_logits = model.encode(val_world).v_pub_logit
                     loss_pub_value = _public_loss(

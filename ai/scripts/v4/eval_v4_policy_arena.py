@@ -50,6 +50,36 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def resolve_synergy_sidecar(pack_path: Path, explicit: Path | None = None) -> Path:
+    """解析与目标卡包配套的 `TCGSYN01` 协同侧车路径
+
+    Args:
+        pack_path: 当前评测或训练使用的 `.tcgpak` 路径。
+        explicit: 命令行显式指定的侧车文件路径。
+
+    Returns:
+        存在的 `.synergy.bin` 侧车路径。
+
+    Raises:
+        FileNotFoundError: 显式指定的侧车文件不存在。
+        ValueError: 未提供显式路径且默认约定侧车文件不存在。
+    """
+    if explicit is not None:
+        if not explicit.is_file():
+            raise FileNotFoundError(f"synergy sidecar not found: {explicit}")
+        return explicit
+
+    default_name = (
+        "riftbound_v136_cards-batch10-953.synergy.bin"
+        if "batch10-953" in pack_path.name
+        else "riftbound_v136_tournament-validation.synergy.bin"
+    )
+    candidate = ROOT / "target/v7-1a" / default_name
+    if candidate.is_file():
+        return candidate
+    raise ValueError(f"feat4.1 model requires --synergy-sidecar (default {candidate} not found)")
+
+
 def _wilson_lb_95(wins: int, total: int) -> float:
     if total <= 0:
         return 0.0
@@ -239,11 +269,12 @@ def _choose_model_actions(
     if not slots:
         return step_actions, errored, forced_cnt, model_cnt, beam_cnt
 
-    batch = (
-        pool.observe_and_legal_batch(list(slots), limit=limit)
-        if model.config.transition_dim
-        else pool.observe_and_legal_batch(list(slots), limit=limit, compute_transition=False)
-    )
+    obs_kwargs: dict[str, Any] = {}
+    if not model.config.transition_dim:
+        obs_kwargs["compute_transition"] = False
+    if not model.config.num_syn_bits and bool(getattr(pool, "enable_synergy", False)):
+        obs_kwargs["compute_synergy"] = False
+    batch = pool.observe_and_legal_batch(list(slots), limit=limit, **obs_kwargs)
     for err_slot, _msg in batch["errors"]:
         errored.add(int(err_slot))
     for f_slot, f_path in zip(batch["forced_slots"].tolist(), batch["forced_paths"], strict=True):
@@ -1057,6 +1088,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--bootstrap-reps", type=int, default=20000, help="发牌簇 Bootstrap 重抽次数")
     cli.add_argument("--bootstrap-seed", type=int, default=181213, help="发牌簇 Bootstrap 随机种子")
     cli.add_argument("--compat-load", action="store_true", help="允许按卡牌 ID 名称映射加载跨卡包权重")
+    cli.add_argument("--enable-synergy", action="store_true", help="显式开启 feat4.1 动态协同侧车池通道")
+    cli.add_argument("--synergy-sidecar", type=Path, help="TCGSYN01 协同侧车 .synergy.bin 路径（缺省按卡包自动匹配）")
+    cli.add_argument("--synergy-permute-seed", type=int, help="E3 对照臂卡槽随机重排确定性种子")
     cli.add_argument("--bf16", action="store_true")
     cli.add_argument("--compile", action="store_true")
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
@@ -1094,6 +1128,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         pool_kwargs["use_deck_summary"] = True
     if any(c.transition_dim for c in configs):
         pool_kwargs["enable_transition"] = True
+    any_synergy = bool(args.enable_synergy or any(c.num_syn_bits for c in configs))
+    if args.synergy_permute_seed is not None and not any_synergy:
+        raise ValueError("--synergy-permute-seed requires a feat4.1 model or --enable-synergy")
+    sidecar_path: Path | None = None
+    if any_synergy:
+        sidecar_path = resolve_synergy_sidecar(args.pack, args.synergy_sidecar)
+        pool_kwargs["enable_synergy"] = True
+        pool_kwargs["synergy_sidecar"] = str(sidecar_path)
+        if args.synergy_permute_seed is not None:
+            pool_kwargs["synergy_permute_seed"] = int(args.synergy_permute_seed)
     pool = ext.Feat4EnvPool(str(args.pack), str(args.decks), args.num_envs, known_to_viewer=True, **pool_kwargs)
     rules.check_pool(pool)
     card_ids = list(pool.card_ids)
@@ -1258,6 +1302,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         payload = results[opponents[0]] if len(opponents) == 1 else {"weights": str(args.weights), "results": results}
 
     payload["action_rules"] = rules.metadata()
+    if sidecar_path is not None:
+        payload["synergy_sidecar"] = str(sidecar_path)
+        payload["synergy_sidecar_sha256"] = _sha256_file(sidecar_path)
+        if args.synergy_permute_seed is not None:
+            payload["synergy_permute_seed"] = int(args.synergy_permute_seed)
     if configs[0].use_deck_summary:
         payload.update(use_deck_summary=True, own_deck_only=configs[0].own_deck_only)
     args.out_json.parent.mkdir(parents=True, exist_ok=True)

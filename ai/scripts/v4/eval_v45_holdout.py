@@ -15,6 +15,9 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from eval_v4_policy_arena import resolve_synergy_sidecar
 
 from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import load_aligned_card_features
@@ -68,8 +71,19 @@ def _load_model(ext: Any, pack: Path, decks: Path, emb: Path, weights: Path, dev
 
 
 @torch.inference_mode()
-def _score_v_pub(model: V4Model, obs: dict[str, Any], device: torch.device) -> float:
+def _score_v_pub(
+    model: V4Model,
+    obs: dict[str, Any],
+    device: torch.device,
+    *,
+    synergy_pool: Any | None = None,
+) -> float:
     """计算单帧 FP32 公开胜率预测"""
+    if model.config.num_syn_bits:
+        if synergy_pool is None:
+            raise ValueError("feat4.1 holdout evaluation requires synergy_pool")
+        obs = dict(obs)
+        synergy_pool.enrich_obs_synergy(obs)
     batch = adapt_batch(obs, device=device, config=model.config)
     return float(model.encode(batch).v_pub_logit.float().sigmoid().item())
 
@@ -80,6 +94,8 @@ def _score_pair_paths(
     obs: dict[str, Any],
     pair_npz: Path,
     device: torch.device,
+    *,
+    synergy_pool: Any | None = None,
 ) -> tuple[float, float, float]:
     """在单帧上计算 `(log_pi_preferred, log_pi_disfavored, v_pub)`"""
     with np.load(pair_npz, allow_pickle=False) as pair:
@@ -99,13 +115,39 @@ def _score_pair_paths(
         "offsets": np.concatenate([np.zeros(1, dtype=np.uint64), np.cumsum(mask_lens, dtype=np.uint64)]),
         "symbols": np.concatenate([pref_ms, disf_ms], axis=0),
     }
+    frame_offsets = np.asarray([0, 2], dtype=np.int64)
+    if model.config.num_syn_bits:
+        if synergy_pool is None:
+            raise ValueError("feat4.1 holdout evaluation requires synergy_pool")
+        obs = dict(obs)
+        synergy_pool.enrich_obs_synergy(obs, sequences=seqs, frame_offsets=frame_offsets.tolist())
     world = model.encode(adapt_batch(obs, device=device, config=model.config))
-    lp = model.decoder.score_log_probs(world, seqs, np.asarray([0, 2], dtype=np.int64), masks).float().cpu().tolist()
+    score_kwargs: dict[str, Any] = {}
+    if model.config.transition_dim:
+        score_kwargs["transition_feat"] = np.zeros((2, model.config.transition_dim), dtype=np.float32)
+        score_kwargs["trans_valid"] = np.asarray([False], dtype=bool)
+    lp = model.decoder.score_log_probs(world, seqs, frame_offsets, masks, **score_kwargs).float().cpu().tolist()
     return float(lp[0]), float(lp[1]), float(world.v_pub_logit.float().sigmoid().item())
 
 
-def evaluate_holdout(model: V4Model, holdout_dir: Path, device: torch.device) -> dict[str, Any]:
-    """在锁定留出集的全部三大双向翻转类别上计算逐对指标与汇总统计"""
+def evaluate_holdout(
+    model: V4Model,
+    holdout_dir: Path,
+    device: torch.device,
+    *,
+    synergy_pool: Any | None = None,
+) -> dict[str, Any]:
+    """在锁定留出集的全部三大双向翻转类别上计算逐对指标与汇总统计
+
+    Args:
+        model: 待评测的公开 `V4Model`。
+        holdout_dir: 存放 `holdout_flips.json` 与 `.npz` 样本帧的目录。
+        device: 执行前向推理的设备。
+        synergy_pool: 当模型启用 `num_syn_bits > 0` 时用于离线补齐协同通道的 `Feat4EnvPool`。
+
+    Returns:
+        包含 `summary` 及三类逐对明细行的评测字典。
+    """
     spec = json.loads((holdout_dir / "holdout_flips.json").read_text(encoding="utf-8"))
 
     # 1) 类别 A：同链项正反席位受益人翻转。
@@ -114,8 +156,8 @@ def evaluate_holdout(model: V4Model, holdout_dir: Path, device: torch.device) ->
     for pair in spec["beneficiary_flip_pairs"]:
         w_obs = _load_obs_npz(holdout_dir / pair["winner_view"]["obs_file"])
         l_obs = _load_obs_npz(holdout_dir / pair["loser_view"]["obs_file"])
-        v_win = _score_v_pub(model, w_obs, device)
-        v_lose = _score_v_pub(model, l_obs, device)
+        v_win = _score_v_pub(model, w_obs, device, synergy_pool=synergy_pool)
+        v_lose = _score_v_pub(model, l_obs, device, synergy_pool=synergy_pool)
         order_hit = v_win > v_lose
         sign_flip_hit = v_win > 0.5 > v_lose
         if pair["loser_view"].get("provably_lost_public", False):
@@ -145,8 +187,12 @@ def evaluate_holdout(model: V4Model, holdout_dir: Path, device: torch.device) ->
         neg = pair["negative"]
         p_obs = _load_obs_npz(holdout_dir / pos["obs_file"])
         n_obs = _load_obs_npz(holdout_dir / neg["obs_file"])
-        lp_pos_pref, lp_pos_disf, _ = _score_pair_paths(model, p_obs, holdout_dir / pos["pair_file"], device)
-        lp_neg_pref, lp_neg_disf, _ = _score_pair_paths(model, n_obs, holdout_dir / neg["pair_file"], device)
+        lp_pos_pref, lp_pos_disf, _ = _score_pair_paths(
+            model, p_obs, holdout_dir / pos["pair_file"], device, synergy_pool=synergy_pool
+        )
+        lp_neg_pref, lp_neg_disf, _ = _score_pair_paths(
+            model, n_obs, holdout_dir / neg["pair_file"], device, synergy_pool=synergy_pool
+        )
         p_ok = lp_pos_pref > lp_pos_disf
         n_ok = lp_neg_pref > lp_neg_disf
         pos_hits += int(p_ok)
@@ -176,7 +222,9 @@ def evaluate_holdout(model: V4Model, holdout_dir: Path, device: torch.device) ->
     tgt_rows = []
     for pair in spec["target_choice_flip_pairs"]:
         obs = _load_obs_npz(holdout_dir / pair["obs_file"])
-        lp_pref, lp_disf, _ = _score_pair_paths(model, obs, holdout_dir / pair["pair_file"], device)
+        lp_pref, lp_disf, _ = _score_pair_paths(
+            model, obs, holdout_dir / pair["pair_file"], device, synergy_pool=synergy_pool
+        )
         hit = lp_pref > lp_disf
         tgt_rows.append(
             {
@@ -255,6 +303,9 @@ def main() -> None:
     cli.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     cli.add_argument("--decks", type=Path, default=DEFAULT_DECKS)
     cli.add_argument("--embeddings", type=Path, default=DEFAULT_EMB)
+    cli.add_argument("--enable-synergy", action="store_true", help="显式开启 feat4.1 动态协同侧车池通道")
+    cli.add_argument("--synergy-sidecar", type=Path, help="TCGSYN01 协同侧车路径（缺省按卡包自动匹配）")
+    cli.add_argument("--synergy-permute-seed", type=int, help="E3 对照臂卡槽随机重排确定性种子")
     cli.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     cli.add_argument("--out", type=Path, default=None)
     args = cli.parse_args()
@@ -264,7 +315,20 @@ def main() -> None:
     device = torch.device(args.device)
     ext = bridge(training=False)
     model = _load_model(ext, args.pack, args.decks, args.embeddings, args.weights, device)
-    report = evaluate_holdout(model, args.holdout_dir, device)
+    needs_synergy = bool(args.enable_synergy or model.config.num_syn_bits)
+    if args.synergy_permute_seed is not None and not needs_synergy:
+        raise ValueError("--synergy-permute-seed requires a feat4.1 model or --enable-synergy")
+    synergy_pool = None
+    if needs_synergy:
+        sidecar = resolve_synergy_sidecar(args.pack, args.synergy_sidecar)
+        syn_kwargs: dict[str, Any] = {
+            "enable_synergy": True,
+            "synergy_sidecar": str(sidecar),
+        }
+        if args.synergy_permute_seed is not None:
+            syn_kwargs["synergy_permute_seed"] = int(args.synergy_permute_seed)
+        synergy_pool = ext.Feat4EnvPool(str(args.pack), str(args.decks), 1, known_to_viewer=True, **syn_kwargs)
+    report = evaluate_holdout(model, args.holdout_dir, device, synergy_pool=synergy_pool)
     report["weights"] = str(args.weights)
     report["device"] = args.device
     report["dll"] = os.environ.get("TCG_FEAT4_EXTENSION", str(getattr(ext, "__file__", "")))

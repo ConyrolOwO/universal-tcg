@@ -72,6 +72,9 @@ class TokenEncoder(nn.Module):
         if self.film is not None:
             nn.init.zeros_(self.film.weight)
             nn.init.zeros_(self.film.bias)
+        self.syn_film = nn.Linear(config.syn_entity_scalars, 2 * d, bias=False) if config.syn_entity_scalars else None
+        if self.syn_film is not None:
+            nn.init.zeros_(self.syn_film.weight)
         self.fuse_norm = nn.RMSNorm(d, eps=1e-5)
         self.gate = nn.Linear(d, 2 * inner)
         self.out = nn.Linear(inner, d)
@@ -181,6 +184,10 @@ class TokenEncoder(nn.Module):
         else:
             stat_modulated = stat
         fused = stat_modulated + dyn + keywords + context
+        if self.syn_film is not None and group.syn_scalars is not None:
+            syn_in = _compress(group.syn_scalars.to(self.card_table.dtype))
+            syn_gamma, syn_beta = self.syn_film(syn_in).chunk(2, dim=-1)
+            fused = (1 + syn_gamma.to(fused.dtype)) * fused + syn_beta.to(fused.dtype)
         gate, value = self.gate(self.fuse_norm(fused)).chunk(2, dim=-1)
         entity = fused + self.out(F.silu(gate) * value)
 

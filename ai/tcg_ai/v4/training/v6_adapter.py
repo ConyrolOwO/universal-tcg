@@ -118,6 +118,19 @@ def target_projection_names(model: _Model, *, top_encoder_layers: int | None = N
             raise ValueError("expected decoder.reranker for trans28.v1")
     elif model.decoder.reranker is not None:
         raise ValueError("unexpected decoder.reranker without transition features")
+    if model.config.num_syn_bits:
+        syn_film = model.encoder.tokens.syn_film
+        if (
+            type(syn_film) is not nn.Linear
+            or syn_film.bias is not None
+            or any(
+                type(layer.syn_bias) is not nn.Linear or layer.syn_bias.bias is not None
+                for layer in model.encoder.layers
+            )
+        ):
+            raise ValueError("expected zero-bias syn_bias and syn_film modules for feat4.1")
+    elif model.encoder.tokens.syn_film is not None or any(layer.syn_bias is not None for layer in model.encoder.layers):
+        raise ValueError("unexpected synergy modules without num_syn_bits")
 
     depth = len(model.encoder.layers)
     n_enc = default_top_encoder_layers(depth) if top_encoder_layers is None else top_encoder_layers
@@ -192,11 +205,25 @@ def _reranker_params(model: _Model) -> dict[str, nn.Parameter]:
     return {}
 
 
+def _synergy_params(model: _Model) -> dict[str, nn.Parameter]:
+    if type(model) is V4Model and model.config.num_syn_bits:
+        out: dict[str, nn.Parameter] = {
+            f"encoder.layers.{i}.syn_bias.weight": layer.syn_bias.weight
+            for i, layer in enumerate(model.encoder.layers)
+            if layer.syn_bias is not None
+        }
+        if model.encoder.tokens.syn_film is not None:
+            out["encoder.tokens.syn_film.weight"] = model.encoder.tokens.syn_film.weight
+        return out
+    return {}
+
+
 def _params(model: _Model) -> dict[str, nn.Parameter]:
     params = {
         f"{name}.{key}": getattr(layer, key) for name, layer in _layers(model).items() for key in ("lora_a", "lora_b")
     }
     params.update(_reranker_params(model))
+    params.update(_synergy_params(model))
     return params
 
 
@@ -231,12 +258,13 @@ def inject(
 
     # 被适配的权重存储必须全局唯一，避免合并导出时共享别名互相覆盖。
     reranker = _reranker_params(model)
-    if any(p.dtype != torch.float32 for p in reranker.values()):
-        raise ValueError("expected FP32 reranker parameters")
+    synergy = _synergy_params(model)
+    if any(p.dtype != torch.float32 for p in (*reranker.values(), *synergy.values())):
+        raise ValueError("expected FP32 reranker and synergy parameters")
     weights = {_storage_key(mod.weight) for mod in targets.values()}
-    weights.update(_storage_key(p) for p in reranker.values())
+    weights.update(_storage_key(p) for p in (*reranker.values(), *synergy.values()))
     total_refs = sum(_storage_key(p) in weights for _, p in model.named_parameters(remove_duplicate=False))
-    if len(weights) != len(targets) + len(reranker) or total_refs != len(weights):
+    if len(weights) != len(targets) + len(reranker) + len(synergy) or total_refs != len(weights):
         raise ValueError("cannot adapt tied projections")
 
     rng = torch.Generator(device="cpu").manual_seed(seed)
@@ -244,7 +272,7 @@ def inject(
         layers = {name: _LoraLinear(layer, rank, rng) for name, layer in targets.items()}
     model.requires_grad_(False)
     model.zero_grad(set_to_none=True)
-    for param in reranker.values():
+    for param in (*reranker.values(), *synergy.values()):
         param.requires_grad_(True)
     for name, layer in layers.items():
         _replace_submodule(model, name, layer)
@@ -380,6 +408,9 @@ def merge_into_plain(adapted: _Model, plain: _Model) -> _Model:
     source, target = _reranker_params(adapted), _reranker_params(plain)
     if source.keys() != target.keys() or any(p.shape != target[k].shape for k, p in source.items()):
         raise ValueError("plain reranker mismatch")
+    syn_source, syn_target = _synergy_params(adapted), _synergy_params(plain)
+    if syn_source.keys() != syn_target.keys() or any(p.shape != syn_target[k].shape for k, p in syn_source.items()):
+        raise ValueError("plain synergy module mismatch")
     for name, layer in _layers(adapted).items():
         dst_mod = plain.get_submodule(name)
         if type(dst_mod) is not nn.Linear or dst_mod.weight.shape != layer.weight.shape:
@@ -387,6 +418,8 @@ def merge_into_plain(adapted: _Model, plain: _Model) -> _Model:
         dst_mod.weight.copy_(layer._effective())
     for name, param in source.items():
         target[name].copy_(param)
+    for name, param in syn_source.items():
+        syn_target[name].copy_(param)
     return plain
 
 
@@ -430,6 +463,7 @@ def adapter_movement_metrics(model: V4Model, base_state: Mapping[str, Tensor]) -
 
     weights = {f"{name}.weight": layer._effective() for name, layer in layers.items()}
     weights.update(_reranker_params(model))
+    weights.update(_synergy_params(model))
     for key, weight in weights.items():
         base_w = base_state[key].detach().to(device=weight.device, dtype=torch.float32)
         eff_w = weight.detach().float()
@@ -483,6 +517,9 @@ def _metadata(model: _Model, base_sha256: str, deck_id: str | int) -> dict[str, 
         meta["encoder_layers"] = str(model.config.encoder_layers)
         if model.config.transition_dim:
             meta["transition_dim"] = str(model.config.transition_dim)
+        if model.config.num_syn_bits:
+            meta["num_syn_bits"] = str(model.config.num_syn_bits)
+            meta["syn_entity_scalars"] = str(model.config.syn_entity_scalars)
     return meta
 
 

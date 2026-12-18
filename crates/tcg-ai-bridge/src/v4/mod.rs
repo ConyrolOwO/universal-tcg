@@ -284,7 +284,7 @@ impl RelBitmaskMatrix {
         self.bits[from * self.stride + to]
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UniversalWorldIr {
     pub abi: &'static str,
     pub viewer: u8,
@@ -298,6 +298,10 @@ pub struct UniversalWorldIr {
     pub opp_pool: BTreeMap<u32, u16>,
     /// None is the legacy layout. Some(empty) is an enabled, exhausted pool.
     pub own_pool: Option<BTreeMap<u32, u16>>,
+    /// Optional `feat4.1` additive dynamic synergy matrix `[N * N]` aligned 1:1 with `relations.bits`.
+    pub syn_bitmask_u16: Option<Vec<u16>>,
+    /// Optional `feat4.1` additive per-token synergy summary `[N, 5]`.
+    pub syn_entity_scalars: Option<Vec<[f32; 5]>>,
     /// (own deck, slot, definition), independent of rolling history.
     pub known_deck_positions: Vec<(bool, u16, u32)>,
     /// Publicly revealed faces, without asserting that their old location still holds.
@@ -321,6 +325,20 @@ impl UniversalWorldIr {
             || self.tokens.len().checked_mul(self.tokens.len()) != Some(self.relations.bits.len())
         {
             return Err("invalid relation dimensions");
+        }
+        if self.syn_bitmask_u16.is_some() != self.syn_entity_scalars.is_some() {
+            return Err("mismatched feat4.1 synergy channels");
+        }
+        if let Some(ref syn) = self.syn_bitmask_u16
+            && self.tokens.len().checked_mul(self.tokens.len()) != Some(syn.len())
+        {
+            return Err("invalid syn_bitmask_u16 dimensions");
+        }
+        if let Some(ref sc) = self.syn_entity_scalars
+            && (sc.len() != self.tokens.len()
+                || sc.iter().any(|row| row.iter().any(|v| !v.is_finite())))
+        {
+            return Err("invalid syn_entity_scalars dimensions or non-finite value");
         }
         if self.decklist_visibility == OppDecklistVisibility::UnknownToViewer
             && !self.opp_pool.is_empty()
