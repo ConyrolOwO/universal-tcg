@@ -19,11 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tcg_ai.v4.diagnostics.chain_forks import _legacy_action
 from tcg_ai.v4.diagnostics.chain_frames import action_names, split_paths
 from tcg_ai.v4.diagnostics.chain_runtime import EMB, PACK
-from tcg_ai.v4.training.runtime import ROOT, bridge
+from tcg_ai.v4.training.runtime import DATA_ROOT, ROOT, bridge
 
 OUT = ROOT / "target/v5-p0-feasibility"
-SOURCE = ROOT / "decks/reference/tournament"
-BASELINE = ROOT.parent / "notes/项目/TCG Agent/TCG AI/设计/V5/V5_剑圣独守与禁忌荒原_配对诊断_20261212.csv"
+SOURCE = ROOT / "tcg_database/games/riftbound/decks/tournament"
+BASELINE = DATA_ROOT / "replays/riftbound/V5_剑圣独守与禁忌荒原_配对诊断_20261212.csv"
 MANIFEST = ROOT / "target/v45-l1-review/frame_manifest.json"
 WEIGHT = ROOT / "runs/v4_base_feat4_3x4090/stage2_v45_relay_u12k/snapshots/rnad_u002000.inference.safetensors"
 HEROES = ("riftbound:master-yi-tempered", "riftbound:riven-deserter")

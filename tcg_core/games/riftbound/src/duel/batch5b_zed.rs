@@ -2,8 +2,9 @@
 use super::{batch5a_spells::*, *};
 use crate::{resources::RuneDomain, turn::EXHAUSTED};
 use batch4_burrow::{cards_at, zone};
-const ZED: &str =
-    include_str!("../../../../decks/reference/tournament-ood/city/qingdao-sp-a-08-zed.json");
+const ZED: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/city/qingdao-sp-a-08-zed.json"
+);
 const CLONE: &str = "riftbound:shadow-clone";
 const PORO: &str = "riftbound:daring-poro";
 

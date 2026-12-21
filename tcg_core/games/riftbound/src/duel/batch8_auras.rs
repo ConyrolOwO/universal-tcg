@@ -290,7 +290,7 @@ fn open_combat(game: &mut Game<'_>, site: ZoneId) {
 #[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
 fn vortex_taxes_reactions_and_hidden_units_only_in_its_own_showdown() {
     const DECK: &str = include_str!(
-        "../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json"
+        "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
     );
     let bytes = candidate_archive();
     let pack = read_pack(&bytes).unwrap();

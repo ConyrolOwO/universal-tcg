@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn five_frozen_repeat_profiles_preserve_their_paid_group_and_body() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.insert(SAND_SOLDIER.into());

@@ -36,7 +36,7 @@ fn make_duel<'a>(pack: &tcg_pack::PackView<'a>) -> Duel<'a, Xoshiro256PlusPlus> 
         "6fb29fefb7c5c3370b143f515fb5c676ca52ef8f023cd3a84f3587a9a6b15b5f"
     );
     let raw: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../decks/reference/tournament/budapest-ornn.json"
+        "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
     ))
     .unwrap();
     let deck: DeckSpec = serde_json::from_value(raw["deck"].clone()).unwrap();

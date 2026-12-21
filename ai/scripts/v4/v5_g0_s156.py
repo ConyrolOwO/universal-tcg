@@ -193,7 +193,7 @@ def _report(result):
             '$env:TCG_FEAT4_EXTENSION = "$PWD\\crates\\tcg-ai-bridge\\target-l1\\release\\_tcg_ai_bridge.dll"',
             "$env:RAYON_NUM_THREADS = $env:OMP_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = $env:MKL_NUM_THREADS = '1'",
             "$env:CUDA_VISIBLE_DEVICES = '-1'",
-            "& ..\\universal-tcg-v2\\.venv\\Scripts\\python.exe -B ai/scripts/v4/v5_g0_s156.py",
+            "& .\\.venv\\Scripts\\python.exe -B ai/scripts/v4/v5_g0_s156.py",
             "```",
         ]
     )

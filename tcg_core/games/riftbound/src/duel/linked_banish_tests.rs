@@ -6,7 +6,8 @@ use crate::{resources::RuneDomain, setup::READY, turn::EXHAUSTED};
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 const SARCOPHAGUS: &str = "riftbound:cursed-sarcophagus";
-const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-ornn.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json");
 
 fn resolve_ability(duel: &mut Duel<'_, Xoshiro256PlusPlus>, id: ChainId) {
     assert_eq!(submit_pass(duel, A), Window::SpellPriority(B));

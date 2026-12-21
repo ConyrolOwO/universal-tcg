@@ -46,8 +46,12 @@ fn first_main<'a>(
     tape: &'a [u64],
 ) -> DuelEntry<ScriptedRng<'a>> {
     let decks: [DeckSpec; 2] = [
-        include_str!("../../../../../decks/reference/tournament/budapest-13.json"),
-        include_str!("../../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../../tcg_database/games/riftbound/decks/tournament/budapest-13.json"
+        ),
+        include_str!(
+            "../../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     ]
     .map(|source| {
         serde_json::from_value(

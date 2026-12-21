@@ -4,8 +4,9 @@ use crate::turn::EXHAUSTED;
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
+);
 type Session<'p> = RiftboundSession<'p, Xoshiro256PlusPlus>;
 
 fn next(session: &mut Session<'_>) -> SessionRequest {

@@ -16,7 +16,9 @@ fn v136_time_warp_banishes_and_inserts_exactly_one_turn_only_after_resolution() 
     for (countered, owner) in [(false, a), (true, a), (false, b), (true, b)] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let first_turn = duel.turn().turn();
         let zones = duel.zones();

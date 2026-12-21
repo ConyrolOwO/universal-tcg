@@ -23,11 +23,11 @@ mod tests {
     };
     use crate::ir::{expr::FilterExpr, parse_card_behavior, validation::parse_schema_dict};
 
-    fn repo_root() -> &'static Path {
+    fn database_root() -> &'static Path {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
-            .expect("workspace root")
+            .expect("database root")
     }
 
     #[test]
@@ -45,7 +45,8 @@ mod tests {
         assert_eq!(MatchTruth::No.or(MatchTruth::No), MatchTruth::No);
 
         let dict = parse_schema_dict(
-            &fs::read_to_string(repo_root().join("rulesets/riftbound/schema-dict.yaml")).unwrap(),
+            &fs::read_to_string(database_root().join("games/riftbound/rulesets/schema-dict.yaml"))
+                .unwrap(),
         )
         .unwrap();
         let vocab = build_vocab(&dict, None);
@@ -87,18 +88,18 @@ mod tests {
 
     #[test]
     fn riftbound_declarative_tables_validate_all_919_cards_and_reject_unknowns() {
-        let root = repo_root();
+        let root = database_root();
         let dict = parse_schema_dict(
-            &fs::read_to_string(root.join("rulesets/riftbound/schema-dict.yaml")).unwrap(),
+            &fs::read_to_string(root.join("games/riftbound/rulesets/schema-dict.yaml")).unwrap(),
         )
         .unwrap();
         let ie = IntentEventsTable::parse_and_validate(
-            &fs::read_to_string(root.join("rulesets/riftbound/intent-events.yaml")).unwrap(),
+            &fs::read_to_string(root.join("games/riftbound/rulesets/intent-events.yaml")).unwrap(),
             &dict,
         )
         .unwrap();
         let dops = DialectOpSignaturesTable::parse_and_validate(
-            &fs::read_to_string(root.join("rulesets/riftbound/dialect-op-signatures.yaml"))
+            &fs::read_to_string(root.join("games/riftbound/rulesets/dialect-op-signatures.yaml"))
                 .unwrap(),
             &dict,
             &ie,
@@ -106,7 +107,8 @@ mod tests {
         .unwrap();
 
         let mut behaviors =
-            load_card_behaviors_dir(&root.join("rulesets/riftbound/v136-candidate/cards")).unwrap();
+            load_card_behaviors_dir(&root.join("games/riftbound/rulesets/v136-candidate/cards"))
+                .unwrap();
         assert_eq!(behaviors.len(), 919);
 
         let mut dict_with_cards = dict;
@@ -137,15 +139,15 @@ effects:
 
     #[test]
     fn cross_game_zero_fork_smoke_ptcg_and_mtg_produce_nonempty_synergy() {
-        let root = repo_root();
+        let root = database_root();
 
         // 1. PTCG reproduction-candidate (9 张卡)
         let ptcg_dict = parse_schema_dict(
-            &fs::read_to_string(root.join("rulesets/ptcg/schema-dict.yaml")).unwrap(),
+            &fs::read_to_string(root.join("games/ptcg/rulesets/schema-dict.yaml")).unwrap(),
         )
         .unwrap();
         let ptcg_cards =
-            load_card_behaviors_dir(&root.join("rulesets/ptcg/reproduction-candidate/cards"))
+            load_card_behaviors_dir(&root.join("games/ptcg/rulesets/reproduction-candidate/cards"))
                 .unwrap();
         assert_eq!(ptcg_cards.len(), 9);
         let mut ptcg_dict_full = ptcg_dict;
@@ -177,11 +179,12 @@ effects:
 
         // 2. MTG probe-candidate (15 张卡)
         let mtg_dict = parse_schema_dict(
-            &fs::read_to_string(root.join("rulesets/mtg/schema-dict.yaml")).unwrap(),
+            &fs::read_to_string(root.join("games/mtg/rulesets/schema-dict.yaml")).unwrap(),
         )
         .unwrap();
         let mtg_cards =
-            load_card_behaviors_dir(&root.join("rulesets/mtg/probe-candidate/cards")).unwrap();
+            load_card_behaviors_dir(&root.join("games/mtg/rulesets/probe-candidate/cards"))
+                .unwrap();
         assert_eq!(mtg_cards.len(), 15);
         let mut mtg_dict_full = mtg_dict;
         mtg_dict_full.cards.extend(mtg_cards.keys().cloned());

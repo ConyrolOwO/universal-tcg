@@ -17,8 +17,8 @@ const RESERVES: [&str; 12] = [
 ];
 
 fn load_all(pack: &PackView<'_>) -> Result<Vec<(String, DeckSpec)>> {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament-ood");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tcg_database/games/riftbound/decks/tournament-ood");
     let validator = crate::deck::constructed_validator(pack).map_err(|err| format!("{err:?}"))?;
     let mut decks = Vec::new();
     for (group, expected) in [("major", 46), ("city", 48)] {

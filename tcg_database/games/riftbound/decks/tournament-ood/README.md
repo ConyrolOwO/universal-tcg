@@ -1,6 +1,6 @@
 # Riftbound S5 禁牌后 OOD 大赛八强参考卡组库（`tournament-ood`）
 
-> **与主线训练池严格隔离**：主线自博弈/种群训练继续固定使用 `decks/reference/tournament/` 中的 **36 套基线大赛卡组**（`origin_kind: "tournament"`）。本目录专门收录 **2026-11-23 禁牌生效后**最新 12 场未进入训练池的大赛前八构筑（共 **94 套可用卡表**，`origin_kind: "tournament_ood"`），用于 OOD 泛化评测与 V136 单卡补齐回归验证。
+> **与主线训练池严格隔离**：主线自博弈/种群训练继续固定使用 `tcg_database/games/riftbound/decks/tournament/` 中的 **36 套基线大赛卡组**（`origin_kind: "tournament"`）。本目录专门收录 **2026-11-23 禁牌生效后**最新 12 场未进入训练池的大赛前八构筑（共 **94 套可用卡表**，`origin_kind: "tournament_ood"`），用于 OOD 泛化评测与 V136 单卡补齐回归验证。
 
 ## 目录结构与隔离约定
 
@@ -11,7 +11,7 @@
 
 - **严禁**在本目录下放置非 `DeckSpec` 的 `.json` 文件（`tcg-db build-reference-decks` 会递归收集 `*.json`）。
 - 每套卡组均符合 `tcg_pack::DeckSpec` 严格结构：`1 legend + 1 chosen_champion + 39 main + 12 runes + 3 battlefields + 10 sideboard`（Hexgate 源 40 张主牌已按 Legend 英雄 Tag 拆分 1 张 `chosen_champion`，并在 `metadata.attributes.chosen_champion_split_from_main` 中标记）。
-- 与 `decks/reference/tournament/` 的 `deck_id` 零冲突；入库 `reference_decks` 表时可通过 `json_extract(metadata_json, '$.origin_kind') = 'tournament_ood'` 与主线 36 套（`'tournament'`）严格区分。
+- 与 `tcg_database/games/riftbound/decks/tournament/` 的 `deck_id` 零冲突；入库 `reference_decks` 表时可通过 `json_extract(metadata_json, '$.origin_kind') = 'tournament_ood'` 与主线 36 套（`'tournament'`）严格区分。
 
 ## 赛事总览与当前内核覆盖快照
 

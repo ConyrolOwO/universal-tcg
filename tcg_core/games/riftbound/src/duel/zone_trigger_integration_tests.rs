@@ -49,7 +49,9 @@ fn v136_duel_bedeviling_declares_then_pays_then_resolves() {
     ] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let [site, other] = zones.fields;
@@ -274,7 +276,9 @@ fn v136_duel_bedeviling_reveal_locks_its_site_and_invalidates_a_departed_source(
     for withdrawn in [false, true] {
         let mut duel = setup_duel_without_abandoned_hall(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let [site, other] = zones.fields;

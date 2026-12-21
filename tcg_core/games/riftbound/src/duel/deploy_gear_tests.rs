@@ -56,7 +56,7 @@ fn actual_dreamroot_deploy_and_only_the_local_opposing_hold_kills_it() {
     aligned.extend_from_slice(&bytes);
     let pack = read_pack(&aligned).unwrap();
     let raw: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../decks/reference/tournament/budapest-ornn.json"
+        "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
     ))
     .unwrap();
     let deck: DeckSpec = serde_json::from_value(raw["deck"].clone()).unwrap();

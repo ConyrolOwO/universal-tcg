@@ -39,14 +39,14 @@ def ext():
 def pack_path() -> str:
     """返回签名 V136 验证卡包的绝对路径"""
     name = "riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
-    default = _ROOT.parent / "tcg_database_v2/packs/stage4-validation" / name
-    return os.environ.get("TCG_RIFTBOUND_V136_PACK", str(default))
+    default = Path(os.environ.get("TCG_DATA_DIR", _ROOT / "assets")) / "packs/riftbound" / name
+    return os.environ.get("TCG_RIFTBOUND_V136_PACK") or os.environ.get("TCG_PACK_PATH") or str(default)
 
 
 @pytest.fixture(scope="session")
 def decks_dir() -> str:
     """返回真实赛事构筑目录"""
-    return str(_ROOT / "decks/reference/tournament")
+    return str(_ROOT / "tcg_database/games/riftbound/decks/tournament")
 
 
 @pytest.fixture

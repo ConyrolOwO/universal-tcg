@@ -386,7 +386,7 @@ mod tests {
         assert!(lower(&slot, &gameplay, &mut card).unwrap());
         assert!(verifies_intrinsic(&slot, &gameplay, "Repeat"));
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.insert(id.into());

@@ -5,7 +5,8 @@ use super::*;
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-04.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json");
 
 fn archive() -> Vec<u8> {
     fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap()

@@ -207,7 +207,7 @@ def _report(result):
             "$env:TCG_FEAT4_EXTENSION = Join-Path $env:CARGO_TARGET_DIR 'release/_tcg_ai_bridge.dll'",
             "$env:CUDA_VISIBLE_DEVICES = '-1'",
             "$env:RAYON_NUM_THREADS = $env:OMP_NUM_THREADS = $env:MKL_NUM_THREADS = '1'",
-            "& ../universal-tcg-v2/.venv/Scripts/python.exe -B ai/scripts/v4/v5_g1_replies.py",
+            "& ./.venv/Scripts/python.exe -B ai/scripts/v4/v5_g1_replies.py",
             "```",
         ]
     )

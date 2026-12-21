@@ -42,7 +42,9 @@ fn poro_snax_is_destroyed_as_a_cost_before_its_draw_resolves() {
 fn fixture<'p>(pack: &PackView<'p>) -> Duel<'p, Xoshiro256PlusPlus> {
     setup_duel(
         pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     )
 }
 

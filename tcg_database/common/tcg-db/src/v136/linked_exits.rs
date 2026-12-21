@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn signed_cards_roundtrip_through_yaml_and_the_archive_lowerer() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.extend(

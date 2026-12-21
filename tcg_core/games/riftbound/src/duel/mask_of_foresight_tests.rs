@@ -65,7 +65,9 @@ fn v136_mask_checks_friendly_company_as_each_combat_role_is_gained() {
     ] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let site = zones.fields[0];

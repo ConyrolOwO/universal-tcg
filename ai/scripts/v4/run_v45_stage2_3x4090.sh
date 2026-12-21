@@ -10,12 +10,12 @@ set -euo pipefail
 # 可选 V45_MODE=fork_u10k：只读拷贝 stage2_rnad/latest.pt，在独立目录短程跑 +1000 步消融对照。
 # MODE=v5_g2_relay：默认从等效 u17000 的 V4.5 relay u5000 接力，单独输出，开启在线 F 和构筑门。
 
-BASE="/home/h3c/sim_test"
-REPO="${V4_REPO:-$BASE/omni-tcg-v4}"
-VENV="${V4_VENV:-$BASE/omni-tcg/.venv}"
-PACK="${V4_PACK:-$BASE/omni-tcg/assets/packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak}"
-EMB="${V4_EMB:-$BASE/omni-tcg/assets/embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors}"
-DECKS="$REPO/decks/reference/tournament"
+REPO="${V4_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+VENV="${V4_VENV:-$REPO/.venv}"
+STEM=riftbound_2026-11-29_standard_v136_tournament-validation
+PACK="${V4_PACK:-${TCG_PACK_PATH:-${TCG_DATA_DIR:?set TCG_DATA_DIR}/packs/riftbound/$STEM.tcgpak}}"
+EMB="${V4_EMB:-${TCG_EMB_PATH:-${TCG_DATA_DIR:?set TCG_DATA_DIR}/embeddings/riftbound/${STEM}_bge-m3-1024d.safetensors}}"
+DECKS="${TCG_DECKS_DIR:-$REPO/tcg_database/games/riftbound/decks/tournament}"
 
 RUN_ROOT="$REPO/runs/v4_base_feat4_3x4090"
 BC_OUT="${V4_BC_OUT:-$RUN_ROOT/stage1_bc_30k_soft}"

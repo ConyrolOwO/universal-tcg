@@ -141,19 +141,13 @@ mod tests {
         // If Batch 10 sidecar & pack are also present, verify `battlefield-armorer` (`gear_dies`) too!
         let b10_pack_path = std::env::var_os("TCG_B10_PACK_PATH")
             .map(PathBuf::from)
-            .or_else(|| {
-                v6_pack_path.parent().and_then(|p| p.parent()).map(|packs| {
-                    packs.join(
-                        "v136-candidate/riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak",
-                    )
-                })
+            .unwrap_or_else(|| {
+                v6_pack_path
+                    .with_file_name("riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak")
             });
-        if let Some(b10_path) = b10_pack_path
-            && b10_path.exists()
-            && b10_sidecar_path.exists()
-        {
-            let (b10_pack, _) =
-                load_pack_and_decks_recursive(&b10_path, &tour_decks_dir).expect("load Batch 10");
+        if b10_pack_path.exists() && b10_sidecar_path.exists() {
+            let (b10_pack, _) = load_pack_and_decks_recursive(&b10_pack_path, &tour_decks_dir)
+                .expect("load Batch 10");
             let b10_sidecar = LoadedSynergySidecar::load_for_pack(&b10_sidecar_path, b10_pack)
                 .expect("load Batch 10 sidecar");
             let spot_b10 = evaluate_spot_checks(b10_pack, &b10_sidecar, &tour_decks)
@@ -172,7 +166,7 @@ mod tests {
 
         // 2. Mini 64-game deterministic E0 recall + replay smoke test
         let allowed_ie = AllowedIntentEvents::from_yaml_path(
-            &root.join("rulesets/riftbound/intent-events.yaml"),
+            &root.join("tcg_database/games/riftbound/rulesets/intent-events.yaml"),
         )
         .expect("load intent-events.yaml");
         let (report, qualifying, mined, _) = run_e0_cohort_parallel(

@@ -24,18 +24,10 @@ from tcg_ai.v4 import V4Model, adapt_batch
 from tcg_ai.v4.checkpoint import build_v4_model_from_safetensors
 from tcg_ai.v4.inference import transition_inputs
 from tcg_ai.v4.rules import Feat4Rules
-from tcg_ai.v4.training.runtime import ROOT, bridge
+from tcg_ai.v4.training.runtime import DEFAULT_EMB, DEFAULT_PACK, ROOT, bridge
 
 DEFAULT_HOLDOUT_DIR = ROOT / "target/v45-step2-review"
-DEFAULT_PACK = (
-    ROOT.parent
-    / "tcg_database_v2/packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
-)
-DEFAULT_EMB = (
-    ROOT.parent
-    / "tcg_database_v2/embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors"
-)
-DEFAULT_DECKS = ROOT / "decks/reference/tournament"
+DEFAULT_DECKS = ROOT / "tcg_database/games/riftbound/decks/tournament"
 
 
 def _obs_digest(obs: dict[str, Any]) -> str:

@@ -1,5 +1,14 @@
 [workspace]
-members = ["crates/tcg-core", "crates/tcg-db", "crates/tcg-ir", "crates/tcg-mtg", "crates/tcg-pack", "crates/tcg-ptcg", "crates/tcg-riftbound"]
+members = [
+    "tcg_core/common/tcg-core",
+    "tcg_core/common/tcg-ir",
+    "tcg_core/common/tcg-pack",
+    "tcg_core/games/mtg",
+    "tcg_core/games/ptcg",
+    "tcg_core/games/riftbound",
+    "tcg_database/common/tcg-db",
+]
+exclude = ["crates/tcg-ai-bridge"]
 resolver = "3"
 
 [workspace.package]

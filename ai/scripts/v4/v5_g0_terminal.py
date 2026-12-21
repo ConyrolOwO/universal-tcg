@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 from collections import defaultdict
 from pathlib import Path
 
@@ -12,10 +13,11 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 P0 = ROOT / "target/v5-p0-feasibility"
 OUT = ROOT / "target/v5-g0-impl"
-DECKS = ROOT / "decks/reference/tournament"
-PACK = (
-    ROOT.parent
-    / "tcg_database_v2/packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
+DECKS = ROOT / "tcg_database/games/riftbound/decks/tournament"
+PACK = Path(
+    os.environ.get("TCG_PACK_PATH")
+    or Path(os.environ.get("TCG_DATA_DIR", ROOT / "assets"))
+    / "packs/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
 )
 BOOT_SEED = 32026
 BOOT_REPS = 10000

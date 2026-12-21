@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 from importlib import import_module
 from pathlib import Path
 
@@ -24,7 +23,7 @@ from tcg_ai.v4.diagnostics.chain_frames import action_names, split_paths
 from tcg_ai.v4.reranker import TransitionReranker, segment_log_softmax
 from tcg_ai.v4.training import v6_adapter as va
 from tcg_ai.v4.training.exploration import ChainDiagnostics
-from tcg_ai.v4.training.runtime import ROOT
+from tcg_ai.v4.training.runtime import ROOT, locked_asset_path
 from tcg_ai.v4.training.stage2_runner import RolloutBatch, run_chunked_rnad_update
 
 CASES = json.loads((Path(__file__).parent / "fixtures/v7_transitions.json").read_text(encoding="utf8"))
@@ -117,8 +116,8 @@ def _score(net, b):
 def test_armb_exact_warm_start_36(ext, pack_path, decks_dir):
     """对比锁定真权重在 36 套换牌帧及主阶段可重排帧上的两个评分入口和公开价值"""
     lock = json.loads((ROOT / "ai/configs/v7_stage0_lock.json").read_text(encoding="utf8"))
-    parent = Path(os.getenv("TCG_V7_ARMB", ROOT / lock["armB_15gpuh"]["path"]))
-    emb = Path(os.getenv("TCG_EMB_PATH", ROOT / lock["embeddings"]["path"]))
+    parent = locked_asset_path(lock, "armB_15gpuh")
+    emb = locked_asset_path(lock, "embeddings")
     for path, name in ((parent, "armB_15gpuh"), (emb, "embeddings"), (Path(pack_path), "main_pack")):
         assert hashlib.sha256(path.read_bytes()).hexdigest() == lock[name]["sha256"]
     pool = ext.Feat4EnvPool(pack_path, decks_dir, 36, known_to_viewer=True, enable_transition=True)

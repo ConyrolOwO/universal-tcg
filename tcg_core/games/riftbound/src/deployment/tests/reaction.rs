@@ -43,8 +43,8 @@ fn first_main<'a>(
     witness: &Value,
     tape: &'a [u64],
 ) -> DuelEntry<ScriptedRng<'a>> {
-    let directory =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tcg_database/games/riftbound/decks/tournament");
     let names = witness["decks"].as_array().unwrap();
     let decks: Vec<DeckSpec> = names
         .iter()

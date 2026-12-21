@@ -2,7 +2,6 @@
 
 import csv
 import json
-from pathlib import Path
 
 import l1_local as lib
 import numpy as np
@@ -12,7 +11,7 @@ from tcg_ai.v4.config import FEAT4_ABI_VERSION
 from tcg_ai.v4.diagnostics.chain_frames import action_names, score_frame, split_paths
 
 OUT = lib.ROOT / "target/v5-p0-feasibility"
-CSV = Path("E:/notes/notes/项目/TCG Agent/TCG AI/设计/V5/V5_剑圣独守与禁忌荒原_配对诊断_20261212.csv")
+CSV = lib.DATA_ROOT / "replays/riftbound/V5_剑圣独守与禁忌荒原_配对诊断_20261212.csv"
 WASTE = "forbidding-waste"
 YI = "master-yi-tempered"
 RIVEN = "riven-deserter"

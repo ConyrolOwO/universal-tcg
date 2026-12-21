@@ -1518,7 +1518,7 @@ def parse_args() -> argparse.Namespace:
     cli = argparse.ArgumentParser(description="Stage 2 V4 多卡非对称 R-NaD + PFSP League 自博弈训练")
     cli.add_argument("--out-dir", type=Path, required=True)
     cli.add_argument("--pack", type=Path, required=True)
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament")
+    cli.add_argument("--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament")
     cli.add_argument("--embeddings", type=Path, help="BGE-M3 外置卡文 .safetensors 路径")
     cli.add_argument("--tier", choices=("auto", "tiny", "s2", "base", "large"), default="base")
     cli.add_argument("--init-checkpoint", type=Path, help="Stage 1 BC 或蒸馏起点（.pt 或 .safetensors）")

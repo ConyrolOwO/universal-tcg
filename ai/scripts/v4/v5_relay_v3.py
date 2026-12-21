@@ -16,9 +16,9 @@ from eval_l1_lockstep import _choose_v4, _games
 from eval_v45_holdout import _load_model
 from v5_relay_arena import _hash, _schedule, _stats
 
-from tcg_ai.v4.training.runtime import bridge
+from tcg_ai.v4.training.runtime import DATA_ROOT, bridge
 
-V3 = local.ROOT.parent / "universal-tcg-v2/runs/v3_base_feat3_3x4090/stage2_rnad/snapshots"
+V3 = DATA_ROOT / "models/riftbound"
 
 
 def _raw_bridge(ext):

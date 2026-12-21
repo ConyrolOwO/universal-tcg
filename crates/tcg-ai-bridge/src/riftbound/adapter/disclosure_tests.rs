@@ -17,11 +17,11 @@ fn pool() -> Option<RiftboundEnvPoolCore> {
 // Mindsplitter and Pakaa are not executable in the original tournament archive.
 fn candidate_pool() -> Option<RiftboundEnvPoolCore> {
     let (pack, decks) = crate::tests::real_pack_and_decks()?;
-    let packs = pack.parent()?.parent()?;
-    let candidate = std::env::var_os("TCG_RIFTBOUND_V136_PACK")
+    let candidate = std::env::var_os("TCG_B10_PACK_PATH")
+        .or_else(|| std::env::var_os("TCG_RIFTBOUND_V136_PACK"))
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            packs.join("v136-candidate/riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak")
+            pack.with_file_name("riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak")
         });
     candidate.exists().then(|| new_pool(&candidate, &decks))
 }

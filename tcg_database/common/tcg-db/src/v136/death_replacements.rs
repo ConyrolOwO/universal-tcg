@@ -399,7 +399,7 @@ mod tests {
         let (mut slot, mut card) = frozen();
         assert!(lower(&slot, &gameplay_profile(), &mut card).unwrap());
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.insert(HOURGLASS.into());

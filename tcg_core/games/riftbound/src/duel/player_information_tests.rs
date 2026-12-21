@@ -18,7 +18,9 @@ fn v136_scuttle_declares_the_opponent_and_expires_facedown_visibility() {
     let routes = |_: &WorldState, _: MoveRoute| RouteRule::default();
     let mut duel = setup_duel_without_abandoned_hall(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let zones = duel.zones();
     let a_base = zones.owned(a, SeatZone::Base).unwrap();
@@ -287,7 +289,9 @@ fn v136_suave_finished_draws_stop_on_the_terminal_seat() {
     ] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let deck = |player| zones.owned(player, SeatZone::Deck).unwrap();

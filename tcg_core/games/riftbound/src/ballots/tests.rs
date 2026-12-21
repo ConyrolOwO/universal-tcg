@@ -784,8 +784,12 @@ fn seed_340_scoped_fire_quote_keeps_the_gear_in_hand_until_payment() {
         serde_json::json!(["budapest-13", "budapest-ornn"])
     );
     let [a, b]: [DeckSpec; 2] = [
-        include_str!("../../../../decks/reference/tournament/budapest-13.json"),
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-13.json"
+        ),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     ]
     .map(|source| {
         serde_json::from_value(

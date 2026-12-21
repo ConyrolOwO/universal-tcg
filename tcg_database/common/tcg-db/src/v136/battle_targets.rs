@@ -215,7 +215,7 @@ mod tests {
         )?;
         assert!(matches!(state, SlotState::GenericIr));
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.insert(card.card.clone());

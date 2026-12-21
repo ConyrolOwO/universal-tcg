@@ -29,8 +29,8 @@ fn replace(deck: &mut DeckSpec, section: &str, count: u8, card_id: &str) {
 fn frozen_tournament_constructed_rules() -> Result<(), Box<dyn Error>> {
     let pack_path = env::var_os("TCG_RIFTBOUND_PACK").expect("set TCG_RIFTBOUND_PACK");
     let pack_bytes = fs::read(pack_path)?;
-    let deck_dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+    let deck_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tcg_database/games/riftbound/decks/tournament");
     let pack = read_pack(&pack_bytes)?;
     let mut decks = Vec::new();
     for entry in fs::read_dir(deck_dir)? {

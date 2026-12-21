@@ -9,15 +9,12 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from tcg_ai.v4.training.runtime import DEFAULT_EMB as EMBED
 from tcg_ai.v4.training.runtime import inference_config
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "ai/scripts/v4"
 WEIGHT = ROOT / "runs/v4_base_feat4_3x4090/stage2_v45_relay_u12k/snapshots/rnad_u005000.inference.safetensors"
-EMBED = (
-    ROOT.parent
-    / "tcg_database_v2/embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors"
-)
 
 
 @pytest.mark.parametrize("flag", [True, False, "true"])

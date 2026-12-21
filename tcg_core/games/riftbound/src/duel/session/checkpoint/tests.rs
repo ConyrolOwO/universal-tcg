@@ -60,10 +60,12 @@ fn codec_preserves_deck_order_and_indexed_answers() {
     }
 }
 
-const BUDAPEST_04: &str =
-    include_str!("../../../../../../decks/reference/tournament/budapest-04.json");
-const BUDAPEST_05: &str =
-    include_str!("../../../../../../decks/reference/tournament/budapest-05.json");
+const BUDAPEST_04: &str = include_str!(
+    "../../../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+);
+const BUDAPEST_05: &str = include_str!(
+    "../../../../../../../tcg_database/games/riftbound/decks/tournament/budapest-05.json"
+);
 
 fn tournament_deck(json: &str) -> DeckSpec {
     let fixture: serde_json::Value = serde_json::from_str(json).unwrap();

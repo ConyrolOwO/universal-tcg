@@ -39,7 +39,8 @@ fn with_workload<T>(check: impl FnOnce(&Workload<'_>) -> T) -> T {
     let mut bytes = PackBytes::with_capacity(raw.len());
     bytes.extend_from_slice(&raw);
     let pack = read_pack(&bytes).unwrap();
-    let decks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+    let decks = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tcg_database/games/riftbound/decks/tournament");
     check(&Workload::load(&pack, &decks).unwrap())
 }
 

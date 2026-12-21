@@ -12,7 +12,7 @@ use crate::{
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 const DECK: &str = include_str!(
-    "../../../../decks/reference/tournament-ood/major/budapest-lunar-05-mordekaiser.json"
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/budapest-lunar-05-mordekaiser.json"
 );
 const SWIMMER: &str = "riftbound:shimmering-swimmer";
 type Session<'p> = RiftboundSession<'p, Xoshiro256PlusPlus>;

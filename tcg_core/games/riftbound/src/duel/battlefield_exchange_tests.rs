@@ -171,7 +171,9 @@ fn v136_battlefield_exchange_pays_before_chain_then_restores_the_same_physical_s
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let zones = duel.zones();
     let [_, site] = zones.fields;
@@ -370,7 +372,9 @@ fn v136_battlefield_exchange_authenticates_ordered_restore_and_resumes_vm_snapsh
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let zones = duel.zones();
     let site = zones.fields[1];

@@ -7,8 +7,9 @@ use crate::{resources::RuneDomain, turn::EXHAUSTED};
 use instructed_units::SELECT_INSTRUCTED_UNIT_DESTINATION;
 
 const EKKO: &str = "riftbound:ekko-revolutionary";
-const ZED: &str =
-    include_str!("../../../../decks/reference/tournament-ood/city/qingdao-sp-a-08-zed.json");
+const ZED: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/city/qingdao-sp-a-08-zed.json"
+);
 
 fn destination(session: &mut Session<'_>) {
     let base = zone(session.duel(), SeatZone::Base);

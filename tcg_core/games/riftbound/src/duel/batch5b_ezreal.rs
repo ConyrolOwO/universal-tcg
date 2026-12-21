@@ -4,8 +4,9 @@ use super::*;
 use crate::{resources::RuneDomain, turn::EXHAUSTED};
 
 pub(super) const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/city/shenzhen-1212-01-ezreal.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/city/shenzhen-1212-01-ezreal.json"
+);
 
 pub(super) fn fixture<'p>(pack: &PackView<'p>) -> Game<'p> {
     let mut game = setup_duel(pack, DECK);

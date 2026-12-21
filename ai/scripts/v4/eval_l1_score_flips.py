@@ -163,7 +163,7 @@ def _natural(ext, model, manifest, prior_results):
 
     legacy = ext.RiftboundEnvPool(
         str(DEFAULT_PACK_PATH),
-        str(ROOT / "decks/reference/tournament"),
+        str(ROOT / "tcg_database/games/riftbound/decks/tournament"),
         1,
         fold_forced_single=False,
         fold_equivalent_runes=False,

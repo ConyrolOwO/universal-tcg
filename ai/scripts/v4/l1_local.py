@@ -28,13 +28,13 @@ from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.inference.service import PublicInferenceService
 from tcg_ai.v4 import V4Model, V4ModelConfig
 from tcg_ai.v4.checkpoint import load_v4_inference_safetensors
-from tcg_ai.v4.training.runtime import bridge
+from tcg_ai.v4.training.runtime import DATA_ROOT, bridge
 
 AI = Path(__file__).resolve().parents[2]
 ROOT = AI.parent
 OUT = ROOT / "target/v45-l1-review"
 SNAPS = ROOT / "runs/v4_base_feat4_3x4090/stage2_rnad/snapshots"
-V3 = ROOT.parent / "universal-tcg-v2/runs/v3_audit_followup_20261209/rnad_u005000.inference.safetensors"
+V3 = DATA_ROOT / "models/riftbound/rnad_u005000.inference.safetensors"
 
 
 def local_bridge():

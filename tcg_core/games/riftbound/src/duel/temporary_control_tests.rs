@@ -20,7 +20,9 @@ fn begin_borrow<'p>(
 ) -> (Duel<'p, Xoshiro256PlusPlus>, EntityRef, ChainId) {
     let mut duel = setup_duel(
         pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let zones = duel.zones();
     let field = zones.fields[0];
@@ -219,7 +221,9 @@ fn v136_temporary_control_reveals_at_its_locked_site_and_pays_only_deflect() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let zones = duel.zones();
     let site = zones.fields[0];

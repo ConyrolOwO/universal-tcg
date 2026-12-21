@@ -375,7 +375,8 @@ fn tournament_pack_bytes() -> PackBytes {
 }
 
 fn tournament_decks() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tcg_database/games/riftbound/decks/tournament")
 }
 
 #[test]

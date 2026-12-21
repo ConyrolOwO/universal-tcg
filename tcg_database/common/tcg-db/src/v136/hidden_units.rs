@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn three_frozen_units_keep_ordinary_play_and_separate_reveal_from_triggers() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.extend(PINS.iter().map(|pin| pin.card.into()));

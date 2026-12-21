@@ -8,9 +8,9 @@ privacy-test-support = []
 
 [dependencies]
 sha2 = "0.10.9"
-tcg-core = { path = "../tcg-core" }
-tcg-ir = { path = "../tcg-ir" }
-tcg-pack = { path = "../tcg-pack" }
+tcg-core = { path = "../../common/tcg-core" }
+tcg-ir = { path = "../../common/tcg-ir" }
+tcg-pack = { path = "../../common/tcg-pack" }
 
 [dev-dependencies]
 serde_json = "1"

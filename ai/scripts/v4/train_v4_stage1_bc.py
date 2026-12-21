@@ -325,7 +325,9 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--data-dir", type=Path, required=True, help="V4 shard_*.npz 所在目录")
     cli.add_argument("--out-dir", type=Path, required=True, help="权重、日志与摘要输出目录")
     cli.add_argument("--pack", type=Path, required=True, help="V136 .tcgpak 路径")
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament", help="赛事构筑目录")
+    cli.add_argument(
+        "--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament", help="赛事构筑目录"
+    )
     cli.add_argument("--embeddings", type=Path, help="BGE-M3 外置卡文 .safetensors 路径")
     cli.add_argument("--tier", choices=("tiny", "base", "large"), default="base", help="V4 模型容量档位")
     cli.add_argument("--no-thermometer", action="store_true", help="消融：关闭温度计编码")

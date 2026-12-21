@@ -5,7 +5,8 @@ use crate::resources::{RuneActionKind, RuneDomain};
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/manila-08.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/manila-08.json");
 const FIZZLE: FizzlePolicy = FizzlePolicy::KeepIndependentEffects;
 
 fn archive() -> PackBytes {

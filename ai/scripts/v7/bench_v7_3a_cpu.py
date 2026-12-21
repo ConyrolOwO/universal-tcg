@@ -19,12 +19,11 @@ os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tcg_ai.contracts import compute_file_sha256  # noqa: E402
-from tcg_ai.v4.training.runtime import ROOT, bridge  # noqa: E402
+from tcg_ai.v4.training.runtime import ROOT, bridge, locked_asset_path  # noqa: E402
 
 MODES = ("off", "A_only", "B_only", "A_plus_B")
 NOW_BIT = 1 << 10
 DEFAULT_SIDECAR = ROOT / "target/v7-1a/riftbound_v136_tournament-validation.synergy.bin"
-DEFAULT_MAINLINE_DLL = Path(r"E:\notes\universal-tcg-v2-v4\crates\tcg-ai-bridge\target\release\_tcg_ai_bridge.dll")
 
 # 阶段 1B 单卡 tiny 512×16 实测单步基线（来自 TCG AI 实现进度 V7.md 第 4.0.1 节）：
 # t=6 (362902b): off 36 步总耗时 431.45s (11,984.72 ms/update, rollout_rust 3,776 ms = 31.51%),
@@ -217,7 +216,7 @@ def run_interleaved_benchmark(
     slots_count: int = 512,
     warmup: int = 4,
     repeats: int = 48,
-    mainline_dll: Path | None = DEFAULT_MAINLINE_DLL,
+    mainline_dll: Path | None = None,
 ) -> dict[str, Any]:
     """参照阶段 1B `b1-final.json` 口径执行 512 槽 4 模式纯 CPU 轮转交错吞吐测绘
 
@@ -390,7 +389,9 @@ def run_interleaved_benchmark(
     rust_share_est = _estimate_rust_share_delta_pp(worst_delta_ms, rayon_threads)
 
     mainline_parity: dict[str, Any] | None = None
-    if mainline_dll is not None and mainline_dll.is_file():
+    if mainline_dll is not None:
+        if mainline_dll.samefile(ext.__file__):
+            raise ValueError("--mainline-dll 不能与被测桥指向同一文件")
         mainline_parity = verify_mainline_off_parity(
             mainline_dll,
             pack,
@@ -455,10 +456,10 @@ def main(argv: list[str] | None = None) -> None:
     """运行阶段 3A.2 纯 CPU 512 槽 4 模式交错吞吐测绘并输出 JSON"""
     lock = json.loads((ROOT / "ai/configs/v7_stage0_lock.json").read_text(encoding="utf-8"))
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--pack", type=Path, default=ROOT / lock["main_pack"]["path"])
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament")
+    cli.add_argument("--pack", type=Path, default=locked_asset_path(lock, "main_pack"))
+    cli.add_argument("--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament")
     cli.add_argument("--synergy-sidecar", type=Path, default=DEFAULT_SIDECAR)
-    cli.add_argument("--mainline-dll", type=Path, default=DEFAULT_MAINLINE_DLL)
+    cli.add_argument("--mainline-dll", type=Path, help="独立的 d49896e 基线 DLL，省略时跳过对照")
     cli.add_argument("--slots", type=int, default=512)
     cli.add_argument("--warmup", type=int, default=4)
     cli.add_argument("--repeats", type=int, default=48)

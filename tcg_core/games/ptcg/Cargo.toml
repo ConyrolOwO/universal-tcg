@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-tcg-core = { path = "../tcg-core" }
-tcg-ir = { path = "../tcg-ir" }
-tcg-pack = { path = "../tcg-pack" }
+tcg-core = { path = "../../common/tcg-core" }
+tcg-ir = { path = "../../common/tcg-ir" }
+tcg-pack = { path = "../../common/tcg-pack" }
 
 [dev-dependencies]
 sha2 = "0.10"

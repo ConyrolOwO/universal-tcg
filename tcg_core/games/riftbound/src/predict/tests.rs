@@ -69,7 +69,7 @@ struct Fixture<'p> {
 impl<'p> Fixture<'p> {
     fn new(pack: &PackView<'p>) -> Self {
         let raw: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../decks/reference/tournament/budapest-ornn.json"
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
         ))
         .unwrap();
         let deck: DeckSpec = serde_json::from_value(raw["deck"].clone()).unwrap();

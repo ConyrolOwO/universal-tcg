@@ -73,7 +73,9 @@ fn v136_role_receipts_use_only_real_combat_and_each_unit_designation_once() {
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
     let might = pack_symbol(pack.body, "stat", "might").unwrap();
-    let fixture = include_str!("../../../../decks/reference/tournament/budapest-ornn.json");
+    let fixture = include_str!(
+        "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+    );
 
     for (enemy_present, ready) in [(true, true), (true, false), (false, false)] {
         let mut duel = setup_duel(&pack, fixture);

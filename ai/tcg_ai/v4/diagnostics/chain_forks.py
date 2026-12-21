@@ -225,7 +225,7 @@ def run_forks(ext, out, manifest, net):
     mirror = d._pool(ext)
     old = ext.RiftboundEnvPool(
         str(d.PACK),
-        str(d.ROOT / "decks/reference/tournament"),
+        str(d.ROOT / "tcg_database/games/riftbound/decks/tournament"),
         1,
         fold_forced_single=False,
         fold_equivalent_runes=False,
@@ -525,7 +525,7 @@ def finish_summary(ext, out, manifest, net):
     mirror = d._pool(ext)
     old = ext.RiftboundEnvPool(
         str(d.PACK),
-        str(d.ROOT / "decks/reference/tournament"),
+        str(d.ROOT / "tcg_database/games/riftbound/decks/tournament"),
         1,
         fold_forced_single=False,
         fold_equivalent_runes=False,

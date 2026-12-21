@@ -288,7 +288,7 @@ pub(super) fn verify_witness(
             "witness requires a case and a repository-relative file path",
         ));
     }
-    let path = fs::canonicalize(root.join(&witness.path))?;
+    let path = witness_path(root, &witness.path)?;
     if !path.starts_with(root) || !path.is_file() {
         return Err(invalid(format!(
             "witness is outside the evidence root or is not a file: {}",
@@ -310,6 +310,25 @@ pub(super) fn verify_witness(
         )));
     }
     Ok(())
+}
+
+// Reviewed manifests pin the original paths as well as the witness bytes.
+// A historical export must be checked in place, even when it contains a stale file.
+fn witness_path(root: &Path, relative: &Path) -> std::io::Result<PathBuf> {
+    for (original, relocated) in [
+        ("crates/tcg-riftbound", "tcg_core/games/riftbound"),
+        (
+            "rulesets/riftbound",
+            "tcg_database/games/riftbound/rulesets",
+        ),
+    ] {
+        if let Ok(suffix) = relative.strip_prefix(original)
+            && !root.join(original).try_exists()?
+        {
+            return fs::canonicalize(root.join(relocated).join(suffix));
+        }
+    }
+    fs::canonicalize(root.join(relative))
 }
 
 pub(super) fn read_attested(
@@ -415,11 +434,43 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_paths_resolve_in_both_layouts_without_bypassing_digests() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        for (original, relocated) in [
+            (
+                "crates/tcg-riftbound/src/duel.rs",
+                "tcg_core/games/riftbound/src/duel.rs",
+            ),
+            (
+                "rulesets/riftbound/v136-candidate/evidence/replay.json",
+                "tcg_database/games/riftbound/rulesets/v136-candidate/evidence/replay.json",
+            ),
+        ] {
+            let witness = Witness {
+                path: original.into(),
+                sha256: sha256(b"reviewed"),
+                case: "frozen".into(),
+            };
+            for path in [root.join(relocated), root.join(original)] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, b"changed").unwrap();
+                let error = verify_witness(&root, &witness, &mut BTreeMap::new()).unwrap_err();
+                assert!(error.to_string().contains("witness SHA-256 differs"));
+                fs::write(&path, b"reviewed").unwrap();
+                verify_witness(&root, &witness, &mut BTreeMap::new()).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn witnesses_reject_path_traversal_and_blank_cases() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         for (path, case) in [
             ("../elsewhere.json", "case"),
+            ("rulesets/riftbound/../elsewhere.json", "case"),
+            ("crates/tcg-riftbound/../../outside.rs", "case"),
             ("fixture.json:stream", "case"),
             ("fixture.json", " "),
         ] {

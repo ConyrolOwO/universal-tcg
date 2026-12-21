@@ -1066,7 +1066,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--mirror-pairs", type=int, default=0, help="E3 可选同牌镜像换席发牌簇数（如 1152 簇 = 2304 局）")
     cli.add_argument("--exclude-decks", action="append", help="E2+E4 换席中额外拆算剔除指定构筑后的非专精胜率（如 30）")
     cli.add_argument("--pack", type=Path, required=True, help="V136 .tcgpak 路径")
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament", help="赛事构筑目录")
+    cli.add_argument(
+        "--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament", help="赛事构筑目录"
+    )
     cli.add_argument("--embeddings", type=Path, help="BGE-M3 外置卡文 .safetensors 路径")
     cli.add_argument("--tier", choices=("auto", "tiny", "s2", "base", "large"), default="auto")
     cli.add_argument("--opponent", choices=("tactical", "legacy_tactical", "both"), default="tactical")

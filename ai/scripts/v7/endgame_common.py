@@ -74,8 +74,8 @@ VERB_NAMES: tuple[str, ...] = (
 )
 
 ENDGAME_RULES = Feat4Rules(payment_version=2, suppress_basic_runes=True, fold_equivalent_runes=True)
-TOURNAMENT_DECKS_DIR = ROOT / "decks/reference/tournament"
-OOD_DECKS_DIR = ROOT / "decks/reference/tournament-ood"
+TOURNAMENT_DECKS_DIR = ROOT / "tcg_database/games/riftbound/decks/tournament"
+OOD_DECKS_DIR = ROOT / "tcg_database/games/riftbound/decks/tournament-ood"
 
 # 非平凡/特殊机制动作动词编号，用于纯通用机制复合度标签统计。
 VERB_PASS = 1

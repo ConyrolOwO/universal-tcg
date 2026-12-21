@@ -5,7 +5,8 @@ use tcg_pack::game_pack::PackBytes;
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-ornn.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json");
 
 fn choose_subject(duel: &Duel<'_, Xoshiro256PlusPlus>, actor: SeatId, target: EntityRef) -> u16 {
     let view = duel.observe(actor).unwrap();
@@ -630,7 +631,9 @@ fn v136_the_boss_spends_power_and_the_casualtys_buff_then_readies_on_conquer() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel_without_abandoned_hall(
         &pack,
-        include_str!("../../../../decks/reference/tournament/shanghai-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/shanghai-04.json"
+        ),
     );
     let zones = duel.zones();
     let legends = zones.owned(A, SeatZone::Legend).unwrap();

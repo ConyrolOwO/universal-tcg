@@ -123,7 +123,7 @@ unsafe impl Send for LoadedPack {}
 
 static PACK_REGISTRY: OnceLock<Mutex<HashMap<[u8; 32], &'static LoadedPack>>> = OnceLock::new();
 
-/// Load a `.tcgpak` plus all JSON reference/tournament decks in `decks_dir`.
+/// Load a `.tcgpak` plus all JSON tournament decks in `decks_dir`.
 pub fn load_pack_and_decks(
     pack_path: &Path,
     decks_dir: &Path,
@@ -494,7 +494,8 @@ mod tests {
 
     #[test]
     fn unresolved_main_card_fails_deck_loading() {
-        let decks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+        let decks = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tcg_database/games/riftbound/decks/tournament");
         let error = load_decks_from_dir(&decks, &HashMap::new()).unwrap_err();
         assert!(error.contains("unknown card riftbound:"));
         assert!(error.contains("in section main of deck budapest-04"));
@@ -643,7 +644,7 @@ mod tests {
         let (pack, _) = load_pack_and_decks(&path, &decks).unwrap();
         let archive = pack.view.body;
         let dictionary: Value = serde_saphyr::from_str(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../tcg_database/games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         let ids = |section: &str, namespace: &str| {

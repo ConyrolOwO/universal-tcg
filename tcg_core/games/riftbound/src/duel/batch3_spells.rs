@@ -5,10 +5,12 @@ use crate::{ballots::SPELL_CONCEALED, resources::RuneDomain, turn::EXHAUSTED};
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const AZIR: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/budapest-lunar-06-azir.json");
-const NASUS: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json");
+const AZIR: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/budapest-lunar-06-azir.json"
+);
+const NASUS: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
+);
 const SOLDIER: &str = "riftbound:sand-soldier";
 const ARISE: &str = "riftbound:arise";
 const GUARDS: &str = "riftbound:guards";

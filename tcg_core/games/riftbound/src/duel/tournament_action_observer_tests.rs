@@ -9,8 +9,11 @@ use super::*;
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-ornn.json");
-const IRELIA: &str = include_str!("../../../../decks/reference/tournament/budapest-irelia.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json");
+const IRELIA: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-irelia.json"
+);
 const FIZZLE: FizzlePolicy = FizzlePolicy::KeepIndependentEffects;
 
 fn archive() -> PackBytes {
@@ -240,7 +243,9 @@ fn v136_rippers_bay_charges_the_actual_receiver_and_only_observes_returns_from_h
 fn v136_diana_can_elect_a_fee_funded_by_scorn_of_the_moon() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    let fixture = include_str!("../../../../decks/reference/tournament/budapest-16.json");
+    let fixture = include_str!(
+        "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-16.json"
+    );
     let mut duel = setup_duel(
         &pack,
         &fixture.replace("riftbound:abandoned-hall", "riftbound:veiled-temple"),

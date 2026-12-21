@@ -26,13 +26,9 @@ from tcg_ai.v4.training import (
     extract_leaf_with_masks,
 )
 from tcg_ai.v4.training.chain_supervision import save_obs_npz
-from tcg_ai.v4.training.runtime import ROOT, bridge
+from tcg_ai.v4.training.runtime import DEFAULT_PACK, ROOT, bridge
 
-DEFAULT_PACK = (
-    ROOT.parent
-    / "tcg_database_v2/packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
-)
-DEFAULT_DECKS = ROOT / "decks/reference/tournament"
+DEFAULT_DECKS = ROOT / "tcg_database/games/riftbound/decks/tournament"
 DEFAULT_OUT = ROOT / "target/v45-step2-review"
 
 _REACT_VERBS = frozenset({5, 6, 7, 9, 15, 16, 17})

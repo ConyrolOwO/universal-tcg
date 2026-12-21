@@ -2,8 +2,10 @@ use super::*;
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const ROGUE: &str = include_str!("../../../../decks/reference/tournament/budapest-09.json");
-const TEMPEST: &str = include_str!("../../../../decks/reference/tournament/budapest-12.json");
+const ROGUE: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-09.json");
+const TEMPEST: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-12.json");
 
 fn opening<'p>(pack: &PackView<'p>, fixture: &str) -> (Duel<'p, Xoshiro256PlusPlus>, EntityRef) {
     let mut game = setup_duel_without_abandoned_hall(pack, fixture);
@@ -323,7 +325,9 @@ fn v136_kayle_pays_for_each_activation_and_caps_empower_at_three() {
 #[test]
 #[ignore = "requires the reviewed V136 tournament candidate at TCG_RIFTBOUND_V136_PACK"]
 fn v136_mighty_crossing_opens_exact_pair_once_and_resolves_untargeted() {
-    const FIORA: &str = include_str!("../../../../decks/reference/tournament/shanghai-fiora.json");
+    const FIORA: &str = include_str!(
+        "../../../../../tcg_database/games/riftbound/decks/tournament/shanghai-fiora.json"
+    );
     let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
     let pack = read_pack(&bytes).unwrap();
     let (mut game, legend) = opening(&pack, FIORA);

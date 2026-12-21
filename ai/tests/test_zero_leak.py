@@ -16,19 +16,15 @@ from tcg_ai.model.network import TcgPolicyValueNet
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AI_ROOT = Path(__file__).resolve().parents[1] / "tcg_ai"
-DECKS_DIR = REPO_ROOT / "decks" / "reference" / "tournament"
+DECKS_DIR = REPO_ROOT / "tcg_database/games/riftbound/decks/tournament"
 
 
 def _find_pack() -> Path:
-    rel = Path("packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak")
+    rel = Path("packs/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak")
     if explicit := os.environ.get("TCG_PACK_PATH"):
         return Path(explicit)
     if data_dir := os.environ.get("TCG_DATA_DIR"):
         return Path(data_dir) / rel
-    for base in (REPO_ROOT / "assets", REPO_ROOT.parent / "tcg_database_v2"):
-        candidate = base / rel
-        if candidate.exists():
-            return candidate
     return REPO_ROOT / "assets" / rel
 
 

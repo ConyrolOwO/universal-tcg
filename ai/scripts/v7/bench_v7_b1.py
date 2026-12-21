@@ -103,17 +103,19 @@ def run_pair(folder: Path, checkpoint: Path, env: dict[str, str]) -> None:
     from safetensors.torch import load_file
 
     sys.path.insert(0, str(_ROOT / "ai"))
+    from tcg_ai.v4.training.runtime import locked_asset_path
+
     lock = json.loads((_ROOT / "ai/configs/v7_stage0_lock.json").read_text(encoding="utf8"))
 
-    def asset(key, var):
-        path = Path(env.get(var, _ROOT / lock[key]["path"])).resolve(strict=True)
+    def asset(key):
+        path = locked_asset_path(lock, key, env=env).resolve(strict=True)
         if hashlib.sha256(path.read_bytes()).hexdigest() != lock[key]["sha256"]:
             raise ValueError(f"资产摘要不符 {key}")
         return path
 
-    pack = asset("main_pack", "TCG_PACK_PATH")
-    embeddings = asset("embeddings", "TCG_EMB_PATH")
-    public = load_file(asset("armB_15gpuh", "TCG_V7_ARMB"))
+    pack = asset("main_pack")
+    embeddings = asset("embeddings")
+    public = load_file(asset("armB_15gpuh"))
     saved = torch.load(checkpoint, weights_only=False, map_location="cpu")
     if saved["model_config"].get("transition_dim", 0):
         raise ValueError("须使用无重排头的原版 armB 完整断点")

@@ -18,7 +18,7 @@ fn main_deck_recycles_atomically_and_repeated_burn_out_cannot_be_prevented()
     let bytes = fs::read(env::var_os("TCG_RIFTBOUND_PACK").expect("set TCG_RIFTBOUND_PACK"))?;
     let pack = read_pack(&bytes)?;
     let raw: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../decks/reference/tournament/budapest-ornn.json"
+        "../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
     ))?;
     let deck: DeckSpec = serde_json::from_value(raw["deck"].clone())?;
     let [a, b] = [0, 1].map(|index| SeatId::new(index).unwrap());

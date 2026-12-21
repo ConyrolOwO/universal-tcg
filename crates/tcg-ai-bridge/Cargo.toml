@@ -22,10 +22,10 @@ serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize", "serialize"] }
 serde_json = "1"
 sha2 = "0.10.9"
-tcg-core = { path = "../tcg-core" }
-tcg-ir = { path = "../tcg-ir" }
-tcg-pack = { path = "../tcg-pack" }
-tcg-riftbound = { path = "../tcg-riftbound" }
+tcg-core = { path = "../../tcg_core/common/tcg-core" }
+tcg-ir = { path = "../../tcg_core/common/tcg-ir" }
+tcg-pack = { path = "../../tcg_core/common/tcg-pack" }
+tcg-riftbound = { path = "../../tcg_core/games/riftbound" }
 
 [dev-dependencies]
-tcg-riftbound = { path = "../tcg-riftbound", features = ["privacy-test-support"] }
+tcg-riftbound = { path = "../../tcg_core/games/riftbound", features = ["privacy-test-support"] }

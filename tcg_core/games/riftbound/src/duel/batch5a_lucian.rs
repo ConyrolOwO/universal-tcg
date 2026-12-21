@@ -6,8 +6,9 @@ use crate::{triggers::target_ballot::TriggerActionKind, turn::EXHAUSTED};
 use tcg_ir::vm::AttachmentEligibility;
 
 const LUCIAN: &str = "riftbound:lucian-merciless";
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
+);
 
 fn score(duel: &mut Game<'_>, index: usize) {
     let site = duel.zones().fields[index];

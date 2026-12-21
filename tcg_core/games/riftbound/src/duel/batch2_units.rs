@@ -5,8 +5,9 @@ use crate::{resources::RuneDomain, turn::EXHAUSTED};
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/city/shanghai-1212-01-fiora.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/city/shanghai-1212-01-fiora.json"
+);
 const RENGAR: &str = "riftbound:rengar-pouncing";
 const SHEN: &str = "riftbound:shen-kinkou";
 

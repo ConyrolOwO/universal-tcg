@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn four_signed_equipment_cards_keep_their_slot_provenance_and_host_properties() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.extend(PINS.iter().map(|pin| pin.card.into()));

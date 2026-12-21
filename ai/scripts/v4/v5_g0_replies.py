@@ -262,7 +262,7 @@ def _report(result):
         "$env:RAYON_NUM_THREADS = '1'",
         "$env:OMP_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = $env:MKL_NUM_THREADS = '1'",
         "$env:CUDA_VISIBLE_DEVICES = '-1'",
-        "& ..\\universal-tcg-v2\\.venv\\Scripts\\python.exe -B ai/scripts/v4/v5_g0_replies.py",
+        "& .\\.venv\\Scripts\\python.exe -B ai/scripts/v4/v5_g0_replies.py",
         "```",
     ]
     return "\n".join(lines) + "\n"

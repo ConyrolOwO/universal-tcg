@@ -86,7 +86,7 @@ impl DeploymentState for DeploymentBoard<'_> {
 
 fn live_layout(pack: &PackView<'_>) -> (WorldState, Zones) {
     let raw: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../decks/reference/tournament/manila-05.json"
+        "../../../../../tcg_database/games/riftbound/decks/tournament/manila-05.json"
     ))
     .unwrap();
     let deck: DeckSpec = serde_json::from_value(raw["deck"].clone()).unwrap();

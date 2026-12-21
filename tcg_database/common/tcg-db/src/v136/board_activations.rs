@@ -704,7 +704,7 @@ mod tests {
         let (slot, payload, mut card) = arena_bar();
         assert!(lower(&slot, &payload, &mut card).unwrap());
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.insert(card.card.clone());

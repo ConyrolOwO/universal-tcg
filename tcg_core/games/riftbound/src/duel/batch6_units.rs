@@ -5,8 +5,9 @@ use super::*;
 use crate::resources::RuneDomain;
 
 pub(super) const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
+);
 
 pub(super) fn funded<'p>(pack: &PackView<'p>) -> Game<'p> {
     let mut duel = setup_duel(

@@ -20,9 +20,9 @@ import eval_v4_policy_arena as arena
 from tcg_ai.contracts import compute_file_sha256
 from tcg_ai.embeddings import CardFeatureTable, load_aligned_card_features
 from tcg_ai.v4.rules import Feat4Rules
-from tcg_ai.v4.training.runtime import ROOT, bridge
+from tcg_ai.v4.training.runtime import ROOT, bridge, locked_asset_path
 
-DECKS = ROOT / "decks/reference/tournament"
+DECKS = ROOT / "tcg_database/games/riftbound/decks/tournament"
 RULES = Feat4Rules(payment_version=2, suppress_basic_runes=True, fold_equivalent_runes=True)
 # 正式与开发分区。V6 凯南三份锁位于 96121561… 到 96121566…，Stage C 另用低位种子。
 SEED_BASE = 7_061_217_000_000_000
@@ -52,14 +52,14 @@ def _asset(lock: dict, key: str, *, optional: bool = False) -> Path | None:
         return None
     if not spec:
         raise ValueError(f"missing locked asset: {key}")
-    for value in (spec.get("path"), spec.get("remote_path")):
-        if value and (path := ROOT / value).is_file():
-            if compute_file_sha256(path) != spec["sha256"]:
-                raise ValueError(f"SHA-256 mismatch: {key} {path}")
-            return path
+    path = locked_asset_path(lock, key)
+    if path.is_file():
+        if compute_file_sha256(path) != spec["sha256"]:
+            raise ValueError(f"SHA-256 mismatch: {key} {path}")
+        return path
     if optional:
         return None
-    raise FileNotFoundError(f"missing locked asset: {key} {spec.get('path')}")
+    raise FileNotFoundError(f"missing locked asset: {key} {path}")
 
 
 def _setup(args: argparse.Namespace, *, ood: bool):

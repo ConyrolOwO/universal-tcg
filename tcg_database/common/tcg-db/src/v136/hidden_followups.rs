@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn declared_swap_and_physical_death_watch_use_supported_archived_shapes() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.extend(PINS.iter().map(|pin| pin.card.into()));

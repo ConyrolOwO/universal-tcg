@@ -107,7 +107,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="可选的较老里程碑权重列表，偶数代循环从中初始化以增强风格多样性",
     )
     cli.add_argument("--pack", type=Path, required=True, help="冻结卡包 .tcgpak")
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament", help="构筑目录")
+    cli.add_argument(
+        "--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament", help="构筑目录"
+    )
     cli.add_argument("--embeddings", type=Path, default=None, help="BGE-M3 外置卡文 .safetensors")
     add_rule_arguments(cli, search=False)
     cli.add_argument("--num-envs", type=int, default=512)

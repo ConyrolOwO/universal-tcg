@@ -34,6 +34,7 @@ from tcg_ai.contracts import compute_file_sha256  # noqa: E402
 from tcg_ai.v4.config import FEAT4_ABI_VERSION  # noqa: E402
 from tcg_ai.v4.diagnostics.chain_frames import action_names, split_paths  # noqa: E402
 from tcg_ai.v4.inference import evaluate_mcts_wave  # noqa: E402
+from tcg_ai.v4.training.runtime import DATA_ROOT, locked_asset_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -45,9 +46,6 @@ SEARCH_SEED_BASE = 100
 END_TURN_VERB = 2
 PASS_VERB = 1
 WASTE_FIELD = "forbidding-waste"
-
-DEFAULT_MAINLINE_ROOT = Path(r"E:\notes\universal-tcg-v2-v4")
-DEFAULT_STAGE1A_ROOT = Path(r"E:\notes\universal-tcg-v2-v4-v7-1a")
 
 
 @dataclass(frozen=True)
@@ -203,8 +201,8 @@ def load_frozen_cpu_controller(
     if actual_pack_sha != expected_pack_sha:
         raise RuntimeError(f"{pack_key} SHA-256 失配：{actual_pack_sha} != {expected_pack_sha}")
 
-    emb_path = ROOT / lock["embeddings"]["path"]
-    emb_meta_path = ROOT / lock["embeddings_meta"]["path"]
+    emb_path = locked_asset_path(lock, "embeddings")
+    emb_meta_path = locked_asset_path(lock, "embeddings_meta")
     pool = ext.Feat4EnvPool(str(pack_path), str(decks_dir), 1, known_to_viewer=True)
     files = {
         pack_key: pack_path,
@@ -1293,37 +1291,37 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--weights",
         type=Path,
-        default=DEFAULT_MAINLINE_ROOT / "target/v6-stagec-distill-rl-20261217/armB_15gpuh.inference.safetensors",
+        default=Path(os.environ.get("TCG_V7_ARMB", DATA_ROOT / "models/riftbound/armB_15gpuh.inference.safetensors")),
     )
     parser.add_argument(
         "--relay-cases",
         type=Path,
-        default=DEFAULT_MAINLINE_ROOT / "target/v5-p0-feasibility/relay_cases.json",
+        default=ROOT / "target/v5-p0-feasibility/relay_cases.json",
     )
     parser.add_argument(
         "--v5-fixtures",
         type=Path,
-        default=DEFAULT_MAINLINE_ROOT / "target/v5-p0-feasibility/fixtures.json",
+        default=ROOT / "target/v5-p0-feasibility/fixtures.json",
     )
     parser.add_argument(
         "--v6-sidecar",
         type=Path,
-        default=DEFAULT_STAGE1A_ROOT / "target/v7-1a/riftbound_v136_tournament-validation.synergy.bin",
+        default=ROOT / "target/v7-1a/riftbound_v136_tournament-validation.synergy.bin",
     )
     parser.add_argument(
         "--b10-sidecar",
         type=Path,
-        default=DEFAULT_STAGE1A_ROOT / "target/v7-1a/riftbound_v136_cards-batch10-953.synergy.bin",
+        default=ROOT / "target/v7-1a/riftbound_v136_cards-batch10-953.synergy.bin",
     )
     parser.add_argument(
         "--mined-tournament",
         type=Path,
-        default=DEFAULT_STAGE1A_ROOT / "target/v7-1a/auto_mined_combos_tournament.json",
+        default=ROOT / "target/v7-1a/auto_mined_combos_tournament.json",
     )
     parser.add_argument(
         "--mined-ood",
         type=Path,
-        default=DEFAULT_STAGE1A_ROOT / "target/v7-1a/auto_mined_combos_ood.json",
+        default=ROOT / "target/v7-1a/auto_mined_combos_ood.json",
     )
     parser.add_argument("--out-dir", type=Path, default=ROOT / "target/v7-1a2")
     parser.add_argument(
@@ -1370,10 +1368,10 @@ def main() -> None:
     bridge_sha = compute_file_sha256(bridge_path)
 
     lock = json.loads(args.lock.read_text(encoding="utf-8"))
-    v6_pack = ROOT / lock["main_pack"]["path"]
-    b10_pack = ROOT / lock["ood_pack"]["path"]
-    tour_decks = ROOT / "decks/reference/tournament"
-    ood_decks = ROOT / "decks/reference/tournament-ood"
+    v6_pack = locked_asset_path(lock, "main_pack")
+    b10_pack = locked_asset_path(lock, "ood_pack")
+    tour_decks = ROOT / "tcg_database/games/riftbound/decks/tournament"
+    ood_decks = ROOT / "tcg_database/games/riftbound/decks/tournament-ood"
 
     arms = build_arms(args.synergy_quota, include_a3=not args.no_a3)
     artifacts_sha: dict[str, str] = {}

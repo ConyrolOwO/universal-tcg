@@ -358,7 +358,9 @@ fn v136_native_showdown_runs_deathknell_before_conquer() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -518,7 +520,9 @@ fn v136_gust_uses_private_target_ballot_and_returns_the_declared_unit() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel_without_abandoned_hall(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -672,7 +676,9 @@ fn v136_hidden_blade_resumes_on_the_protected_units_controller() {
     ] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let field = zones.fields[0];
@@ -819,7 +825,9 @@ fn v136_avalanche_defers_simultaneous_deaths_until_hourglass_choice() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -904,7 +912,9 @@ fn v136_showdown_end_preserves_a_relocated_witness_and_drops_a_returned_one() {
     ] {
         let mut duel = setup_duel_without_abandoned_hall(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let field = zones.fields[0];
@@ -1059,7 +1069,9 @@ fn v136_reaction_gear_skips_unannouncable_quick_draw() {
     for legal_target in [false, true] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let hand = zones.owned(a, SeatZone::Hand).unwrap();
@@ -1130,7 +1142,9 @@ fn v136_stupefy_keeps_a_real_unit_at_the_might_floor_until_the_turn_ends() {
     let b = SeatId::new(1).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let zones = duel.zones();
     let hand = zones.owned(a, SeatZone::Hand).unwrap();
@@ -1194,7 +1208,9 @@ fn v136_paid_bellows_uses_two_target_requests_and_one_chain_item() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -1336,7 +1352,9 @@ fn v136_daughter_activates_before_flash_targets_without_reopening_the_chain() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-08.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-08.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -1442,11 +1460,15 @@ fn v136_offer_resource_ballot_preserves_a_gear_target() {
     let b = SeatId::new(1).unwrap();
     for (fixture, can_spend_gold) in [
         (
-            include_str!("../../../../decks/reference/tournament/budapest-15.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-15.json"
+            ),
             false,
         ),
         (
-            include_str!("../../../../decks/reference/tournament/budapest-08.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-08.json"
+            ),
             true,
         ),
     ] {
@@ -1593,7 +1615,9 @@ fn v136_one_two_punch_keeps_each_remaining_role_after_a_real_retreat() {
     for departing in [None, Some(a), Some(b)] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let base = zones.owned(a, SeatZone::Base).unwrap();
@@ -1726,7 +1750,9 @@ fn v136_peak_guardian_buffs_live_incarnations_and_uses_its_resolution_site() {
     for relocated in [false, true] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let site = zones.fields[0];
@@ -1891,7 +1917,9 @@ fn v136_life_from_stone_exhausts_the_chosen_unit_before_resuming_the_lower_spell
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -2026,7 +2054,9 @@ fn v136_sacrifice_finishes_the_death_cost_before_the_spell_and_apnap_triggers() 
     for protected in [false, true] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let hand = zones.owned(a, SeatZone::Hand).unwrap();
@@ -2207,7 +2237,9 @@ fn v136_cruel_patron_locks_its_battlefield_then_enters_before_paid_death_trigger
     ] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let site = zones.fields[0];
@@ -2425,7 +2457,9 @@ fn v136_emperors_divide_binds_optional_group_to_one_battlefield() {
     for selecting in [false, true] {
         let mut duel = setup_duel_without_abandoned_hall(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let base = zones.owned(a, SeatZone::Base).unwrap();
@@ -2545,7 +2579,9 @@ fn v136_duel_flow_lightning_rush_goes_to_banish_on_resolution_or_counter() {
     for countered in [false, true] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let a_trash = zones.owned(a, SeatZone::Trash).unwrap();
@@ -2673,7 +2709,9 @@ fn v136_flash_moves_two_units_before_void_seeker_revalidates() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -2818,7 +2856,9 @@ fn v136_falling_star_projects_two_roles_and_one_paid_chain_item() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -2917,7 +2957,9 @@ fn v136_lightning_rush_keeps_the_inspected_prefix_private_and_trashes_the_remain
     for choose in [false, true] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let deck = zones.owned(a, SeatZone::Deck).unwrap();
@@ -3048,7 +3090,9 @@ fn v136_sprite_fountain_resolves_its_queued_token_without_priority() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -3158,7 +3202,9 @@ fn v136_hide_placement_preserves_own_identity_and_only_projects_an_opponents_bac
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();
@@ -3232,7 +3278,9 @@ fn v136_reveal_unit_spends_no_resources_and_preserves_the_pending_lower_spell() 
     for with_lower in [false, true] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let hidden = zones.concealed[0];
@@ -3394,7 +3442,9 @@ fn v136_tideturner_moves_only_the_legal_routes_frozen_before_consequences() {
     for blocked in [false, true] {
         let mut duel = setup_duel_without_abandoned_hall(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let hand = zones.owned(a, SeatZone::Hand).unwrap();
@@ -3523,7 +3573,9 @@ fn actual_v136_pitiless_combat_contribution_expires_at_end_of_turn() {
     let pack = read_pack(&aligned).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let a = SeatId::new(0).unwrap();
     let b = SeatId::new(1).unwrap();

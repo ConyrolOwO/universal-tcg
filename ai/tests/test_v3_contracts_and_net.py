@@ -31,13 +31,13 @@ from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.model.network import TcgPolicyValueNetV3
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DATA_ROOT = Path(os.environ.get("TCG_DATA_DIR", _REPO_ROOT.parent / "tcg_database_v2"))
+_DATA_ROOT = Path(os.environ.get("TCG_DATA_DIR", _REPO_ROOT / "assets"))
 _PACK_BASENAME = "riftbound_2026-11-29_standard_v136_tournament-validation"
-_PACK_PATH = Path(os.environ.get("TCG_PACK_PATH", _DATA_ROOT / "packs/stage4-validation" / f"{_PACK_BASENAME}.tcgpak"))
+_PACK_PATH = Path(os.environ.get("TCG_PACK_PATH", _DATA_ROOT / "packs/riftbound" / f"{_PACK_BASENAME}.tcgpak"))
 _EMBEDDING_PATH = Path(
-    os.environ.get("TCG_EMB_PATH", _DATA_ROOT / "embeddings" / f"{_PACK_BASENAME}_bge-m3-1024d.safetensors")
+    os.environ.get("TCG_EMB_PATH", _DATA_ROOT / "embeddings/riftbound" / f"{_PACK_BASENAME}_bge-m3-1024d.safetensors")
 )
-_DECKS_DIR = _REPO_ROOT / "decks/reference/tournament"
+_DECKS_DIR = _REPO_ROOT / "tcg_database/games/riftbound/decks/tournament"
 _CPU = torch.device("cpu")
 _BRIDGE_CONSTANTS = {
     "FEAT_ABI_VERSION": "feat3",

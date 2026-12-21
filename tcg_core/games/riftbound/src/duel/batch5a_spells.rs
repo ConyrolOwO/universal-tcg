@@ -6,8 +6,9 @@ use crate::{
 };
 pub(super) const A: SeatId = SeatId::new(0).unwrap();
 pub(super) const B: SeatId = SeatId::new(1).unwrap();
-pub(super) const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json");
+pub(super) const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
+);
 pub(super) type Session<'p> = RiftboundSession<'p, Xoshiro256PlusPlus>;
 pub(super) type Game<'p> = Duel<'p, Xoshiro256PlusPlus>;
 

@@ -80,7 +80,9 @@ fn v136_baron_nashor_creates_a_real_site_and_opens_routes_to_it() {
     let pack = read_pack(&aligned).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let zones = duel.zones();
     let base = zones.owned(A, SeatZone::Base).unwrap();

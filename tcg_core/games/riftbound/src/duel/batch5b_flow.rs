@@ -2,8 +2,9 @@
 use super::{batch5a_spells::*, *};
 use crate::resources::RuneDomain;
 
-const ZED: &str =
-    include_str!("../../../../decks/reference/tournament-ood/city/qingdao-sp-a-08-zed.json");
+const ZED: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/city/qingdao-sp-a-08-zed.json"
+);
 const MARK: &str = "riftbound:death-mark";
 const GAZER: &str = "riftbound:stargazer";
 

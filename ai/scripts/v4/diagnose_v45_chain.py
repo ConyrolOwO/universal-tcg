@@ -21,12 +21,12 @@ from tcg_ai.v4.diagnostics.chain_frames import (
     score_frame,
 )
 from tcg_ai.v4.diagnostics.chain_runtime import BUCKETS, DEFAULT, _classify, _model, _persist, _pool, _read, _write
-from tcg_ai.v4.training.runtime import ROOT, bridge
+from tcg_ai.v4.training.runtime import DATA_ROOT, ROOT, bridge
 
 
 def _anchors(ext, out, manifest):
     pool = _pool(ext)
-    old = ROOT.parent / "universal-tcg-v2/runs"
+    old = DATA_ROOT / "replays/riftbound"
     for folder, game, steps, label in [
         ("local_vs_codex_u16k_r1_mcts", 2, [156, 166], "R1_G2"),
         ("local_vs_codex_u16k", 3, [181], "R0_G3"),

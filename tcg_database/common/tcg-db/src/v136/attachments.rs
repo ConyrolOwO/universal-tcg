@@ -667,7 +667,7 @@ mod tests {
             ("power_fury", 0, "Assault", Some(2)),
         ];
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards
@@ -755,8 +755,9 @@ mod tests {
             effects: vec![activation],
             subroutines: Vec::new(),
         };
-        let existing =
-            include_str!("../../../../rulesets/riftbound/v136-candidate/cards/nazuman-ntofo.yaml");
+        let existing = include_str!(
+            "../../../../games/riftbound/rulesets/v136-candidate/cards/nazuman-ntofo.yaml"
+        );
         assert_eq!(
             serde_saphyr::to_string(&card).unwrap(),
             existing.replace("\r\n", "\n")

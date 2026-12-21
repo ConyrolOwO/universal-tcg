@@ -22,7 +22,7 @@ from tcg_ai.v4.batch import FEAT4_COLUMNS
 from tcg_ai.v4.diagnostics.chain_frames import split_paths
 from tcg_ai.v4.rules import Feat4Rules
 from tcg_ai.v4.training import ChainSupervisionDataset, ForkRankingSample, extract_leaf_with_masks
-from tcg_ai.v4.training.runtime import bridge
+from tcg_ai.v4.training.runtime import ROOT, bridge
 
 RULES = Feat4Rules(True, True, 2)
 CHAIN = FEAT4_COLUMNS["global"].index("is_chain_window")
@@ -385,7 +385,7 @@ def _merge(args):
 def _main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--pack", type=Path)
-    cli.add_argument("--decks", type=Path, default=Path("decks/reference/tournament"))
+    cli.add_argument("--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament")
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--shards", nargs="+", type=Path)
     cli.add_argument("--seed", type=int, default=8110000)

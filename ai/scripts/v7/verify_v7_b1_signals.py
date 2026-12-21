@@ -17,7 +17,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tcg_ai.v4.diagnostics.chain_frames import action_names, split_paths
-from tcg_ai.v4.training.runtime import ROOT, bridge
+from tcg_ai.v4.training.runtime import ROOT, bridge, locked_asset_path
 
 FIXTURES = ROOT / "ai/tests/v4/fixtures/v7_transitions.json"
 WASTE = "forbidding-waste"
@@ -173,8 +173,8 @@ def main():
     """运行规则验真与可选 CPU 批测，输出完整候选向量与计时样本"""
     lock = json.loads((ROOT / "ai/configs/v7_stage0_lock.json").read_text(encoding="utf8"))
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--pack", type=Path, default=ROOT / lock["main_pack"]["path"])
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament")
+    cli.add_argument("--pack", type=Path, default=locked_asset_path(lock, "main_pack"))
+    cli.add_argument("--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament")
     cli.add_argument("--cpu-repeats", type=int, default=32)
     cli.add_argument("--cpu-slots", type=int, default=72)
     cli.add_argument("--out-json", type=Path)

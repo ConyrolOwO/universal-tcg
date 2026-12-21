@@ -7,7 +7,8 @@ use crate::{
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-04.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json");
 
 fn routes(_: &WorldState, _: MoveRoute) -> RouteRule {
     RouteRule::default()
@@ -87,7 +88,9 @@ fn v136_off_turn_momentary_companion_expires_without_granting_its_next_incarnati
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let zones = duel.zones();
     let site = zones.fields[0];
@@ -211,7 +214,9 @@ fn v136_abandoning_a_site_sends_its_hidden_card_to_the_owners_trash() {
     let pack = read_pack(&bytes).unwrap();
     let mut duel = setup_duel(
         &pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let site = duel.zones().fields[0];
     let holder = occupy(&mut duel, A, 0);
@@ -263,7 +268,9 @@ fn v136_hidden_blade_reveal_pays_deflect_and_rechecks_the_original_battlefield()
     for (flash, other_field) in [(false, false), (true, false), (false, true)] {
         let mut duel = setup_duel_without_abandoned_hall(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let site = zones.fields[0];

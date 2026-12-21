@@ -9,8 +9,9 @@ use tcg_ir::vm::Audience;
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/city/guangzhou-1212-01-vex.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/city/guangzhou-1212-01-vex.json"
+);
 const POLICY: FizzlePolicy = FizzlePolicy::KeepIndependentEffects;
 type Game<'p> = Duel<'p, Xoshiro256PlusPlus>;
 

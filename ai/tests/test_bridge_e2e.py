@@ -15,7 +15,7 @@ from tcg_ai.model import TcgPolicyValueNetV3
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AI_DIR = REPO_ROOT / "ai"
-DECKS_DIR = REPO_ROOT / "decks" / "reference" / "tournament"
+DECKS_DIR = REPO_ROOT / "tcg_database/games/riftbound/decks/tournament"
 
 
 def _find_asset(env_var: str, rel_path: str) -> Path:
@@ -23,20 +23,16 @@ def _find_asset(env_var: str, rel_path: str) -> Path:
         return Path(explicit)
     if data_dir := os.environ.get("TCG_DATA_DIR"):
         return Path(data_dir) / rel_path
-    for base in (REPO_ROOT / "assets", REPO_ROOT.parent / "tcg_database_v2"):
-        candidate = base / rel_path
-        if candidate.exists():
-            return candidate
     return REPO_ROOT / "assets" / rel_path
 
 
 PACK_PATH = _find_asset(
     "TCG_PACK_PATH",
-    "packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak",
+    "packs/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak",
 )
 EMB_PATH = _find_asset(
     "TCG_EMB_PATH",
-    "embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors",
+    "embeddings/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors",
 )
 
 

@@ -106,8 +106,10 @@ fn public_printed_affordability_uses_energy_and_compatible_power() {
 fn assets() -> Option<(&'static LoadedPack, Vec<LoadedDeck>)> {
     let path = std::env::var_os("TCG_RIFTBOUND_V136_PACK")
         .or_else(|| std::env::var_os("TCG_PACK_PATH"))
-        .map(PathBuf::from)?;
-    let decks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+        .map(PathBuf::from)
+        .or_else(|| crate::tests::real_pack_and_decks().map(|(pack, _)| pack))?;
+    let decks = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tcg_database/games/riftbound/decks/tournament");
     Some(load_pack_and_decks(&path, &decks).unwrap())
 }
 

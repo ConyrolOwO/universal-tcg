@@ -8,7 +8,8 @@ use super::*;
 type Game<'p> = Duel<'p, Xoshiro256PlusPlus>;
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/manila-15.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/manila-15.json");
 const FIZZLE: FizzlePolicy = FizzlePolicy::KeepIndependentEffects;
 
 fn bytes() -> Vec<u8> {

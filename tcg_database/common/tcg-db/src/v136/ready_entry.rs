@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn four_frozen_units_keep_their_base_play_and_ready_entry() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards

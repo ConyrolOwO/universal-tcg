@@ -10,8 +10,9 @@ use crate::{
     triggers::target_ballot::TriggerActionKind,
 };
 
-const LIST: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json");
+const LIST: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
+);
 
 fn site<'p>(pack: &PackView<'p>, name: &str) -> Game<'p> {
     // Some older sites are not tournament legal. Inject their real definitions
@@ -480,7 +481,7 @@ fn extra_legends_require_permission_distinct_names_and_matching_reserve() {
     let pack = read_pack(&bytes).unwrap();
     // Check Neutral against a second legend's domains as well.
     let alternate = include_str!(
-        "../../../../decks/reference/tournament-ood/city/shenzhen-1212-01-ezreal.json"
+        "../../../../../tcg_database/games/riftbound/decks/tournament-ood/city/shenzhen-1212-01-ezreal.json"
     )
     .replace(
         "riftbound:traveling-merchant",

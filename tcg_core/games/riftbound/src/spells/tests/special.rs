@@ -20,8 +20,8 @@ fn tournament<'a>(
     record: &Value,
     tape: &'a [u64],
 ) -> DuelEntry<ScriptedRng<'a>> {
-    let directory =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tcg_database/games/riftbound/decks/tournament");
     let decks: Vec<DeckSpec> = record["decks"]
         .as_array()
         .unwrap()

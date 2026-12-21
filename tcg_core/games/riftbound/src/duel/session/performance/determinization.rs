@@ -12,23 +12,13 @@ type CountsByPartition = [BTreeMap<CardDefId, u16>; 3];
 
 fn real_pack_bytes() -> Option<PackBytes> {
     const RELATIVE_PACK: &str =
-        "packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak";
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        "packs/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak";
     let path = std::env::var_os("TCG_RIFTBOUND_V136_PACK")
         .or_else(|| std::env::var_os("TCG_PACK_PATH"))
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("TCG_DATA_DIR").map(|root| PathBuf::from(root).join(RELATIVE_PACK))
-        })
-        .or_else(|| {
-            let asset = manifest.join("../../assets").join(RELATIVE_PACK);
-            asset.is_file().then_some(asset)
-        })
-        .unwrap_or_else(|| {
-            manifest
-                .join("../../../tcg_database_v2")
-                .join(RELATIVE_PACK)
-        });
+        })?;
     if !path.is_file() {
         return None;
     }

@@ -26,7 +26,7 @@ from tcg_ai.v4.checkpoint import (
 )
 from tcg_ai.v4.diagnostics.chain_frames import action_names, split_paths
 from tcg_ai.v4.training import v6_adapter as va
-from tcg_ai.v4.training.runtime import ROOT, bridge
+from tcg_ai.v4.training.runtime import ROOT, bridge, locked_asset_path
 
 CASES = json.loads((Path(__file__).parent / "fixtures/v7_transitions.json").read_text(encoding="utf-8"))
 DEFAULT_SIDECAR = ROOT / "target/v7-1a/riftbound_v136_tournament-validation.synergy.bin"
@@ -238,8 +238,8 @@ def _check_f0(pack_path, decks_dir, tmp_path):
 def test_f1_armb_zero_drift_single_a_and_stacked_ab(ext, pack_path, decks_dir, packed_world, tmp_path):
     """F1 零漂移热启动：armB_15gpuh 升级单 A 与 A+B 叠加态在 36 套开局/主阶段（FP32/BF16）及跨页帧上逐位 0 差"""
     lock = json.loads((ROOT / "ai/configs/v7_stage0_lock.json").read_text(encoding="utf-8"))
-    armb_path = Path(os.getenv("TCG_V7_ARMB", ROOT / lock["armB_15gpuh"]["path"]))
-    emb_path = Path(os.getenv("TCG_EMB_PATH", ROOT / lock["embeddings"]["path"]))
+    armb_path = locked_asset_path(lock, "armB_15gpuh")
+    emb_path = locked_asset_path(lock, "embeddings")
     sidecar = _sidecar_path()
     for path, key in ((armb_path, "armB_15gpuh"), (emb_path, "embeddings"), (Path(pack_path), "main_pack")):
         assert compute_file_sha256(path) == lock[key]["sha256"]
@@ -554,10 +554,10 @@ def generate_f0_f1_report(out_path: Path) -> dict[str, Any]:
     """
     ext = bridge(training=True)
     lock = json.loads((ROOT / "ai/configs/v7_stage0_lock.json").read_text(encoding="utf-8"))
-    pack_path = ROOT / lock["main_pack"]["path"]
-    emb_path = ROOT / lock["embeddings"]["path"]
-    armb_path = ROOT / lock["armB_15gpuh"]["path"]
-    decks_dir = ROOT / "decks/reference/tournament"
+    pack_path = locked_asset_path(lock, "main_pack")
+    emb_path = locked_asset_path(lock, "embeddings")
+    armb_path = locked_asset_path(lock, "armB_15gpuh")
+    decks_dir = ROOT / "tcg_database/games/riftbound/decks/tournament"
     sidecar = _sidecar_path()
 
     # 1) F0 17-world & closed-deck swap exact metrics

@@ -9,7 +9,8 @@ use crate::{
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-04.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json");
 
 fn archive() -> PackBytes {
     let bytes = fs::read(std::env::var_os("TCG_RIFTBOUND_V136_PACK").unwrap()).unwrap();
@@ -332,7 +333,9 @@ fn v136_alpha_strike_dealer_might_caps_public_recipient_set() {
 fn v136_alpha_strike_retargets_and_awards_experience_per_kill() {
     let bytes = archive();
     let pack = read_pack(&bytes).unwrap();
-    let fixture = include_str!("../../../../decks/reference/tournament/budapest-ornn.json");
+    let fixture = include_str!(
+        "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+    );
     let mut duel = setup_duel_without_abandoned_hall(&pack, fixture);
     let hand = duel.zones().owned(A, SeatZone::Hand).unwrap();
     let own = duel.zones().owned(A, SeatZone::Base).unwrap();

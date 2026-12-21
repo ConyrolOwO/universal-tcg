@@ -9,7 +9,7 @@ use crate::{
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 const DECK: &str = include_str!(
-    "../../../../decks/reference/tournament-ood/major/budapest-lunar-05-mordekaiser.json"
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/budapest-lunar-05-mordekaiser.json"
 );
 const MORDE: &str = "riftbound:mordekaiser-twice-slain";
 const EMISSARY: &str = "riftbound:noxian-emissary";

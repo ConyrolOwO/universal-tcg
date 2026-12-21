@@ -34,7 +34,9 @@ def parse_args() -> argparse.Namespace:
     """解析 Stage 1 V4 数据采集命令行参数"""
     cli = argparse.ArgumentParser(description="Stage 1 V4 多风格人格并发轨迹采集")
     cli.add_argument("--pack", type=Path, required=True, help="V136 .tcgpak 路径")
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament", help="赛事构筑目录")
+    cli.add_argument(
+        "--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament", help="赛事构筑目录"
+    )
     cli.add_argument("--personas", type=Path, default=ROOT / "ai/configs/stage1_personas.yaml", help="风格人格 YAML")
     cli.add_argument("--out-dir", type=Path, required=True, help="分片输出目录")
     cli.add_argument("--num-games", type=int, default=5000, help="目标有效完赛局数")

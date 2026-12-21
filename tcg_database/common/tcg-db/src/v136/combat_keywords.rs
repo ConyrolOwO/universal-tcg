@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn verified_roles_are_intrinsic_and_only_the_independent_discard_is_lowered() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards

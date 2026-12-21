@@ -5,8 +5,9 @@ use crate::combat::{Allocation, AssignmentAnswer, AssignmentChoice, CombatUnit};
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
+);
 type Game<'p> = Duel<'p, Xoshiro256PlusPlus>;
 
 fn site_duel<'p>(pack: &PackView<'p>, card: &str) -> Game<'p> {

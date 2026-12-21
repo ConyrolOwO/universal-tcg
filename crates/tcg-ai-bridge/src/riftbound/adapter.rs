@@ -1557,10 +1557,14 @@ mod tests {
 
     #[test]
     fn global_features_track_native_exhaust_and_recycle() {
-        let Some(pack_path) = std::env::var_os("TCG_PACK_PATH").map(PathBuf::from) else {
+        let Some(pack_path) = std::env::var_os("TCG_PACK_PATH")
+            .map(PathBuf::from)
+            .or_else(|| crate::tests::real_pack_and_decks().map(|(pack, _)| pack))
+        else {
             return;
         };
-        let decks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+        let decks = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tcg_database/games/riftbound/decks/tournament");
         let mut pool = RiftboundEnvPoolCore::new(
             &pack_path,
             &decks,

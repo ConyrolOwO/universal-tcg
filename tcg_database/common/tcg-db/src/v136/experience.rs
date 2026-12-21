@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn five_frozen_experience_programs_validate_with_the_schema_dictionary() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         for pin in PINS {

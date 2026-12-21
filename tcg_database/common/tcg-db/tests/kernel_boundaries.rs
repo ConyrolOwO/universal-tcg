@@ -8,6 +8,7 @@ use std::{
 use serde::Deserialize;
 
 const KERNEL_CRATES: [&str; 3] = ["tcg-core", "tcg-ir", "tcg-pack"];
+const HOST_CRATES: [&str; 3] = ["tcg-mtg", "tcg-ptcg", "tcg-riftbound"];
 const DIALECT_TERMS: &[&str] = &[
     "might",
     "rune",
@@ -50,8 +51,15 @@ struct Node {
     dependencies: Vec<String>,
 }
 
+fn checked_crates() -> impl Iterator<Item = &'static str> {
+    KERNEL_CRATES
+        .into_iter()
+        .chain(HOST_CRATES)
+        .chain(["tcg-db"])
+}
+
 #[test]
-fn kernel_dependencies_exclude_catalog_parsers_and_dialects() {
+fn kernel_and_database_dependencies_respect_module_boundaries() {
     // Both commands resolve a graph without starting a nested Cargo build.
     let output = cargo(&[
         "metadata",
@@ -87,18 +95,18 @@ fn dependencies_from_metadata(metadata: &Metadata) -> BTreeSet<(&'static str, St
         .map(|n| (n.id.as_str(), n))
         .collect();
     let mut violations = BTreeSet::new();
-    for root in KERNEL_CRATES {
+    for root in checked_crates() {
         let package = metadata
             .packages
             .iter()
             .find(|p| p.name == root && metadata.workspace_members.contains(&p.id))
-            .unwrap_or_else(|| panic!("missing kernel workspace crate {root}"));
+            .unwrap_or_else(|| panic!("missing workspace crate {root}"));
         let mut stack = vec![package.id.as_str()];
         let mut seen = BTreeSet::new();
         while let Some(id) = stack.pop() {
             if seen.insert(id) {
                 let name = &packages[id].name;
-                if forbidden_dependency(name) {
+                if forbidden_edge(root, name) {
                     violations.insert((root, name.clone()));
                 }
                 stack.extend(nodes[id].dependencies.iter().map(String::as_str));
@@ -110,7 +118,7 @@ fn dependencies_from_metadata(metadata: &Metadata) -> BTreeSet<(&'static str, St
 
 fn dependencies_from_trees(metadata_error: &str) -> BTreeSet<(&'static str, String)> {
     let mut violations = BTreeSet::new();
-    for root in KERNEL_CRATES {
+    for root in checked_crates() {
         // On an offline runner, unrelated workspace crates can prevent metadata from resolving.
         let output = cargo(&[
             "tree",
@@ -140,11 +148,32 @@ fn dependencies_from_trees(metadata_error: &str) -> BTreeSet<(&'static str, Stri
         assert_eq!(names.next(), Some(root), "missing Cargo tree root");
         violations.extend(
             names
-                .filter(|name| forbidden_dependency(name))
+                .filter(|name| forbidden_edge(root, name))
                 .map(|name| (root, name.to_owned())),
         );
     }
     violations
+}
+
+// Check every reachable package, including build and test dependencies. Hosts
+// may depend on shared runtime crates but never on a different game or the DB.
+fn forbidden_edge(root: &str, dependency: &str) -> bool {
+    if root == dependency {
+        return false;
+    }
+    if KERNEL_CRATES.contains(&root) && forbidden_dependency(dependency) {
+        return true;
+    }
+    if dependency.starts_with("tcg-") || dependency.starts_with("tcg_") {
+        return match root {
+            "tcg-pack" => true,
+            "tcg-db" | "tcg-core" => dependency != "tcg-pack",
+            _ => !KERNEL_CRATES.contains(&dependency),
+        };
+    }
+    dependency
+        .split(['-', '_'])
+        .any(|word| matches!(word, "riftbound" | "ptcg" | "mtg" | "ygo" | "opcg"))
 }
 
 fn forbidden_dependency(name: &str) -> bool {
@@ -183,7 +212,7 @@ fn forbidden_dependency(name: &str) -> bool {
 fn kernel_rust_sources_exclude_dialect_terms() {
     let mut violations = Vec::new();
     for name in KERNEL_CRATES {
-        let crate_dir = workspace().join("crates").join(name);
+        let crate_dir = workspace().join("tcg_core/common").join(name);
         let build_dir = crate_dir.join("target");
         assert!(
             check_sources(&crate_dir, &build_dir, &mut violations) > 0,
@@ -316,12 +345,35 @@ fn dependency_scan_checks_catalog_and_parser_crate_names() {
     }
 }
 
+#[test]
+fn engine_hosts_and_compiler_share_only_their_declared_contracts() {
+    for host in HOST_CRATES {
+        for other in HOST_CRATES {
+            assert_eq!(forbidden_edge(host, other), host != other);
+        }
+        for common in KERNEL_CRATES {
+            assert!(forbidden_edge(common, host));
+            assert!(!forbidden_edge(host, common));
+        }
+        assert!(forbidden_edge("tcg-db", host));
+        assert!(forbidden_edge(host, "tcg-db"));
+    }
+    for root in checked_crates() {
+        assert!(forbidden_edge(root, "tcg-ai-bridge"));
+        assert!(forbidden_edge(root, "tcg-ui"));
+    }
+    assert!(!forbidden_edge("tcg-db", "tcg-pack"));
+    assert!(!forbidden_edge("tcg-db", "rusqlite"));
+    assert!(forbidden_edge("tcg-db", "tcg-core"));
+    assert!(forbidden_edge("tcg-db", "tcg-ir"));
+    assert!(forbidden_edge("tcg-pack", "tcg-core"));
+}
+
 fn workspace() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
+        .ancestors()
+        .nth(3)
+        .expect("workspace root")
 }
 
 fn cargo(args: &[&str]) -> Output {

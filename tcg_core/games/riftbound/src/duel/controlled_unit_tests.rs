@@ -63,7 +63,9 @@ fn v136_cull_resolves_each_controllers_real_untargeted_kill_in_turn_order() {
     for branch in ["ordinary", "no-first-unit", "replacement"] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-04.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
+            ),
         );
         let zones = duel.zones();
         let hand = zones.owned(A, SeatZone::Hand).unwrap();

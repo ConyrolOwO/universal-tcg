@@ -11,7 +11,9 @@ fn read_cohort() -> tcg_pack::game_pack::PackBytes {
 fn death_duel<'p>(pack: &PackView<'p>) -> Duel<'p, Xoshiro256PlusPlus> {
     setup_duel(
         pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     )
 }
 

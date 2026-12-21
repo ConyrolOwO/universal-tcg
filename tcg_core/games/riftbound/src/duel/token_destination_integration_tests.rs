@@ -35,7 +35,9 @@ fn v136_duel_replays_roost_with_an_opponent_destination_during_cleanup() {
 fn replay_roost(pack: &PackView<'_>, answer: Option<u16>, budget: usize) -> RoostReplay {
     let mut duel = setup_duel(
         pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let zones = duel.zones();
     let a_hand = zones.owned(A, SeatZone::Hand).unwrap();

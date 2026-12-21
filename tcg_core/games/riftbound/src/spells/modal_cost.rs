@@ -251,7 +251,7 @@ mod tests {
         let pack = read_pack(&aligned).unwrap();
         let actor = SeatId::new(0).unwrap();
         let deck: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../decks/reference/tournament/budapest-ornn.json"
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
         ))
         .unwrap();
         let deck: DeckSpec = serde_json::from_value(deck["deck"].clone()).unwrap();

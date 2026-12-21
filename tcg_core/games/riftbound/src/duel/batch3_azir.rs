@@ -3,8 +3,9 @@ use crate::{deployment::DeploymentAcceleration, resources::RuneDomain, turn::EXH
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/budapest-lunar-06-azir.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/budapest-lunar-06-azir.json"
+);
 const AZIR: &str = "riftbound:azir-sovereign";
 type Session<'p> = RiftboundSession<'p, Xoshiro256PlusPlus>;
 

@@ -11,7 +11,9 @@ const B: SeatId = SeatId::new(1).unwrap();
 fn setup<'p>(pack: &PackView<'p>) -> Duel<'p, Xoshiro256PlusPlus> {
     let mut duel = setup_duel(
         pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let runes = duel.zones().owned(A, SeatZone::Runes).unwrap();
     let rune_deck = duel.zones().owned(A, SeatZone::RuneDeck).unwrap();

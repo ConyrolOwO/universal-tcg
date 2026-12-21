@@ -5,8 +5,8 @@ use tcg_core::random::uniform_below;
 use tcg_pack::ArchivedSlotStatus;
 
 pub(super) fn signed_deck(pack: &PackView<'_>, id: &str, sideboard: bool) -> Result<DeckSpec> {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament-ood");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tcg_database/games/riftbound/decks/tournament-ood");
     let path = directory.join(id).with_extension("json");
     let fixture: Value = serde_json::from_slice(&fs::read(&path)?)?;
     let deck: DeckSpec = serde_json::from_value(fixture["deck"].clone())?;

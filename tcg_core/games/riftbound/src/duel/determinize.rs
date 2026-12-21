@@ -926,7 +926,7 @@ mod tests {
         bytes.extend_from_slice(&raw);
         let pack = read_pack(&bytes).unwrap();
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../decks/reference/tournament/budapest-04.json"
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-04.json"
         ))
         .unwrap();
         let deck: DeckSpec = serde_json::from_value(fixture["deck"].clone()).unwrap();

@@ -321,12 +321,12 @@ row = pool.collect_consequence(
 测量与同机其他任务未完全隔离。旧样本清单、赛点和战场对照保持只读。
 
 ```powershell
-Set-Location -LiteralPath 'E:/notes/universal-tcg-v2-v4'
+# 在源码仓库根目录运行
 $env:CARGO_TARGET_DIR = Join-Path $PWD 'crates/tcg-ai-bridge/target-l1'
 $env:TCG_FEAT4_EXTENSION = Join-Path $env:CARGO_TARGET_DIR 'release/_tcg_ai_bridge.dll'
 $env:CUDA_VISIBLE_DEVICES = '-1'
 $env:RAYON_NUM_THREADS = $env:OMP_NUM_THREADS = $env:MKL_NUM_THREADS = '1'
-$py = 'E:/notes/universal-tcg-v2/.venv/Scripts/python.exe'
+$py = Join-Path $PWD '.venv/Scripts/python.exe'
 & $py -B ai/scripts/v4/v5_g1_consequence.py
 & $py -B -m pytest -p no:cacheprovider -q ai/tests/v4/test_v5_g1_consequence.py
 ```

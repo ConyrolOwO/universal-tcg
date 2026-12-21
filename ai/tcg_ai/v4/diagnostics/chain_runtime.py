@@ -10,17 +10,11 @@ from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.v4 import V4Model, V4ModelConfig
 from tcg_ai.v4.checkpoint import load_v4_inference_safetensors
 from tcg_ai.v4.diagnostics.chain_frames import action_names, save_frame, split_paths
+from tcg_ai.v4.training.runtime import DEFAULT_EMB as EMB
+from tcg_ai.v4.training.runtime import DEFAULT_PACK as PACK
 from tcg_ai.v4.training.runtime import ROOT
 
 DEFAULT = ROOT / "target/v45-l1-review"
-PACK = (
-    ROOT.parent
-    / "tcg_database_v2/packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
-)
-EMB = (
-    ROOT.parent
-    / "tcg_database_v2/embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors"
-)
 WEIGHTS = ROOT / "runs/v4_base_feat4_3x4090/stage2_rnad/snapshots/rnad_u008000.inference.safetensors"
 BUCKETS = ("hostile_target", "hostile_nontarget", "own_top", "near_terminal")
 
@@ -32,7 +26,9 @@ def _write(path, data):
 
 
 def _pool(ext, n=1):
-    return ext.Feat4EnvPool(str(PACK), str(ROOT / "decks/reference/tournament"), n, known_to_viewer=True)
+    return ext.Feat4EnvPool(
+        str(PACK), str(ROOT / "tcg_database/games/riftbound/decks/tournament"), n, known_to_viewer=True
+    )
 
 
 def _model(pool, device):

@@ -57,7 +57,7 @@ MODEL_SPEC = {
     "normalized": True,
     "max_seq_length": MAX_SEQ_LENGTH,
 }
-SNAPSHOT_SPEC = REPO_ROOT / "catalog" / "snapshots" / "riftbound.json"
+SNAPSHOT_SPEC = REPO_ROOT / "tcg_database/games/riftbound/catalog/riftbound.json"
 
 
 def _sha256(data: bytes) -> str:
@@ -287,7 +287,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack", type=Path, default=DEFAULT_PACK_PATH)
     parser.add_argument(
-        "--catalog", type=Path, default=_resolve_external_asset("TCG_CATALOG_PATH", Path("tcg_catalog.sqlite3"))
+        "--catalog",
+        type=Path,
+        default=_resolve_external_asset("TCG_CATALOG_PATH", Path("database/tcg_catalog.sqlite3")),
     )
     parser.add_argument("--decks-dir", type=Path, default=DEFAULT_DECKS_DIR)
     parser.add_argument("--output-dir", type=Path)
@@ -314,7 +316,9 @@ def main() -> None:
             # 固化目录 ID 的 UTF-8 顺序，包含末行 LF。
             "ordered_card_ids_sha256": _sha256(("\n".join(card_ids) + "\n").encode("utf-8")),
         }
-        output_dir = args.output_dir or args.catalog.parent / "embeddings"
+        output_dir = (
+            args.output_dir or Path(os.environ.get("TCG_DATA_DIR", REPO_ROOT / "assets")) / "embeddings" / game_id
+        )
         matrix_path = output_dir / f"{args.pack.stem}_bge-m3-1024d.safetensors"
         if not args.verify_only:
             matrix = _encode(texts, args.cache_dir, args.device, download=args.download_model)

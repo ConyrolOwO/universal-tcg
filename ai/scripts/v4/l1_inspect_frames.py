@@ -4,22 +4,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import torch
-from l1_local import DEFAULT_PACK_PATH, OUT, ROOT, frozen_model, local_bridge, save_result, world_pool
+from l1_local import DEFAULT_PACK_PATH, OUT, frozen_model, local_bridge, save_result, world_pool
 
 from tcg_ai.v4 import adapt_batch
 from tcg_ai.v4.diagnostics.chain_frames import load_frame
 from tcg_ai.v4.inspect import export_inspector_html, inspect_v4_frame
+from tcg_ai.v4.training.runtime import DATA_ROOT
 
 
 def _card_names(pool):
     from export_card_embeddings import _pack_identity
 
-    database = ROOT.parent / "tcg_database_v2/tcg_catalog.sqlite3"
+    database = Path(os.environ.get("TCG_CATALOG_PATH", DATA_ROOT / "database/tcg_catalog.sqlite3")).resolve()
     _, snapshot = _pack_identity(Path(DEFAULT_PACK_PATH))
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
         lookup = dict(con.execute("SELECT card_id,name FROM v_snapshot_card_context WHERE snapshot_id=?", (snapshot,)))

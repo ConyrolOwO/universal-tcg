@@ -212,7 +212,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     cli.add_argument("--out-dir", type=Path, required=True)
     cli.add_argument("--pack", type=Path, required=True)
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament")
+    cli.add_argument("--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament")
     cli.add_argument("--embeddings", type=Path, required=True, help="BGE-M3 外置卡文 .safetensors 路径")
     cli.add_argument("--target-deck", required=True, help="专精目标牌表标识或索引（如 budapest-irelia 或 13）")
     cli.add_argument("--parent-weights", type=Path, required=True, help="50%% 冻结通用基座 .inference.safetensors")

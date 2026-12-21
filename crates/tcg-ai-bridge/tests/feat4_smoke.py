@@ -10,8 +10,15 @@ from pathlib import Path
 import numpy as np
 
 BRIDGE = Path(__file__).resolve().parents[1]
-PACK = os.environ["TCG_RIFTBOUND_V136_PACK"]
-DECKS = str(BRIDGE.parents[1] / "decks/reference/tournament")
+PACK = (
+    os.environ.get("TCG_RIFTBOUND_V136_PACK")
+    or os.environ.get("TCG_PACK_PATH")
+    or str(
+        Path(os.environ["TCG_DATA_DIR"])
+        / "packs/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
+    )
+)
+DECKS = str(BRIDGE.parents[1] / "tcg_database/games/riftbound/decks/tournament")
 
 
 def _load():

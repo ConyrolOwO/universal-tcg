@@ -137,7 +137,7 @@ fn v136_release_duel_clone_baseline() {
     aligned.extend_from_slice(&bytes);
     let pack = read_pack(&aligned).unwrap();
     let json: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../decks/reference/tournament/budapest-ornn.json"
+        "../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
     ))
     .unwrap();
     let deck: DeckSpec = serde_json::from_value(json["deck"].clone()).unwrap();

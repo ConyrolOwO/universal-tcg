@@ -166,7 +166,7 @@ fn hideout_consumes_the_next_play_even_when_the_player_skips_the_price() {
     let bytes = candidate_archive();
     let pack = read_pack(&bytes).unwrap();
     let deck = include_str!(
-        "../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json"
+        "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
     );
     let id = setup_duel(&pack, deck).entry.battlefields[0].definition;
     let printed = pack.body.cards[id.0 as usize].card_id.to_native();

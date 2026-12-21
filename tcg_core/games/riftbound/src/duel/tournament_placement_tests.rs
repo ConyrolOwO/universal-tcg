@@ -9,7 +9,8 @@ use super::*;
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-ornn.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json");
 
 fn pack() -> Vec<u8> {
     fs::read(std::env::var_os("TCG_RIFTBOUND_TOURNAMENT_PLACEMENT_PACK").unwrap()).unwrap()
@@ -273,7 +274,9 @@ fn vilemaw_lair_blocks_native_and_instructed_routes_to_base() {
 fn exile_readies_entry_at_its_controller_site_and_leaves_base_exhausted() {
     let bytes = pack();
     let pack = read_pack(&bytes).unwrap();
-    let template = include_str!("../../../../decks/reference/tournament/manila-riven.json");
+    let template = include_str!(
+        "../../../../../tcg_database/games/riftbound/decks/tournament/manila-riven.json"
+    );
     let mut duel = setup_duel(
         &pack,
         &template.replace("riftbound:rakelstake", "riftbound:seat-of-power"),

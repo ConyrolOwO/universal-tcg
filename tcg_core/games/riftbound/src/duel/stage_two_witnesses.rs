@@ -5,7 +5,8 @@ use crate::{main_deck::VisibleDeckEvent, resources::RuneDomain, spells::SpellTar
 
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str = include_str!("../../../../decks/reference/tournament/budapest-ornn.json");
+const DECK: &str =
+    include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json");
 
 #[test]
 #[ignore = "requires the real signed V136 Atakhan at TCG_RIFTBOUND_V136_PACK"]

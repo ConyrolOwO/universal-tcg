@@ -38,7 +38,7 @@ fn archive() -> PackBytes {
 
 fn layout(pack: &PackView<'_>) -> (WorldState, Zones) {
     let raw: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../decks/reference/tournament/budapest-ornn.json"
+        "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
     ))
     .unwrap();
     let deck: DeckSpec = serde_json::from_value(raw["deck"].clone()).unwrap();

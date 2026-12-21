@@ -24,7 +24,7 @@ fn legend(game: &mut Game<'_>, name: &str) -> EntityRef {
 
 fn site<'p>(pack: &PackView<'p>, name: &str) -> Game<'p> {
     let deck = include_str!(
-        "../../../../decks/reference/tournament-ood/major/baltimore-10k-08-nasus.json"
+        "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-08-nasus.json"
     );
     let id = setup_duel(pack, deck).entry.battlefields[0].definition;
     let printed = pack.body.cards[id.0 as usize].card_id.to_native();

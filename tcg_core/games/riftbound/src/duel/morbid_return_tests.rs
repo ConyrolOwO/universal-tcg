@@ -47,7 +47,9 @@ fn v136_morbid_return_keeps_trash_order_and_locks_the_declared_incarnation() {
     ] {
         let mut duel = setup_duel(
             &pack,
-            include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+            include_str!(
+                "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+            ),
         );
         let zones = duel.zones();
         let hand = zones.owned(a, SeatZone::Hand).unwrap();

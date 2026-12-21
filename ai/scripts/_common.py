@@ -43,20 +43,16 @@ if TYPE_CHECKING:
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AI_ROOT = Path(__file__).resolve().parents[1]
 
-_DEFAULT_PACK_REL = Path("packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak")
-_DEFAULT_EMB_REL = Path("embeddings/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors")
+_DEFAULT_PACK_REL = Path("packs/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak")
+_DEFAULT_EMB_REL = Path("embeddings/riftbound") / f"{_DEFAULT_PACK_REL.stem}_bge-m3-1024d.safetensors"
 
 
 def _resolve_external_asset(env_var: str, rel_path: Path) -> Path:
-    """按环境变量 -> `TCG_DATA_DIR` -> 仓内 `assets/` -> 同级 `tcg_database_v2/` 顺序解析外部二进制资产"""
+    """依次使用单项环境变量、TCG_DATA_DIR 或仓内 assets 目录解析资产"""
     if explicit := os.environ.get(env_var):
         return Path(explicit)
     if data_dir := os.environ.get("TCG_DATA_DIR"):
         return Path(data_dir) / rel_path
-    for root in (REPO_ROOT / "assets", REPO_ROOT.parent / "tcg_database_v2"):
-        candidate = root / rel_path
-        if candidate.exists():
-            return candidate
     return REPO_ROOT / "assets" / rel_path
 
 
@@ -65,7 +61,7 @@ DEFAULT_EMB_PATH = _resolve_external_asset("TCG_EMB_PATH", _DEFAULT_EMB_REL)
 DEFAULT_DECKS_DIR = Path(
     os.environ.get(
         "TCG_DECKS_DIR",
-        str(REPO_ROOT / "decks" / "reference" / "tournament"),
+        str(REPO_ROOT / "tcg_database/games/riftbound/decks/tournament"),
     )
 )
 DEFAULT_PERSONAS_PATH = AI_ROOT / "configs" / "stage1_personas.yaml"

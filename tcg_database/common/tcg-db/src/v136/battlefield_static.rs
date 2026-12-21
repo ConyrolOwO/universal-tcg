@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn five_frozen_slots_only_affect_units_at_the_installed_site() {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.extend(PINS.iter().map(|pin| pin.card.into()));

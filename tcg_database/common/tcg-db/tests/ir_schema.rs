@@ -65,7 +65,7 @@ effects:
 #[test]
 fn published_schema_matches_the_compilers_ast() {
     let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/card-behavior-ir.schema.json");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../schemas/card-behavior-ir.schema.json");
     let file = fs::read_to_string(path).unwrap();
     let generated = serde_json::to_string_pretty(&card_behavior_schema()).unwrap();
     assert_eq!(file, format!("{generated}\n"));

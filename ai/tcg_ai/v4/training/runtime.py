@@ -23,6 +23,40 @@ from tcg_ai.v4.rules import Feat4Rules
 
 ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_OUT = ROOT / "target/feat423-review"
+DATA_ROOT = Path(os.environ.get("TCG_DATA_DIR", ROOT / "assets"))
+_PACK_NAME = "riftbound_2026-11-29_standard_v136_tournament-validation"
+DEFAULT_PACK = Path(os.environ.get("TCG_PACK_PATH", DATA_ROOT / "packs/riftbound" / f"{_PACK_NAME}.tcgpak"))
+DEFAULT_EMB = Path(
+    os.environ.get("TCG_EMB_PATH", DATA_ROOT / "embeddings/riftbound" / f"{_PACK_NAME}_bge-m3-1024d.safetensors")
+)
+
+
+def locked_asset_path(lock: dict, key: str, *, env=os.environ) -> Path:
+    """按当前数据目录定位历史锁中的资产，保留锁文件及其摘要
+
+    Args:
+        lock: 既有资产锁。
+        key: 资产名称。
+        env: 本次调用的环境变量。
+
+    Returns:
+        显式指定的路径或迁移后与原锁同名的资产路径。
+    """
+    path = Path(lock[key]["path"])
+    if path.is_absolute() or path.parts[0] not in {"..", "target"}:
+        return ROOT / path
+    folder, var = {
+        "main_pack": ("packs", "TCG_PACK_PATH"),
+        "ood_pack": ("packs", "TCG_B10_PACK_PATH"),
+        "embeddings": ("embeddings", "TCG_EMB_PATH"),
+        "embeddings_meta": ("embeddings", "TCG_EMB_PATH"),
+        "armB_15gpuh": ("models", "TCG_V7_ARMB"),
+        "v3_u40000": ("models", None),
+        "v5_50k": ("models", None),
+    }[key]
+    if var and (explicit := env.get(var)):
+        return Path(explicit).with_suffix(".json") if key == "embeddings_meta" else Path(explicit)
+    return Path(env.get("TCG_DATA_DIR", ROOT / "assets")) / folder / "riftbound" / path.name
 
 
 def bridge(*, training: bool = True):
@@ -56,10 +90,10 @@ def parser(description: str) -> argparse.ArgumentParser:
     cli.add_argument("--smoke", action="store_true")
     cli.add_argument(
         "--pack",
-        default=os.environ.get("TCG_RIFTBOUND_V136_PACK"),
-        required="TCG_RIFTBOUND_V136_PACK" not in os.environ,
+        default=os.environ.get("TCG_RIFTBOUND_V136_PACK", str(DEFAULT_PACK)),
+        required=not any(os.environ.get(key) for key in ("TCG_RIFTBOUND_V136_PACK", "TCG_PACK_PATH", "TCG_DATA_DIR")),
     )
-    cli.add_argument("--decks", default=str(ROOT / "decks/reference/tournament"))
+    cli.add_argument("--decks", default=str(ROOT / "tcg_database/games/riftbound/decks/tournament"))
     cli.add_argument("--embeddings", type=Path, help="显式提供与卡包严格对齐的外置卡文，缺省使用零底座")
     cli.add_argument("--device", default="cpu", choices=["cuda", "cpu"])
     cli.add_argument("--seed", type=int, default=3000)

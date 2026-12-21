@@ -423,7 +423,7 @@ mod tests {
     fn four_frozen_quick_draw_cards_pay_for_play_and_declare_the_host_only_on_the_completion_trigger()
      {
         let mut dict = parse_schema_dict(include_str!(
-            "../../../../../rulesets/riftbound/schema-dict.yaml"
+            "../../../../../games/riftbound/rulesets/schema-dict.yaml"
         ))
         .unwrap();
         dict.cards.extend(PINS.iter().map(|pin| pin.card.into()));

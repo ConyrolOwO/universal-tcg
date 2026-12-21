@@ -48,7 +48,7 @@ struct IntentEventsYamlFile {
     pub intents: BTreeMap<String, IntentEmissionYaml>,
 }
 
-/// Parsed allowlist of `(intent_kind -> allowed dialect event names)` from `rulesets/riftbound/intent-events.yaml`.
+/// Parsed allowlist of `(intent_kind -> allowed dialect event names)` from `tcg_database/games/riftbound/rulesets/intent-events.yaml`.
 #[derive(Clone, Debug)]
 pub struct AllowedIntentEvents {
     pub game_id: String,

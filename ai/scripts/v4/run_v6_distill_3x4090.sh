@@ -4,12 +4,16 @@ umask 077
 
 # V6 Stage C Step 1 单臂多教师路由蒸馏启动脚本（强制页压缩修复 + 物理卡隔离 + UUID 核验 + 结束核空）
 
-BASE="${V6_BASE:-/home/h3c/sim_test}"
-REPO="${V6_REPO:-$BASE/omni-tcg-v6-distill}"
-VENV="${V6_VENV:-$BASE/omni-tcg/.venv}"
-PACK="${V6_PACK:?must set V6_PACK to V136 .tcgpak}"
-EMB="${V6_EMB:?must set V6_EMB to BGE-M3 1024d .safetensors}"
-DECKS="${V6_DECKS:-$REPO/decks/reference/tournament}"
+REPO="${V6_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+VENV="${V6_VENV:-$REPO/.venv}"
+if [[ -n "${V6_BASE:-}" && ( -z "${V6_REPO:-}" || -z "${V6_VENV:-}" ) ]]; then
+  echo "V6_BASE is obsolete. Unset it or set V6_REPO and V6_VENV explicitly." >&2
+  exit 2
+fi
+STEM=riftbound_2026-11-29_standard_v136_tournament-validation
+PACK="${V6_PACK:-${TCG_PACK_PATH:-${TCG_DATA_DIR:?set TCG_DATA_DIR}/packs/riftbound/$STEM.tcgpak}}"
+EMB="${V6_EMB:-${TCG_EMB_PATH:-${TCG_DATA_DIR:?set TCG_DATA_DIR}/embeddings/riftbound/${STEM}_bge-m3-1024d.safetensors}}"
+DECKS="${V6_DECKS:-${TCG_DECKS_DIR:-$REPO/tcg_database/games/riftbound/decks/tournament}}"
 BASE_TEACHER="${V6_BASE_TEACHER:?must set V6_BASE_TEACHER to V5 50k rnad_u031000.inference.safetensors}"
 KENNEN_TEACHER="${V6_KENNEN_TEACHER:?must set V6_KENNEN_TEACHER to Kennen +20k rnad_u051000.inference.safetensors}"
 OUT_DIR="${V6_OUT_DIR:-$REPO/runs/tiny_route_distill}"

@@ -8,8 +8,9 @@ use instructed_units::{
 
 pub(super) const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
-const DECK: &str =
-    include_str!("../../../../decks/reference/tournament-ood/major/baltimore-10k-05-reksai.json");
+const DECK: &str = include_str!(
+    "../../../../../tcg_database/games/riftbound/decks/tournament-ood/major/baltimore-10k-05-reksai.json"
+);
 pub(super) const BREACHER: &str = "riftbound:rek-sai-breacher";
 const TITAN: &str = "riftbound:undertitan";
 const PORO: &str = "riftbound:daring-poro";

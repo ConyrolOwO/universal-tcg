@@ -32,7 +32,9 @@ fn verify_hand_spell(
 ) {
     let mut duel = setup_duel(
         pack,
-        include_str!("../../../../decks/reference/tournament/budapest-ornn.json"),
+        include_str!(
+            "../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json"
+        ),
     );
     let zones = duel.zones();
     let a_hand = zones.owned(A, SeatZone::Hand).unwrap();

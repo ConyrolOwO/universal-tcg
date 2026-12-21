@@ -1876,7 +1876,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli = argparse.ArgumentParser(description="V6 Stage C 多教师精确路由在线蒸馏（tiny / s2）")
     cli.add_argument("--out-dir", type=Path, required=True, help="断点、快照与指标日志输出目录")
     cli.add_argument("--pack", type=Path, required=True, help="V136 .tcgpak 路径")
-    cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament", help="赛事构筑目录")
+    cli.add_argument(
+        "--decks", type=Path, default=ROOT / "tcg_database/games/riftbound/decks/tournament", help="赛事构筑目录"
+    )
     cli.add_argument("--embeddings", type=Path, help="BGE-M3 外置卡文 .safetensors 路径")
     cli.add_argument(
         "--base-teacher",

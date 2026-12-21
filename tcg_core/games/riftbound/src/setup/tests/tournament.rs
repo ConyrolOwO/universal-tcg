@@ -14,8 +14,8 @@ mod full_match;
 const RELEASE: &str = "6fe85e10ada222758628ce1af115ac8d16e2bd8a3ab8370c1b48ddb4780c0ed9";
 
 fn decks() -> BTreeMap<String, DeckSpec> {
-    let directory =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../decks/reference/tournament");
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tcg_database/games/riftbound/decks/tournament");
     fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())

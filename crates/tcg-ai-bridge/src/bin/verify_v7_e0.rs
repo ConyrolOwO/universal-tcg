@@ -39,24 +39,29 @@ impl CliArgs {
             .and_then(Path::parent)
             .ok_or_else(|| "unable to resolve workspace root".to_owned())?
             .to_path_buf();
-        let db_root = repo_root
-            .parent()
-            .map(|p| p.join("tcg_database_v2"))
-            .unwrap_or_else(|| PathBuf::from(r"E:\notes\tcg_database_v2"));
+        let db_root = env::var_os("TCG_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo_root.join("assets"));
+        let packs = db_root.join("packs/riftbound");
         let out_dir = repo_root.join("target/v7-1a");
 
         let mut cfg = Self {
-            v6_pack: db_root.join(
-                "packs/stage4-validation/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak",
-            ),
+            v6_pack: env::var_os("TCG_PACK_PATH")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    packs.join("riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak")
+                }),
             v6_sidecar: out_dir.join("riftbound_v136_tournament-validation.synergy.bin"),
-            tournament_decks_dir: repo_root.join("decks/reference/tournament"),
-            b10_pack: db_root.join(
-                "packs/v136-candidate/riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak",
-            ),
+            tournament_decks_dir: repo_root.join("tcg_database/games/riftbound/decks/tournament"),
+            b10_pack: env::var_os("TCG_B10_PACK_PATH")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    packs.join("riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak")
+                }),
             b10_sidecar: out_dir.join("riftbound_v136_cards-batch10-953.synergy.bin"),
-            ood_decks_dir: repo_root.join("decks/reference/tournament-ood"),
-            intent_events_yaml: repo_root.join("rulesets/riftbound/intent-events.yaml"),
+            ood_decks_dir: repo_root.join("tcg_database/games/riftbound/decks/tournament-ood"),
+            intent_events_yaml: repo_root
+                .join("tcg_database/games/riftbound/rulesets/intent-events.yaml"),
             out_dir,
             tournament_games: 80_000,
             ood_games: 20_000,
