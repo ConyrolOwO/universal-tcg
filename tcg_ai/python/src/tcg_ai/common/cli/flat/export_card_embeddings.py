@@ -22,6 +22,7 @@ import torch
 from safetensors.numpy import load, save
 
 from tcg_ai.common.assets import REPO_ROOT, data_root, optional_default
+from tcg_ai.common.bridge import require_bridge
 from tcg_ai.common.cli.sampling import DEFAULT_DECKS_DIR, DEFAULT_PACK_PATH
 from tcg_ai.common.features.card_table import load_aligned_card_features
 from tcg_ai.common.features.contracts import CARD_ID_OFFSET
@@ -301,10 +302,8 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        from _tcg_ai_bridge import RiftboundEnvPool
-
         game_id, snapshot_id = _pack_identity(args.pack)
-        pool = RiftboundEnvPool(str(args.pack), str(args.decks_dir), 1)
+        pool = require_bridge().RiftboundEnvPool(str(args.pack), str(args.decks_dir), 1)
         card_ids = pool.card_ids()
         if len(card_ids) != CARD_COUNT or len(set(card_ids)) != CARD_COUNT:
             raise ValueError(f"预期 v136 规则包有 {CARD_COUNT} 个唯一 card_id，收到 {len(card_ids)} 个定义")

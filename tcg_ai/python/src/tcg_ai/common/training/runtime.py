@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
-import importlib.machinery
-import importlib.util
 import json
 import os
-import sys
 from pathlib import Path
 
 import torch
 
 from tcg_ai.common.assets import REPO_ROOT as ROOT
 from tcg_ai.common.assets import asset_path, data_root, decks_dir, optional_default
+from tcg_ai.common.bridge import require_bridge
 from tcg_ai.common.checkpoint.weights import read_v4_config_from_safetensors
 from tcg_ai.common.feat4 import FEAT4_COLUMNS, V4Model, V4ModelConfig
 from tcg_ai.common.features.card_table import load_aligned_card_features
@@ -54,16 +51,8 @@ def locked_asset_path(lock: dict, key: str, *, env=os.environ) -> Path:
 
 def bridge(*, training: bool = True):
     """加载本工作树的 PyO3 扩展，拒绝旧版 ABI 和缺少训练接口的安装"""
-    name = "_tcg_ai_bridge"
-    if "TCG_FEAT4_EXTENSION" in os.environ:
-        path = Path(os.environ["TCG_FEAT4_EXTENSION"]).resolve(strict=True)
-        loader = importlib.machinery.ExtensionFileLoader(name, str(path))
-        spec = importlib.util.spec_from_loader(name, loader)
-        ext = importlib.util.module_from_spec(spec)
-        loader.exec_module(ext)
-        sys.modules[name] = ext
-    else:
-        ext = importlib.import_module(name)
+    loaded = require_bridge()
+    ext = getattr(loaded, "_tcg_ai_bridge", loaded)
     if (
         getattr(ext, "FEAT4_ABI_VERSION", None) != "feat4"
         or {k: tuple(v) for k, v in ext.FEAT4_COLUMNS.items()} != FEAT4_COLUMNS

@@ -13,9 +13,9 @@ import random
 import time
 from pathlib import Path
 
-import _tcg_ai_bridge as bridge
 import numpy as np
 
+from tcg_ai.common.cli.flat import bridge
 from tcg_ai.common.cli.sampling import (
     ALLOC_KEYS,
     DEFAULT_DECKS_DIR,

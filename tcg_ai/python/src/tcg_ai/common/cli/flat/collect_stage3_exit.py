@@ -12,9 +12,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
-import _tcg_ai_bridge as bridge
 import numpy as np
 
+from tcg_ai.common.cli.flat import bridge
 from tcg_ai.common.cli.sampling import (
     AI_ROOT,
     ALLOC_KEYS,

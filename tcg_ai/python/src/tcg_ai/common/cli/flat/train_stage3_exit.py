@@ -14,12 +14,12 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
-import _tcg_ai_bridge as bridge
 import numpy as np
 import torch
 import torch.distributed as dist
 from safetensors import safe_open
 
+from tcg_ai.common.cli.flat import bridge
 from tcg_ai.common.cli.flat.train_stage1_bc import _discover_shards, _mixed_batch
 from tcg_ai.common.cli.sampling import (
     AI_ROOT,

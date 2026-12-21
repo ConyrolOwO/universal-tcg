@@ -20,12 +20,12 @@ import random
 from pathlib import Path
 from typing import Any
 
-import _tcg_ai_bridge as bridge
 import numpy as np
 import torch
 import torch.nn.functional as F
 
 from tcg_ai.common.assets import data_root
+from tcg_ai.common.cli.flat import bridge
 from tcg_ai.common.cli.sampling import (
     AI_ROOT,
     ALLOC_KEYS,

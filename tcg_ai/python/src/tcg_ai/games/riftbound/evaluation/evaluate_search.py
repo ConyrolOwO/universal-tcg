@@ -1355,10 +1355,7 @@ def main() -> None:
     os.environ.setdefault("RAYON_NUM_THREADS", str(args.rayon_threads))
     torch.set_num_threads(args.omp_threads)
 
-    ext_default = ROOT / "tcg_ai/bridge/target/release/_tcg_ai_bridge.dll"
-    if "TCG_FEAT4_EXTENSION" not in os.environ and ext_default.is_file():
-        os.environ["TCG_FEAT4_EXTENSION"] = str(ext_default)
-
+    # 由统一入口选择显式扩展或当前环境的安装包。
     ext = common.bridge(training=False)
     bridge_path = Path(ext.__file__).resolve()
     bridge_sha = compute_file_sha256(bridge_path)

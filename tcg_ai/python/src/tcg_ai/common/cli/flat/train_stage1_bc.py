@@ -16,12 +16,12 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-import _tcg_ai_bridge as bridge
 import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
+from tcg_ai.common.cli.flat import bridge
 from tcg_ai.common.cli.sampling import (
     AI_ROOT,
     ALLOC_KEYS,

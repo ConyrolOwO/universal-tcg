@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
 import random
 import sys
-from functools import partial
+from functools import lru_cache, partial
 from itertools import pairwise
 from time import perf_counter_ns
 from typing import TYPE_CHECKING, Any
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
+from tcg_ai.common.bridge import REQUIRED_CAPABILITIES, load_bridge, validate_capabilities
 from tcg_ai.common.features.batch import _tables, adapt_batch
 from tcg_ai.common.models.decoder import beam_search
 
@@ -260,6 +260,15 @@ def _root_observation(obs, slot):
     return root
 
 
+@lru_cache(maxsize=1)
+def _checked_search(module):
+    # 每个扩展只做一次签名检查，避免每次生成假设世界都反射原生接口。
+    errors = validate_capabilities(module, REQUIRED_CAPABILITIES)
+    if errors:
+        raise ValueError("原生搜索桥校验失败\n" + "\n".join(errors))
+    return module.Feat4MctsBatchSearch
+
+
 @torch.inference_mode()
 def sample_belief_worlds(
     belief_net: BeliefNet,
@@ -291,9 +300,9 @@ def sample_belief_worlds(
     """
     # 优先复用 pool 所属的扩展模块，避免多副本加载或旧版安装串读。
     module = sys.modules.get(type(pool).__module__)
-    search = getattr(module, "Feat4MctsBatchSearch", None)
-    if search is None:
-        search = importlib.import_module("_tcg_ai_bridge").Feat4MctsBatchSearch
+    if not hasattr(module, "Feat4MctsBatchSearch"):
+        module = load_bridge()
+    search = _checked_search(module)
 
     if belief_net.training:
         raise ValueError("belief inference requires eval mode")

@@ -13,5 +13,10 @@ use pyo3::prelude::*;
 #[cfg(feature = "python")]
 #[pymodule]
 fn _tcg_ai_bridge(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("BRIDGE_GIT_SHA", env!("BRIDGE_GIT_SHA"))?;
+    m.add(
+        "BRIDGE_CAPABILITIES",
+        env!("BRIDGE_CAPABILITIES").split(',').collect::<Vec<_>>(),
+    )?;
     riftbound::py_bindings::register_module(m)
 }

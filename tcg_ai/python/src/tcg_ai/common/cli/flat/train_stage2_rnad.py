@@ -12,11 +12,11 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import _tcg_ai_bridge as bridge
 import numpy as np
 import torch
 import torch.distributed as dist
 
+from tcg_ai.common.cli.flat import bridge
 from tcg_ai.common.cli.sampling import (
     AI_ROOT,
     ALLOC_KEYS,
