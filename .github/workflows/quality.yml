@@ -53,4 +53,8 @@ jobs:
           ruff check tcg_ai/python
           ruff format --check tcg_ai/python
       - name: Run zero-leak and model head tests
-        run: pytest -v tcg_ai/python/tests/test_zero_leak.py tcg_ai/python/tests/test_model_heads.py tcg_ai/python/tests/test_import_boundaries.py
+        run: >-
+          pytest -v tcg_ai/python/tests/test_zero_leak.py tcg_ai/python/tests/test_model_heads.py
+          tcg_ai/python/tests/test_import_boundaries.py tcg_ai/python/tests/test_recipes.py
+          tcg_ai/python/tests/test_train_continuation.py tcg_ai/python/tests/test_exploiter_graduation.py
+          tcg_ai/python/tests/test_bridge.py tcg_ai/python/tests/test_check_env.py

@@ -71,7 +71,7 @@ pytest -v tcg_ai/python/tests
 
 `manifests/riftbound/current.json` 登记训练包、评测包、向量和权重。数据文件路径相对数据根，卡组 JSON 路径相对本仓。36 套 `tournament` 用于训练，`tournament-ood` 的 94 套仅作留出评测。V136 赛事包使用冻结规则源，当前 919 份 YAML 重建 Batch10 评测包。两者禁止混用。
 
-迁移期既有 CLI 接受显式路径或 `TCG_PACK_PATH`、`TCG_B10_PACK_PATH`、`TCG_EMB_PATH`、`TCG_DECKS_DIR`。使用默认配置前核对发行清单，Phase 3 再接入统一启动自检。卡组指纹复核需要本仓历史和 Rust 工具，IR 覆盖检查另需 PyYAML。
+迁移期既有 CLI 接受显式路径或 `TCG_PACK_PATH`、`TCG_B10_PACK_PATH`、`TCG_EMB_PATH`、`TCG_DECKS_DIR`。使用默认配置前核对发行清单，启动自检会核对最终选用的资产与发行摘要。卡组指纹复核需要本仓历史和 Rust 工具，IR 覆盖检查另需 PyYAML。
 
 ```bash
 cargo build --locked -p tcg-db --example deck_fingerprints
@@ -92,6 +92,44 @@ python -m tcg_ai.common.cli.train_exploiter --help
 python -m tcg_ai.common.evaluation.arena --help
 python -m tcg_ai.common.evaluation.hidden_information --help
 python -m tcg_ai.common.evaluation.ood --help
+```
+
+### AI 发行与验收
+
+每个工作副本使用独立的 `.venv`。切换提交后重新构建原生桥，并核对数据发行的 Git 提交。发行方需保留冻结规则包与模型的来源摘要。运行 `check_env` 时工作树应干净，安装目录、能力、规则包、向量、36 套训练和 94 套留出卡组、各机可用模型均须通过校验。服务器仅有 CPU 验收权限时使用 CPU 版 PyTorch 并设置 `CUDA_VISIBLE_DEVICES=""`。
+
+```bash
+python -m tcg_ai.common.cli.check_env --game riftbound --require-caps feat4,trans28.v1,endgame_snapshot,exact_mcts,viewer_public_projection
+python -m tcg_ai.common.cli.train --recipe main_p0_v7_pureB --dry-run
+python -m tcg_ai.common.cli.train_exploiter --recipe me_lora_pmd --dry-run
+python -m tcg_ai.common.cli.train_exploiter --recipe de_lora_pmd --forced-deck manila-09 --dry-run
+```
+
+配方位于 `tcg_ai/python/src/tcg_ai/games/riftbound/recipes/`，可传入文件路径。预演打印最终参数，不创建训练输出。正式任务另选独立的 `--out-dir`。命令行覆盖配方，DE 和 ME 的熵系数固定为 0.005。DE 默认取 2048 局初评，至少 350 步之后使用不重叠的评测窗口判断毕业。主训默认以公开母本热启动，成熟重排头保留训练进度，显式 `--reheat-reranker` 才重新预热。指定 `--resume` 后继承断点的联赛参数，显式覆盖或 `--reset-league` 时才修改对应配置。跨机恢复时需核实旧联赛路径，验收脚本使用隔离联赛与四个固定锚点。
+
+以下命令从仓库根执行。每次选择新的输出路径。Windows 前向检查使用存档的 36 帧参考，Linux 先用同机 CPU、当前桥和迁移前 Git 提交生成独立真值，避免跨平台数学库差异。历史包仅在临时子进程中加载。两个完整续训断点只在登记的服务器上核验。
+
+```bash
+# Linux，独立 CPython 3.12 环境及已校验的离线 Cargo 缓存
+export CUDA_VISIBLE_DEVICES="" PYO3_PYTHON="$PWD/.venv/bin/python"
+export CARGO_HOME="$PWD/target/phase3/cargo-home" CARGO_TARGET_DIR="$PWD/target/phase3/rust"
+maturin build --offline --locked --release --features python -m tcg_ai/bridge/Cargo.toml -i "$PYO3_PYTHON" --out "$TCG_DATA_DIR/wheels/$(git rev-parse HEAD)"
+python -m pip install --no-index --no-deps --force-reinstall "$TCG_DATA_DIR/wheels/$(git rev-parse HEAD)"/*.whl
+python tcg_ai/python/tests/acceptance/gen_ref.py --out target/reference.pt
+python tcg_ai/python/tests/acceptance/verify_forward.py --linux-reference target/reference.pt --out target/forward.json
+python tcg_ai/python/tests/acceptance/verify_resume.py --checkpoint M1_star_pureB_resume --out-dir target/resume-m1
+python tcg_ai/python/tests/acceptance/verify_resume.py --checkpoint nemesis_p0_u8700 --out-dir target/resume-nemesis
+```
+
+```powershell
+# Windows
+python tcg_ai/python/tests/acceptance/verify_forward.py --out target/forward.json
+```
+
+```bash
+# 两端，CPU 双步与换席
+python tcg_ai/python/tests/acceptance/verify_e5.py --out target/e5.json
+python tcg_ai/python/tests/acceptance/smoke.py --out-dir target/worker-smoke
 ```
 
 更换工作副本时，先确认 `python -c "import tcg_ai; print(tcg_ai.__file__)"` 指向本仓 `tcg_ai/python/src/tcg_ai`。旧的多机实验脚本与散装打包器仅在 Git 历史中保留。
