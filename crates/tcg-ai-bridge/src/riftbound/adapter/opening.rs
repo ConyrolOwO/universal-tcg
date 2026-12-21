@@ -173,7 +173,12 @@ pub fn encode_opening_public<R: RngSource + Clone>(
             legends[usize::from(card.owner.index())].get_or_insert(slot);
         }
         by_handle.insert(card.handle, slot);
-        slotted.push((Some(card.anchor.zone), card.owner, card.controller, category));
+        slotted.push((
+            Some(card.anchor.zone),
+            card.owner,
+            card.controller,
+            category,
+        ));
         Some(slot)
     };
 
@@ -207,7 +212,11 @@ pub fn encode_opening_public<R: RngSource + Clone>(
             if src == dst {
                 continue;
             }
-            if cat_a != 10 && cat_b != 10 && zone_a.is_some() && zone_a == zone_b && ctrl_a == ctrl_b
+            if cat_a != 10
+                && cat_b != 10
+                && zone_a.is_some()
+                && zone_a == zone_b
+                && ctrl_a == ctrl_b
             {
                 out.rel_edge_type[src * MAX_ENTITIES + dst] = RelEdgeType::SameZone as u8;
             }
@@ -593,7 +602,10 @@ mod tests {
         assert_eq!(slot.public_frame.choice_meta.max_items, 2);
         assert_eq!(slot.public_frame.choice_meta.candidate_count, 4);
         assert_eq!(slot.public_frame.global_feat[3], 1.0); // starting_seat
-        assert_eq!(slot.public_frame.cand_action_kind[..4], [MULLIGAN_ACTION; 4]);
+        assert_eq!(
+            slot.public_frame.cand_action_kind[..4],
+            [MULLIGAN_ACTION; 4]
+        );
         // Privileged frame must carry real opponent opening hand & top deck.
         assert!(slot.priv_frame.priv_mask[..4].iter().all(|&m| m));
         assert!(slot.priv_frame.belief_target.contains(&1.0));
@@ -604,7 +616,12 @@ mod tests {
         let zones = opening.zones();
         let entities: Vec<_> = [SeatZone::Hand, SeatZone::Deck]
             .into_iter()
-            .flat_map(|role| opening.world().members(zones.owned(opp, role).unwrap()).unwrap())
+            .flat_map(|role| {
+                opening
+                    .world()
+                    .members(zones.owned(opp, role).unwrap())
+                    .unwrap()
+            })
             .copied()
             .collect();
         let original: Vec<_> = entities
@@ -615,7 +632,9 @@ mod tests {
         shuffle(&mut permuted, &mut Xoshiro256PlusPlus::from_seed(999)).unwrap();
         assert_ne!(permuted, original);
         let replacements: Vec<_> = entities.into_iter().zip(permuted).collect();
-        let forked = opening.privacy_test_fork_with_definitions(&replacements).unwrap();
+        let forked = opening
+            .privacy_test_fork_with_definitions(&replacements)
+            .unwrap();
         let mut perturbed_frame = PublicObsFrame::default();
         encode_opening_public(
             &forked,
@@ -638,24 +657,35 @@ mod tests {
         let parsed: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed["phase"], "Mulligan");
         assert_eq!(parsed["candidates"].as_array().unwrap().len(), 4);
-        assert!(pool.validate_public_action(0, &BridgeAction::Set(vec![0, 2])).is_ok());
-        assert!(pool.validate_public_action(0, &BridgeAction::Set(vec![0, 1, 2])).is_err());
-        assert!(pool.validate_public_action(0, &BridgeAction::Option(0)).is_err());
+        assert!(
+            pool.validate_public_action(0, &BridgeAction::Set(vec![0, 2]))
+                .is_ok()
+        );
+        assert!(
+            pool.validate_public_action(0, &BridgeAction::Set(vec![0, 1, 2]))
+                .is_err()
+        );
+        assert!(
+            pool.validate_public_action(0, &BridgeAction::Option(0))
+                .is_err()
+        );
 
         // Step first seat mulligan [0, 2] -> advances to second seat mulligan.
         let st1 = pool.step_all(&[BridgeAction::Set(vec![0, 2])]).unwrap();
         assert!(!st1[0].done && st1[0].error.is_none());
-        let (actor2, _) = pool.slots[0].pending_mulligan.expect("second seat mulligan");
+        let (actor2, _) = pool.slots[0]
+            .pending_mulligan
+            .expect("second seat mulligan");
         assert_eq!(actor2, SeatId::new(1).unwrap());
         assert_eq!(pool.slots[0].public_frame.global_feat[3], 0.0);
         // Second seat sees public mulligan count (2) in history, never hidden faces.
         assert!(pool.slots[0].public_frame.history_mask[0]);
-        assert_eq!(pool.slots[0].public_frame.history_action_kind[0], MULLIGAN_ACTION);
-        assert_eq!(pool.slots[0].public_frame.history_card_id[0], PAD_CARD_ID);
         assert_eq!(
-            pool.slots[0].public_frame.history_feat[15],
-            2.0 / 8.0
+            pool.slots[0].public_frame.history_action_kind[0],
+            MULLIGAN_ACTION
         );
+        assert_eq!(pool.slots[0].public_frame.history_card_id[0], PAD_CARD_ID);
+        assert_eq!(pool.slots[0].public_frame.history_feat[15], 2.0 / 8.0);
 
         // Tactical bot selects canonical increasing mulligan indices and transitions into Duel.
         let acts = pool.select_tactical_actions(0.0, 0.0);
@@ -736,7 +766,10 @@ mod tests {
         // Also confirm raw Opening replay matches trace[0..2].
         let prepared = PreparedOpening::new(&pack.view, [&decks[0].spec, &decks[1].spec]).unwrap();
         let mut replay = prepared
-            .start(Some(SeatId::new(0).unwrap()), Xoshiro256PlusPlus::from_seed(20261208))
+            .start(
+                Some(SeatId::new(0).unwrap()),
+                Xoshiro256PlusPlus::from_seed(20261208),
+            )
             .unwrap();
         for record in &pool.slots[0].trace[..2] {
             let OpeningProgress::Mulligan { actor, request_id } = replay.advance() else {

@@ -192,6 +192,14 @@ pub struct RiftPosition {
 }
 
 impl RiftPosition {
+    #[cfg(feature = "python")]
+    pub(crate) fn session_and_request(&self) -> (&Session, SessionRequest) {
+        (&self.session, self.request)
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn pack(&self) -> &'static LoadedPack {
+        self.pack
+    }
     fn deck(&self) -> Decklist<'_> {
         match &self.decks {
             Some(decks) => {
@@ -682,6 +690,9 @@ impl Position for RiftPosition {
 pub enum Worlds<'a> {
     Sampled(usize),
     Explicit(&'a [WorldAssignment]),
+    /// Locked single-world search directly over the slot's exact physical state
+    /// (preserving exact deck order, hands, concealed cards, public history, and RNG).
+    ExactCurrent,
 }
 /// Closed-list callers must supply one externally drawn, legal deck per world
 /// (or one fixed hypothesis). These hypotheses never enter the public IR.
@@ -706,6 +717,9 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
     let m = match input.worlds {
         Worlds::Sampled(m) => m,
         Worlds::Explicit(worlds) => worlds.len(),
+        Worlds::ExactCurrent => {
+            return Err("Worlds::ExactCurrent must be launched via mcts::start_exact".into());
+        }
     };
     if m == 0 {
         return Err("need at least one complete world".into());
@@ -766,11 +780,7 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
         let opp_counts_arc = if let Some(pair) = root.decks {
             Arc::new(pair[1 - root_actor_idx].main_counts.clone())
         } else {
-            Arc::new(
-                hyp_deck
-                    .map(|d| d.main_counts.clone())
-                    .unwrap_or_default(),
-            )
+            Arc::new(hyp_deck.map(|d| d.main_counts.clone()).unwrap_or_default())
         };
         let seat_main_counts = if root_actor_idx == 0 {
             [Arc::clone(&own_counts_arc), opp_counts_arc]
@@ -787,6 +797,7 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
                 &sampled
             }
             Worlds::Explicit(worlds) => &worlds[i],
+            Worlds::ExactCurrent => unreachable!("handled above"),
         };
         let session = plan
             .submit(assignment, world_seed)
@@ -803,10 +814,11 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
             decks: decks.clone(),
             seat_main_counts,
             world_synergy: root.world_synergy.clone(),
-            synergy: input
-                .synergy
-                .clone()
-                .or_else(|| root.world_synergy.as_ref().map(|rt| Arc::clone(&rt.sidecar))),
+            synergy: input.synergy.clone().or_else(|| {
+                root.world_synergy
+                    .as_ref()
+                    .map(|rt| Arc::clone(&rt.sidecar))
+            }),
             synergy_cache: OnceLock::new(),
         });
     }
@@ -818,6 +830,57 @@ pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch,
     Search::from_validated(
         positions,
         weights,
+        input.budget,
+        input.seed,
+        start,
+        begin.elapsed(),
+    )
+}
+
+/// Start a single fixed-world search directly over the slot's exact physical state,
+/// without resampling deck order, hidden zones, or gameplay RNG.
+pub fn start_exact(
+    root: SearchRoot<'_>,
+    seat_decks: [&LoadedDeck; 2],
+    input: SearchInput<'_>,
+) -> Result<RiftSearch, String> {
+    let begin = Instant::now();
+    let start = begin
+        .checked_sub(input.elapsed)
+        .ok_or("elapsed request time overflow")?;
+    input.budget.validate()?;
+    if !matches!(input.worlds, Worlds::ExactCurrent) {
+        return Err("start_exact requires Worlds::ExactCurrent".into());
+    }
+    if input.weights.is_some() || input.hypotheses.is_some() {
+        return Err("exact-world search does not accept external weights or hypotheses".into());
+    }
+    let decks = root.decks.map(|pair| Arc::new(pair.map(Clone::clone)));
+    let seat_main_counts = [
+        Arc::new(seat_decks[0].main_counts.clone()),
+        Arc::new(seat_decks[1].main_counts.clone()),
+    ];
+    let pos = RiftPosition {
+        fold_equivalent_runes: input.budget.unified_fold && root.fold_equivalent_runes,
+        suppress_basic_runes: root.suppress_basic_runes,
+        session: root.session.clone(),
+        request: root.request,
+        history: root.history.clone(),
+        first: root.first,
+        pack: root.pack,
+        decks,
+        seat_main_counts,
+        world_synergy: root.world_synergy.clone(),
+        synergy: input.synergy.clone().or_else(|| {
+            root.world_synergy
+                .as_ref()
+                .map(|rt| Arc::clone(&rt.sidecar))
+        }),
+        synergy_cache: OnceLock::new(),
+    };
+    Search::from_validated(
+        vec![pos],
+        None,
         input.budget,
         input.seed,
         start,

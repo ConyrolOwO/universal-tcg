@@ -281,9 +281,18 @@ mod tests {
         let perm_a1 = sidecar.with_permuted_cards(20261218);
         let perm_a2 = sidecar.with_permuted_cards(20261218);
         let perm_b = sidecar.with_permuted_cards(20261219);
-        assert_eq!(perm_a1.matrix, perm_a2.matrix, "same seed must be bit-exact");
-        assert_ne!(perm_a1.matrix, sidecar.matrix, "permutation must be non-identity");
-        assert_ne!(perm_a1.matrix, perm_b.matrix, "distinct seeds must permute differently");
+        assert_eq!(
+            perm_a1.matrix, perm_a2.matrix,
+            "same seed must be bit-exact"
+        );
+        assert_ne!(
+            perm_a1.matrix, sidecar.matrix,
+            "permutation must be non-identity"
+        );
+        assert_ne!(
+            perm_a1.matrix, perm_b.matrix,
+            "distinct seeds must permute differently"
+        );
         assert_eq!(
             sidecar.compute_static_summary(),
             perm_a1.compute_static_summary(),
@@ -301,14 +310,15 @@ mod tests {
                 v6_pack.card_ids.clone(),
                 &vec![0u16; v6_pack.card_ids.len() * v6_pack.card_ids.len()],
             );
-            let tmp_path = std::env::temp_dir().join(format!(
-                "v7_1a2_bad_sha_{}.synergy.bin",
-                std::process::id()
-            ));
+            let tmp_path = std::env::temp_dir()
+                .join(format!("v7_1a2_bad_sha_{}.synergy.bin", std::process::id()));
             std::fs::write(&tmp_path, &bad_bytes).expect("write temp bad sidecar");
             let err = LoadedSynergySidecar::load_for_pack(&tmp_path, v6_pack)
                 .expect_err("wrong pack_sha256 must be rejected");
-            assert!(err.contains("pack_sha256 mismatch"), "unexpected error: {err}");
+            assert!(
+                err.contains("pack_sha256 mismatch"),
+                "unexpected error: {err}"
+            );
             let err_cached = LoadedSynergySidecar::load_cached_for_pack(&tmp_path, v6_pack, None)
                 .expect_err("cached loader must also reject wrong pack_sha256");
             assert!(
@@ -410,10 +420,9 @@ mod tests {
             0,
         );
 
-        let sidecar = LoadedSynergySidecar::from_bytes(&build_synthetic_sidecar_bytes(
-            [0x11; 32], ids, &mat,
-        ))
-        .unwrap();
+        let sidecar =
+            LoadedSynergySidecar::from_bytes(&build_synthetic_sidecar_bytes([0x11; 32], ids, &mat))
+                .unwrap();
         let rune_mask = vec![false; n_cards];
 
         let mk_tok = |kind: TokenKind,
@@ -449,7 +458,13 @@ mod tests {
         // 9: Concealed face-down token (def 0 leaked in raw field -> MUST be 100% zeroed!)
         // 10: Revealed opp hand token (def 3 in OppHand -> MUST be 100% zeroed!)
         let mut tokens = vec![
-            mk_tok(TokenKind::GameState, EntityRole::Container, None, false, false),
+            mk_tok(
+                TokenKind::GameState,
+                EntityRole::Container,
+                None,
+                false,
+                false,
+            ),
             mk_tok(TokenKind::Player, EntityRole::Container, None, true, false),
             mk_tok(TokenKind::Player, EntityRole::Container, None, false, false),
             mk_tok(TokenKind::Hand, EntityRole::Container, None, true, false),
@@ -535,9 +550,22 @@ mod tests {
             })
         };
         let paths = vec![
-            vec![Symbol::Verb(Verb::SelectTarget), ptr(8), Symbol::Verb(Verb::Stop)],
-            vec![Symbol::Verb(Verb::Play), ptr(6), ptr(5), Symbol::Verb(Verb::Stop)],
-            vec![Symbol::Verb(Verb::SelectTarget), ptr(7), Symbol::Verb(Verb::Stop)],
+            vec![
+                Symbol::Verb(Verb::SelectTarget),
+                ptr(8),
+                Symbol::Verb(Verb::Stop),
+            ],
+            vec![
+                Symbol::Verb(Verb::Play),
+                ptr(6),
+                ptr(5),
+                Symbol::Verb(Verb::Stop),
+            ],
+            vec![
+                Symbol::Verb(Verb::SelectTarget),
+                ptr(7),
+                Symbol::Verb(Verb::Stop),
+            ],
         ];
         super::populate_world_synergy(
             &mut world,
@@ -550,8 +578,16 @@ mod tests {
         let bits = world.syn_bitmask_u16.as_ref().unwrap();
         let sc = world.syn_entity_scalars.as_ref().unwrap();
 
-        assert_ne!(bits[6 * n + 8] & syn_bits::NOW, 0, "prompt target NOW must hit");
-        assert_ne!(bits[6 * n + 5] & syn_bits::NOW, 0, "multi-ptr Play NOW must hit");
+        assert_ne!(
+            bits[6 * n + 8] & syn_bits::NOW,
+            0,
+            "prompt target NOW must hit"
+        );
+        assert_ne!(
+            bits[6 * n + 5] & syn_bits::NOW,
+            0,
+            "multi-ptr Play NOW must hit"
+        );
         assert_eq!(
             bits[6 * n + 7] & syn_bits::NOW,
             0,
@@ -568,7 +604,11 @@ mod tests {
         }
 
         // Token 6 (spell cost 2 -> battlefield 5 cost 0 -> unit 7 cost 0): 2 hops => combo_depth = 0.50!
-        assert!((sc[6][3] - 0.50).abs() < 1e-6, "expected 2-hop combo_depth=0.5, got {}", sc[6][3]);
+        assert!(
+            (sc[6][3] - 0.50).abs() < 1e-6,
+            "expected 2-hop combo_depth=0.5, got {}",
+            sc[6][3]
+        );
         // Token 7 (own unit def 2):
         // - partner_deck_mass: 2 copies of def 4 in 10-card own deck => 0.2
         // - exposure (open-list): 1 visible opp answer (tok 8, def 3) + 3/10 deck mass (def 4) => 1.3
@@ -588,7 +628,11 @@ mod tests {
             Some(&paths),
         );
         let sc_closed = world.syn_entity_scalars.as_ref().unwrap();
-        assert!((sc_closed[7][2] - 1.0).abs() < 1e-6, "got {}", sc_closed[7][2]);
+        assert!(
+            (sc_closed[7][2] - 1.0).abs() < 1e-6,
+            "got {}",
+            sc_closed[7][2]
+        );
     }
 
     #[test]
@@ -636,7 +680,9 @@ mod tests {
         .with_synergy_path(&v6_sidecar_path, None)
         .unwrap();
 
-        let games: Vec<_> = (0..17).map(|i| (i % 36, (i * 7 + 3) % 36, 20261218 + i as u64)).collect();
+        let games: Vec<_> = (0..17)
+            .map(|i| (i % 36, (i * 7 + 3) % 36, 20261218 + i as u64))
+            .collect();
         pool_off.reset(&games).unwrap();
         pool_on.reset(&games).unwrap();
         pool_off
@@ -646,7 +692,9 @@ mod tests {
             .fold_forced_slots(&(0..17).collect::<Vec<_>>(), 64)
             .unwrap();
 
-        let batch_off = pool_off.observe_and_legal_batch(&[0, 1, 2, 3], 4096).unwrap();
+        let batch_off = pool_off
+            .observe_and_legal_batch(&[0, 1, 2, 3], 4096)
+            .unwrap();
         let batch_skip = pool_on
             .observe_and_legal_batch_with_options(&[0, 1, 2, 3], 4096, true, false)
             .unwrap();
@@ -675,7 +723,13 @@ mod tests {
                 .observe_and_legal_batch(&active_slots, 4096)
                 .unwrap();
             let pure_obs = pool_on
-                .observe_for_slots(&obs_batch.model_slots.iter().map(|&s| s as usize).collect::<Vec<_>>())
+                .observe_for_slots(
+                    &obs_batch
+                        .model_slots
+                        .iter()
+                        .map(|&s| s as usize)
+                        .collect::<Vec<_>>(),
+                )
                 .unwrap();
             for (w_legal, w_pure) in obs_batch.worlds.iter().zip(pure_obs.iter()) {
                 w_legal.validate().unwrap();
@@ -743,7 +797,10 @@ mod tests {
             let _ = pool_on.step_resilient_and_fold_forced(&moves, 64).unwrap();
         }
         assert!(saw_now_hit, "expected live NOW bit hit during V6 gameplay");
-        assert!(checked_17_world, "expected 17-world hidden-zone permutation check to run");
+        assert!(
+            checked_17_world,
+            "expected 17-world hidden-zone permutation check to run"
+        );
 
         // 3. Closed-list (`known_to_viewer = false`) opponent deck swap test: `exposure` diff == 0!
         let mut closed = EnvPool::new_with_payment(
@@ -789,7 +846,10 @@ mod tests {
         closed.catalog.push(alt);
 
         closed
-            .reset_with_first(&[(base_idx, base_idx, 136), (base_idx, base_idx, 136)], Some(0))
+            .reset_with_first(
+                &[(base_idx, base_idx, 136), (base_idx, base_idx, 136)],
+                Some(0),
+            )
             .unwrap();
         for _ in 0..2 {
             let actions: Vec<_> = (0..2)
@@ -812,8 +872,7 @@ mod tests {
         let closed_obs = closed.observe_and_legal_batch(&[0, 1], 4096).unwrap();
         assert_eq!(closed_obs.worlds.len(), 2);
         assert_eq!(
-            closed_obs.worlds[0].syn_bitmask_u16,
-            closed_obs.worlds[1].syn_bitmask_u16,
+            closed_obs.worlds[0].syn_bitmask_u16, closed_obs.worlds[1].syn_bitmask_u16,
             "closed-list syn_bitmask_u16 drifted under opponent deck swap"
         );
         let sc0: Vec<[u32; 5]> = closed_obs.worlds[0]
@@ -836,7 +895,9 @@ mod tests {
         );
 
         // Also verify `restricted_forks` preserves synergy configuration on forked closed-list worlds.
-        let (mut forks, _, _, errs) = closed.restricted_forks(&[0, 1], &[42, 42], &[1, 1]).unwrap();
+        let (mut forks, _, _, errs) = closed
+            .restricted_forks(&[0, 1], &[42, 42], &[1, 1])
+            .unwrap();
         assert_eq!(errs, vec![None, None]);
         let fork_obs = forks.observe_and_legal_batch(&[0, 4], 4096).unwrap();
         assert_eq!(

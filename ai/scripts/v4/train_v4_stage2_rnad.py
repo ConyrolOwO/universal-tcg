@@ -25,6 +25,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -244,23 +245,24 @@ class _SlotEpisode:
 class _ActiveOpponentManager:
     """管理每个角色驻留的少量低滞后活跃对手槽位，消除多快照碎片并缩短 PFSP 滞后"""
 
-    def __init__(self, active_history: int, refresh_games: int) -> None:
+    def __init__(self, active_history: int, refresh_games: int, active_exploiter: int = 1) -> None:
         self.active_history = max(0, active_history)
+        self.active_exploiter = max(1, active_exploiter)
         self.refresh_games = max(1, refresh_games)
         self._history_slots: list[LeagueSnapshot] = []
         self._history_games = 0
         self._history_cursor = 0
-        self._exploiter_slot: LeagueSnapshot | None = None
+        self._exploiter_slots: list[LeagueSnapshot] = []
         self._exploiter_games = 0
+        self._exploiter_cursor = 0
 
     def _prune(self, league: PFSPLeague) -> None:
         valid_ids = {s.snapshot_id for s in league.snapshots}
         self._history_slots = [s for s in self._history_slots if s.snapshot_id in valid_ids]
-        if self._exploiter_slot is not None and self._exploiter_slot.snapshot_id not in valid_ids:
-            self._exploiter_slot = None
+        self._exploiter_slots = [s for s in self._exploiter_slots if s.snapshot_id in valid_ids]
 
     def sample_match(self, league: PFSPLeague, rng: random.Random) -> tuple[str, LeagueSnapshot | None]:
-        """按 50% self / 35% history / 15% exploiter 抽样角色及对应冻结对手快照"""
+        """按配置角色占比（含新克星补洞保底）抽样角色及对应冻结对手快照"""
         self._prune(league)
         has_hist = any(s.role == "main" for s in league.snapshots)
         has_exp = any(s.role == "exploiter" for s in league.snapshots)
@@ -289,16 +291,161 @@ class _ActiveOpponentManager:
                     self._history_slots[self._history_cursor % len(self._history_slots)] = replacement
                     self._history_cursor += 1
             return "history", rng.choice(self._history_slots)
-        if self._exploiter_slot is None:
-            self._exploiter_slot = league.sample_role_opponent("exploiter", rng)
-        else:
-            self._exploiter_games += 1
-            if self._exploiter_games >= self.refresh_games:
-                self._exploiter_games = 0
-                self._exploiter_slot = league.sample_role_opponent("exploiter", rng)
-        if self._exploiter_slot is None:
+        if league.hole_patch_prob > 0.0 and league.exploiter_prob > 0.0:
+            hp_pool = league.active_hole_patch_exploiters()
+            if hp_pool:
+                hp_share = min(1.0, league.hole_patch_prob / league.exploiter_prob)
+                if rng.random() < hp_share:
+                    hp_weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in hp_pool]
+                    return "exploiter", rng.choices(hp_pool, weights=hp_weights, k=1)[0]
+        while len(self._exploiter_slots) < self.active_exploiter:
+            picked = league.sample_role_opponent("exploiter", rng)
+            if picked is None:
+                break
+            self._exploiter_slots.append(picked)
+        if not self._exploiter_slots:
             return "self", None
-        return "exploiter", self._exploiter_slot
+        self._exploiter_games += 1
+        if self._exploiter_games >= self.refresh_games:
+            self._exploiter_games = 0
+            replacement = league.sample_role_opponent("exploiter", rng)
+            if replacement is not None:
+                self._exploiter_slots[self._exploiter_cursor % len(self._exploiter_slots)] = replacement
+                self._exploiter_cursor += 1
+        return "exploiter", rng.choice(self._exploiter_slots)
+
+
+def parse_external_anchors(raw_specs: Sequence[str] | None) -> list[tuple[str, Path, str | None]]:
+    """解析 `--external-anchor [<id>=]<path>[@<sha256>]` 外部固定锚点参数
+
+    Args:
+        raw_specs: 命令行传入的锚点规格序列。
+
+    Returns:
+        `(snapshot_id, path, expected_sha256)` 列表。
+
+    Raises:
+        FileNotFoundError: 锚点权重文件不存在。
+        ValueError: 语法错误、ID 重复或期望 SHA-256 格式非法。
+    """
+    parsed: list[tuple[str, Path, str | None]] = []
+    if not raw_specs:
+        return parsed
+    seen: set[str] = set()
+    for spec in raw_specs:
+        token = spec.strip()
+        if not token:
+            continue
+        if "=" in token:
+            raw_id, rhs = token.split("=", 1)
+            snap_id = raw_id.strip()
+        else:
+            rhs = token
+            snap_id = ""
+        exp_sha: str | None = None
+        if "@" in rhs:
+            raw_path, raw_sha = rhs.rsplit("@", 1)
+            sha_clean = raw_sha.strip().lower()
+            if len(sha_clean) != 64 or any(c not in "0123456789abcdef" for c in sha_clean):
+                raise ValueError(f"invalid anchor SHA-256 {raw_sha!r} in {spec!r}")
+            exp_sha = sha_clean
+        else:
+            raw_path = rhs
+        path = Path(raw_path.strip())
+        if not path.is_file():
+            raise FileNotFoundError(f"external anchor weights not found: {path}")
+        if not snap_id:
+            snap_id = f"anchor_{path.stem}"
+        if snap_id == "self" or snap_id in seen:
+            raise ValueError(f"duplicate or reserved external anchor id: {snap_id!r}")
+        if exp_sha is not None and _sha256_file(path) != exp_sha:
+            raise ValueError(f"external anchor {snap_id!r} SHA-256 mismatch")
+        seen.add(snap_id)
+        parsed.append((snap_id, path.resolve(), exp_sha))
+    return parsed
+
+
+def poll_external_exploiters(
+    ext_dir: Path,
+    league: PFSPLeague,
+    *,
+    league_lock: threading.RLock,
+    rank: int,
+    world_size: int,
+    pool_group: Any,
+    update: int,
+) -> list[str]:
+    """扫描独立克星进程毕业落盘的 `*.meta.json`（ME）与 `*.de.json`（DE）并跨 rank 一致注册进联赛池"""
+    new_entries: list[tuple[str, int, str, float | None, str | None, bool]] = []
+    if rank == 0 and ext_dir.is_dir():
+        with league_lock:
+            known = {s.snapshot_id for s in (*league.snapshots, *league.draining_snapshots)}
+        meta_files = sorted([*ext_dir.glob("*.meta.json"), *ext_dir.glob("*.de.json")])
+        for meta_file in meta_files:
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(meta, dict) or not meta.get("admitted", True):
+                continue
+            sid = str(meta.get("snapshot_id", "")).strip()
+            w_raw = str(meta.get("weights_path", "")).strip()
+            if not sid or sid in known or not w_raw:
+                continue
+            w_path = Path(w_raw)
+            if not w_path.is_absolute():
+                w_path = (meta_file.parent / w_path).resolve()
+            if not w_path.is_file():
+                continue
+            exp_sha = meta.get("sha256")
+            if exp_sha is not None and _sha256_file(w_path) != str(exp_sha).strip().lower():
+                continue
+            grad_wr = float(meta["grad_winrate"]) if meta.get("grad_winrate") is not None else None
+            step = int(meta.get("target_update", update))
+            raw_deck = meta.get("forced_deck_id")
+            forced_deck = str(raw_deck).strip() if raw_deck else None
+            pinned = bool(meta.get("pinned", False))
+            new_entries.append((sid, step, str(w_path), grad_wr, forced_deck, pinned))
+            known.add(sid)
+
+    if world_size > 1:
+        box: list[Any] = [new_entries if rank == 0 else None]
+        dist.broadcast_object_list(box, src=0, group=pool_group)
+        new_entries = list(box[0] or [])
+
+    admitted_ids: list[str] = []
+    if new_entries:
+        with league_lock:
+            known = {s.snapshot_id for s in (*league.snapshots, *league.draining_snapshots)}
+            for sid, step, w_path, grad_wr, forced_deck, pinned in new_entries:
+                if sid in known:
+                    continue
+                league.register(
+                    LeagueSnapshot(
+                        snapshot_id=sid,
+                        role="exploiter",
+                        step=step,
+                        checkpoint_path=w_path,
+                        pinned=pinned,
+                        hole_patch_priority=True,
+                        grad_winrate=grad_wr,
+                        forced_deck_id=forced_deck,
+                    )
+                )
+                admitted_ids.append(sid)
+                known.add(sid)
+        if rank == 0 and admitted_ids:
+            for sid, _step, _wp, grad_wr, forced_deck, pinned in new_entries:
+                if sid in admitted_ids:
+                    wr_str = f"{grad_wr * 100:.2f}%" if grad_wr is not None else "n/a"
+                    kind = "DE" if forced_deck else "ME"
+                    deck_tag = f" forced_deck={forced_deck}" if forced_deck else ""
+                    print(
+                        f"[V7-League u{update:05d}] Admitted external {kind} {sid} "
+                        f"(grad_wr={wr_str}{deck_tag}, pinned={pinned}, hole_patch_priority=True)",
+                        flush=True,
+                    )
+    return admitted_ids
 
 
 def _episode_deck_label(ep: _SlotEpisode, deck_ids: Sequence[str] | None) -> str:
@@ -324,6 +471,7 @@ def _reset_and_fold_slots(
     league_lock: threading.RLock | None = None,
     rejection_ledger: RejectionLedger | None = None,
     deck_ids: Sequence[str] | None = None,
+    forced_learner_deck_idx: int | None = None,
 ) -> tuple[int, int]:
     """并行重置指定槽位并自动折叠开局可能存在的强制单步，返回 `(err_cnt, done_cnt)`"""
     err_cnt = 0
@@ -359,6 +507,7 @@ def _reset_and_fold_slots(
                     rng=rng,
                     deck_weights=deck_weights,
                     league_lock=league_lock,
+                    deck_ids=deck_ids,
                 )
                 gid = next_game_id[0]
                 next_game_id[0] += 1
@@ -387,15 +536,20 @@ def _reset_and_fold_slots(
                     assert deck_indices is not None
                     d0, d1 = rng.choices(deck_indices, weights=deck_weights, k=2)
                 seed = rng.getrandbits(63) or 1
-                games.append((s, d0, d1, seed))
                 gid = next_game_id[0]
                 next_game_id[0] += 1
                 if exploiter_mode:
+                    l_seat = rng.randrange(2)
+                    if forced_learner_deck_idx is not None:
+                        if l_seat == 0:
+                            d0 = forced_learner_deck_idx
+                        else:
+                            d1 = forced_learner_deck_idx
                     episodes[s] = _SlotEpisode(
                         role="exploiter_train",
                         snapshot_id="main_frozen",
                         snapshot_path=None,
-                        learner_seat=rng.randrange(2),
+                        learner_seat=l_seat,
                         game_id=gid,
                     )
                 elif league is None:
@@ -413,13 +567,24 @@ def _reset_and_fold_slots(
                     if snap is None:
                         episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
                     else:
+                        l_seat = rng.randrange(2)
+                        if snap.forced_deck_id and deck_ids is not None:
+                            try:
+                                f_idx = list(deck_ids).index(snap.forced_deck_id)
+                                if l_seat == 0:
+                                    d1 = f_idx
+                                else:
+                                    d0 = f_idx
+                            except ValueError:
+                                pass
                         episodes[s] = _SlotEpisode(
                             role=role,
                             snapshot_id=snap.snapshot_id,
                             snapshot_path=snap.checkpoint_path,
-                            learner_seat=rng.randrange(2),
+                            learner_seat=l_seat,
                             game_id=gid,
                         )
+                games.append((s, d0, d1, seed))
                 episodes[s].setup = (d0, d1, seed)
         pool.reset_slots(games)
         winners, errors, _ = pool.fold_forced_slots(pending, max_forced=max_forced)
@@ -925,11 +1090,13 @@ def _collect_unroll(
     error_rules: Feat4Rules | None = None,
     deck_weights: Sequence[float] | None = None,
     pipe0_prefetch: bool = False,
+    prefetch_executor: ThreadPoolExecutor | None = None,
     stage_side_effects: bool = False,
     policy_version: int = 0,
     league_lock: threading.RLock | None = None,
     consequence_lock: threading.Lock | None = None,
     rejection_ledger: RejectionLedger | None = None,
+    forced_learner_deck_idx: int | None = None,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
     """执行 `unroll_steps × num_envs` 并发自博弈采样并维护蓄水池与联赛结果"""
     import contextlib
@@ -958,6 +1125,7 @@ def _collect_unroll(
     exploiter_games = 0
     exp_train_wins = 0.0
     exp_train_games = 0
+    exp_train_scores: list[float] = []
     league_results: list[tuple[str, float]] = []
     league_results_v2: list[tuple[int, int, str, float]] = []
     staged_reservoir_games: list[tuple[int, list[FrameRecord], list[float], list[float], list[bool]]] = []
@@ -1051,6 +1219,7 @@ def _collect_unroll(
         for g_idx, (is_l_grp, snap_id, snap_path, grp_slots) in enumerate(group_plan):
             cur_prefetch = prefetched_next
             prefetched_next = None
+            pending_group = None
             next_fn: Callable[[], tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
             next_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
             if pipe0_prefetch and g_idx + 1 < len(group_plan):
@@ -1074,7 +1243,12 @@ def _collect_unroll(
                         timing=timing,
                     )
 
-                next_fn = _run_next_prefetch
+                # 同一帧内各组的槽位互斥。后台只做下一组公开观测和 CPU 分桶，
+                # 当前线程仍按原顺序执行 GPU 前向、随机抽样和对局推进。
+                if prefetch_executor is None:
+                    next_fn = _run_next_prefetch
+                else:
+                    pending_group = prefetch_executor.submit(_run_next_prefetch)
 
             if is_l_grp:
                 dec_g, err_g = _select_group_actions(
@@ -1159,7 +1333,9 @@ def _collect_unroll(
                 finally:
                     lease_cm.__exit__(None, None, None)
 
-            if next_box:
+            if pending_group is not None:
+                prefetched_next = pending_group.result()
+            elif next_box:
                 prefetched_next = next_box[0]
             step_decisions.update(dec_g)
             err_slots.update(err_g)
@@ -1313,8 +1489,10 @@ def _collect_unroll(
                     if role_scheduler:
                         opp_mgr.record_completion(ep.role)
                     if exploiter_mode:
-                        exp_train_wins += float(int(winner) == ep.learner_seat)
+                        exp_score = float(int(winner) == ep.learner_seat)
+                        exp_train_wins += exp_score
                         exp_train_games += 1
+                        exp_train_scores.append(exp_score)
                     else:
                         if reservoir is not None and ep.records:
                             outcomes = [1.0 if r.actor == int(winner) else 0.0 for r in ep.records]
@@ -1378,6 +1556,7 @@ def _collect_unroll(
                 league_lock=league_lock,
                 rejection_ledger=rejection_ledger,
                 deck_ids=deck_ids_list,
+                forced_learner_deck_idx=forced_learner_deck_idx,
             )
             if timing is not None:
                 timing.stop("rollout_rust")
@@ -1452,6 +1631,7 @@ def _collect_unroll(
         "exploiter_games": exploiter_games,
         "exp_train_wins": exp_train_wins,
         "exp_train_games": exp_train_games,
+        "exp_train_scores": exp_train_scores,
         "league_results": league_results,
         "league_results_v2": league_results_v2,
     }
@@ -1666,6 +1846,11 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--online-all-pass-neutral-keep", type=float, default=0.10, help="无分清栈负例入池降采样率")
     cli.add_argument("--online-all-pass-min-ready", type=int, default=16, help="在线全 Pass 池启抽最低样本数")
     cli.add_argument("--all-pass-aux-weight", type=float, default=0.0, help="全 Pass 结算辅助头权重（0 表示关闭）")
+    cli.add_argument(
+        "--drop-all-pass-aux",
+        action="store_true",
+        help="续训时丢弃旧断点的全 Pass 辅助头、优化器和在线池，保留普通公开价值监督",
+    )
     cli.add_argument("--all-pass-batch", type=int, default=32)
     cli.add_argument("--all-pass-interval", type=int, default=4)
     cli.add_argument("--provably-lost-pub-weight", type=float, default=0.5)
@@ -1695,6 +1880,43 @@ def parse_args() -> argparse.Namespace:
     league_grp.add_argument("--enable-league", dest="enable_league", action="store_true", default=True)
     league_grp.add_argument("--disable-league", dest="enable_league", action="store_false")
     cli.add_argument("--reset-league", action="store_true", help="续训时清空历史对手，只从本臂起点快照建立联赛")
+    cli.add_argument(
+        "--reset-exploiters",
+        action="store_true",
+        help="续训时仅清空旧非固定克星快照（保留历史主线快照与外部锚点）",
+    )
+    cli.add_argument("--self-play-prob", type=float, default=None, help="覆写 PFSP 自博弈角色概率（缺省 0.50）")
+    cli.add_argument("--history-prob", type=float, default=None, help="覆写 PFSP 历史主线角色概率（缺省 0.35）")
+    cli.add_argument("--exploiter-prob", type=float, default=None, help="覆写 PFSP 克星/强对手角色概率（缺省 0.15）")
+    cli.add_argument(
+        "--exploiter-eviction",
+        choices=("fifo", "strength"),
+        default="fifo",
+        help="冻结克星池满容淘汰策略：fifo 先进先出，strength 优先淘汰主网胜率最高者",
+    )
+    cli.add_argument(
+        "--exploiter-hole-patch-prob",
+        type=float,
+        default=0.0,
+        help="新毕业克星的补洞保底对局占比（如 0.10，主网胜率回升至 >=0.5 自动退出保底）",
+    )
+    cli.add_argument(
+        "--external-anchor",
+        action="append",
+        help="注册不可淘汰的外部固定锚点 [<id>=]<path>[@<sha256>]（可重复传入）",
+    )
+    cli.add_argument(
+        "--external-exploiter-dir",
+        type=Path,
+        default=None,
+        help="监听独立克星 GPU 毕业落盘 *.meta.json 的共享目录（自动热加载入池）",
+    )
+    cli.add_argument(
+        "--external-exploiter-poll-interval",
+        type=int,
+        default=20,
+        help="轮询 --external-exploiter-dir 的主网更新间隔",
+    )
     cli.add_argument("--exploiter-update-ratio", type=float, default=0.10)
     cli.add_argument("--exploiter-reset-interval", type=int, default=250)
     cli.add_argument("--exploiter-start-update", type=int, default=0, help="延迟至指定全局更新步后才启用在线 Exploiter")
@@ -1703,7 +1925,49 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="锁定每个 Exploiter 周期开始时的主战体为静止靶，避免追逐高速移动靶",
     )
+    cli.add_argument(
+        "--exploiter-eta",
+        type=float,
+        default=None,
+        help="在线克星独立 KL 系数（缺省沿用 --rnad-eta；Nemesis P0 推荐 0.01 配 --exploiter-fixed-anchor）",
+    )
+    cli.add_argument(
+        "--exploiter-lr",
+        type=float,
+        default=None,
+        help="在线克星独立学习率（缺省沿用主网 lr；Nemesis P0 推荐主网的 3-5 倍）",
+    )
+    cli.add_argument(
+        "--exploiter-fixed-anchor",
+        action="store_true",
+        help="克星周期内不随自身同步 exploiter_reg_net，始终锁定于初始化锚点 pi_init",
+    )
+    cli.add_argument(
+        "--exploiter-entropy-coef",
+        type=float,
+        default=None,
+        help="在线克星独立熵正则初值（缺省沿用 --entropy-coef）",
+    )
+    cli.add_argument(
+        "--exploiter-entropy-decay-frac",
+        type=float,
+        default=0.0,
+        help="在线克星熵正则线性衰减至 0 所占周期步数比例（Nemesis P0 推荐 0.20）",
+    )
+    cli.add_argument(
+        "--exploiter-quality-gate",
+        action="store_true",
+        help="启用克星按质量毕业门禁（滑动窗口达标提前毕业；到上限未 LB95>0.5 则丢弃）",
+    )
+    cli.add_argument("--exploiter-min-eval-games", type=int, default=1024, help="质量门禁滑动窗口对局数")
+    cli.add_argument("--exploiter-grad-winrate", type=float, default=0.58, help="质量门禁提前毕业胜率阈值")
+    cli.add_argument(
+        "--exploiter-alt-init-milestone",
+        action="store_true",
+        help="克星奇数周期改从历史主线里程碑快照初始化以提升风格多样性",
+    )
     cli.add_argument("--active-history-opponents", type=int, default=2)
+    cli.add_argument("--active-exploiter-opponents", type=int, default=1)
     cli.add_argument("--active-opponent-refresh-games", type=int, default=8)
     cli.add_argument("--snapshot-gpu-cache", type=int, default=4, help="每卡驻留的联赛推理快照数")
     cli.add_argument("--z-loss-weight", type=float, default=1e-4)
@@ -1747,6 +2011,11 @@ def parse_args() -> argparse.Namespace:
         help="启用同帧下一策略组 CPU 观察分桶预取重叠（pipe0）",
     )
     cli.add_argument(
+        "--threaded-prefetch",
+        action="store_true",
+        help="启用 pipe0，在当前组推理前由单个后台线程开始下一组 CPU 观测和分桶",
+    )
+    cli.add_argument(
         "--cpu-affinity-per-rank",
         type=str,
         default=None,
@@ -1761,6 +2030,12 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     cli.add_argument("--seed", type=int, default=20261210)
     args = cli.parse_args()
+    if args.drop_all_pass_aux and (args.online_all_pass or args.all_pass_aux_weight > 0 or args.v5_stage is not None):
+        cli.error("--drop-all-pass-aux conflicts with --online-all-pass, positive --all-pass-aux-weight or --v5-stage")
+    if args.threaded_prefetch:
+        if args.profile_timing:
+            cli.error("--threaded-prefetch cannot share the synchronous --profile-timing timer across threads")
+        args.pipe0_prefetch = True
     if args.async_max_lag == 1:
         args.async_dual_stream = True
     if args.async_dual_stream:
@@ -1773,6 +2048,25 @@ def parse_args() -> argparse.Namespace:
         cli.error("--v5-stage requires a nonempty name and --resume only")
     if args.own_deck_only and not args.use_deck_summary:
         cli.error("--own-deck-only requires --use-deck-summary")
+    prob_args = (args.self_play_prob, args.history_prob, args.exploiter_prob)
+    if any(p is not None for p in prob_args):
+        if any(p is None for p in prob_args):
+            cli.error("--self-play-prob, --history-prob and --exploiter-prob must be supplied together")
+        assert args.self_play_prob is not None and args.history_prob is not None and args.exploiter_prob is not None
+        if any(p < 0.0 or p > 1.0 for p in prob_args) or not math.isclose(
+            args.self_play_prob + args.history_prob + args.exploiter_prob, 1.0, abs_tol=1e-6
+        ):
+            cli.error("league role probabilities must lie in [0, 1] and sum to 1.0")
+    if not 0.0 <= args.exploiter_hole_patch_prob <= 1.0:
+        cli.error("--exploiter-hole-patch-prob must lie in [0, 1]")
+    if args.active_exploiter_opponents < 1 or args.external_exploiter_poll_interval < 1:
+        cli.error("--active-exploiter-opponents and --external-exploiter-poll-interval must be positive")
+    if args.exploiter_eta is not None and args.exploiter_eta < 0.0:
+        cli.error("--exploiter-eta must be nonnegative")
+    if args.exploiter_lr is not None and args.exploiter_lr <= 0.0:
+        cli.error("--exploiter-lr must be positive")
+    if not 0.0 <= args.exploiter_entropy_decay_frac <= 1.0:
+        cli.error("--exploiter-entropy-decay-frac must lie in [0, 1]")
     if not math.isfinite(args.reranker_lr_mult) or args.reranker_lr_mult <= 0:
         cli.error("--reranker-lr-mult must be finite and positive")
     if min(args.reranker_warmup_updates, args.reranker_detach_z_updates) < 0:
@@ -2151,10 +2445,13 @@ def main() -> None:
     args = parse_args()
     rank, local_rank, world_size, device = init_distributed(args.device)
     dual_runner: HomogeneousDualStreamRunner | None = None
+    prefetch_executor = None
     try:
         bound_cores: list[int] | None = None
         if args.cpu_affinity_per_rank:
             bound_cores = apply_rank_cpu_affinity(args.cpu_affinity_per_rank, local_rank)
+        if args.threaded_prefetch:
+            prefetch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="group-prefetch")
         use_bf16 = bool(args.bf16 and device.type == "cuda")
         torch.manual_seed(args.seed + rank)
         if device.type == "cuda":
@@ -2332,7 +2629,9 @@ def main() -> None:
             if (args.online_all_pass and args.all_pass_aux_weight > 0.0)
             else None
         )
-        inherit_all_pass = resume_payload is not None and resume_payload.get("all_pass_aux") is not None
+        inherit_all_pass = (
+            not args.drop_all_pass_aux and resume_payload is not None and resume_payload.get("all_pass_aux") is not None
+        )
         train_all_pass = (online_ap_pool is not None or chain_sup_ds is not None) and args.all_pass_aux_weight > 0.0
         all_pass_head = AllPassAuxHead(cfg).to(device) if train_all_pass or inherit_all_pass else None
         if all_pass_head is not None and hotstart_from_safetensors:
@@ -2372,7 +2671,20 @@ def main() -> None:
             )
 
         league: PFSPLeague | None = (
-            PFSPLeague(exploiter_reset_interval=args.exploiter_reset_interval) if args.enable_league else None
+            PFSPLeague(
+                self_play_prob=args.self_play_prob if args.self_play_prob is not None else 0.50,
+                history_prob=args.history_prob if args.history_prob is not None else 0.35,
+                exploiter_prob=args.exploiter_prob if args.exploiter_prob is not None else 0.15,
+                exploiter_reset_interval=args.exploiter_reset_interval,
+                exploiter_eviction_mode=args.exploiter_eviction,
+                exploiter_quality_gate=args.exploiter_quality_gate,
+                exploiter_window_size=args.exploiter_min_eval_games,
+                exploiter_min_eval_games=args.exploiter_min_eval_games,
+                exploiter_grad_winrate=args.exploiter_grad_winrate,
+                hole_patch_prob=args.exploiter_hole_patch_prob,
+            )
+            if args.enable_league
+            else None
         )
         reservoir = ValueReservoir(
             tau=args.reservoir_tau,
@@ -2481,6 +2793,27 @@ def main() -> None:
             counters.update({k: int(v) for k, v in ckpt.get("counters", {}).items()})
             if league is not None and ckpt.get("league") is not None and not args.reset_league:
                 league = _league_from_dict(ckpt["league"])
+                if (
+                    args.self_play_prob is not None
+                    and args.history_prob is not None
+                    and args.exploiter_prob is not None
+                ):
+                    league.self_play_prob = float(args.self_play_prob)
+                    league.history_prob = float(args.history_prob)
+                    league.exploiter_prob = float(args.exploiter_prob)
+                league.exploiter_reset_interval = int(args.exploiter_reset_interval)
+                league.exploiter_eviction_mode = args.exploiter_eviction
+                league.exploiter_quality_gate = bool(args.exploiter_quality_gate)
+                league.exploiter_window_size = int(args.exploiter_min_eval_games)
+                league.exploiter_min_eval_games = int(args.exploiter_min_eval_games)
+                league.exploiter_grad_winrate = float(args.exploiter_grad_winrate)
+                league.hole_patch_prob = float(args.exploiter_hole_patch_prob)
+                if args.reset_exploiters:
+                    league.snapshots = [s for s in league.snapshots if not (s.role == "exploiter" and not s.pinned)]
+                    league.exploiter_steps = 0
+                    league.exploiter_wins = 0.0
+                    league.exploiter_games = 0
+                    league.exploiter_recent_scores.clear()
             if use_exploiter and ckpt.get("exploiter") is not None:
                 exp_state = ckpt["exploiter"]
                 assert exploiter_model is not None and exploiter_critic is not None
@@ -2553,9 +2886,14 @@ def main() -> None:
                 active_history=max(1, args.active_history_opponents),
                 refresh_games=args.active_opponent_refresh_games,
                 generation=0,
+                active_exploiter=max(1, args.active_exploiter_opponents),
             )
             if args.role_deficit_scheduler
-            else _ActiveOpponentManager(args.active_history_opponents, args.active_opponent_refresh_games)
+            else _ActiveOpponentManager(
+                args.active_history_opponents,
+                args.active_opponent_refresh_games,
+                active_exploiter=args.active_exploiter_opponents,
+            )
         )
         rng = random.Random(args.seed + rank * 100_003 + start_update)
         torch_rng = torch.Generator(device="cpu").manual_seed(args.seed + rank * 100_003 + start_update)
@@ -2574,6 +2912,50 @@ def main() -> None:
             if world_size > 1:
                 dist.barrier()
             league.register(LeagueSnapshot(f"main_u{start_update:06d}", "main", start_update, str(snap0)))
+
+        # 注册不可淘汰的外部固定锚点（如 mainlineA_u10427 / M1_star_pureB / M1_15h / armB_15gpuh）。
+        if league is not None and args.external_anchor:
+            external_anchors = parse_external_anchors(args.external_anchor)
+            known_ids = {s.snapshot_id for s in (*league.snapshots, *league.draining_snapshots)}
+            added_anchors: list[str] = []
+            for anchor_id, anchor_path, _anchor_sha in external_anchors:
+                if anchor_id in known_ids:
+                    continue
+                league.register(
+                    LeagueSnapshot(
+                        snapshot_id=anchor_id,
+                        role="exploiter",
+                        step=0,
+                        checkpoint_path=str(anchor_path),
+                        pinned=True,
+                        hole_patch_priority=False,
+                    )
+                )
+                added_anchors.append(anchor_id)
+                known_ids.add(anchor_id)
+            if rank == 0 and added_anchors:
+                print(
+                    f"[V7-League] Registered {len(added_anchors)} pinned external anchors: {added_anchors} "
+                    f"(probs self={league.self_play_prob:.2f} hist={league.history_prob:.2f} "
+                    f"exp={league.exploiter_prob:.2f} hole_patch={league.hole_patch_prob:.2f} "
+                    f"evict={league.exploiter_eviction_mode})",
+                    flush=True,
+                )
+
+        if league is not None and args.external_exploiter_dir is not None:
+            if rank == 0:
+                args.external_exploiter_dir.mkdir(parents=True, exist_ok=True)
+            if world_size > 1:
+                dist.barrier()
+            poll_external_exploiters(
+                args.external_exploiter_dir,
+                league,
+                league_lock=league_lock,
+                rank=rank,
+                world_size=world_size,
+                pool_group=pool_group,
+                update=start_update,
+            )
 
         # 初始化主线环境池；若启用 Exploiter 则维护独立槽位池，避免切换时中断主线在途对局。
         main_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
@@ -2682,6 +3064,7 @@ def main() -> None:
                     error_rules=rules,
                     deck_weights=deck_weights,
                     pipe0_prefetch=args.pipe0_prefetch,
+                    prefetch_executor=prefetch_executor,
                     stage_side_effects=True,
                     policy_version=seg_policy_ver,
                     league_lock=league_lock,
@@ -2716,7 +3099,8 @@ def main() -> None:
                 f"league={args.enable_league} exploiter={use_exploiter} bf16={use_bf16} "
                 f"compile_scope={args.compile_scope} snapshot_gpu_cache={args.snapshot_gpu_cache} "
                 f"fold_runes={args.fold_equivalent_runes} proposal={args.proposal_mode} "
-                f"online_ap={online_ap_pool is not None} {extra}"
+                f"online_ap={online_ap_pool is not None} all_pass_head={all_pass_head is not None} "
+                f"threaded_prefetch={args.threaded_prefetch} {extra}"
                 f"exp_freeze={args.exploiter_freeze_target} exp_start={args.exploiter_start_update} "
                 f"guards=(lr_clip={args.log_ratio_clip},v_clip={args.vtrace_value_clip},"
                 f"adv_clip={args.adv_clip},neg_floor={args.neg_prob_floor},"
@@ -2800,12 +3184,37 @@ def main() -> None:
                 and (exp_budget + args.exploiter_update_ratio) >= 1.0
             )
 
+            if (
+                league is not None
+                and args.external_exploiter_dir is not None
+                and update % args.external_exploiter_poll_interval == 0
+            ):
+                poll_external_exploiters(
+                    args.external_exploiter_dir,
+                    league,
+                    league_lock=league_lock,
+                    rank=rank,
+                    world_size=world_size,
+                    pool_group=pool_group,
+                    update=update,
+                )
+
             if run_exp:
                 if timing is not None:
                     timing.start()
                 assert exp_pool is not None and exploiter_model is not None and exploiter_critic is not None
                 assert exploiter_reg_net is not None and exploiter_optimizer is not None and league is not None
-                _schedule_learner(exploiter_optimizer, lr, args.deck_gate_lr_mult, reranker_mult, syn_mult)
+                exp_lr_now = float(args.exploiter_lr) if args.exploiter_lr is not None else lr
+                _schedule_learner(exploiter_optimizer, exp_lr_now, args.deck_gate_lr_mult, reranker_mult, syn_mult)
+                exp_eta_now = float(args.exploiter_eta) if args.exploiter_eta is not None else args.rnad_eta
+                exp_ent_base = (
+                    float(args.exploiter_entropy_coef) if args.exploiter_entropy_coef is not None else args.entropy_coef
+                )
+                if args.exploiter_entropy_decay_frac > 0.0:
+                    decay_steps = max(1.0, float(league.exploiter_reset_interval) * args.exploiter_entropy_decay_frac)
+                    exp_ent_now = exp_ent_base * max(0.0, 1.0 - float(league.exploiter_steps) / decay_steps)
+                else:
+                    exp_ent_now = exp_ent_base
                 rollout_exp, r_stats_exp = _collect_unroll(
                     exp_pool,
                     exp_episodes,
@@ -2832,6 +3241,7 @@ def main() -> None:
                     diagnostics=exp_diagnostics,
                     deck_weights=deck_weights,
                     pipe0_prefetch=args.pipe0_prefetch,
+                    prefetch_executor=prefetch_executor,
                 )
                 exp_metrics = run_chunked_rnad_update(
                     exploiter_model,
@@ -2843,7 +3253,7 @@ def main() -> None:
                     chunk_steps=args.learner_chunk_steps,
                     use_bf16=use_bf16,
                     policy_mode=args.policy_mode,
-                    eta=args.rnad_eta,
+                    eta=exp_eta_now,
                     neurd_p_min=args.neurd_p_min,
                     log_ratio_clip=args.log_ratio_clip,
                     vtrace_value_clip=args.vtrace_value_clip,
@@ -2851,7 +3261,7 @@ def main() -> None:
                     neg_prob_floor=args.neg_prob_floor,
                     detach_z=detach_z,
                     policy_card_id_dropout=args.policy_card_id_dropout,
-                    entropy_coef=args.entropy_coef,
+                    entropy_coef=exp_ent_now,
                     z_weight=args.z_loss_weight,
                     logit_l2_weight=args.logit_l2_weight,
                     critic_warmup=False,
@@ -2860,19 +3270,25 @@ def main() -> None:
                     denominator_mode=args.denominator_mode,
                     logical_shards=args.logical_shards,
                 )
-                exp_vec = torch.tensor(
-                    [r_stats_exp["exp_train_wins"], float(r_stats_exp["exp_train_games"])],
-                    dtype=torch.float64,
-                    device=device,
-                )
+                local_exp_scores: list[float] = list(r_stats_exp.get("exp_train_scores", ()))
                 if world_size > 1:
-                    dist.all_reduce(exp_vec, op=dist.ReduceOp.SUM)
+                    gathered_scores: list[Any] = [None] * world_size
+                    dist.all_gather_object(gathered_scores, local_exp_scores, group=pool_group)
+                    all_exp_scores = [float(x) for sub in gathered_scores for x in (sub or ())]
+                else:
+                    all_exp_scores = local_exp_scores
                 with league_lock:
-                    league.exploiter_steps += 1
-                    league.exploiter_wins += float(exp_vec[0].item())
-                    league.exploiter_games += int(exp_vec[1].item())
+                    league.record_exploiter_update(all_exp_scores)
                     exp_steps_now = league.exploiter_steps
-                if exp_steps_now % max(1, args.reg_update_interval // 2) == 0:
+                    grad_decision = league.exploiter_graduation_decision()
+                    exp_win_wr = (
+                        league.exploiter_window_winrate if league.exploiter_quality_gate else league.exploiter_winrate
+                    )
+                    exp_win_lb = league.exploiter_window_lb95
+                    exp_win_n = (
+                        league.exploiter_window_games if league.exploiter_quality_gate else league.exploiter_games
+                    )
+                if not args.exploiter_fixed_anchor and exp_steps_now % max(1, args.reg_update_interval // 2) == 0:
                     if _should_sync_reg_net(
                         exp_metrics,
                         max_kl=args.reg_sync_max_kl,
@@ -2888,31 +3304,71 @@ def main() -> None:
                             flush=True,
                         )
 
-                exp_wr = league.exploiter_wins / max(league.exploiter_games, 1)
-                should_reset = league.exploiter_steps >= league.exploiter_reset_interval or (
-                    league.exploiter_games >= league.exploiter_min_games and exp_wr >= league.exploiter_reset_winrate
-                )
-                if should_reset:
+                if grad_decision != "continue":
                     with league_lock:
                         league.exploiter_generation += 1
                         gen = league.exploiter_generation
-                    exp_path = (
-                        args.out_dir / "snapshots" / f"exploiter_gen{gen:03d}_u{update:06d}.inference.safetensors"
-                    )
-                    if rank == 0:
-                        save_v4_inference_safetensors(exp_path, exploiter_model, card_ids=card_ids, **export_metadata)
-                    if world_size > 1:
-                        dist.barrier()
-                    with league_lock:
-                        league.register(
-                            LeagueSnapshot(f"exploiter_gen{gen:03d}_u{update:06d}", "exploiter", update, str(exp_path))
+                    if grad_decision in ("graduate_early", "graduate_cap"):
+                        exp_path = (
+                            args.out_dir / "snapshots" / f"exploiter_gen{gen:03d}_u{update:06d}.inference.safetensors"
                         )
+                        if rank == 0:
+                            save_v4_inference_safetensors(
+                                exp_path, exploiter_model, card_ids=card_ids, **export_metadata
+                            )
+                            print(
+                                f"[V7-Exploiter Graduate u{update:05d}] gen={gen} reason={grad_decision} "
+                                f"steps={exp_steps_now} n={exp_win_n} wr={exp_win_wr * 100:.2f}% "
+                                f"lb95={exp_win_lb * 100:.2f}% kl={exp_metrics['kl_to_reg']:.4f}",
+                                flush=True,
+                            )
+                        if world_size > 1:
+                            dist.barrier()
+                        with league_lock:
+                            league.register(
+                                LeagueSnapshot(
+                                    f"exploiter_gen{gen:03d}_u{update:06d}",
+                                    "exploiter",
+                                    update,
+                                    str(exp_path),
+                                    pinned=False,
+                                    hole_patch_priority=league.hole_patch_prob > 0.0,
+                                    grad_winrate=exp_win_wr,
+                                )
+                            )
+                    elif rank == 0:
+                        print(
+                            f"[V7-Exploiter Discard u{update:05d}] gen={gen} reason={grad_decision} "
+                            f"steps={exp_steps_now} n={exp_win_n} wr={exp_win_wr * 100:.2f}% "
+                            f"lb95={exp_win_lb * 100:.2f}% (below quality gate, not added to pool)",
+                            flush=True,
+                        )
+                    with league_lock:
                         league.exploiter_steps = 0
                         league.exploiter_wins = 0.0
                         league.exploiter_games = 0
-                    exploiter_model.load_state_dict(model.state_dict())
+                        league.exploiter_recent_scores.clear()
+                        hist_snaps = [s for s in league.snapshots if s.role == "main"]
+                    init_from_milestone = False
+                    if args.exploiter_alt_init_milestone and gen % 2 == 1 and len(hist_snaps) >= 2:
+                        milestone_snap = hist_snaps[len(hist_snaps) // 2]
+                        if Path(milestone_snap.checkpoint_path).is_file():
+                            m_loaded = build_v4_model_from_safetensors(
+                                milestone_snap.checkpoint_path,
+                                table,
+                                card_ids_sha256=card_ids_sha256,
+                                embedding_sha256=embedding_sha256,
+                                device=device,
+                            )
+                            if m_loaded.config.transition_dim == cfg.transition_dim:
+                                exploiter_model.load_state_dict(m_loaded.state_dict())
+                                exploiter_reg_net.load_state_dict(m_loaded.state_dict())
+                                init_from_milestone = True
+                            del m_loaded
+                    if not init_from_milestone:
+                        exploiter_model.load_state_dict(model.state_dict())
+                        exploiter_reg_net.load_state_dict(model.state_dict())
                     exploiter_critic.load_state_dict(critic.state_dict())
-                    exploiter_reg_net.load_state_dict(model.state_dict())
                     if exploiter_target_net is not None:
                         exploiter_target_net.load_state_dict(model.state_dict())
                     exploiter_optimizer.state.clear()
@@ -2974,6 +3430,7 @@ def main() -> None:
                     error_rules=rules,
                     deck_weights=deck_weights,
                     pipe0_prefetch=args.pipe0_prefetch,
+                    prefetch_executor=prefetch_executor,
                     policy_version=policy_version,
                     league_lock=league_lock,
                     consequence_lock=consequence_lock,
@@ -3402,6 +3859,8 @@ def main() -> None:
                 "async_dual_stream": bool(args.async_dual_stream),
                 "async_max_lag": int(args.async_max_lag),
                 "pipe0_prefetch": bool(args.pipe0_prefetch),
+                "threaded_prefetch": args.threaded_prefetch,
+                "all_pass_head": all_pass_head is not None,
                 "keep_k_chunks": int(args.keep_k_chunks),
                 "policy_version": int(policy_version),
                 "total_updates": final_update,
@@ -3444,6 +3903,8 @@ def main() -> None:
     finally:
         if dual_runner is not None:
             dual_runner.close()
+        if prefetch_executor is not None:
+            prefetch_executor.shutdown(wait=True, cancel_futures=True)
         cleanup_distributed()
 
 

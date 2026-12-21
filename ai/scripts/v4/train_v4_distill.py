@@ -38,8 +38,13 @@ from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.embeddings import CardFeatureTable, load_aligned_card_features
 from tcg_ai.v4 import FEAT4_COLUMNS, V4Model, V4ModelConfig, WorldBatch, adapt_batch
 from tcg_ai.v4.actions import ActionBatch
-from tcg_ai.v4.checkpoint import build_v4_model_from_safetensors, save_v4_inference_safetensors
-from tcg_ai.v4.decoder import _distribution, beam_search
+from tcg_ai.v4.checkpoint import (
+    build_v4_model_from_safetensors,
+    read_v4_config_from_safetensors,
+    save_v4_inference_safetensors,
+    warm_start_with_new_modules,
+)
+from tcg_ai.v4.decoder import beam_search
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
 from tcg_ai.v4.training import compute_v4_bc_loss_from_actions, sample_chain_action
 from tcg_ai.v4.training.distributed import (
@@ -166,6 +171,103 @@ def parse_specialist_specs(
             raise FileNotFoundError(f"specialist weights file not found for deck {idx} ({deck_ids[idx]}): {path}")
         parsed[idx] = (path, expected_sha)
     return parsed
+
+
+def parse_teacher_registry(
+    registry_path: Path,
+    deck_ids: Sequence[str],
+) -> tuple[Path, str | None, dict[int, tuple[Path, str | None]], dict[int, list[str] | None]]:
+    """解析 V7 §9.4 教师注册表 JSON（`schema = v7-teachers/1`）
+
+    Args:
+        registry_path: `teachers_gN.json` 路径。
+        deck_ids: 环境有序构筑 ID 列表。
+
+    Returns:
+        四元组 `(base_path, base_sha256, specialist_specs, expected_feature_sets)`；
+        其中 `expected_feature_sets` 的键为 `BASE_TEACHER_KEY` 或专精构筑下标。
+
+    Raises:
+        FileNotFoundError: 注册表或其中声明的权重文件不存在。
+        ValueError: Schema 不匹配、SHA-256 格式非法或构筑键无效。
+    """
+    if not registry_path.is_file():
+        raise FileNotFoundError(f"teacher registry not found: {registry_path}")
+    raw = json.loads(registry_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("schema") != "v7-teachers/1":
+        raise ValueError(f"unsupported teacher registry schema in {registry_path}; expected 'v7-teachers/1'")
+
+    def _resolve_entry(label: str, entry: Any) -> tuple[Path, str | None, list[str] | None]:
+        if not isinstance(entry, dict) or not entry.get("path"):
+            raise ValueError(f"registry entry {label!r} must be an object with non-empty 'path'")
+        p = Path(str(entry["path"]))
+        if not p.is_absolute():
+            p = (registry_path.parent / p).resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"registry weights not found for {label}: {p}")
+        exp_sha: str | None = None
+        if entry.get("sha256") is not None:
+            sha_clean = str(entry["sha256"]).strip().lower()
+            if len(sha_clean) != 64 or any(c not in "0123456789abcdef" for c in sha_clean):
+                raise ValueError(f"invalid sha256 for {label} in {registry_path}: {entry['sha256']!r}")
+            exp_sha = sha_clean
+        exp_fs: list[str] | None = None
+        if entry.get("feature_set") is not None:
+            fs = entry["feature_set"]
+            if not isinstance(fs, list) or not all(isinstance(x, str) for x in fs):
+                raise ValueError(f"invalid feature_set for {label} in {registry_path}")
+            exp_fs = list(fs)
+        return p, exp_sha, exp_fs
+
+    base_path, base_sha, base_fs = _resolve_entry("base", raw.get("base"))
+    expected_fs: dict[int, list[str] | None] = {BASE_TEACHER_KEY: base_fs}
+
+    raw_teachers = raw.get("teachers", {})
+    if not isinstance(raw_teachers, dict):
+        raise ValueError(f"registry 'teachers' must be an object in {registry_path}")
+    specs: dict[int, tuple[Path, str | None]] = {}
+    for raw_deck, entry in raw_teachers.items():
+        idx = resolve_deck_index(str(raw_deck), deck_ids)
+        if idx in specs:
+            raise ValueError(f"duplicate specialist entry for deck {idx} ({deck_ids[idx]}) in {registry_path}")
+        spec_path, spec_sha, spec_fs = _resolve_entry(f"teachers[{raw_deck}]", entry)
+        specs[idx] = (spec_path, spec_sha)
+        expected_fs[idx] = spec_fs
+
+    return base_path, base_sha, specs, expected_fs
+
+
+def _batch_transition_kwargs(model: V4Model, batch: Mapping[str, Any]) -> dict[str, Any]:
+    """按模型配置提取 `trans28.v1` 重排输入（缺失时硬报错，绝不静默跳过）"""
+    if not model.config.transition_dim:
+        return {}
+    if "transition_feat" not in batch or "trans_valid" not in batch:
+        raise ValueError("model requires trans28.v1 inputs but batch lacks transition_feat/trans_valid")
+    return {"transition_feat": batch["transition_feat"], "trans_valid": batch["trans_valid"]}
+
+
+def _pack_records_transition(
+    records: Sequence[FrameRecord],
+    frame_offs: np.ndarray,
+    *,
+    device: torch.device,
+) -> tuple[Tensor, Tensor]:
+    """将全枚举 `FrameRecord` 列表的 `transition_feat` 与 `trans_valid` 打包到目标设备"""
+    total_paths = int(frame_offs[-1])
+    features = np.zeros((total_paths, 28), dtype=np.float16)
+    for i, rec in enumerate(records):
+        a, b = int(frame_offs[i]), int(frame_offs[i + 1])
+        if rec.transition_feat is None:
+            raise ValueError("missing transition_feat on trans28.v1 distill FrameRecord")
+        rows = features[a:b]
+        if rec.transition_feat.shape != rows.shape:
+            raise ValueError(f"transition_feat shape mismatch: got {rec.transition_feat.shape}, expected {rows.shape}")
+        rows[:] = rec.transition_feat
+    valid = np.asarray([bool(r.trans_valid) for r in records], dtype=np.bool_)
+    return (
+        torch.from_numpy(features).to(device, non_blocking=True),
+        torch.from_numpy(valid).to(device, non_blocking=True),
+    )
 
 
 def build_distill_deck_weights(
@@ -491,10 +593,14 @@ class TeacherRouter:
             obs = merge_frame_records_to_obs(sub_recs)
             seqs, frame_offs, masks = _build_multipath_csr_from_records(sub_recs)
             world_batch = adapt_batch(obs, device=device, config=teacher.config)
+            trans_kw: dict[str, Any] = {}
+            if teacher.config.transition_dim:
+                t_feat, t_valid = _pack_records_transition(sub_recs, frame_offs, device=device)
+                trans_kw = {"transition_feat": t_feat, "trans_valid": t_valid}
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                 encoded = teacher.encode(world_batch)
                 v_gpu = encoded.v_pub_logit.float().sigmoid()
-                log_pi_gpu = teacher.decoder.score_log_probs(encoded, seqs, frame_offs, masks)
+                log_pi_gpu = teacher.decoder.score_log_probs(encoded, seqs, frame_offs, masks, **trans_kw)
             log_pi_cpu = log_pi_gpu.float().cpu()
             v_cpu = v_gpu.cpu().numpy()
             for local_i, orig_i in enumerate(indices):
@@ -657,6 +763,9 @@ def split_exhaustive_obs_to_records(
     masks: Mapping[str, np.ndarray],
     exhaustive_flags: Sequence[bool],
     teacher_probs_by_frame: Mapping[int, np.ndarray],
+    *,
+    transition_feat: np.ndarray | None = None,
+    trans_valid: np.ndarray | None = None,
 ) -> dict[int, FrameRecord]:
     """从 `observe_and_legal_batch` 结果中仅提取指定 `exhaustive=True` 帧的多路径 `FrameRecord`
 
@@ -682,6 +791,8 @@ def split_exhaustive_obs_to_records(
     rel = np.asarray(obs["rel_bitmask_u16"], dtype=np.uint16)
     syn_bits = np.asarray(obs["syn_bitmask_u16"], dtype=np.uint16) if "syn_bitmask_u16" in obs else None
     syn_sc = np.asarray(obs["syn_entity_scalars"], dtype=np.float32) if "syn_entity_scalars" in obs else None
+    t_feat_all = np.asarray(transition_feat, dtype=np.float16) if transition_feat is not None else None
+    t_valid_all = np.asarray(trans_valid, dtype=np.bool_) if trans_valid is not None else None
     pages = np.asarray(obs["pages"], dtype=np.uint64)
     page_keys = np.asarray(obs["page_keys"], dtype=np.uint64)
 
@@ -770,6 +881,8 @@ def split_exhaustive_obs_to_records(
             persona_id=0,
             path_lengths=p_lens,
             teacher_probs=np.asarray(probs, dtype=np.float32).copy(),
+            transition_feat=t_feat_all[k0:k1].copy() if t_feat_all is not None else None,
+            trans_valid=bool(t_valid_all[i]) if t_valid_all is not None else False,
             syn_bitmask_u16=syn_bits[r_start : r_start + t_len * t_len].copy() if syn_bits is not None else None,
             syn_entity_scalars=syn_sc[t_start : t_start + t_len].copy() if syn_sc is not None else None,
         )
@@ -805,6 +918,46 @@ def _build_multipath_csr_from_records(
     return sequences, frame_offs, masks
 
 
+def _pack_distill_minibatch_full(
+    items: Sequence[DistillItem],
+    *,
+    device: torch.device,
+    config: V4ModelConfig,
+) -> tuple[WorldBatch, ActionBatch, np.ndarray, Tensor, Tensor, Tensor, Tensor | None, Tensor | None]:
+    if not items:
+        raise ValueError("items must be non-empty")
+    records = [it.record for it in items]
+    obs = merge_frame_records_to_obs(records)
+    world = adapt_batch(obs, device=device, config=config)
+    sequences, frame_offs, masks = _build_multipath_csr_from_records(records)
+    actions = ActionBatch.pack(world, sequences, frame_offs, masks)
+    t_feat: Tensor | None = None
+    t_valid: Tensor | None = None
+    if config.transition_dim:
+        t_feat, t_valid = _pack_records_transition(records, frame_offs, device=device)
+    probs_np = np.concatenate(
+        [
+            np.asarray(r.teacher_probs, dtype=np.float32)
+            if r.teacher_probs is not None
+            else np.ones(1, dtype=np.float32)
+            for r in records
+        ],
+        axis=0,
+    )
+    outcomes_np = np.asarray([it.value_target for it in items], dtype=np.float32)
+    spec_np = np.asarray([it.is_specialist_seat for it in items], dtype=np.bool_)
+    return (
+        world,
+        actions,
+        frame_offs,
+        torch.as_tensor(outcomes_np, dtype=torch.float32, device=device),
+        torch.as_tensor(probs_np, dtype=torch.float32, device=device),
+        torch.as_tensor(spec_np, dtype=torch.bool, device=device),
+        t_feat,
+        t_valid,
+    )
+
+
 def pack_distill_minibatch(
     items: Sequence[DistillItem],
     *,
@@ -821,31 +974,10 @@ def pack_distill_minibatch(
     Returns:
         五元组 `(world, actions, outcomes, teacher_probs, is_specialist_mask)`。
     """
-    if not items:
-        raise ValueError("items must be non-empty")
-    records = [it.record for it in items]
-    obs = merge_frame_records_to_obs(records)
-    world = adapt_batch(obs, device=device, config=config)
-    sequences, frame_offs, masks = _build_multipath_csr_from_records(records)
-    actions = ActionBatch.pack(world, sequences, frame_offs, masks)
-    probs_np = np.concatenate(
-        [
-            np.asarray(r.teacher_probs, dtype=np.float32)
-            if r.teacher_probs is not None
-            else np.ones(1, dtype=np.float32)
-            for r in records
-        ],
-        axis=0,
+    world, actions, _frame_offs, outcomes, teacher_probs, spec_mask, _tf, _tv = _pack_distill_minibatch_full(
+        items, device=device, config=config
     )
-    outcomes_np = np.asarray([it.value_target for it in items], dtype=np.float32)
-    spec_np = np.asarray([it.is_specialist_seat for it in items], dtype=np.bool_)
-    return (
-        world,
-        actions,
-        torch.as_tensor(outcomes_np, dtype=torch.float32, device=device),
-        torch.as_tensor(probs_np, dtype=torch.float32, device=device),
-        torch.as_tensor(spec_np, dtype=torch.bool, device=device),
-    )
+    return world, actions, outcomes, teacher_probs, spec_mask
 
 
 def run_student_distill_step(
@@ -856,6 +988,7 @@ def run_student_distill_step(
     use_bf16: bool = False,
     value_weight: float = 0.25,
     z_weight: float = 1e-4,
+    delta_l2_weight: float = 0.0,
 ) -> tuple[Tensor, dict[str, float], dict[str, float]]:
     """单次学生前向调用 `compute_v4_bc_loss_from_actions` 并零额外前向提取 `base / specialist` 分组指标
 
@@ -866,76 +999,39 @@ def run_student_distill_step(
         use_bf16: 是否开启 CUDA BF16 autocast。
         value_weight: 公开价值 BCE 损失权重（规格默认 `0.25`）。
         z_weight: 配分函数平方正则系数（规格默认 `1e-4`）。
+        delta_l2_weight: `trans28.v1` 重排增量 L2 正则系数（V7 §9.5 默认 `1e-4`）。
 
     Returns:
         三元组 `(loss_tensor, loss_metrics, group_sums)`；其中 `group_sums` 含 `base_*` 与 `spec_*`
         逐帧加总统计，便于单卡或跨卡精确按样本数归约。
     """
-    world, actions, outcomes, teacher_probs, spec_mask = pack_distill_minibatch(
+    world, actions, frame_offs, outcomes, teacher_probs, spec_mask, t_feat, t_valid = _pack_distill_minibatch_full(
         items, device=device, config=student.config
     )
-    captured: dict[str, Tensor] = {}
-
-    def _enc_hook(_mod: torch.nn.Module, _inp: Any, out: Any) -> None:
-        captured["v_pub_logit"] = out.v_pub_logit.detach()
-
-    def _dec_hook(_mod: torch.nn.Module, _inp: Any, out: Any) -> None:
-        captured["logits"] = out.detach()
-
-    h_enc = student.encoder.register_forward_hook(_enc_hook)
-    h_dec = student.decoder.register_forward_hook(_dec_hook)
-    try:
-        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
-            loss_out = compute_v4_bc_loss_from_actions(
-                student,
-                world,
-                actions,
-                outcomes=outcomes,
-                teacher_probs=teacher_probs,
-                label_smoothing=0.0,
-                entropy_coef=0.0,
-                value_weight=value_weight,
-                value_smoothing=0.0,
-                z_weight=z_weight,
-            )
-    finally:
-        h_enc.remove()
-        h_dec.remove()
+    per_frame: dict[str, Tensor] = {}
+    with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+        loss_out = compute_v4_bc_loss_from_actions(
+            student,
+            world,
+            actions,
+            outcomes=outcomes,
+            teacher_probs=teacher_probs,
+            label_smoothing=0.0,
+            entropy_coef=0.0,
+            value_weight=value_weight,
+            value_smoothing=0.0,
+            z_weight=z_weight,
+            frame_offsets=frame_offs if student.config.transition_dim else None,
+            transition_feat=t_feat,
+            trans_valid=t_valid,
+            delta_l2_weight=delta_l2_weight if student.config.transition_dim else 0.0,
+            per_frame_out=per_frame,
+        )
 
     with torch.no_grad():
-        logits = captured["logits"].float()
-        v_logit = captured["v_pub_logit"].float()
-        num_frames = len(v_logit)
-        logp, masked = _distribution(logits, actions.legal)
-        selected = logp.gather(-1, actions.targets[..., None]).squeeze(-1).masked_fill(~actions.valid, 0.0)
-        path_log_pi = selected.sum(-1)
-
-        frame_ce = torch.zeros(num_frames, dtype=torch.float32, device=device)
-        frame_ce.index_add_(0, actions.frames, -(teacher_probs * path_log_pi))
-
-        if actions.aligned:
-            top_idx = torch.arange(num_frames, device=device, dtype=torch.long)
-        else:
-            max_p = torch.full((num_frames,), -1.0, device=device, dtype=teacher_probs.dtype)
-            max_p.scatter_reduce_(0, actions.frames, teacher_probs, reduce="amax", include_self=True)
-            is_max = teacher_probs >= (max_p[actions.frames] - 1e-7)
-            path_ids = torch.arange(len(teacher_probs), device=device, dtype=torch.long)
-            sentinel = len(teacher_probs)
-            top_idx = torch.full((num_frames,), sentinel, device=device, dtype=torch.long)
-            top_idx.scatter_reduce_(
-                0,
-                actions.frames,
-                torch.where(is_max, path_ids, sentinel),
-                reduce="amin",
-                include_self=True,
-            )
-
-        pred = masked[top_idx].argmax(dim=-1)
-        tgt_top = actions.targets[top_idx]
-        val_top = actions.valid[top_idx]
-        frame_top1 = ((pred == tgt_top) | ~val_top).all(dim=-1).float()
-        frame_brier = (v_logit.sigmoid() - outcomes).square()
-
+        frame_ce = per_frame["frame_ce"]
+        frame_top1 = per_frame["frame_top1"]
+        frame_brier = per_frame["frame_brier"]
         base_mask = ~spec_mask
         group_sums = {
             "base_n": float(base_mask.sum().item()),
@@ -1154,10 +1250,11 @@ def _collect_distill_unroll(
             teacher_v_probs: np.ndarray | None = None
             if has_any_exhaustive or need_teacher_beam:
                 t_world = adapt_batch(obs, device=device, config=teacher.config)
+                t_trans_kw = _batch_transition_kwargs(teacher, batch) if has_any_exhaustive else {}
                 with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                     teacher_encoded = teacher.encode(t_world)
                     t_lp_gpu = (
-                        teacher.decoder.score_log_probs(teacher_encoded, seqs, frame_offs, masks)
+                        teacher.decoder.score_log_probs(teacher_encoded, seqs, frame_offs, masks, **t_trans_kw)
                         if has_any_exhaustive
                         else None
                     )
@@ -1176,7 +1273,16 @@ def _collect_distill_unroll(
                             torch.softmax(teacher_lp_all[a:b], dim=0).numpy().astype(np.float32, copy=False)
                         )
 
-            records_by_frame = split_exhaustive_obs_to_records(obs, seqs, frame_offs, masks, exhaustive, probs_by_frame)
+            records_by_frame = split_exhaustive_obs_to_records(
+                obs,
+                seqs,
+                frame_offs,
+                masks,
+                exhaustive,
+                probs_by_frame,
+                transition_feat=batch.get("transition_feat") if student.config.transition_dim else None,
+                trans_valid=batch.get("trans_valid") if student.config.transition_dim else None,
+            )
             for i, rec in records_by_frame.items():
                 assert teacher_v_probs is not None
                 slot_id = m_slots[i]
@@ -1249,10 +1355,11 @@ def _collect_distill_unroll(
             chain_flags = obs["global"][:, _CHAIN_COL].astype(bool)
 
             s_world = adapt_batch(obs, device=device, config=student.config)
+            s_trans_kw = _batch_transition_kwargs(student, batch) if int(frame_offs[-1]) > 0 else {}
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                 s_encoded = student.encode(s_world)
                 s_lp_gpu = (
-                    student.decoder.score_log_probs(s_encoded, seqs, frame_offs, masks)
+                    student.decoder.score_log_probs(s_encoded, seqs, frame_offs, masks, **s_trans_kw)
                     if int(frame_offs[-1]) > 0
                     else None
                 )
@@ -1409,6 +1516,9 @@ def evaluate_student_vs_base(
     pool_kwargs = rules.pool_kwargs()
     if student.config.use_deck_summary or base_teacher.config.use_deck_summary:
         pool_kwargs["use_deck_summary"] = True
+    eval_uses_transition = bool(student.config.transition_dim or base_teacher.config.transition_dim)
+    if eval_uses_transition:
+        pool_kwargs["enable_transition"] = True
     local_pairs = [p for p in range(num_pairs) if p % world_size == rank]
     local_games: list[tuple[int, int, int, int]] = []
     rng = random.Random(seed)
@@ -1463,7 +1573,10 @@ def evaluate_student_vs_base(
             slots_here = side_slots[side]
             if not slots_here:
                 continue
-            batch = probe_pool.observe_and_legal_batch(slots_here, limit=limit)
+            obs_kw: dict[str, Any] = {}
+            if eval_uses_transition and not runner.config.transition_dim:
+                obs_kw["compute_transition"] = False
+            batch = probe_pool.observe_and_legal_batch(slots_here, limit=limit, **obs_kw)
             for err_slot, _msg in batch["errors"]:
                 bad_slots.add(int(err_slot))
             for f_slot, f_path in zip(batch["forced_slots"].tolist(), batch["forced_paths"], strict=True):
@@ -1476,21 +1589,33 @@ def evaluate_student_vs_base(
             f_offs = batch["frame_offsets"]
             masks = batch["masks"]
             ex_flags = batch["exhaustive"].tolist()
+            has_ex = int(f_offs[-1]) > 0
+            r_trans_kw = _batch_transition_kwargs(runner, batch) if has_ex else {}
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                 enc = runner.encode(w_batch)
-                step_lp_gpu = (
-                    runner.decoder.score_log_probs(enc, seqs, f_offs, masks, return_step_logp=True)[1]
-                    if int(f_offs[-1]) > 0
-                    else None
-                )
+                if runner.config.transition_dim:
+                    lp_gpu = runner.decoder.score_log_probs(enc, seqs, f_offs, masks, **r_trans_kw) if has_ex else None
+                    step_lp_gpu = None
+                else:
+                    lp_gpu = None
+                    step_lp_gpu = (
+                        runner.decoder.score_log_probs(enc, seqs, f_offs, masks, return_step_logp=True)[1]
+                        if has_ex
+                        else None
+                    )
+            lp_cpu = lp_gpu.float().cpu() if lp_gpu is not None else None
             step_lp = step_lp_gpu.float().cpu().numpy() if step_lp_gpu is not None else None
             p_offs = seqs["offsets"]
             p_syms = seqs["symbols"]
             for i, slot_id in enumerate(m_slots):
                 if ex_flags[i]:
-                    assert step_lp is not None
                     a, b = int(f_offs[i]), int(f_offs[i + 1])
-                    pick = _pick_step_greedy(p_syms, p_offs, step_lp, a, b)
+                    if runner.config.transition_dim:
+                        assert lp_cpu is not None
+                        pick = int(torch.argmax(lp_cpu[a:b]).item())
+                    else:
+                        assert step_lp is not None
+                        pick = _pick_step_greedy(p_syms, p_offs, step_lp, a, b)
                     p_idx = a + pick
                     s0, s1 = int(p_offs[p_idx]), int(p_offs[p_idx + 1])
                     actions.append((slot_id, p_syms[s0:s1].tolist()))
@@ -1636,8 +1761,87 @@ def load_distill_checkpoint(
         "trained_samples": int(ckpt.get("trained_samples", 0)),
         "next_eval_frames": int(ckpt.get("next_eval_frames", 0)),
         "best_eval_winrate": float(ckpt.get("best_eval_winrate", 0.0)),
+        "parent_sha256": ckpt.get("parent_sha256"),
         "counters": {k: int(v) for k, v in ckpt.get("counters", {}).items()},
     }
+
+
+@torch.no_grad()
+def verify_warm_start_parity(
+    pool: Any,
+    student: V4Model,
+    parent: V4Model,
+    *,
+    num_slots: int,
+    limit: int,
+    device: torch.device,
+) -> tuple[int, int]:
+    """V7 §4.5 热启动第 0 步自检：验证学生与父网在真实初始帧上 `v_pub_logit` 与 `log_pi` 逐位一致"""
+    probe_slots = list(range(max(1, min(num_slots, 16))))
+    batch = pool.observe_and_legal_batch(probe_slots, limit=limit)
+    m_slots = batch["model_slots"].tolist()
+    if not m_slots:
+        return 0, 0
+    obs = batch["observation"]
+    seqs = batch["sequences"]
+    frame_offs = batch["frame_offsets"]
+    masks = batch["masks"]
+    has_ex = int(frame_offs[-1]) > 0
+
+    student.eval()
+    parent.eval()
+    w_stu = adapt_batch(obs, device=device, config=student.config)
+    w_par = adapt_batch(obs, device=device, config=parent.config)
+    enc_stu = student.encode(w_stu)
+    enc_par = parent.encode(w_par)
+    v_diff = float((enc_stu.v_pub_logit.float() - enc_par.v_pub_logit.float()).abs().max().item())
+    if v_diff != 0.0:
+        raise ValueError(f"warm-start step-0 parity failed on v_pub_logit: max_abs_diff={v_diff}")
+    if has_ex:
+        lp_stu = student.decoder.score_log_probs(
+            enc_stu, seqs, frame_offs, masks, **_batch_transition_kwargs(student, batch)
+        )
+        lp_par = parent.decoder.score_log_probs(
+            enc_par, seqs, frame_offs, masks, **_batch_transition_kwargs(parent, batch)
+        )
+        lp_diff = float((lp_stu.float() - lp_par.float()).abs().max().item())
+        if lp_diff != 0.0:
+            raise ValueError(f"warm-start step-0 parity failed on log_pi: max_abs_diff={lp_diff}")
+    return len(m_slots), int(frame_offs[-1])
+
+
+def _peek_any_transition_dim(args: argparse.Namespace) -> bool:
+    """在创建环境池前探测教师/热启/续训权重是否任一启用了 `trans28.v1`"""
+    if args.enable_transition:
+        return True
+    paths: list[Path] = []
+    if args.teacher_registry is not None:
+        raw = json.loads(args.teacher_registry.read_text(encoding="utf-8"))
+        base_entry = raw.get("base") or {}
+        if base_entry.get("path"):
+            p = Path(str(base_entry["path"]))
+            paths.append(p if p.is_absolute() else (args.teacher_registry.parent / p).resolve())
+        for entry in (raw.get("teachers") or {}).values():
+            if isinstance(entry, dict) and entry.get("path"):
+                p = Path(str(entry["path"]))
+                paths.append(p if p.is_absolute() else (args.teacher_registry.parent / p).resolve())
+    if args.base_teacher is not None:
+        paths.append(args.base_teacher)
+    for spec in args.specialist or ():
+        if "=" in spec:
+            rhs = spec.split("=", 1)[1]
+            raw_path = rhs.rsplit("@", 1)[0] if "@" in rhs else rhs
+            paths.append(Path(raw_path.strip()))
+    if args.init_student is not None:
+        paths.append(args.init_student)
+    for p in paths:
+        if p.is_file() and read_v4_config_from_safetensors(p).transition_dim > 0:
+            return True
+    if args.resume is not None and args.resume.is_file():
+        ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
+        if int((ckpt.get("model_config") or {}).get("transition_dim", 0)) > 0:
+            return True
+    return False
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -1647,15 +1851,27 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--pack", type=Path, required=True, help="V136 .tcgpak 路径")
     cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament", help="赛事构筑目录")
     cli.add_argument("--embeddings", type=Path, help="BGE-M3 外置卡文 .safetensors 路径")
-    cli.add_argument("--base-teacher", type=Path, required=True, help="V5 50k 通用母本 .inference.safetensors")
-    cli.add_argument("--expected-base-sha256", help="可选的 50k 母本期望 SHA-256 强校验值")
+    cli.add_argument(
+        "--base-teacher",
+        type=Path,
+        default=None,
+        help="通用母本 .inference.safetensors（与 --teacher-registry 二选一）",
+    )
+    cli.add_argument("--expected-base-sha256", help="可选的母本期望 SHA-256 强校验值")
     cli.add_argument(
         "--specialist",
         action="append",
         help="专精教师映射 <deck_id>=<path>[@<sha256>]（支持重复传入，严禁按传奇模糊匹配）",
     )
+    cli.add_argument(
+        "--teacher-registry",
+        type=Path,
+        default=None,
+        help="V7 §9.4 教师注册表 JSON 路径（schema=v7-teachers/1，与 --base-teacher/--specialist 互斥）",
+    )
     cli.add_argument("--tier", choices=("tiny", "s2", "base"), default="tiny", help="学生模型容量档位（默认 tiny）")
-    cli.add_argument("--init-student", type=Path, help="可选的学生初始推理权重 .safetensors")
+    cli.add_argument("--enable-transition", action="store_true", help="为学生启用 trans28.v1 decoder.reranker")
+    cli.add_argument("--init-student", type=Path, help="可选的学生初始推理权重 .safetensors（支持 V7 热启动自检）")
     cli.add_argument("--resume", type=Path, help="从已有蒸馏 latest.pt 断点冷启动续训")
     cli.add_argument("--card-id-dropout", type=float, default=0.1, help="学生训练期卡牌 ID 嵌入丢弃率")
     cli.add_argument(
@@ -1685,6 +1901,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--value-lr-scale", type=float, default=0.25, help="价值头学习率缩放倍率（规格 0.25）")
     cli.add_argument("--value-weight-decay", type=float, default=1e-2, help="价值头独立权重衰减（规格 1e-2）")
     cli.add_argument("--z-loss-weight", type=float, default=1e-4, help="配分函数平方正则权重（规格 1e-4）")
+    cli.add_argument(
+        "--delta-l2-weight",
+        type=float,
+        default=1e-4,
+        help="trans28.v1 重排增量 L2 正则权重（V7 §9.5 默认 1e-4）",
+    )
+    cli.add_argument("--max-wall-seconds", type=float, default=0.0, help="可选的墙钟时间上限（秒，0 表示不限）")
     cli.add_argument("--grad-clip", type=float, default=1.0, help="梯度裁剪上限（规格 1.0）")
     cli.add_argument("--temperature", type=float, default=1.0, help="采样动作温度")
     cli.add_argument("--epsilon-chain", type=float, default=0.03, help="链窗口响应探索率（规格 3%%）")
@@ -1699,7 +1922,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--eval-pairs", type=int, default=216, help="每次 D2 快速抽测的同发牌换席簇数（216 簇 = 432 局）")
     cli.add_argument("--eval-envs", type=int, default=72, help="抽测每卡并发槽位数")
     cli.add_argument(
-        "--early-stop-winrate", type=float, default=0.45, help="D2 抽测对 50k 早停交接胜率阈值（默认 0.45）"
+        "--early-stop-winrate", type=float, default=0.45, help="D2 抽测对母本早停胜率阈值（默认 0.45；<= 0 关闭早停）"
     )
     cli.add_argument("--snapshot-every-steps", type=int, default=1000, help="导出学生推理快照的更新步间隔")
     cli.add_argument("--checkpoint-every-steps", type=int, default=1000, help="保存完整续训断点的更新步间隔")
@@ -1713,6 +1936,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--seed", type=int, default=20261216)
     args = cli.parse_args(argv)
 
+    if args.teacher_registry is not None and (args.base_teacher is not None or args.specialist):
+        cli.error("--teacher-registry cannot be combined with --base-teacher or --specialist")
+    if args.teacher_registry is None and args.base_teacher is None:
+        cli.error("either --base-teacher or --teacher-registry is required")
+    if args.delta_l2_weight < 0.0 or args.max_wall_seconds < 0.0:
+        cli.error("delta-l2-weight and max-wall-seconds must be nonnegative")
     if args.total_frames < 1 or args.d1_frames < 0:
         cli.error("total-frames must be positive and d1-frames must be nonnegative")
     if (
@@ -1769,6 +1998,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         ext = bridge(training=False)
         rules = Feat4Rules.from_args(args)
         pool_kwargs = rules.pool_kwargs()
+        if _peek_any_transition_dim(args):
+            pool_kwargs["enable_transition"] = True
         pool = ext.Feat4EnvPool(
             str(args.pack),
             str(args.decks),
@@ -1792,16 +2023,33 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         metadata = {"card_ids_sha256": card_ids_sha256, "embedding_sha256": embedding_sha256}
 
-        specialist_specs = parse_specialist_specs(args.specialist, deck_ids)
+        expected_feature_sets: dict[int, list[str] | None] = {}
+        if args.teacher_registry is not None:
+            base_teacher_path, expected_base_sha, specialist_specs, expected_feature_sets = parse_teacher_registry(
+                args.teacher_registry, deck_ids
+            )
+        else:
+            assert args.base_teacher is not None
+            base_teacher_path = args.base_teacher
+            expected_base_sha = args.expected_base_sha256
+            specialist_specs = parse_specialist_specs(args.specialist, deck_ids)
+
         router = TeacherRouter.from_safetensors(
-            args.base_teacher,
+            base_teacher_path,
             specialist_specs,
             table,
             card_ids_sha256=card_ids_sha256,
             embedding_sha256=embedding_sha256,
             device=device,
-            expected_base_sha256=args.expected_base_sha256,
+            expected_base_sha256=expected_base_sha,
         )
+        for route_k, exp_fs in expected_feature_sets.items():
+            if exp_fs is not None:
+                actual_fs = router.get_teacher(route_k).config.feature_set
+                if actual_fs != exp_fs:
+                    raise ValueError(
+                        f"teacher registry feature_set mismatch for route {route_k}: expected {exp_fs}, got {actual_fs}"
+                    )
         if router.base_teacher.config.use_deck_summary:
             raise ValueError("distillation requires standard public feat4 teachers (use_deck_summary=False)")
 
@@ -1813,24 +2061,42 @@ def main(argv: Sequence[str] | None = None) -> None:
             max_specialist_share=args.max_specialist_share,
         )
 
+        init_cfg = read_v4_config_from_safetensors(args.init_student) if args.init_student is not None else None
+        resume_trans_dim = 0
+        if args.resume is not None and args.resume.is_file():
+            resume_ckpt_hdr = torch.load(args.resume, map_location="cpu", weights_only=False)
+            resume_trans_dim = int((resume_ckpt_hdr.get("model_config") or {}).get("transition_dim", 0))
+            del resume_ckpt_hdr
+        student_transition_dim = (
+            28
+            if (
+                args.enable_transition or (init_cfg is not None and init_cfg.transition_dim > 0) or resume_trans_dim > 0
+            )
+            else 0
+        )
         student_cfg = replace(
             build_student_config(args.tier, card_id_dropout=args.card_id_dropout),
             use_deck_summary=False,
             own_deck_only=False,
+            transition_dim=student_transition_dim,
         )
         student = V4Model(student_cfg, table).to(device)
+        parent_sha256: str | None = None
+        warm_start_parent: V4Model | None = None
         if args.init_student is not None and args.resume is None:
-            loaded_stu = build_v4_model_from_safetensors(
+            assert init_cfg is not None
+            parent_sha256 = sha256_file(args.init_student)
+            target_for_warm = replace(student_cfg, card_id_dropout=init_cfg.card_id_dropout)
+            warm_loaded = warm_start_with_new_modules(args.init_student, target_for_warm, table)
+            student.load_state_dict(warm_loaded.state_dict())
+            del warm_loaded
+            warm_start_parent = build_v4_model_from_safetensors(
                 args.init_student,
                 table,
                 card_ids_sha256=card_ids_sha256,
                 embedding_sha256=embedding_sha256,
-                device="cpu",
+                device=device,
             )
-            if loaded_stu.config != replace(student_cfg, card_id_dropout=loaded_stu.config.card_id_dropout):
-                raise ValueError(f"--init-student config {loaded_stu.config} mismatches --tier {args.tier}")
-            student.load_state_dict(loaded_stu.state_dict())
-            del loaded_stu
 
         optimizer = build_distill_optimizer(
             student,
@@ -1871,6 +2137,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             if restored["next_eval_frames"] > 0:
                 next_eval_frames = restored["next_eval_frames"]
             best_eval_winrate = restored["best_eval_winrate"]
+            if restored.get("parent_sha256") is not None:
+                parent_sha256 = str(restored["parent_sha256"])
             counters.update(restored["counters"])
 
         broadcast_modules(student)
@@ -1892,8 +2160,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 or "none"
             )
             print(
-                f"[V6-Distill] student={args.tier}({student_params:,}) world_size={world_size} bf16={use_bf16} "
-                f"base_teacher={args.base_teacher.name}@{router.base_sha256[:12]} "
+                f"[V6-Distill] student={args.tier}({student_params:,}, fs={student.config.feature_set}) "
+                f"world_size={world_size} bf16={use_bf16} "
+                f"base_teacher={base_teacher_path.name}@{router.base_sha256[:12]} "
                 f"specialists=[{spec_desc}] spec_seat_share={spec_share * 100:.2f}% "
                 f"d1_frames={args.d1_frames:,} total_frames={args.total_frames:,} est_steps={est_total_steps:,} "
                 f"replay<={args.max_replay} alpha_general={args.alpha_general} spec_alpha=0.0",
@@ -1923,14 +2192,32 @@ def main(argv: Sequence[str] | None = None) -> None:
             counters["completed_games"] += int(init_vec[0].item())
             counters["error_games"] += int(init_vec[1].item())
 
+        if warm_start_parent is not None:
+            p_frames, p_paths = verify_warm_start_parity(
+                pool,
+                student,
+                warm_start_parent,
+                num_slots=args.num_envs,
+                limit=args.limit,
+                device=device,
+            )
+            del warm_start_parent
+            if rank == 0:
+                print(
+                    f"[V7-Distill Parity] warm_start_zero_err=True "
+                    f"(frames={p_frames}, paths={p_paths}, parent_sha256={parent_sha256[:12]})",
+                    flush=True,
+                )
+
         metrics_path = args.out_dir / "metrics.jsonl"
         evals_path = args.out_dir / "evals.jsonl"
         latest_ckpt = args.out_dir / "latest.pt"
         latest_inf = args.out_dir / "tiny_route.inference.safetensors"
         best_inf = args.out_dir / "tiny_route_best.inference.safetensors"
+        save_meta = {**metadata, **({"parent_sha256": parent_sha256} if parent_sha256 is not None else {})}
 
         ckpt_extra_meta = {
-            **metadata,
+            **save_meta,
             "pack_sha256": pack_sha256,
             "base_teacher_sha256": router.base_sha256,
             "specialist_sha256": {str(k): v for k, v in sorted(router.specialist_sha256.items())},
@@ -2038,6 +2325,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     use_bf16=use_bf16,
                     value_weight=args.value_weight,
                     z_weight=args.z_loss_weight,
+                    delta_l2_weight=args.delta_l2_weight if student.config.transition_dim else 0.0,
                 )
                 loss_t.backward()
                 sync_distributed_grads(student.parameters())
@@ -2121,19 +2409,22 @@ def main(argv: Sequence[str] | None = None) -> None:
                             if spec_ce is not None and spec_top1 is not None and spec_brier is not None
                             else "spec(n=0)"
                         )
+                        delta_str = (
+                            f" d_l2={row['delta_l2']:.4f} |d|={row['delta_abs_mean']:.3f}" if "delta_l2" in row else ""
+                        )
                         print(
                             f"[V6-Distill {phase} step={global_step} frames={collected_frames:,}/{args.total_frames:,} "
                             f"beta={beta:.2f}] sps={sps:.0f} games={counters['completed_games']} "
                             f"base(n={int(base_n)},ce={base_ce:.4f},top1={base_top1:.3f},brier={base_brier:.4f}) "
-                            f"{spec_str} z={row['z_loss']:.3f} lr={lr:.2e} vram={peak_vram:.2f}G",
+                            f"{spec_str} z={row['z_loss']:.3f}{delta_str} lr={lr:.2e} vram={peak_vram:.2f}G",
                             flush=True,
                         )
 
                 if global_step % args.snapshot_every_steps == 0:
                     snap_file = args.out_dir / "snapshots" / f"distill_s{global_step:06d}.inference.safetensors"
                     if rank == 0:
-                        save_v4_inference_safetensors(snap_file, student, card_ids=card_ids, **metadata)
-                        save_v4_inference_safetensors(latest_inf, student, card_ids=card_ids, **metadata)
+                        save_v4_inference_safetensors(snap_file, student, card_ids=card_ids, **save_meta)
+                        save_v4_inference_safetensors(latest_inf, student, card_ids=card_ids, **save_meta)
                     if world_size > 1:
                         dist.barrier()
 
@@ -2187,11 +2478,11 @@ def main(argv: Sequence[str] | None = None) -> None:
                 wr = float(eval_row["eval_winrate"])
                 if rank == 0:
                     mile_snap = args.out_dir / "snapshots" / f"distill_f{collected_frames:09d}.inference.safetensors"
-                    save_v4_inference_safetensors(mile_snap, student, card_ids=card_ids, **metadata)
-                    save_v4_inference_safetensors(latest_inf, student, card_ids=card_ids, **metadata)
+                    save_v4_inference_safetensors(mile_snap, student, card_ids=card_ids, **save_meta)
+                    save_v4_inference_safetensors(latest_inf, student, card_ids=card_ids, **save_meta)
                     if wr >= best_eval_winrate:
                         best_eval_winrate = wr
-                        save_v4_inference_safetensors(best_inf, student, card_ids=card_ids, **metadata)
+                        save_v4_inference_safetensors(best_inf, student, card_ids=card_ids, **save_meta)
                     save_distill_checkpoint(
                         latest_ckpt,
                         student=student,
@@ -2208,7 +2499,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     with evals_path.open("a", encoding="utf-8") as ef:
                         ef.write(json.dumps(eval_row, ensure_ascii=False) + "\n")
                     print(
-                        f"[V6-Distill Eval frames={collected_frames:,}] vs_50k={wr * 100:.2f}% "
+                        f"[V6-Distill Eval frames={collected_frames:,}] vs_base={wr * 100:.2f}% "
                         f"({eval_row['eval_wins']}/{eval_row['eval_games']}, "
                         f"non_spec={eval_row['eval_non_specialist_winrate']}, "
                         f"spec={eval_row['eval_specialist_winrate']}, "
@@ -2220,7 +2511,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
                 if eval_row["eval_error_games"] > 0:
                     raise RuntimeError(f"eval_error_games={eval_row['eval_error_games']} > 0")
-                if wr >= args.early_stop_winrate:
+                if args.early_stop_winrate > 0.0 and wr >= args.early_stop_winrate:
                     early_stopped = True
                     if rank == 0:
                         print(
@@ -2231,11 +2522,28 @@ def main(argv: Sequence[str] | None = None) -> None:
                 if world_size > 1:
                     dist.barrier()
 
+            if args.max_wall_seconds > 0.0 and not early_stopped:
+                hit_wall = torch.tensor(
+                    [1 if (time.perf_counter() - t_start) >= args.max_wall_seconds else 0],
+                    dtype=torch.int64,
+                    device=device,
+                )
+                if world_size > 1:
+                    dist.all_reduce(hit_wall, op=dist.ReduceOp.MAX)
+                if int(hit_wall[0].item()) > 0:
+                    if rank == 0:
+                        print(
+                            f"[V6-Distill WallStop] reached max_wall_seconds={args.max_wall_seconds:.1f}s "
+                            f"at step={global_step}, frames={collected_frames:,}.",
+                            flush=True,
+                        )
+                    break
+
         if rank == 0:
             elapsed = time.perf_counter() - t_start
-            save_v4_inference_safetensors(latest_inf, student, card_ids=card_ids, **metadata)
+            save_v4_inference_safetensors(latest_inf, student, card_ids=card_ids, **save_meta)
             if not best_inf.is_file():
-                save_v4_inference_safetensors(best_inf, student, card_ids=card_ids, **metadata)
+                save_v4_inference_safetensors(best_inf, student, card_ids=card_ids, **save_meta)
             save_distill_checkpoint(
                 latest_ckpt,
                 student=student,

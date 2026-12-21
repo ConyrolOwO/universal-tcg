@@ -20,7 +20,11 @@ use crate::{
     },
 };
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use pyo3::{
+    exceptions::PyValueError,
+    prelude::*,
+    types::{PyBytes, PyDict},
+};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -125,6 +129,14 @@ impl LockedPool<'_> {
 
     pub(super) fn root(&self, slot: usize) -> PyResult<SearchRoot<'_>> {
         self.core.root(slot).map_err(invalid)
+    }
+    pub(super) fn root_exact(&self, slot: usize) -> PyResult<(SearchRoot<'_>, [&LoadedDeck; 2])> {
+        self.core.root_exact(slot).map_err(invalid)
+    }
+    pub(super) fn transition_config(
+        &self,
+    ) -> Option<crate::riftbound::feat4::env::transition::Config> {
+        self.core.transition_config()
     }
     pub(super) fn deck(&self, index: usize) -> PyResult<&LoadedDeck> {
         self.core
@@ -826,6 +838,147 @@ impl Feat4EnvPool {
                 .fold_forced_slots(&slots, max_forced)
                 .map_err(invalid)
         })
+    }
+    /// Save an active post-mulligan slot into a checksummed binary snapshot (exact deck order,
+    /// both hands, concealed cards, 20-step public history, and RNG).
+    fn save_snapshot<'py>(&self, py: Python<'py>, slot: usize) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = py.allow_threads(|| self.lock()?.core.save_snapshot(slot).map_err(invalid))?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+    /// Losslessly restore an exact physical world snapshot into `slot`.
+    fn load_snapshot_exact(&mut self, py: Python<'_>, slot: usize, blob: &[u8]) -> PyResult<()> {
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .load_snapshot_exact(slot, blob)
+                .map_err(invalid)
+        })
+    }
+    /// Restore exact public board and 20-step public history into `slot`, then legally resample
+    /// hidden zones and deck orders via `WorldPlan`.
+    fn load_snapshot_resampled(
+        &mut self,
+        py: Python<'_>,
+        slot: usize,
+        blob: &[u8],
+        sample_seed: u64,
+        world_seed: u64,
+    ) -> PyResult<()> {
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .load_snapshot_resampled(slot, blob, sample_seed, world_seed)
+                .map_err(invalid)
+        })
+    }
+    /// Way A mutation: legally resample unknown hidden zones and deck orders via `WorldPlan`.
+    fn mutate_slot_worldplan(
+        &mut self,
+        py: Python<'_>,
+        source: usize,
+        dest: usize,
+        sample_seed: u64,
+        world_seed: u64,
+    ) -> PyResult<bool> {
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .mutate_slot_worldplan(source, dest, sample_seed, world_seed)
+                .map_err(invalid)
+        })
+    }
+    /// Way B mutation: deterministically permute only unrevealed main (and optional rune) deck
+    /// cards while preserving both hands, concealed cards, known deck positions, and public IR.
+    #[pyo3(signature=(source, dest, permute_seed, world_seed, *, include_rune_decks=false))]
+    fn mutate_slot_deck_order(
+        &mut self,
+        py: Python<'_>,
+        source: usize,
+        dest: usize,
+        permute_seed: u64,
+        world_seed: u64,
+        include_rune_decks: bool,
+    ) -> PyResult<bool> {
+        py.allow_threads(|| {
+            self.lock()?
+                .core
+                .mutate_slot_deck_order(source, dest, permute_seed, world_seed, include_rune_decks)
+                .map_err(invalid)
+        })
+    }
+    /// Fast O(1) scan of `(turn, actor, is_main)` per active slot with zero graph encoding or hashing.
+    fn slot_turns_and_actors(&self, slots: Vec<usize>) -> PyResult<Vec<(u32, u8, bool)>> {
+        self.lock()?
+            .core
+            .slot_turns_and_actors(&slots)
+            .map_err(invalid)
+    }
+    /// Parallel generic board-complexity and fingerprint telemetry for active slots.
+    #[pyo3(signature=(slots, *, compute_fingerprints=true, compute_legal_count=true))]
+    fn endgame_metrics_for_slots<'py>(
+        &self,
+        py: Python<'py>,
+        slots: Vec<usize>,
+        compute_fingerprints: bool,
+        compute_legal_count: bool,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let rows = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .endgame_metrics_for_slots_with_options(
+                    &slots,
+                    compute_fingerprints,
+                    compute_legal_count,
+                )
+                .map_err(invalid)
+        })?;
+        rows.into_iter()
+            .map(|m| {
+                let d = PyDict::new(py);
+                d.set_item("slot_id", m.slot_id)?;
+                d.set_item("actor", m.actor)?;
+                d.set_item("turn", m.turn)?;
+                d.set_item("request_id", m.request_id)?;
+                d.set_item("scores", m.scores.to_vec())?;
+                d.set_item("win_target", m.win_target)?;
+                d.set_item("points_to_win_actor", m.points_to_win_actor)?;
+                d.set_item("points_to_win_opp", m.points_to_win_opp)?;
+                d.set_item("min_points_to_win", m.min_points_to_win)?;
+                d.set_item("board_entities", m.board_entities)?;
+                d.set_item("board_units", m.board_units)?;
+                d.set_item("board_gear", m.board_gear)?;
+                d.set_item("concealed_count", m.concealed_count)?;
+                d.set_item("chain_len", m.chain_len)?;
+                d.set_item("is_chain_window", m.is_chain_window)?;
+                d.set_item("is_showdown", m.is_showdown)?;
+                d.set_item("occupied_battlefields", m.occupied_battlefields)?;
+                d.set_item("contested_battlefields", m.contested_battlefields)?;
+                d.set_item("total_hand", m.total_hand)?;
+                d.set_item("actor_hand", m.actor_hand)?;
+                d.set_item("opp_hand", m.opp_hand)?;
+                d.set_item("actor_available_resources", m.actor_available_resources)?;
+                d.set_item("opp_available_resources", m.opp_available_resources)?;
+                d.set_item("actor_total_resources", m.actor_total_resources)?;
+                d.set_item("opp_total_resources", m.opp_total_resources)?;
+                d.set_item("actor_deck_left", m.actor_deck_left)?;
+                d.set_item("opp_deck_left", m.opp_deck_left)?;
+                d.set_item("legal_action_count", m.legal_action_count)?;
+                d.set_item("phase_tag", m.phase_tag)?;
+                d.set_item("deck_ids", m.deck_ids.to_vec())?;
+                d.set_item("public_board_fingerprint", m.public_board_fingerprint)?;
+                d.set_item("exact_state_fingerprint", m.exact_state_fingerprint)?;
+                d.set_item("deck_orders_sha256", m.deck_orders_sha256)?;
+                d.set_item("deck_actions_count", m.deck_actions_count)?;
+                d.set_item("battlefield_controllers", m.battlefield_controllers)?;
+                Ok(d)
+            })
+            .collect()
+    }
+    /// Render a readable generic JSON board summary for an active post-mulligan slot.
+    fn slot_board_summary<'py>(&self, py: Python<'py>, slot: usize) -> PyResult<Bound<'py, PyAny>> {
+        let data =
+            py.allow_threads(|| self.lock()?.core.slot_board_summary(slot).map_err(invalid))?;
+        py.import("json")?.call_method1("loads", (data,))
     }
     /// Enrich an offline packed `feat4` observation dictionary (e.g. frozen holdout `.npz` frames)
     /// in-place with native `feat4.1` `syn_bitmask_u16` and `syn_entity_scalars`.

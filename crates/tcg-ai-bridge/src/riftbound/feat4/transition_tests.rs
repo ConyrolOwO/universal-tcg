@@ -336,7 +336,10 @@ fn clear_stack_rune_folding_slashed_capping_and_preserves_privacy_on_irelia_nasu
         let pick = step % batch.paths.len();
         pool.step(&[(0, batch.paths[pick].clone())]).unwrap();
     }
-    assert!(total_paths >= 30, "expected >=30 measured paths, got {total_paths}");
+    assert!(
+        total_paths >= 30,
+        "expected >=30 measured paths, got {total_paths}"
+    );
     assert!(checked_privacy, "expected dark-zone privacy check to run");
     let capped_rate = capped_sum / total_paths as f64;
     let settled_rate = settled_sum / total_paths as f64;

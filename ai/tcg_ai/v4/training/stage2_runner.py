@@ -609,6 +609,7 @@ class CompiledSnapshotCache:
                 or (source.num_syn_bits and not self._config.num_syn_bits)
                 or replace(
                     source,
+                    card_id_dropout=self._config.card_id_dropout,
                     transition_dim=self._config.transition_dim,
                     num_syn_bits=self._config.num_syn_bits,
                     syn_entity_scalars=self._config.syn_entity_scalars,
@@ -898,6 +899,9 @@ def run_chunked_rnad_update(
     keep_k_chunks: int = 0,
     denominator_mode: str = "per_rank_equal",
     logical_shards: int = 3,
+    zero_grad: bool = True,
+    step_optimizer: bool = True,
+    loss_scale: float = 1.0,
 ) -> dict[str, float]:
     """执行完整 `[T, B]` 目标回算 + 按时间分块反传的分布式 V4 R-NaD 更新
 
@@ -1273,11 +1277,12 @@ def run_chunked_rnad_update(
             # 防止丢卡 ID 引发 p2 - p1 ≈ -50 的离分布尖峰，同时不改 model.config 以保持 feat4 权重 ABI。
             model.encoder.tokens.eval()
         params = [*model.parameters(), *critic.parameters()]
-        optimizer.zero_grad(set_to_none=True)
-        if all_pass_optimizer is not None:
-            all_pass_optimizer.zero_grad(set_to_none=True)
-        if consequence_optimizer is not None:
-            consequence_optimizer.zero_grad(set_to_none=True)
+        if zero_grad:
+            optimizer.zero_grad(set_to_none=True)
+            if all_pass_optimizer is not None:
+                all_pass_optimizer.zero_grad(set_to_none=True)
+            if consequence_optimizer is not None:
+                consequence_optimizer.zero_grad(set_to_none=True)
 
         raw_active = int(active_mask.sum())
         raw_valid = int(rollout.valid_mask.sum())
@@ -1496,7 +1501,7 @@ def run_chunked_rnad_update(
 
             if use_bf16:
                 torch.clear_autocast_cache()
-            chunk_loss.backward()
+            (chunk_loss * loss_scale if loss_scale != 1.0 else chunk_loss).backward()
             del world, logits, scores, v_priv, chunk_loss
     finally:
         saved_chunks.clear()
@@ -1547,22 +1552,24 @@ def run_chunked_rnad_update(
     if timing is not None:
         timing.stop("learner_phase2_fwd_bwd")
         timing.start()
-    sync_distributed_grads(params)
-    grad_norm = float(torch.nn.utils.clip_grad_norm_(params, grad_clip, error_if_nonfinite=True))
-    if ran_consequence:
-        assert consequence_head is not None
-        f_params = [p for p in consequence_head.parameters() if p.requires_grad]
-        sync_distributed_grads(f_params)
-        torch.nn.utils.clip_grad_norm_(f_params, grad_clip, error_if_nonfinite=True)
-    optimizer.step()
-    if ran_consequence:
-        assert consequence_optimizer is not None
-        consequence_optimizer.step()
-    if ran_all_pass and all_pass_head is not None and all_pass_optimizer is not None:
-        aux_params = [p for p in all_pass_head.parameters() if p.requires_grad]
-        sync_distributed_grads(aux_params)
-        torch.nn.utils.clip_grad_norm_(aux_params, grad_clip, error_if_nonfinite=True)
-        all_pass_optimizer.step()
+    grad_norm = 0.0
+    if step_optimizer:
+        sync_distributed_grads(params)
+        grad_norm = float(torch.nn.utils.clip_grad_norm_(params, grad_clip, error_if_nonfinite=True))
+        if ran_consequence:
+            assert consequence_head is not None
+            f_params = [p for p in consequence_head.parameters() if p.requires_grad]
+            sync_distributed_grads(f_params)
+            torch.nn.utils.clip_grad_norm_(f_params, grad_clip, error_if_nonfinite=True)
+        optimizer.step()
+        if ran_consequence:
+            assert consequence_optimizer is not None
+            consequence_optimizer.step()
+        if ran_all_pass and all_pass_head is not None and all_pass_optimizer is not None:
+            aux_params = [p for p in all_pass_head.parameters() if p.requires_grad]
+            sync_distributed_grads(aux_params)
+            torch.nn.utils.clip_grad_norm_(aux_params, grad_clip, error_if_nonfinite=True)
+            all_pass_optimizer.step()
     if timing is not None:
         timing.stop("grad_sync_optim")
 

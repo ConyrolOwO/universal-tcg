@@ -29,12 +29,15 @@ use tcg_riftbound::{
 
 #[path = "consequence.rs"]
 pub(crate) mod consequence;
+#[path = "endgame.rs"]
+mod endgame;
 #[path = "g1_cases.rs"]
 mod g1_cases;
 #[path = "restricted.rs"]
 mod restricted;
 #[path = "transition.rs"]
-mod transition;
+pub(crate) mod transition;
+pub use endgame::{EndgameMetrics, TraceEntry};
 pub use transition::{TransitionBatch, TransitionBudget};
 
 type Rng = Xoshiro256PlusPlus;
@@ -150,9 +153,12 @@ struct Slot {
     state: State,
     history: PublicHistory,
     first: SeatId,
+    fixed_first: Option<SeatId>,
     decks: [usize; 2],
+    opening_seed: u64,
     seed: u64,
     personas: [usize; 2],
+    trace: Option<Arc<Vec<TraceEntry>>>,
 }
 
 pub type RestrictedForks<T> = (T, Vec<usize>, Vec<String>, Vec<Option<String>>);
@@ -433,6 +439,10 @@ impl EnvPool {
     }
     pub fn transition_enabled(&self) -> bool {
         self.transition.is_some()
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn transition_config(&self) -> Option<transition::Config> {
+        self.transition
     }
     /// Enable the `feat4.1` public dynamic synergy matrix and 5-dim entity summary scalars.
     pub fn with_synergy(mut self, sidecar: Arc<LoadedSynergySidecar>) -> Result<Self, String> {
@@ -1421,11 +1431,14 @@ impl EnvPool {
             use_deck_summary,
             suppress_basic_runes,
             first: opening.first(),
+            fixed_first: first,
             decks: [a, b],
+            opening_seed: seed,
             seed,
             personas,
             history: PublicHistory::from_opening(),
             state: State::Mulligan(Box::new(opening), Arc::clone(rules)),
+            trace: Some(Arc::new(Vec::new())),
         })
     }
 
@@ -1870,6 +1883,20 @@ impl EnvPool {
             world_synergy: self.synergy.clone(),
         })
     }
+
+    /// Privileged root access for single fixed-world exact search (endgame solving / verification).
+    /// Fails closed when `enable_privileged` is disabled so inference pools stay strictly public.
+    pub fn root_exact(&self, id: usize) -> Result<(SearchRoot<'_>, [&LoadedDeck; 2]), String> {
+        if !self.enable_privileged {
+            return Err(
+                "exact-world search requires enable_privileged=True on Feat4EnvPool".into(),
+            );
+        }
+        let slot = self.slot(id)?;
+        let root = self.root(id)?;
+        let seat_decks = [&self.catalog[slot.decks[0]], &self.catalog[slot.decks[1]]];
+        Ok((root, seat_decks))
+    }
     pub fn decision(&self, id: usize) -> Result<Decision<'_>, String> {
         Self::decision_for(
             self.pack,
@@ -1925,7 +1952,12 @@ impl EnvPool {
                     pack,
                     Self::opponent_for(catalog, visibility, &slot.decks, actor),
                 )?;
+                let chosen = match c.decode(path) {
+                    Some(BridgeAction::Set(indices)) => indices,
+                    _ => return Err("invalid mulligan path".into()),
+                };
                 c.submit(&mut opening, path)?;
+                Self::record_slot_trace(slot, TraceEntry::Mulligan(chosen));
                 if matches!(opening.advance(), OpeningProgress::Mulligan { .. }) {
                     State::Mulligan(opening, rules)
                 } else {
@@ -1943,7 +1975,7 @@ impl EnvPool {
                 }
             }
             State::Main(mut s, r) => {
-                let p = slot.history.step(
+                let (p, action) = slot.history.step_with_action(
                     &mut s,
                     r,
                     pack,
@@ -1951,6 +1983,7 @@ impl EnvPool {
                     Self::opponent_for(catalog, visibility, &slot.decks, r.actor),
                     path,
                 )?;
+                Self::record_slot_trace(slot, TraceEntry::Action(action));
                 State::advance(s, p)
             }
             State::Finished(_) => {

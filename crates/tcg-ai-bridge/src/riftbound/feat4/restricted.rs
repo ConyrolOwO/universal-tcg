@@ -142,9 +142,12 @@ impl EnvPool {
                 state: State::Main(Box::new(fork), *request),
                 history,
                 first: source.first,
+                fixed_first: source.fixed_first,
                 decks,
+                opening_seed: source.opening_seed,
                 seed: world_seed,
                 personas: [0, 0],
+                trace: None,
             };
 
             let actual = Self::decision_for(pack, catalog, visibility, fold_runes, &slot)?;

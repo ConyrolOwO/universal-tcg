@@ -697,3 +697,299 @@ def test_distill_cold_resume_stage2_hotstart_and_heterogeneous_eval_e2e(
     assert panel_res["error_games"] == 0 and panel_res["cap_games"] == 0
     assert panel_res["panel"]["clusters"] == 1 and panel_res["panel"]["games_per_arm"] == 2
     assert panel_res["mirror"]["clusters"] == 1 and panel_res["mirror"]["games"] == 2
+
+
+def test_v7_p4_trans28_bc_loss_reranked_top1_and_teacher_registry(packed_world, tmp_path):
+    """验证 V7 §9.4 教师注册表校验、§9.5 trans28.v1 重排蒸馏损失、delta_l2 梯度与重排后 Top-1 统计"""
+    card_ids = [f"c_{i}" for i in range(16)]
+    table = load_aligned_card_features(card_ids, fallback_emb_dim=1024)
+    cfg = V4ModelConfig.tiny(
+        d_model=64,
+        d_ff=128,
+        nhead=4,
+        encoder_layers=2,
+        decoder_layers=1,
+        card_id_dropout=0.0,
+        transition_dim=28,
+    )
+    torch.manual_seed(31)
+    student = V4Model(cfg, table).train()
+    # 给 reranker.out 注入显著非零权重，使 delta 真正改写路径排序并验证重排后 CE / Top-1 / delta_l2。
+    with torch.no_grad():
+        student.decoder.reranker.out.weight.fill_(0.25)
+
+    paths0 = [(_v(1), _STOP), (_v(5), _p(5, viewer=0), _STOP), (_v(5), _p(6, viewer=0), _STOP)]
+    paths1 = [(_v(1), _STOP), (_v(5), _p(5, viewer=1), _STOP), (_v(5), _p(6, viewer=1), _STOP)]
+    seqs0, offs0, masks0 = _build_tree_csr(paths0)
+    seqs1, offs1, masks1 = _build_tree_csr(paths1)
+    tf0 = np.asarray([[0.0] * 28, [3.0] * 28, [-2.0] * 28], dtype=np.float16)
+    tf1 = np.asarray([[1.0] * 28, [-1.0] * 28, [0.5] * 28], dtype=np.float16)
+    probs0 = np.asarray([0.1, 0.8, 0.1], dtype=np.float32)
+    probs1 = np.asarray([0.7, 0.2, 0.1], dtype=np.float32)
+
+    rec0 = distill_mod.split_exhaustive_obs_to_records(
+        packed_world(n=10, viewer=0),
+        seqs0,
+        offs0,
+        masks0,
+        [True],
+        {0: probs0},
+        transition_feat=tf0,
+        trans_valid=np.asarray([True]),
+    )[0]
+    rec1 = distill_mod.split_exhaustive_obs_to_records(
+        packed_world(n=11, viewer=1),
+        seqs1,
+        offs1,
+        masks1,
+        [True],
+        {0: probs1},
+        transition_feat=tf1,
+        trans_valid=np.asarray([False]),
+    )[0]
+    assert rec0.trans_valid is True and rec1.trans_valid is False
+    assert rec0.transition_feat is not None and rec0.transition_feat.shape == (3, 28)
+
+    items = [
+        distill_mod.DistillItem(record=rec0, value_target=1.0, is_specialist_seat=True),
+        distill_mod.DistillItem(record=rec1, value_target=0.4, is_specialist_seat=False),
+    ]
+    loss_t, metrics, grp = distill_mod.run_student_distill_step(
+        student,
+        items,
+        device=torch.device("cpu"),
+        value_weight=0.25,
+        z_weight=1e-4,
+        delta_l2_weight=1e-4,
+    )
+    assert "delta_l2" in metrics and metrics["delta_l2"] > 0.0
+    assert "delta_abs_mean" in metrics and metrics["delta_abs_mean"] > 0.0
+    assert (grp["base_ce_sum"] + grp["spec_ce_sum"]) / 2.0 == pytest.approx(metrics["nll"], abs=1e-5)
+    assert (grp["base_top1_sum"] + grp["spec_top1_sum"]) / 2.0 == pytest.approx(metrics["top1_path_acc"], abs=1e-5)
+
+    loss_t.backward()
+    assert student.decoder.reranker.out.weight.grad is not None
+    assert float(student.decoder.reranker.out.weight.grad.abs().sum().item()) > 0.0
+
+    # 验证 TeacherRouter.label_records 在 trans28.v1 教师下使用 reranker 产出与 score_sequences 一致的软分布。
+    teacher = V4Model(cfg, table).eval()
+    with torch.no_grad():
+        teacher.decoder.reranker.out.weight.fill_(0.3)
+    router = distill_mod.TeacherRouter(teacher, {8: teacher})
+    probs_out, _v_out, keys = router.label_records([rec0, rec1], [8, 0], device=torch.device("cpu"))
+    assert keys == [8, -1]
+    w0 = adapt_batch(distill_mod.merge_frame_records_to_obs([rec0]), device="cpu", config=cfg)
+    with torch.no_grad():
+        enc0 = teacher.encode(w0)
+        ref_lp0 = teacher.decoder.score_sequences(
+            enc0,
+            seqs0,
+            offs0,
+            masks0,
+            transition_feat=torch.from_numpy(tf0),
+            trans_valid=torch.tensor([True]),
+        ).log_pi
+    np.testing.assert_allclose(probs_out[0], torch.softmax(ref_lp0, dim=0).numpy(), rtol=1e-6, atol=1e-6)
+
+    # 验证 V7 §9.4 teachers_g1.json 解析及异常硬拒绝。
+    c_sha = compute_card_ids_sha256(card_ids)
+    e_sha = hashlib.sha256(table.frozen_embeddings.contiguous().numpy()).hexdigest()
+    meta = {"card_ids_sha256": c_sha, "embedding_sha256": e_sha}
+    base_f = tmp_path / "m1star.inference.safetensors"
+    b12_f = tmp_path / "b12.inference.safetensors"
+    b05_f = tmp_path / "b05.inference.safetensors"
+    save_v4_inference_safetensors(base_f, teacher, card_ids=card_ids, **meta)
+    save_v4_inference_safetensors(b12_f, teacher, card_ids=card_ids, **meta)
+    save_v4_inference_safetensors(b05_f, teacher, card_ids=card_ids, **meta)
+    deck_ids = [f"deck-{i}" for i in range(36)]
+    deck_ids[3] = "budapest-05"
+    deck_ids[8] = "budapest-12"
+    reg_path = tmp_path / "teachers_g1.json"
+    reg_payload = {
+        "schema": "v7-teachers/1",
+        "gen": 1,
+        "base": {
+            "path": base_f.name,
+            "sha256": distill_mod.sha256_file(base_f),
+            "feature_set": ["feat4", "trans28.v1"],
+        },
+        "teachers": {
+            "budapest-12": {
+                "path": b12_f.name,
+                "sha256": distill_mod.sha256_file(b12_f),
+                "feature_set": ["feat4", "trans28.v1"],
+            },
+            "budapest-05": {
+                "path": b05_f.name,
+                "sha256": distill_mod.sha256_file(b05_f),
+                "feature_set": ["feat4", "trans28.v1"],
+            },
+        },
+    }
+    reg_path.write_text(json.dumps(reg_payload), encoding="utf-8")
+    p_base, s_base, s_specs, exp_fs = distill_mod.parse_teacher_registry(reg_path, deck_ids)
+    assert p_base == base_f.resolve()
+    assert s_base == distill_mod.sha256_file(base_f)
+    assert set(s_specs.keys()) == {3, 8}
+    assert exp_fs[8] == ["feat4", "trans28.v1"]
+
+    bad_schema = tmp_path / "bad_schema.json"
+    bad_schema.write_text(json.dumps({**reg_payload, "schema": "v6"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="v7-teachers/1"):
+        distill_mod.parse_teacher_registry(bad_schema, deck_ids)
+
+
+def test_v7_p4_trans28_warmstart_registry_distill_e2e(ext, pack_path, decks_dir, tmp_path, monkeypatch):
+    """实包端到端验证 V7 Gen-1 P4：teachers_g1.json + trans28.v1 热启动零误差自检 + D1/D2 + 抽测与续训"""
+    monkeypatch.setattr(distill_mod, "bridge", lambda **kw: ext)
+
+    pool = ext.Feat4EnvPool(pack_path, decks_dir, 1, known_to_viewer=True, enable_transition=True)
+    card_ids = list(pool.card_ids)
+    deck_ids = list(pool.deck_ids)
+    table = load_aligned_card_features(card_ids, struct_features=pool.card_struct_features(), fallback_emb_dim=1024)
+    c_sha = compute_card_ids_sha256(card_ids)
+    e_sha = hashlib.sha256(table.frozen_embeddings.contiguous().numpy()).hexdigest()
+    meta = {"card_ids_sha256": c_sha, "embedding_sha256": e_sha}
+
+    small_b_cfg = V4ModelConfig.tiny(
+        d_model=64,
+        d_ff=128,
+        nhead=4,
+        encoder_layers=2,
+        decoder_layers=1,
+        transition_dim=28,
+    )
+    torch.manual_seed(301)
+    m1_star = V4Model(small_b_cfg, table).eval()
+    with torch.no_grad():
+        m1_star.decoder.reranker.out.weight.normal_(0.0, 0.05)
+    m1_path = tmp_path / "M1_star_pureB.inference.safetensors"
+    save_v4_inference_safetensors(m1_path, m1_star, card_ids=card_ids, **meta)
+
+    torch.manual_seed(302)
+    b12_spec = V4Model(small_b_cfg, table).eval()
+    with torch.no_grad():
+        b12_spec.decoder.reranker.out.weight.normal_(0.0, 0.05)
+    b12_path = tmp_path / "b12.inference.safetensors"
+    save_v4_inference_safetensors(b12_path, b12_spec, card_ids=card_ids, **meta)
+
+    torch.manual_seed(303)
+    b05_spec = V4Model(small_b_cfg, table).eval()
+    with torch.no_grad():
+        b05_spec.decoder.reranker.out.weight.normal_(0.0, 0.05)
+    b05_path = tmp_path / "b05.inference.safetensors"
+    save_v4_inference_safetensors(b05_path, b05_spec, card_ids=card_ids, **meta)
+
+    reg_path = tmp_path / "teachers_g1.json"
+    reg_path.write_text(
+        json.dumps(
+            {
+                "schema": "v7-teachers/1",
+                "gen": 1,
+                "base": {
+                    "path": str(m1_path),
+                    "sha256": distill_mod.sha256_file(m1_path),
+                    "feature_set": ["feat4", "trans28.v1"],
+                },
+                "teachers": {
+                    "budapest-12": {
+                        "path": str(b12_path),
+                        "sha256": distill_mod.sha256_file(b12_path),
+                        "feature_set": ["feat4", "trans28.v1"],
+                    },
+                    "budapest-05": {
+                        "path": str(b05_path),
+                        "sha256": distill_mod.sha256_file(b05_path),
+                        "feature_set": ["feat4", "trans28.v1"],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        distill_mod,
+        "build_student_config",
+        lambda tier, *, card_id_dropout=0.1: replace(small_b_cfg, card_id_dropout=card_id_dropout, transition_dim=0),
+    )
+
+    out_dir = tmp_path / "p4_run"
+    assert "budapest-12" in deck_ids and "budapest-05" in deck_ids
+    common_p4 = [
+        "--out-dir",
+        str(out_dir),
+        "--pack",
+        pack_path,
+        "--decks",
+        decks_dir,
+        "--teacher-registry",
+        str(reg_path),
+        "--tier",
+        "tiny",
+        "--deck-weight",
+        "3.0",
+        "--d1-frames",
+        "64",
+        "--num-envs",
+        "1",
+        "--unroll-steps",
+        "16",
+        "--batch-size",
+        "4",
+        "--min-buffer-frames",
+        "4",
+        "--buffer-capacity",
+        "256",
+        "--max-replay",
+        "2",
+        "--eval-every-frames",
+        "160",
+        "--eval-pairs",
+        "2",
+        "--eval-envs",
+        "2",
+        "--early-stop-winrate",
+        "0.0",
+        "--snapshot-every-steps",
+        "2",
+        "--checkpoint-every-steps",
+        "2",
+        "--log-interval",
+        "1",
+        "--payment-version",
+        "2",
+        "--suppress-basic-runes",
+        "--fold-equivalent-runes",
+        "--device",
+        "cpu",
+    ]
+    distill_mod.main([*common_p4, "--init-student", str(m1_path), "--enable-transition", "--total-frames", "360"])
+    summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["global_step"] >= 1
+    assert summary["counters"]["error_games"] == 0
+    assert summary["last_eval"] is not None
+    assert summary["last_eval"]["eval_error_games"] == 0
+    assert summary["early_stopped"] is False
+    inf_path = out_dir / "tiny_route.inference.safetensors"
+    with safe_open(str(inf_path), framework="pt") as reader:
+        inf_meta = dict(reader.metadata() or {})
+    assert json.loads(inf_meta["feature_set"]) == ["feat4", "trans28.v1"]
+    assert inf_meta["parent_sha256"] == distill_mod.sha256_file(m1_path)
+    metric_rows = [
+        json.loads(line)
+        for line in (out_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert metric_rows and all("delta_l2" in r for r in metric_rows)
+
+    # 验证不传 --enable-transition 时从 latest.pt 续训仍自动恢复 trans28.v1 与 parent_sha256。
+    distill_mod.main([*common_p4, "--resume", str(out_dir / "latest.pt"), "--total-frames", "520"])
+    summary2 = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary2["global_step"] >= summary["global_step"]
+    assert summary2["collected_frames"] >= 520
+    assert summary2["counters"]["error_games"] == 0
+    with safe_open(str(inf_path), framework="pt") as reader:
+        inf_meta2 = dict(reader.metadata() or {})
+    assert json.loads(inf_meta2["feature_set"]) == ["feat4", "trans28.v1"]
+    assert inf_meta2["parent_sha256"] == distill_mod.sha256_file(m1_path)

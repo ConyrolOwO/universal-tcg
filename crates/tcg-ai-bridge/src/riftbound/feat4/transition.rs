@@ -37,7 +37,7 @@ pub struct TransitionBatch {
 }
 
 impl TransitionBatch {
-    pub(super) fn push(&mut self, rows: Option<Vec<Features>>, count: usize) {
+    pub(crate) fn push(&mut self, rows: Option<Vec<Features>>, count: usize) {
         self.valid.push(rows.is_some());
         if let Some(rows) = rows {
             debug_assert_eq!(rows.len(), count);
@@ -71,13 +71,13 @@ impl Default for TransitionBudget {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Config {
+pub(crate) struct Config {
     budget: TransitionBudget,
     markers: Placeholders,
 }
 
 impl Config {
-    pub(super) fn new(pack: &LoadedPack, budget: TransitionBudget) -> Result<Self, String> {
+    pub(crate) fn new(pack: &LoadedPack, budget: TransitionBudget) -> Result<Self, String> {
         if budget.max_branch == 0 || budget.max_leaves == 0 || budget.max_sim_steps == 0 {
             return Err("transition branch, leaves and steps must be positive".into());
         }
@@ -87,11 +87,11 @@ impl Config {
         })
     }
 
-    pub(super) fn accepts(&self, paths: usize) -> bool {
+    pub(crate) fn accepts(&self, paths: usize) -> bool {
         (2..=self.budget.max_paths).contains(&paths)
     }
 
-    pub(super) fn evaluate(
+    pub(crate) fn evaluate(
         &self,
         pack: &LoadedPack,
         live: &Session,
@@ -709,14 +709,8 @@ impl Search<'_> {
                 };
                 tapered.max(2)
             };
-            let mut actions = continuations(
-                next,
-                self.pack,
-                request,
-                schema,
-                candidates,
-                branch_limit,
-            );
+            let mut actions =
+                continuations(next, self.pack, request, schema, candidates, branch_limit);
             if actions.is_empty() {
                 leaf(next, trail, Stop::Capped)?;
                 continue;
@@ -813,8 +807,8 @@ fn continuations(
     candidates: &[CandidateAction],
     limit: usize,
 ) -> Vec<BridgeAction> {
-    let rune_payment =
-        is_rune_payment_phase(req.phase) || all_candidates_are_runes(session, pack, req.actor, candidates);
+    let rune_payment = is_rune_payment_phase(req.phase)
+        || all_candidates_are_runes(session, pack, req.actor, candidates);
     match schema {
         ChoiceSchema::Option => {
             let mut out: Vec<BridgeAction> = candidates

@@ -1411,7 +1411,10 @@ fn projected_ballots_round_trip_every_codec_leaf() {
             Some([0x208, acts[n].aux, 0])
         );
         let owner_def = both.world.tokens[detail.index].header.definition.unwrap() as usize;
-        println!("ACTIVATION_SLOT {} {}", acts[n].aux, pack.card_ids[owner_def]);
+        println!(
+            "ACTIVATION_SLOT {} {}",
+            acts[n].aux, pack.card_ids[owner_def]
+        );
         assert_eq!(opposite.encode(&args[1 - n]), Some(path));
     }
 

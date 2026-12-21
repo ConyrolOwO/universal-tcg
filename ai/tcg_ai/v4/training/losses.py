@@ -130,6 +130,12 @@ def compute_v4_bc_loss_from_actions(
     value_smoothing: float = 0.0,
     value_mask: Tensor | None = None,
     z_weight: float = 1e-4,
+    frame_offsets: np.ndarray | None = None,
+    transition_feat: Tensor | np.ndarray | None = None,
+    trans_valid: Tensor | np.ndarray | None = None,
+    delta_l2_weight: float = 0.0,
+    detach_reranker_z: bool = False,
+    per_frame_out: dict[str, Tensor] | None = None,
 ) -> TrainingLoss:
     """用预打包 `ActionBatch` 执行软/硬分布 Stage 1 行为克隆与公开胜率监督
 
@@ -145,12 +151,18 @@ def compute_v4_bc_loss_from_actions(
         value_smoothing: 仅作用于训练期 BCE 目标的温和标签平滑（如 0.04），抑制单分片组价值背题。
         value_mask: 可选布尔掩码 `[B]`，仅对选中子集帧反传公开价值损失以稀释单局 200 帧重复标签。
         z_weight: 配分函数平方惩罚系数。
+        frame_offsets: 启用 `trans28.v1` 重排时所需的 CPU 帧到路径边界 `[B+1]`。
+        transition_feat: 可选公开过渡摘要 `[K, 28]`。
+        trans_valid: 与摘要配套的帧有效位 `[B]`。
+        delta_l2_weight: 有效重排帧上 `Δ^2` 的 L2 正则系数（V7 §9.5 默认 `1e-4`）。
+        detach_reranker_z: 仅阻断重排支路到解码器的梯度（新模块预热可选）。
+        per_frame_out: 可选输出字典；传入时零额外前向填入断开梯度的 `frame_ce`、`frame_top1` 与 `frame_brier`。
 
     Returns:
         含策略、公开价值、教师最大概率路径的精确 Top-1 与原始无平滑 Brier 指标的 `TrainingLoss`。
 
     Raises:
-        ValueError: 多路径缺少归一 `teacher_probs`、分布未归一或超参越界。
+        ValueError: 多路径缺少归一 `teacher_probs`、分布未归一、重排输入缺失或超参越界。
     """
     if teacher_probs is None and not actions.aligned:
         raise ValueError("multi-path ActionBatch requires normalized teacher_probs")
@@ -160,13 +172,32 @@ def compute_v4_bc_loss_from_actions(
         or value_weight < 0.0
         or not 0.0 <= value_smoothing < 0.5
         or z_weight < 0.0
+        or delta_l2_weight < 0.0
     ):
         raise ValueError("invalid Stage 1 BC regularization hyperparameters")
 
-    world = model.encode(batch)
-    frame_index = None if actions.aligned else actions.frames
-    logits = model.decoder(world.h, world.valid, frame_index, actions.targets)
-    scores = model.decoder._scores(logits, actions, len(world.h))
+    has_transition = transition_feat is not None or trans_valid is not None
+    if model.decoder.reranker is not None and has_transition:
+        if frame_offsets is None or transition_feat is None or trans_valid is None:
+            raise ValueError("frame_offsets, transition_feat and trans_valid must be supplied together")
+        if label_smoothing > 0.0:
+            raise ValueError("label_smoothing is unsupported when transition reranker is active")
+        world = model.encode(batch)
+        logits, scores = model.decoder.score_batch(
+            world,
+            actions,
+            frame_offsets,
+            transition_feat=transition_feat,
+            trans_valid=trans_valid,
+            detach_z=detach_reranker_z,
+        )
+    else:
+        if model.decoder.reranker is not None and not has_transition and delta_l2_weight > 0.0:
+            raise ValueError("reranker model with delta_l2_weight > 0 requires transition inputs")
+        world = model.encode(batch)
+        frame_index = None if actions.aligned else actions.frames
+        logits = model.decoder(world.h, world.valid, frame_index, actions.targets)
+        scores = model.decoder._scores(logits, actions, len(world.h))
 
     probs = torch.ones_like(scores.log_pi) if teacher_probs is None else _vector(teacher_probs, scores.log_pi)
     mass = torch.zeros_like(world.v_pub_logit).index_add(0, scores.frames, probs)
@@ -215,6 +246,19 @@ def compute_v4_bc_loss_from_actions(
             public_bce = world.v_pub_logit.float().sum() * 0.0
     public = value_weight * public_bce
 
+    extra_diagnostics: dict[str, Tensor] = {}
+    delta_reg = policy.new_zeros(())
+    if scores.delta is not None:
+        valid_tv = torch.as_tensor(trans_valid, dtype=torch.bool, device=scores.delta.device)
+        path_mask = valid_tv[scores.frames]
+        valid_paths = path_mask.float().sum().clamp_min(1.0)
+        delta_f = scores.delta.float()
+        delta_l2 = delta_f.square().masked_fill(~path_mask, 0.0).sum() / valid_paths
+        delta_abs = delta_f.detach().abs().masked_fill(~path_mask, 0.0).sum() / valid_paths
+        delta_reg = delta_l2_weight * delta_l2
+        extra_diagnostics["delta_l2"] = delta_l2
+        extra_diagnostics["delta_abs_mean"] = delta_abs
+
     with torch.no_grad():
         if actions.aligned:
             top_idx = torch.arange(scores.num_frames, device=logits.device)
@@ -239,7 +283,24 @@ def compute_v4_bc_loss_from_actions(
         leg_top = legal[top_idx]
         step_hit = (pred == tgt_top) & val_top
         step_acc = step_hit.float().sum() / val_top.float().sum().clamp_min(1.0)
-        path_hit = ((pred == tgt_top) | ~val_top).all(dim=-1)
+        if scores.delta is not None:
+            if actions.aligned:
+                path_hit = torch.ones(scores.num_frames, dtype=torch.bool, device=logits.device)
+            else:
+                max_s = torch.full((scores.num_frames,), -torch.inf, device=logits.device, dtype=scores.log_pi.dtype)
+                max_s.scatter_reduce_(0, scores.frames, scores.log_pi, reduce="amax", include_self=True)
+                is_stu_max = scores.log_pi >= (max_s[scores.frames] - 1e-7)
+                stu_top = torch.full((scores.num_frames,), sentinel, device=logits.device, dtype=torch.long)
+                stu_top.scatter_reduce_(
+                    0,
+                    scores.frames,
+                    torch.where(is_stu_max, path_ids, sentinel),
+                    reduce="amin",
+                    include_self=True,
+                )
+                path_hit = stu_top == top_idx
+        else:
+            path_hit = ((pred == tgt_top) | ~val_top).all(dim=-1)
         path_acc = path_hit.float().mean()
         non_forced = ((leg_top.sum(dim=-1) > 1) & val_top).any(dim=-1)
         nf_count = non_forced.float().sum()
@@ -249,9 +310,16 @@ def compute_v4_bc_loss_from_actions(
             path_acc,
         )
         v_probs = world.v_pub_logit.float().sigmoid()
-        brier = (v_probs - raw_targets).square().mean()
+        frame_brier = (v_probs - raw_targets).square()
+        brier = frame_brier.mean()
+        if per_frame_out is not None:
+            frame_ce = torch.zeros(scores.num_frames, dtype=torch.float32, device=logits.device)
+            frame_ce.index_add_(0, scores.frames, -(probs * scores.log_pi.detach().float()))
+            per_frame_out["frame_ce"] = frame_ce
+            per_frame_out["frame_top1"] = path_hit.float()
+            per_frame_out["frame_brier"] = frame_brier
 
-    return _result(
+    res = _result(
         policy,
         public,
         policy.new_zeros(()),
@@ -264,7 +332,14 @@ def compute_v4_bc_loss_from_actions(
         top1_non_forced_acc=nf_acc,
         non_forced_frames=nf_count,
         v_pub_brier=brier,
+        **extra_diagnostics,
     )
+    if scores.delta is not None and delta_l2_weight > 0.0:
+        total = res.loss + delta_reg
+        metrics = dict(res.metrics)
+        metrics["loss"] = float(total.detach().float().item())
+        return TrainingLoss(total, res.loss_policy, res.loss_v_pub, res.loss_v_priv, metrics)
+    return res
 
 
 @torch.no_grad()

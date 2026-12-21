@@ -1,4 +1,4 @@
-//! Text rendering of the existing acting-seat observation and legal ballot.
+//! Text rendering of a seat's observation and its own legal ballot.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,8 +10,9 @@ use tcg_core::{
 use tcg_ir::eval::ExprHost;
 use tcg_riftbound::{
     deployment::OptionalDeploymentAnswer,
-    duel::{PublicChainItemKind, PublicPromptContext},
+    duel::{InformationEvent, PublicChainItemKind, PublicPromptContext},
     hidden::HiddenBackHandle,
+    predict::PredictActionKind,
     setup::READY,
     spells::{
         SELECT_CHAIN_SPELL, SELECT_ORDERED_DESTINATION, SPELL_CHOOSE_ZONE, SPELL_REPEAT_PAY_ACTION,
@@ -23,6 +24,10 @@ use tcg_riftbound::{
 
 use super::*;
 
+#[cfg(test)]
+#[path = "disclosure_tests.rs"]
+mod disclosure_tests;
+
 const SPLIT_AMOUNT: u16 = 0x285;
 const OVERFLOW_AMOUNT: u16 = 0x348;
 const CHOOSE_REPLAY_DESTINATION: u16 = 0x27f;
@@ -31,21 +36,57 @@ const TOKEN_DESTINATION_ACTION: u16 = 261;
 impl RiftboundEnvPoolCore {
     /// Describe an active slot using only the current actor's projected information.
     pub fn describe_public_slot(&self, slot_id: usize) -> Result<String, String> {
+        self.describe_public_slot_for(slot_id, None)
+    }
+
+    /// Project a single seat. Missing or out-of-range seats follow the current actor.
+    pub fn describe_public_slot_for(
+        &self,
+        slot_id: usize,
+        viewer_override: Option<usize>,
+    ) -> Result<String, String> {
         let slot = self
             .slots
             .get(slot_id)
             .ok_or_else(|| format!("slot index out of range: {slot_id}"))?;
-        if let (Some(opening), Some(pending)) = (&slot.opening, slot.pending_mulligan) {
-            return super::opening::describe_opening_slot(slot, self.pack, opening, pending);
+        let seats = [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()];
+        let viewer_override = viewer_override.and_then(|index| seats.get(index).copied());
+        if let (Some(opening), Some((actor, request_id))) = (&slot.opening, slot.pending_mulligan) {
+            // The opening renderer uses its first seat for both observe() and
+            // active_seat. Observe as the viewer, then restore the real actor.
+            let viewer = viewer_override.unwrap_or(actor);
+            let text = super::opening::describe_opening_slot(
+                slot,
+                self.pack,
+                opening,
+                (viewer, request_id),
+            )?;
+            let mut description: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            description["viewer_seat"] = json!(viewer.index());
+            description["active_seat"] = json!(actor.index());
+            description["information_events"] = json!([]);
+            description["known_deck_positions"] = json!([]);
+            for index in 0..seats.len() {
+                description["zones"][index]["visible_hand"] = json!([]);
+            }
+            if viewer != actor {
+                description["request_id"] = Value::Null;
+                description["choice_schema"] = Value::Null;
+                description["candidates"] = json!([]);
+                description["set_prefix_legality"] = Value::Null;
+                description["prompt_context"] = Value::Null;
+            }
+            return Ok(description.to_string());
         }
         let session = slot.session.as_ref().ok_or("slot not initialized")?;
         let duel = session.duel();
-        let request = slot.pending.filter(|_| !slot.done);
-        let viewer = request.map_or_else(|| duel.turn().active(), |req| req.actor);
+        let pending = slot.pending.filter(|_| !slot.done);
+        let viewer = viewer_override
+            .unwrap_or_else(|| pending.map_or_else(|| duel.turn().active(), |req| req.actor));
+        let request = pending.filter(|req| req.actor == viewer);
         let view = session
             .observe(viewer)
             .ok_or("public observation unavailable")?;
-        let seats = [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()];
         let zones = duel.zones();
         let pack = self.pack;
         let mut labels = HashMap::new();
@@ -94,8 +135,7 @@ impl RiftboundEnvPoolCore {
             })
             .collect::<Vec<_>>();
 
-        // A name or object reference must originate in a projected card. Opponent
-        // hands and unexposed deck cards never participate in reference resolution.
+        // Only hands and deck candidates projected to this viewer may resolve.
         let visible = PublicCards::new(duel, &view, viewer, pack, request, &labels);
         let resources = seats.map(|seat| {
             let value = public_resource_summary(duel, pack, zones, &view, seat);
@@ -113,9 +153,15 @@ impl RiftboundEnvPoolCore {
                     .owned(seat, kind)
                     .and_then(|zone| view.zone_total(zone))
             };
+            let visible_hand = if seat != viewer {
+                visible.zone_cards(&view, zones.owned(seat, SeatZone::Hand), false)
+            } else {
+                Vec::new()
+            };
             json!({
                 "seat": seat.index(),
                 "hand_count": count(SeatZone::Hand),
+                "visible_hand": visible_hand,
                 "deck_count": count(SeatZone::Deck),
                 "rune_deck_count": count(SeatZone::RuneDeck),
                 "discard": visible.zone_cards(&view, zones.owned(seat, SeatZone::Trash), false),
@@ -125,11 +171,7 @@ impl RiftboundEnvPoolCore {
                 "runes": visible.zone_cards(&view, zones.owned(seat, SeatZone::Runes), false),
             })
         });
-        let hand = if request.is_some() {
-            visible.zone_cards(&view, zones.owned(viewer, SeatZone::Hand), false)
-        } else {
-            Vec::new()
-        };
+        let hand = visible.zone_cards(&view, zones.owned(viewer, SeatZone::Hand), false);
         let mut board: Vec<_> = duel
             .battlefield_control()
             .iter()
@@ -141,23 +183,27 @@ impl RiftboundEnvPoolCore {
             )
             .flat_map(|zone| visible.zone_cards(&view, Some(zone), true))
             .collect();
-        board.extend(
-            view.hidden_backs()
-                .filter(|back| back.actor != viewer)
-                .map(|back| {
-                    let handle = match back.handle {
-                        HiddenBackHandle::Prior(handle) => format!("back:prior:{}", handle.get()),
-                        HiddenBackHandle::Placed(handle) => format!("back:placed:{handle}"),
-                    };
-                    json!({
-                        "hidden_back": true, "handle": handle, "name": "hidden_back",
-                        "owner": back.actor.index(), "controller": back.actor.index(),
-                        "zone_id": back.site.0, "zone": labels.get(&back.site),
-                    })
-                }),
-        );
-        // Own facedown cards have a projected handle for legal reveal choices,
-        // but the text board displays only their backs as well.
+        // Preserve the same public back identity before, during and after a grant.
+        board.extend(view.hidden_cards_with_faces().map(|observed| {
+            let back = observed.back;
+            let handle = match back.handle {
+                HiddenBackHandle::Prior(handle) => format!("back:prior:{}", handle.get()),
+                HiddenBackHandle::Placed(handle) => format!("back:placed:{handle}"),
+            };
+            let mut card = observed.face.map_or_else(
+                || json!({"name": "hidden_back"}),
+                |def| describe_face(pack, def),
+            );
+            card["hidden_back"] = json!(true);
+            card["revealed_to_viewer"] = json!(observed.face.is_some());
+            card["handle"] = json!(handle);
+            card["owner"] = json!(back.actor.index());
+            card["controller"] = json!(back.actor.index());
+            card["zone_id"] = json!(back.site.0);
+            card["zone"] = json!(labels.get(&back.site));
+            card
+        }));
+        // Own facedown cards retain their action handles and the host site's label.
         let extra = zones.additional_battlefield(duel.world());
         board.extend(
             zones
@@ -173,13 +219,34 @@ impl RiftboundEnvPoolCore {
                         .map(move |card| (site, card))
                 })
                 .map(|(site, card)| {
-                    json!({
-                        "hidden_back": true, "handle": card.handle.get(), "name": "hidden_back",
-                        "owner": card.owner.index(), "controller": card.controller.index(),
-                        "zone_id": site.0, "zone": labels.get(&site),
-                    })
+                    let mut face = visible.describe(card, false);
+                    face["hidden_back"] = json!(true);
+                    face["revealed_to_viewer"] = json!(true);
+                    face["zone_id"] = json!(site.0);
+                    face["zone"] = json!(labels.get(&site));
+                    face
                 }),
         );
+
+        let information_events = view
+            .information_events()
+            .enumerate()
+            .map(|(seq, event)| describe_information_event(pack, seq, event))
+            .collect::<Vec<_>>();
+        let known_deck_positions = view
+            .known_deck_positions()
+            .into_iter()
+            .filter_map(|p| {
+                let card = view
+                    .cards_in(p.zone)?
+                    .iter()
+                    .find(|c| c.handle == p.handle)?;
+                let mut face = describe_face(pack, card.definition);
+                face["seat"] = json!(card.owner.index());
+                face["slot"] = json!(p.slot);
+                Some(face)
+            })
+            .collect::<Vec<_>>();
 
         let priority = duel.turn().priority();
         let chain = view
@@ -218,9 +285,14 @@ impl RiftboundEnvPoolCore {
         let recent_history = slot.history.iter().rev().take(MAX_HISTORY).rev().map(|event| {
             let card = event.public_card_def_idx.checked_sub(CARD_ID_OFFSET)
                 .map(|id| CardDefId(u32::from(id)));
+            // The numeric code would also disclose the other player's private Predict decision.
+            let private_predict = event.actor_seat != viewer.index()
+                && [PredictActionKind::Keep as u16, PredictActionKind::Recycle as u16]
+                    .contains(&event.action_kind);
             json!({
                 "turn": event.turn, "actor_seat": event.actor_seat, "phase_code": event.phase_code,
-                "action_kind": action_name(event.action_kind), "kind_code": event.action_kind,
+                "action_kind": action_name(event.action_kind),
+                "kind_code": (!private_predict).then_some(event.action_kind),
                 "card_id": card.map(|def| card_slug(pack, def)),
                 "name": card.map(|def| card_name(pack, def)),
                 "energy": card.is_some().then_some(event.energy_cost),
@@ -243,7 +315,8 @@ impl RiftboundEnvPoolCore {
         });
         Ok(json!({
             "done": slot.done, "winner_seat": slot.winner_seat,
-            "active_seat": request.map(|req| req.actor.index()),
+            "active_seat": pending.map(|req| req.actor.index()),
+            "viewer_seat": viewer.index(),
             "request_id": request.map(|req| req.request.get()),
             "turn_seat": view.active.index(), "turn": view.turn, "phase": format!("{:?}", view.phase),
             "window": format!("{:?}", priority.window()),
@@ -252,6 +325,7 @@ impl RiftboundEnvPoolCore {
             "total_decisions": slot.total_decisions,
             "scores": view.points, "resources": resources, "zones": seat_zones, "hand": hand,
             "board": board, "battlefields": battlefields, "chain": chain,
+            "information_events": information_events, "known_deck_positions": known_deck_positions,
             "showdown": showdown, "recent_history": recent_history,
             "choice_schema": schema, "prompt_context": prompt_context,
             "candidates": candidates, "set_prefix_legality": prefix,
@@ -315,6 +389,36 @@ impl RiftboundEnvPoolCore {
     }
 }
 
+fn describe_information_event(pack: &LoadedPack, seq: usize, event: &InformationEvent) -> Value {
+    match event {
+        InformationEvent::HandRevealed(e) => json!({
+            "seq": seq, "kind": "hand_revealed", "item_id": e.item.get(),
+            "player": e.player.index(),
+            "cards": e.cards.iter().map(|&def| describe_face(pack, def)).collect::<Vec<_>>(),
+        }),
+        InformationEvent::HandRevealEnded(e) => json!({
+            "seq": seq, "kind": "hand_reveal_ended", "item_id": e.item.get(),
+            "player": e.player.index(),
+        }),
+        InformationEvent::FacedownViewingGranted(e) => json!({
+            "seq": seq, "kind": "facedown_viewing_granted", "viewer": e.viewer.index(),
+            "player": e.player.index(), "turn": e.turn,
+        }),
+        InformationEvent::DeckTopRevealed { item, player, card }
+        | InformationEvent::InspectedDeckCardRevealed { item, player, card } => {
+            let kind = if matches!(event, InformationEvent::DeckTopRevealed { .. }) {
+                "deck_top_revealed"
+            } else {
+                "inspected_deck_card_revealed"
+            };
+            json!({
+                "seq": seq, "kind": kind, "item_id": item.get(), "player": player.index(),
+                "card": describe_face(pack, *card),
+            })
+        }
+    }
+}
+
 fn describe_prompt<R: RngSource + Clone>(
     visible: &PublicCards<'_, R>,
     context: PublicPromptContext,
@@ -357,6 +461,7 @@ impl<'a, R: RngSource + Clone> PublicCards<'a, R> {
             .into_iter()
             .flat_map(|seat| {
                 [
+                    SeatZone::Hand,
                     SeatZone::Base,
                     SeatZone::Runes,
                     SeatZone::Legend,
@@ -370,7 +475,12 @@ impl<'a, R: RngSource + Clone> PublicCards<'a, R> {
             })
             .chain(duel.battlefield_control().iter().map(|field| field.site))
             .chain([zones.battlefield_cards])
-            .chain(request.and_then(|_| zones.owned(viewer, SeatZone::Hand)))
+            .chain(zones.concealed)
+            .chain(
+                zones
+                    .additional_battlefield(duel.world())
+                    .map(|site| ZoneId(site.0 + 1)),
+            )
             .filter_map(|zone| view.cards_in(zone))
             .flatten()
             .map(|card| (card.handle, card))
@@ -442,12 +552,6 @@ impl<'a, R: RngSource + Clone> PublicCards<'a, R> {
 
     fn describe(&self, card: &ObservedCard, on_board: bool) -> Value {
         let metadata = self.pack.quick_meta(card.definition);
-        let archived = self.pack.view.body.cards.get(card.definition.0 as usize);
-        let card_types = symbol_names(self.pack, "card_type", |id| {
-            archived
-                .and_then(|def| def.card_type_mask.get((id / 64) as usize))
-                .is_some_and(|word| word.to_native() & (1 << (id % 64)) != 0)
-        });
         let keywords = symbol_names(self.pack, "keyword", |id| {
             u8::try_from(id).is_ok_and(|id| card.keywords.contains(id))
         });
@@ -483,7 +587,7 @@ impl<'a, R: RngSource + Clone> PublicCards<'a, R> {
         json!({
             "handle": card.handle.get(), "card_id": card_slug(self.pack, card.definition),
             "name": card_name(self.pack, card.definition), "zone_id": card.anchor.zone.0,
-            "zone": self.labels.get(&card.anchor.zone), "card_types": card_types,
+            "zone": self.labels.get(&card.anchor.zone), "card_types": card_types(self.pack, card.definition),
             "owner": card.owner.index(), "controller": card.controller.index(),
             "ready": card.orientation == READY, "exhausted": card.orientation == EXHAUSTED,
             "energy": metadata.energy, "power": metadata.power, "power_domains": metadata.power_domains,
@@ -491,6 +595,32 @@ impl<'a, R: RngSource + Clone> PublicCards<'a, R> {
             "keywords": keywords, "attached_to": attached_to,
         })
     }
+}
+
+// A disclosed printing has no physical identity, order, or live board stats.
+fn describe_face(pack: &LoadedPack, def: CardDefId) -> Value {
+    let metadata = pack.quick_meta(def);
+    let archived = pack.view.body.cards.get(def.0 as usize);
+    let keywords = symbol_names(pack, "keyword", |id| {
+        archived
+            .and_then(|def| def.keyword_mask.get((id / 64) as usize))
+            .is_some_and(|word| word.to_native() & (1 << (id % 64)) != 0)
+    });
+    json!({
+        "card_id": card_slug(pack, def), "name": card_name(pack, def),
+        "card_types": card_types(pack, def), "keywords": keywords,
+        "energy": metadata.energy, "power": metadata.power, "power_domains": metadata.power_domains,
+        "base_might": metadata.might, "might": metadata.might,
+    })
+}
+
+fn card_types(pack: &LoadedPack, def: CardDefId) -> Vec<&'static str> {
+    let archived = pack.view.body.cards.get(def.0 as usize);
+    symbol_names(pack, "card_type", |id| {
+        archived
+            .and_then(|def| def.card_type_mask.get((id / 64) as usize))
+            .is_some_and(|word| word.to_native() & (1 << (id % 64)) != 0)
+    })
 }
 
 fn card_slug(pack: &LoadedPack, def: CardDefId) -> &str {
@@ -588,15 +718,16 @@ fn describe_ballot<R: RngSource + Clone>(
                 .map(|cost| json!({"energy": cost.energy, "power": cost.power}));
             let destination = (matches!(
                 kind,
-                0x200..=0x202
-                    | 0x205
-                    | 0x207
-                    | 0x291
-                    | SPELL_CHOOSE_ZONE
-                    | CHOOSE_ZONE
-                    | SELECT_ORDERED_DESTINATION
-                    | CHOOSE_REPLAY_DESTINATION
-                    | TOKEN_DESTINATION_ACTION
+                0x200
+                    ..=0x202
+                        | 0x205
+                        | 0x207
+                        | 0x291
+                        | SPELL_CHOOSE_ZONE
+                        | CHOOSE_ZONE
+                        | SELECT_ORDERED_DESTINATION
+                        | CHOOSE_REPLAY_DESTINATION
+                        | TOKEN_DESTINATION_ACTION
             ) || (kind == 0x206 && flags & 8 != 0))
                 .then(|| u8::try_from(aux).ok())
                 .flatten()
@@ -640,6 +771,13 @@ fn describe_ballot<R: RngSource + Clone>(
 
 fn ballot_action_name(kind: u16, phase: SessionPhase) -> &'static str {
     match phase {
+        // 0x22a is also used for destroying a card to pay an object cost.
+        SessionPhase::Priority(PriorityPrompt::RevealedHand { .. }) => "PickRevealedHand",
+        SessionPhase::Priority(PriorityPrompt::Predict { .. }) => match kind {
+            kind if kind == PredictActionKind::Keep as u16 => "PredictKeep",
+            kind if kind == PredictActionKind::Recycle as u16 => "PredictRecycle",
+            _ => action_name(kind),
+        },
         SessionPhase::Priority(PriorityPrompt::ShowOff { .. }) => match kind {
             tcg_riftbound::duel::CHOOSE_SHOW_OFF => "ChooseShowOff",
             tcg_riftbound::duel::SKIP_SHOW_OFF => "SkipShowOff",

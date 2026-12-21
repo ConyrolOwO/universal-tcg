@@ -37,10 +37,21 @@ impl EnvPool {
         for &seed in seeds {
             let mut rng = Rng::from_seed(seed);
             let mut draw = || rng.next_u64().map_err(|e| format!("{e:?}"));
-            let s = plan.submit(&plan.sample(draw()?)?, draw()?)?;
+            let sample_seed = draw()?;
+            let world_seed = draw()?;
+            let assignment = plan.sample(sample_seed)?;
+            let s = plan.submit(&assignment, world_seed)?;
             let mut slot = self.slot(source)?.clone();
             slot.history = r.history.for_search(&s, r.request.actor);
             slot.state = State::Main(Box::new(s), r.request);
+            Self::record_slot_trace(
+                &mut slot,
+                TraceEntry::Overlay {
+                    actor: r.request.actor.index(),
+                    assignment,
+                    world_seed,
+                },
+            );
             staged.push(slot);
         }
         for (target, slot) in self.slots[1..].iter_mut().zip(staged) {
@@ -211,9 +222,12 @@ impl EnvPool {
             state: State::Main(s, r),
             history: PublicHistory::from_opening(),
             first: a,
+            fixed_first: Some(a),
             decks: [deck; 2],
+            opening_seed: seed,
             seed,
             personas: [0; 2],
+            trace: None,
         });
         Ok(might)
     }

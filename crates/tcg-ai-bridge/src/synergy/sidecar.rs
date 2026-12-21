@@ -51,12 +51,8 @@ pub mod syn_bits {
 
     /// Bidirectional causal/structural continuation mask (`TRIGGERS | ENABLES | FETCHES`), excluding
     /// broad non-specific `MODIFIES` stat-aura edges that otherwise match every unit in hand.
-    pub const CAUSAL_SAME_SEAT_RELATIONS: u16 = TRIGGERS_FWD
-        | TRIGGERS_REV
-        | ENABLES_FWD
-        | ENABLES_REV
-        | FETCHES_FWD
-        | FETCHES_REV;
+    pub const CAUSAL_SAME_SEAT_RELATIONS: u16 =
+        TRIGGERS_FWD | TRIGGERS_REV | ENABLES_FWD | ENABLES_REV | FETCHES_FWD | FETCHES_REV;
 
     /// Union of all static directional relation bits (excluding dynamic `NOW` and flags `SPECIFIC`/`LOOP`).
     pub const ANY_STATIC_RELATION: u16 = TRIGGERS_FWD
@@ -337,7 +333,8 @@ impl LoadedSynergySidecar {
         static RAW_CACHE: OnceLock<Mutex<RawCache>> = OnceLock::new();
         static PERM_CACHE: OnceLock<Mutex<PermCache>> = OnceLock::new();
 
-        let key_path = fs::canonicalize(sidecar_path).unwrap_or_else(|_| sidecar_path.to_path_buf());
+        let key_path =
+            fs::canonicalize(sidecar_path).unwrap_or_else(|_| sidecar_path.to_path_buf());
         let base = {
             let mut guard = RAW_CACHE
                 .get_or_init(|| Mutex::new(HashMap::new()))

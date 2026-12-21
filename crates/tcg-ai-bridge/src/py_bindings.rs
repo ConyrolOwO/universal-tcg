@@ -434,10 +434,11 @@ impl PyRiftboundEnvPool {
         Ok(dict)
     }
 
-    /// Return only the current actor's public state and ballot as structured JSON.
-    fn describe_public_slot(&self, slot_id: usize) -> PyResult<String> {
+    /// Return a seat's observation and, only for the acting seat, its ballot.
+    #[pyo3(signature = (slot_id, viewer_seat=None))]
+    fn describe_public_slot(&self, slot_id: usize, viewer_seat: Option<usize>) -> PyResult<String> {
         self.lock_core()?
-            .describe_public_slot(slot_id)
+            .describe_public_slot_for(slot_id, viewer_seat)
             .map_err(PyValueError::new_err)
     }
 

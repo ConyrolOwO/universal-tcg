@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import json
+import pickle
 import sys
 from copy import deepcopy
 from dataclasses import replace
@@ -133,6 +135,9 @@ def test_full_resume_adds_only_reranker(tmp_path, pack_path, decks_dir, monkeypa
     def _collect(*args, **kwargs):
         rollout, stats = collect(*args, **kwargs)
         if saved is None:
+            kwargs["reservoir"].add_game(
+                "seed", [rollout.steps[0][0]], outcomes=[1.0], predictions=[1.0], critical=[False]
+            )
             # 注入一个已知的全让过样本，确保完整断点有非空的辅助头 AdamW 状态。
             kwargs["online_ap_pool"].add(
                 game_id=100,
@@ -188,29 +193,32 @@ def test_full_resume_adds_only_reranker(tmp_path, pack_path, decks_dir, monkeypa
 
     monkeypatch.setattr(train, "_collect_unroll", _collect)
     monkeypatch.setattr(train, "run_chunked_rnad_update", _update)
+    base = [
+        train.__file__,
+        "--device",
+        "cpu",
+        "--pack",
+        pack_path,
+        "--decks",
+        decks_dir,
+        "--num-envs",
+        "2",
+        "--unroll-steps",
+        "4",
+        "--learner-chunk-steps",
+        "2",
+        "--disable-league",
+    ]
     for u in range(1, 4):
         out = tmp_path / str(u)
         argv = [
-            train.__file__,
-            "--device",
-            "cpu",
-            "--pack",
-            pack_path,
-            "--decks",
-            decks_dir,
+            *base,
             "--out-dir",
             str(out),
             "--tier",
             "auto" if saved else "tiny",
             "--total-updates",
             str(u),
-            "--num-envs",
-            "2",
-            "--unroll-steps",
-            "4",
-            "--learner-chunk-steps",
-            "2",
-            "--disable-league",
             "--online-all-pass",
             "--all-pass-interval",
             "1",
@@ -244,3 +252,42 @@ def test_full_resume_adds_only_reranker(tmp_path, pack_path, decks_dir, monkeypa
             assert saved["reranker_origin"] == 1
             assert saved["parent_sha256"] == train._sha256_file(tmp_path / "1/latest.pt")
             assert torch.count_nonzero(saved["model"]["decoder.reranker.out.weight"])
+
+    # 同一 V7 断点在关闭监督后默认保留旧头，只有显式丢弃时才移除头与优化器。
+    monkeypatch.setattr(train, "_collect_unroll", collect)
+    monkeypatch.setattr(train, "run_chunked_rnad_update", update)
+    resume = [*base, "--tier", "auto", "--resume", str(tmp_path / "3/latest.pt"), "--enable-transition"]
+    _, _, old_reservoir, old_online = pickle.loads(gzip.decompress(saved["rank_pools"][0]))
+    assert old_reservoir.active_mass() > 0 and old_online.total() > 0
+    for name, flags in (("inherit", []), ("drop", ["--drop-all-pass-aux"])):
+        out = tmp_path / name
+        monkeypatch.setattr(sys, "argv", [*resume, "--out-dir", str(out), "--total-updates", "4", *flags])
+        train.main()
+        state = torch.load(out / "latest.pt", map_location="cpu", weights_only=True)
+        if name == "inherit":
+            torch.testing.assert_close(state["all_pass_aux"]["head"], saved["all_pass_aux"]["head"], atol=0, rtol=0)
+            torch.testing.assert_close(
+                state["all_pass_aux"]["optimizer"]["state"], saved["all_pass_aux"]["optimizer"]["state"], atol=0, rtol=0
+            )
+            continue
+        assert "all_pass_aux" not in state
+        _, _, reservoir, online = pickle.loads(gzip.decompress(state["rank_pools"][0]))
+        assert online is None
+        assert reservoir.active_mass() == old_reservoir.active_mass()
+        np.testing.assert_array_equal(reservoir.counts, old_reservoir.counts)
+        row = json.loads((out / "metrics.jsonl").read_text(encoding="utf-8"))
+        assert "online_all_pass_counts" not in row
+        assert row["loss_all_pass_aux"] == row["loss_all_pass_pub_lost"] == 0.0
+
+
+@pytest.mark.parametrize("flags", [("--online-all-pass",), ("--all-pass-aux-weight", "0.25"), ("--v5-stage", "test")])
+def test_drop_all_pass_conflicts(monkeypatch, capsys, flags):
+    """拒绝同时丢弃全让过头与启用冲突的监督或接力选项"""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts/v4"))
+    train = import_module("train_v4_stage2_rnad")
+    argv = [train.__file__, "--pack", "test.tcgpak", "--out-dir", "out", "--resume", "latest.pt"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--drop-all-pass-aux", *flags])
+    with pytest.raises(SystemExit) as exc:
+        train.parse_args()
+    assert exc.value.code == 2
+    assert "--drop-all-pass-aux" in capsys.readouterr().err.split("error:")[-1]

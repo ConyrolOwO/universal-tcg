@@ -281,24 +281,23 @@ fn session_move_into_showdown_reenters_trigger_placement_without_pending_error()
             )
             .unwrap();
     }
-    let add_card =
-        |world: &mut tcg_core::WorldState, slug: &str, owner: SeatId, zone: ZoneId| {
-            let definition = pack.id_to_def[slug];
-            let slot = world.members(zone).unwrap().len() as u16;
-            let id = world
-                .add_entity(
-                    EntityState {
-                        definition,
-                        owner,
-                        controller: owner,
-                        orientation: READY,
-                        ..EntityState::default()
-                    },
-                    Location { zone, slot },
-                )
-                .unwrap();
-            world.bind_entity(id).unwrap()
-        };
+    let add_card = |world: &mut tcg_core::WorldState, slug: &str, owner: SeatId, zone: ZoneId| {
+        let definition = pack.id_to_def[slug];
+        let slot = world.members(zone).unwrap().len() as u16;
+        let id = world
+            .add_entity(
+                EntityState {
+                    definition,
+                    owner,
+                    controller: owner,
+                    orientation: READY,
+                    ..EntityState::default()
+                },
+                Location { zone, slot },
+            )
+            .unwrap();
+        world.bind_entity(id).unwrap()
+    };
     for field in fields {
         for existing in entry.world.members(field).unwrap().to_vec() {
             let slot = entry.world.members(a_deck).unwrap().len() as u16;
@@ -314,7 +313,12 @@ fn session_move_into_showdown_reenters_trigger_placement_without_pending_error()
         add_card(&mut entry.world, "riftbound:abandoned-hall", a, field);
     }
     add_card(&mut entry.world, "riftbound:mask-of-foresight", a, a_base);
-    add_card(&mut entry.world, "riftbound:irresistible-faefolk", a, a_base);
+    add_card(
+        &mut entry.world,
+        "riftbound:irresistible-faefolk",
+        a,
+        a_base,
+    );
     for field in fields {
         add_card(&mut entry.world, "riftbound:veteran-poro", b, field);
     }
@@ -392,7 +396,9 @@ fn session_move_into_showdown_reenters_trigger_placement_without_pending_error()
             }
             _ => tcg_riftbound::duel::SessionInput::Option(0),
         };
-        session.submit(request.actor, request.request, &input).unwrap();
+        session
+            .submit(request.actor, request.request, &input)
+            .unwrap();
     }
     assert!(moved_to_field, "must execute the move onto Abandoned Hall");
     assert!(

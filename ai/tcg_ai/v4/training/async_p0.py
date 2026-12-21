@@ -505,8 +505,10 @@ class RoleDeficitScheduler:
         active_history: int = 1,
         refresh_games: int = 64,
         generation: int = 0,
+        active_exploiter: int = 1,
     ) -> None:
         self.active_history = max(1, int(active_history))
+        self.active_exploiter = max(1, int(active_exploiter))
         self.refresh_games = max(2, int(refresh_games))
         self.generation = int(generation)
         self._lock = threading.RLock()
@@ -514,8 +516,9 @@ class RoleDeficitScheduler:
         self._history_slots: list[LeagueSnapshot] = []
         self._history_games = 0
         self._history_cursor = 0
-        self._exploiter_slot: LeagueSnapshot | None = None
+        self._exploiter_slots: list[LeagueSnapshot] = []
         self._exploiter_games = 0
+        self._exploiter_cursor = 0
         self._expected_starts: dict[str, float] = {"self": 0.0, "history": 0.0, "exploiter": 0.0}
         self.starts: Counter[str] = Counter()
         self.completions: Counter[str] = Counter()
@@ -526,8 +529,7 @@ class RoleDeficitScheduler:
     def _prune_active_slots_locked(self, league: PFSPLeague) -> None:
         active_ids = {s.snapshot_id for s in league.snapshots}
         self._history_slots = [s for s in self._history_slots if s.snapshot_id in active_ids]
-        if self._exploiter_slot is not None and self._exploiter_slot.snapshot_id not in active_ids:
-            self._exploiter_slot = None
+        self._exploiter_slots = [s for s in self._exploiter_slots if s.snapshot_id in active_ids]
 
     def _pick_snapshot_for_role_locked(
         self,
@@ -555,13 +557,30 @@ class RoleDeficitScheduler:
             return snap
 
         if role == "exploiter":
-            if self._exploiter_slot is None or self._exploiter_games >= self.refresh_games:
-                self._exploiter_games = 0
-                self._exploiter_slot = league.sample_role_opponent("exploiter", rng)
-            if self._exploiter_slot is None:
+            # 新毕业的补洞克星（hole_patch_priority）立即按保底份额优先出战，不等待旧槽刷新周期。
+            if league.hole_patch_prob > 0.0 and league.exploiter_prob > 0.0:
+                hp_pool = league.active_hole_patch_exploiters()
+                if hp_pool:
+                    hp_share = min(1.0, league.hole_patch_prob / league.exploiter_prob)
+                    if rng.random() < hp_share:
+                        hp_weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in hp_pool]
+                        return rng.choices(hp_pool, weights=hp_weights, k=1)[0]
+            while len(self._exploiter_slots) < self.active_exploiter:
+                picked = league.sample_role_opponent("exploiter", rng)
+                if picked is None:
+                    break
+                self._exploiter_slots.append(picked)
+            if not self._exploiter_slots:
                 return None
+            if self._exploiter_games >= self.refresh_games:
+                self._exploiter_games = 0
+                replacement = league.sample_role_opponent("exploiter", rng)
+                if replacement is not None:
+                    self._exploiter_slots[self._exploiter_cursor % len(self._exploiter_slots)] = replacement
+                    self._exploiter_cursor += 1
+            snap = self._exploiter_slots[0] if len(self._exploiter_slots) == 1 else rng.choice(self._exploiter_slots)
             self._exploiter_games += 2
-            return self._exploiter_slot
+            return snap
         return None
 
     def _effective_probs_locked(self, league: PFSPLeague | None) -> dict[str, float]:
@@ -599,6 +618,7 @@ class RoleDeficitScheduler:
         rng: random.Random,
         deck_weights: Sequence[float] | None = None,
         league_lock: threading.RLock | None = None,
+        deck_ids: Sequence[str] | None = None,
     ) -> RoleMatchTicket:
         """发放下一张开局配对票据（自动按原子换席对偿还最大欠额角色）
 
@@ -608,6 +628,7 @@ class RoleDeficitScheduler:
             rng: 确定性随机数发生器。
             deck_weights: 可选构筑抽样概率分布。
             league_lock: 多线程双流下保护 `league` 读写的互斥锁。
+            deck_ids: 可选构筑名称列表（供锁定本命构筑的 DE 构筑克星解析下标）。
 
         Returns:
             填充完毕的 `RoleMatchTicket`。
@@ -616,9 +637,9 @@ class RoleDeficitScheduler:
             if not self._pending_pair:
                 if league_lock is not None:
                     with league_lock:
-                        self._enqueue_pair_locked(league, num_decks, rng, deck_weights)
+                        self._enqueue_pair_locked(league, num_decks, rng, deck_weights, deck_ids)
                 else:
-                    self._enqueue_pair_locked(league, num_decks, rng, deck_weights)
+                    self._enqueue_pair_locked(league, num_decks, rng, deck_weights, deck_ids)
             ticket = self._pending_pair.popleft()
             self.starts[ticket.role] += 1
             return ticket
@@ -629,6 +650,7 @@ class RoleDeficitScheduler:
         num_decks: int,
         rng: random.Random,
         deck_weights: Sequence[float] | None,
+        deck_ids: Sequence[str] | None = None,
     ) -> None:
         probs = self._effective_probs_locked(league)
         for role_name, prob in probs.items():
@@ -659,14 +681,27 @@ class RoleDeficitScheduler:
         else:
             first_seat = rng.randrange(2)
             second_seat = 1 - first_seat
+            forced_idx: int | None = None
+            if snap.forced_deck_id and deck_ids is not None:
+                try:
+                    forced_idx = list(deck_ids).index(snap.forced_deck_id)
+                except ValueError:
+                    forced_idx = None
+            if forced_idx is not None:
+                main_deck = d0
+                g1_d0, g1_d1 = (main_deck, forced_idx) if first_seat == 0 else (forced_idx, main_deck)
+                g2_d0, g2_d1 = (main_deck, forced_idx) if second_seat == 0 else (forced_idx, main_deck)
+            else:
+                g1_d0, g1_d1 = d0, d1
+                g2_d0, g2_d1 = d0, d1
             self._pending_pair.append(
                 RoleMatchTicket(
                     chosen_role,
                     snap.snapshot_id,
                     snap.checkpoint_path,
                     first_seat,
-                    d0,
-                    d1,
+                    g1_d0,
+                    g1_d1,
                     seed,
                     self.generation,
                 )
@@ -677,8 +712,8 @@ class RoleDeficitScheduler:
                     snap.snapshot_id,
                     snap.checkpoint_path,
                     second_seat,
-                    d0,
-                    d1,
+                    g2_d0,
+                    g2_d1,
                     seed,
                     self.generation,
                 )

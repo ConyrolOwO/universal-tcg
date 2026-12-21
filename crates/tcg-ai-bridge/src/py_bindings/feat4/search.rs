@@ -8,7 +8,10 @@ use crate::{
     riftbound::{
         feat4::{
             belief::{OpponentDeck, WorldAssignment, WorldPlan},
-            env::{WirePath, from_wire, to_wire},
+            env::{
+                Decision, TransitionBatch, WirePath, from_wire, to_wire,
+                transition::Config as TransitionConfig,
+            },
             mcts::{self, RiftSearch, SearchInput, Worlds},
         },
         pack_store::LoadedDeck,
@@ -16,7 +19,7 @@ use crate::{
     synergy::LoadedSynergySidecar,
     v4::mcts::{Evaluation, EvaluationKind, V4SearchBudget},
 };
-use numpy::IntoPyArray;
+use numpy::{IntoPyArray, PyArray1, PyArrayMethods};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::{
     collections::BTreeSet,
@@ -114,6 +117,7 @@ fn plan<'a>(
 #[pyclass(name = "Feat4MctsBatchSearch")]
 struct PySearch {
     searches: std::sync::Mutex<Vec<(usize, RiftSearch)>>,
+    transition: Option<TransitionConfig>,
 }
 
 impl PySearch {
@@ -126,7 +130,7 @@ impl PySearch {
 #[pymethods]
 impl PySearch {
     #[new]
-    #[pyo3(signature=(pool,slots,*,num_worlds=16,seed=0,options=None,assignments=None,weights=None,hypotheses=None,elapsed_us=0,synergy_sidecar=None,synergy_permute_seed=None))]
+    #[pyo3(signature=(pool,slots,*,num_worlds=16,seed=0,options=None,assignments=None,weights=None,hypotheses=None,elapsed_us=0,synergy_sidecar=None,synergy_permute_seed=None,exact_world=false,enable_transition=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pool: &Feat4EnvPool,
@@ -140,11 +144,18 @@ impl PySearch {
         elapsed_us: u64,
         synergy_sidecar: Option<String>,
         synergy_permute_seed: Option<u64>,
+        exact_world: bool,
+        enable_transition: bool,
     ) -> PyResult<Self> {
         let started = Instant::now();
         let mut budget = budget(options)?;
         if synergy_permute_seed.is_some() && synergy_sidecar.is_none() {
             return Err(bad("synergy_permute_seed requires synergy_sidecar"));
+        }
+        if exact_world && (assignments.is_some() || weights.is_some() || hypotheses.is_some()) {
+            return Err(bad(
+                "exact_world=True cannot be combined with assignments, weights, or hypotheses",
+            ));
         }
         if slots.is_empty()
             || slots.iter().collect::<BTreeSet<_>>().len() != slots.len()
@@ -179,8 +190,22 @@ impl PySearch {
         }
         let mut searches = Vec::new();
         let mut loaded_synergy = None;
+        let mut transition_cfg = if enable_transition {
+            pool.transition_config()
+        } else {
+            None
+        };
         for (i, slot) in slots.into_iter().enumerate() {
-            let root = pool.root(slot)?;
+            let (root, exact_decks) = if exact_world {
+                let (r, decks) = pool.root_exact(slot)?;
+                (r, Some(decks))
+            } else {
+                (pool.root(slot)?, None)
+            };
+            if enable_transition && transition_cfg.is_none() {
+                transition_cfg =
+                    Some(TransitionConfig::new(root.pack, Default::default()).map_err(bad)?);
+            }
             if loaded_synergy.is_none()
                 && let Some(ref sidecar_path) = synergy_sidecar
             {
@@ -193,30 +218,47 @@ impl PySearch {
                     .map_err(bad)?,
                 );
             }
-            let decks: Option<Vec<&LoadedDeck>> = hypotheses
-                .as_ref()
-                .map(|rows| {
-                    rows[i]
-                        .iter()
-                        .map(|&id| pool.deck(id))
-                        .collect::<PyResult<_>>()
-                })
-                .transpose()?;
-            let input = SearchInput {
-                worlds: assignments
+            if let Some(seat_decks) = exact_decks {
+                let input = SearchInput {
+                    worlds: Worlds::ExactCurrent,
+                    budget: budget.clone(),
+                    weights: None,
+                    seed: seed.wrapping_add(slot as u64),
+                    hypotheses: None,
+                    elapsed: Duration::from_micros(elapsed_us).saturating_add(started.elapsed()),
+                    synergy: loaded_synergy.clone(),
+                };
+                searches.push((
+                    slot,
+                    mcts::start_exact(root, seat_decks, input).map_err(bad)?,
+                ));
+            } else {
+                let decks: Option<Vec<&LoadedDeck>> = hypotheses
                     .as_ref()
-                    .map_or(Worlds::Sampled(num_worlds), |a| Worlds::Explicit(&a[i])),
-                budget: budget.clone(),
-                weights: weights.as_ref().map(|rows| rows[i].as_slice()),
-                seed: seed.wrapping_add(slot as u64),
-                hypotheses: decks.as_deref(),
-                elapsed: Duration::from_micros(elapsed_us).saturating_add(started.elapsed()),
-                synergy: loaded_synergy.clone(),
-            };
-            searches.push((slot, mcts::start(root, input).map_err(bad)?));
+                    .map(|rows| {
+                        rows[i]
+                            .iter()
+                            .map(|&id| pool.deck(id))
+                            .collect::<PyResult<_>>()
+                    })
+                    .transpose()?;
+                let input = SearchInput {
+                    worlds: assignments
+                        .as_ref()
+                        .map_or(Worlds::Sampled(num_worlds), |a| Worlds::Explicit(&a[i])),
+                    budget: budget.clone(),
+                    weights: weights.as_ref().map(|rows| rows[i].as_slice()),
+                    seed: seed.wrapping_add(slot as u64),
+                    hypotheses: decks.as_deref(),
+                    elapsed: Duration::from_micros(elapsed_us).saturating_add(started.elapsed()),
+                    synergy: loaded_synergy.clone(),
+                };
+                searches.push((slot, mcts::start(root, input).map_err(bad)?));
+            }
         }
         Ok(Self {
             searches: std::sync::Mutex::new(searches),
+            transition: transition_cfg,
         })
     }
 
@@ -292,6 +334,8 @@ impl PySearch {
         let mut masks = vec![];
         let mut offsets = vec![0u64];
         let mut protected_offsets = vec![0u64];
+        let transition_cfg = self.transition;
+        let mut transition_batch = transition_cfg.map(|_| TransitionBatch::default());
         for (slot, s) in self.inner()? {
             if !s.begin_wave() {
                 continue;
@@ -311,12 +355,28 @@ impl PySearch {
                 meta.push((*slot, q.id, kind, width, q.depth, q.world_index));
                 frames.push(q.world.as_ref());
                 if !q.sequences.is_empty() {
-                    let codec = s.position(q.id).map_err(bad)?.codec().map_err(bad)?;
+                    let pos = s.position(q.id).map_err(bad)?;
+                    let codec = pos.codec().map_err(bad)?;
                     for path in &q.sequences {
                         for k in 0..path.len() {
                             masks.push(codec.mask(&path[..k]))
                         }
                     }
+                    if let (Some(cfg), Some(t_batch)) = (transition_cfg, transition_batch.as_mut())
+                    {
+                        let rows = if q.kind == EvaluationKind::Enumerate
+                            && cfg.accepts(q.sequences.len())
+                        {
+                            let (sess, req) = pos.session_and_request();
+                            let dec = Decision::Main(codec);
+                            cfg.evaluate(pos.pack(), sess, req, &dec, &q.sequences).ok()
+                        } else {
+                            None
+                        };
+                        t_batch.push(rows, q.sequences.len());
+                    }
+                } else if let Some(t_batch) = transition_batch.as_mut() {
+                    t_batch.push(None, 0);
                 }
                 paths.extend_from_slice(&q.sequences);
                 offsets.push(paths.len() as u64);
@@ -334,6 +394,14 @@ impl PySearch {
         out.set_item("protected", pack_paths(py, &protected)?)?;
         out.set_item("protected_offsets", protected_offsets.into_pyarray(py))?;
         out.set_item("masks", pack_paths(py, &masks)?)?;
+        if let Some(sidecar) = transition_batch {
+            let rows = sidecar.features.len();
+            out.set_item(
+                "transition_feat",
+                PyArray1::from_vec(py, sidecar.features.into_flattened()).reshape([rows, 28])?,
+            )?;
+            out.set_item("trans_valid", PyArray1::from_vec(py, sidecar.valid))?;
+        }
         let packed = packing.elapsed();
         for (slot, s) in self.inner()? {
             if let Some((_, elapsed)) = times.iter().find(|(k, _)| *k == *slot) {

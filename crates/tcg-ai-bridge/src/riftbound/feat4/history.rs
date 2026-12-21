@@ -147,6 +147,20 @@ impl PublicHistory {
         deck: Decklist<'_>,
         path: &[Symbol],
     ) -> Result<SessionProgress, String> {
+        self.step_with_action(session, r, pack, first, deck, path)
+            .map(|(progress, _)| progress)
+    }
+
+    /// Same as [`Self::step`], also returning the decoded native [`BridgeAction`] for trace recording.
+    pub fn step_with_action<R: RngSource + Clone>(
+        &mut self,
+        session: &mut RiftboundSession<'_, R>,
+        r: SessionRequest,
+        pack: &LoadedPack,
+        first: Option<SeatId>,
+        deck: Decklist<'_>,
+        path: &[Symbol],
+    ) -> Result<(SessionProgress, crate::common::schema::BridgeAction), String> {
         let codec = encode_request(session, r, pack, first, deck, self.for_viewer(r.actor))?;
         let action = codec.decode(path).ok_or("invalid feat4 sequence")?;
         let Some(Symbol::Verb(verb)) = path.first().copied() else {
@@ -404,7 +418,7 @@ impl PublicHistory {
             }
         }
         *session = next;
-        Ok(progress)
+        Ok((progress, action))
     }
 }
 

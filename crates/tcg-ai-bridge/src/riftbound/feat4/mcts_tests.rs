@@ -372,10 +372,7 @@ fn quiescence_follows_real_priority_and_preserves_forced_denominator() {
         first: Some(request.actor),
         pack,
         decks: None,
-        seat_main_counts: [
-            Arc::new(BTreeMap::new()),
-            Arc::new(BTreeMap::new()),
-        ],
+        seat_main_counts: [Arc::new(BTreeMap::new()), Arc::new(BTreeMap::new())],
         world_synergy: None,
         synergy: None,
         synergy_cache: OnceLock::new(),
@@ -490,10 +487,8 @@ fn synthetic_pack_sidecar(pack: &LoadedPack) -> Arc<LoadedSynergySidecar> {
                 continue;
             }
             if (a * 131 + b * 17) % 19 == 0 {
-                matrix[a * n + b] |=
-                    syn_bits::TRIGGERS_FWD | syn_bits::SPECIFIC | syn_bits::LOOP;
-                matrix[b * n + a] |=
-                    syn_bits::TRIGGERS_REV | syn_bits::SPECIFIC | syn_bits::LOOP;
+                matrix[a * n + b] |= syn_bits::TRIGGERS_FWD | syn_bits::SPECIFIC | syn_bits::LOOP;
+                matrix[b * n + a] |= syn_bits::TRIGGERS_REV | syn_bits::SPECIFIC | syn_bits::LOOP;
             } else if (a * 73 + b * 29) % 11 == 0 {
                 matrix[a * n + b] |= syn_bits::ANSWERS_FWD;
                 matrix[b * n + a] |= syn_bits::ANSWERS_REV;
@@ -527,8 +522,13 @@ fn stage1a2_off_mode_bit_exact_and_zero_q_logpi_contamination() {
     let Some((pack_path, decks_dir)) = crate::tests::real_pack_and_decks() else {
         return;
     };
-    let mut env =
-        EnvPool::new(&pack_path, &decks_dir, 1, OppDecklistVisibility::KnownToViewer).unwrap();
+    let mut env = EnvPool::new(
+        &pack_path,
+        &decks_dir,
+        1,
+        OppDecklistVisibility::KnownToViewer,
+    )
+    .unwrap();
     env.reset(&[(14, 31, 3001)]).unwrap();
     for _ in 0..2 {
         let p = env
@@ -560,9 +560,8 @@ fn stage1a2_off_mode_bit_exact_and_zero_q_logpi_contamination() {
                 .leaves()
                 .map(|q| {
                     let n = q.sequences.len();
-                    let raw_weights: Vec<f64> = (0..n)
-                        .map(|idx| (-0.35 * (idx as f64)).exp())
-                        .collect();
+                    let raw_weights: Vec<f64> =
+                        (0..n).map(|idx| (-0.35 * (idx as f64)).exp()).collect();
                     let sum: f64 = raw_weights.iter().sum();
                     let scores = q
                         .sequences
@@ -649,8 +648,13 @@ fn stage1a2_hidden_zone_permutation_zero_diff() {
     let Some((pack_path, decks_dir)) = crate::tests::real_pack_and_decks() else {
         return;
     };
-    let mut env =
-        EnvPool::new(&pack_path, &decks_dir, 1, OppDecklistVisibility::KnownToViewer).unwrap();
+    let mut env = EnvPool::new(
+        &pack_path,
+        &decks_dir,
+        1,
+        OppDecklistVisibility::KnownToViewer,
+    )
+    .unwrap();
     env.reset(&[(14, 31, 4242)]).unwrap();
     for _ in 0..2 {
         let p = env
@@ -696,10 +700,7 @@ fn stage1a2_hidden_zone_permutation_zero_diff() {
             first: r.first,
             pack: r.pack,
             decks: r.decks.map(|pair| Arc::new(pair.map(Clone::clone))),
-            seat_main_counts: [
-                Arc::new(BTreeMap::new()),
-                Arc::new(BTreeMap::new()),
-            ],
+            seat_main_counts: [Arc::new(BTreeMap::new()), Arc::new(BTreeMap::new())],
             world_synergy: None,
             synergy: Some(Arc::clone(&sidecar)),
             synergy_cache: OnceLock::new(),
@@ -708,8 +709,12 @@ fn stage1a2_hidden_zone_permutation_zero_diff() {
 
     let pos_a = make_pos(&assign_a, 777);
     let pos_b = make_pos(&assign_b, 888);
-    let proj_a = pos_a.project(4096, false, Instant::now() + Duration::from_secs(10)).unwrap();
-    let proj_b = pos_b.project(4096, false, Instant::now() + Duration::from_secs(10)).unwrap();
+    let proj_a = pos_a
+        .project(4096, false, Instant::now() + Duration::from_secs(10))
+        .unwrap();
+    let proj_b = pos_b
+        .project(4096, false, Instant::now() + Duration::from_secs(10))
+        .unwrap();
     assert_eq!(proj_a.actions, proj_b.actions);
 
     let acted_sample: Vec<u32> = (0..12).collect();

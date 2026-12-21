@@ -4,10 +4,32 @@ from __future__ import annotations
 
 import math
 import random
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+
+def wilson_lower_bound(wins: float, games: int, z: float = 1.959964) -> float:
+    """计算二项胜率的精确 Wilson 置信下界（默认 95% 双侧置信区间下界）
+
+    Args:
+        wins: 累计期望胜场（允许和局计 0.5）。
+        games: 有效对局总数。
+        z: 标准正态分位数，默认 `1.959964`（95% 置信度）。
+
+    Returns:
+        位于 `[0.0, 1.0]` 的 Wilson 置信下界；对局数为 0 时返回 `0.0`。
+    """
+    if games <= 0:
+        return 0.0
+    n = float(games)
+    p = min(1.0, max(0.0, float(wins) / n))
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = p + z2 / (2.0 * n)
+    margin = z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)
+    return max(0.0, (center - margin) / denom)
 
 
 @dataclass
@@ -21,6 +43,10 @@ class LeagueSnapshot:
         checkpoint_path: 权重文件路径。
         wins_against_main: 当前主战体对该快照的胜场数（滑动统计）。
         games_against_main: 当前主战体对该快照的总场数。
+        pinned: 是否为不可淘汰的外部固定锚点。
+        hole_patch_priority: 新毕业克星的补洞高优标志（主网胜率回升至 >= 0.5 后自动清除）。
+        grad_winrate: 克星毕业时对静止靶的最终胜率（可剥削度代理指标）。
+        forced_deck_id: 可选构筑克星（DE）锁定构筑标识；非空时抽到该对手强制其执此本命构筑。
     """
 
     snapshot_id: str
@@ -29,6 +55,10 @@ class LeagueSnapshot:
     checkpoint_path: str
     wins_against_main: float = 1.0
     games_against_main: float = 2.0
+    pinned: bool = False
+    hole_patch_priority: bool = False
+    grad_winrate: float | None = None
+    forced_deck_id: str | None = None
 
     @property
     def main_winrate(self) -> float:
@@ -71,6 +101,14 @@ class PFSPLeague:
     exploiter_wins: float = 0.0
     exploiter_games: int = 0
     exploiter_generation: int = 0
+    exploiter_eviction_mode: str = "fifo"
+    exploiter_quality_gate: bool = False
+    exploiter_window_size: int = 1024
+    exploiter_min_eval_games: int = 1024
+    exploiter_grad_winrate: float = 0.58
+    hole_patch_prob: float = 0.0
+    hole_patch_min_games: float = 32.0
+    exploiter_recent_scores: deque[float] = field(default_factory=deque)
     _active_tickets: dict[str, set[tuple[int, int]]] = field(default_factory=dict, repr=False, compare=False)
     _committed_games: OrderedDict[tuple[int, int], None] = field(default_factory=OrderedDict, repr=False, compare=False)
 
@@ -78,10 +116,26 @@ class PFSPLeague:
         probabilities = (self.self_play_prob, self.history_prob, self.exploiter_prob)
         if any(not 0 <= p <= 1 for p in probabilities) or not math.isclose(sum(probabilities), 1.0):
             raise ValueError("PFSP 三个分支的概率须非负且和为 1")
-        if min(self.max_history, self.max_exploiters, self.exploiter_reset_interval, self.exploiter_min_games) < 1:
-            raise ValueError("联赛容量、克星重置间隔和最小场数必须为正")
-        if not 0.0 <= self.exploiter_reset_winrate <= 1.0:
-            raise ValueError("克星重置胜率必须在 [0, 1] 内")
+        if (
+            min(
+                self.max_history,
+                self.max_exploiters,
+                self.exploiter_reset_interval,
+                self.exploiter_min_games,
+                self.exploiter_window_size,
+                self.exploiter_min_eval_games,
+            )
+            < 1
+        ):
+            raise ValueError("联赛容量、克星重置间隔、窗口与最小场数必须为正")
+        if not 0.0 <= self.exploiter_reset_winrate <= 1.0 or not 0.0 <= self.exploiter_grad_winrate <= 1.0:
+            raise ValueError("克星重置与毕业胜率必须在 [0, 1] 内")
+        if self.exploiter_eviction_mode not in {"fifo", "strength"}:
+            raise ValueError(f"未知的克星淘汰策略 {self.exploiter_eviction_mode!r}")
+        if not 0.0 <= self.hole_patch_prob <= 1.0:
+            raise ValueError("补洞保底概率必须在 [0, 1] 内")
+        if self.exploiter_recent_scores.maxlen != self.exploiter_window_size:
+            self.exploiter_recent_scores = deque(self.exploiter_recent_scores, maxlen=self.exploiter_window_size)
 
     def register(self, snap: LeagueSnapshot) -> None:
         """注册冻结快照，超出角色容量时将淘汰快照转入 `draining` 状态继续接收在途对局结果
@@ -100,11 +154,19 @@ class PFSPLeague:
         self.snapshots.append(snap)
         role_pool = [s for s in self.snapshots if s.role == snap.role]
         evicted: LeagueSnapshot | None = None
-        if snap.role == "exploiter" and len(role_pool) > self.max_exploiters:
-            evicted = role_pool[0]
+        if snap.role == "exploiter":
+            evictable = [s for s in role_pool if not s.pinned]
+            if len(evictable) > self.max_exploiters:
+                if self.exploiter_eviction_mode == "strength":
+                    easy = [s for s in evictable if s.main_winrate > 0.60]
+                    candidates = easy if easy else evictable
+                    evicted = max(candidates, key=lambda s: (s.main_winrate, -s.step))
+                else:
+                    evicted = evictable[0]
         elif snap.role == "main" and len(role_pool) > self.max_history:
-            older_snaps = role_pool[: -min(self.max_history, 5)]
-            evicted = max(older_snaps, key=lambda s: s.main_winrate)
+            older_snaps = [s for s in role_pool[: -min(self.max_history, 5)] if not s.pinned]
+            if older_snaps:
+                evicted = max(older_snaps, key=lambda s: s.main_winrate)
         if evicted is not None:
             self.snapshots.remove(evicted)
             self.draining_snapshots.append(evicted)
@@ -177,6 +239,12 @@ class PFSPLeague:
             return False
         target.wins_against_main = target.wins_against_main * decay + float(main_won)
         target.games_against_main = target.games_against_main * decay + 1.0
+        if (
+            target.hole_patch_priority
+            and target.games_against_main >= self.hole_patch_min_games
+            and target.main_winrate >= 0.50
+        ):
+            target.hole_patch_priority = False
         self._prune_draining()
         return True
 
@@ -204,8 +272,12 @@ class PFSPLeague:
                 committed += 1
         return committed
 
+    def active_hole_patch_exploiters(self) -> list[LeagueSnapshot]:
+        """返回当前仍处于补洞高优期（主网胜率尚未回升至 >= 0.5）的新毕业克星列表"""
+        return [s for s in self.snapshots if s.role == "exploiter" and s.hole_patch_priority]
+
     def sample_role_opponent(self, role: str, rng: random.Random) -> LeagueSnapshot | None:
-        """按 PFSP 权重从指定角色池中抽样单个冻结快照
+        """按 PFSP 权重从指定角色池中抽样单个冻结快照（支持新克星补洞保底）
 
         Args:
             role: 目标角色（`main` 或 `exploiter`）。
@@ -217,6 +289,13 @@ class PFSPLeague:
         pool = [s for s in self.snapshots if s.role == role]
         if not pool:
             return None
+        if role == "exploiter" and self.hole_patch_prob > 0.0 and self.exploiter_prob > 0.0:
+            hp_pool = self.active_hole_patch_exploiters()
+            if hp_pool:
+                hp_share = min(1.0, self.hole_patch_prob / self.exploiter_prob)
+                if rng.random() < hp_share:
+                    hp_weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in hp_pool]
+                    return rng.choices(hp_pool, weights=hp_weights, k=1)[0]
         weights = [(1.0 - s.main_winrate) ** 2 + 0.05 for s in pool]
         return rng.choices(pool, weights=weights, k=1)[0]
 
@@ -249,8 +328,27 @@ class PFSPLeague:
         """返回在线克星本周期对主战体的胜率"""
         return self.exploiter_wins / max(self.exploiter_games, 1)
 
+    @property
+    def exploiter_window_games(self) -> int:
+        """返回在线克星滑动评估窗口内的对局数"""
+        return len(self.exploiter_recent_scores)
+
+    @property
+    def exploiter_window_winrate(self) -> float:
+        """返回在线克星滑动评估窗口内的胜率"""
+        if not self.exploiter_recent_scores:
+            return 0.0
+        return sum(self.exploiter_recent_scores) / float(len(self.exploiter_recent_scores))
+
+    @property
+    def exploiter_window_lb95(self) -> float:
+        """返回在线克星滑动评估窗口胜率的 Wilson 95% 下界"""
+        if not self.exploiter_recent_scores:
+            return 0.0
+        return wilson_lower_bound(sum(self.exploiter_recent_scores), len(self.exploiter_recent_scores))
+
     def record_exploiter_update(self, scores: list[float]) -> None:
-        """累加在线克星的训练步数与对局统计
+        """累加在线克星的训练步数与对局统计（同时写入滑动窗口）
 
         Args:
             scores: 本步各 rank 完成的有效对局，按克星席位给出 0、0.5 或 1。
@@ -258,22 +356,51 @@ class PFSPLeague:
         self.exploiter_steps += 1
         self.exploiter_wins += sum(scores)
         self.exploiter_games += len(scores)
+        self.exploiter_recent_scores.extend(float(s) for s in scores)
+
+    def exploiter_graduation_decision(self) -> str:
+        """按质量门禁或旧步数规则判定在线克星当前周期的去留
+
+        Returns:
+            `'graduate_early'`（提前达标入池）、`'graduate_cap'`（到上限且显著强于靶入池）、
+            `'discard'`（到上限但未显著超过 50%，直接丢弃不入池）或 `'continue'`。
+        """
+        if not self.exploiter_quality_gate:
+            if (
+                self.exploiter_games >= self.exploiter_min_games
+                and self.exploiter_winrate >= self.exploiter_reset_winrate
+            ):
+                return "graduate_early"
+            if self.exploiter_steps >= self.exploiter_reset_interval:
+                return "graduate_cap"
+            return "continue"
+
+        w_games = self.exploiter_window_games
+        w_wr = self.exploiter_window_winrate
+        w_lb = self.exploiter_window_lb95
+        if w_games >= self.exploiter_min_eval_games and w_wr >= self.exploiter_grad_winrate and w_lb > 0.50:
+            return "graduate_early"
+        if self.exploiter_steps >= self.exploiter_reset_interval:
+            min_cap_games = min(256, self.exploiter_min_eval_games)
+            if w_games >= min_cap_games and w_lb > 0.50:
+                return "graduate_cap"
+            return "discard"
+        return "continue"
 
     def should_reset_exploiter(self) -> bool:
-        """判断克星是否达到训练步数上限或提前冻结胜率"""
-        return self.exploiter_steps >= self.exploiter_reset_interval or (
-            self.exploiter_games >= self.exploiter_min_games and self.exploiter_winrate >= self.exploiter_reset_winrate
-        )
+        """判断克星是否结束本训练周期（入池或丢弃）"""
+        return self.exploiter_graduation_decision() != "continue"
 
     def reset_exploiter(self) -> None:
-        """开启下一克星周期并清空在线克星统计"""
+        """开启下一克星周期并清空在线克星统计与滑动窗口"""
         self.exploiter_generation += 1
         self.exploiter_steps = 0
         self.exploiter_wins = 0.0
         self.exploiter_games = 0
+        self.exploiter_recent_scores.clear()
 
     def state_dict(self) -> dict[str, Any]:
-        """返回可随训练断点序列化的完整联赛状态（含 `draining` 队列）"""
+        """返回可随训练断点序列化的完整联赛状态（含 `draining` 队列与克星窗口）"""
         return {
             "max_history": self.max_history,
             "self_play_prob": self.self_play_prob,
@@ -290,14 +417,23 @@ class PFSPLeague:
             "exploiter_wins": self.exploiter_wins,
             "exploiter_games": self.exploiter_games,
             "exploiter_generation": self.exploiter_generation,
+            "exploiter_eviction_mode": self.exploiter_eviction_mode,
+            "exploiter_quality_gate": self.exploiter_quality_gate,
+            "exploiter_window_size": self.exploiter_window_size,
+            "exploiter_min_eval_games": self.exploiter_min_eval_games,
+            "exploiter_grad_winrate": self.exploiter_grad_winrate,
+            "hole_patch_prob": self.hole_patch_prob,
+            "hole_patch_min_games": self.hole_patch_min_games,
+            "exploiter_recent_scores": list(self.exploiter_recent_scores),
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         """恢复角色池、`draining` 队列、滑动胜率、超参和在线克星统计
 
         Args:
-            state: `state_dict()` 返回的联赛状态（向后兼容不含 `draining_snapshots` 的旧断点）。
+            state: `state_dict()` 返回的联赛状态（向后兼容不含新字段的旧断点）。
         """
+        win_size = int(state.get("exploiter_window_size", 1024))
         league = PFSPLeague(
             max_history=int(state["max_history"]),
             self_play_prob=float(state["self_play_prob"]),
@@ -314,6 +450,17 @@ class PFSPLeague:
             exploiter_wins=float(state["exploiter_wins"]),
             exploiter_games=int(state["exploiter_games"]),
             exploiter_generation=int(state["exploiter_generation"]),
+            exploiter_eviction_mode=str(state.get("exploiter_eviction_mode", "fifo")),
+            exploiter_quality_gate=bool(state.get("exploiter_quality_gate", False)),
+            exploiter_window_size=win_size,
+            exploiter_min_eval_games=int(state.get("exploiter_min_eval_games", 1024)),
+            exploiter_grad_winrate=float(state.get("exploiter_grad_winrate", 0.58)),
+            hole_patch_prob=float(state.get("hole_patch_prob", 0.0)),
+            hole_patch_min_games=float(state.get("hole_patch_min_games", 32.0)),
+            exploiter_recent_scores=deque(
+                (float(x) for x in state.get("exploiter_recent_scores", ())),
+                maxlen=win_size,
+            ),
         )
         self.max_history = league.max_history
         self.self_play_prob = league.self_play_prob
@@ -330,6 +477,14 @@ class PFSPLeague:
         self.exploiter_wins = league.exploiter_wins
         self.exploiter_games = league.exploiter_games
         self.exploiter_generation = league.exploiter_generation
+        self.exploiter_eviction_mode = league.exploiter_eviction_mode
+        self.exploiter_quality_gate = league.exploiter_quality_gate
+        self.exploiter_window_size = league.exploiter_window_size
+        self.exploiter_min_eval_games = league.exploiter_min_eval_games
+        self.exploiter_grad_winrate = league.exploiter_grad_winrate
+        self.hole_patch_prob = league.hole_patch_prob
+        self.hole_patch_min_games = league.hole_patch_min_games
+        self.exploiter_recent_scores = league.exploiter_recent_scores
         self._active_tickets.clear()
         self._committed_games.clear()
 
