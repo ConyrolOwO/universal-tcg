@@ -1,0 +1,95 @@
+card: ptcg:cn-csv10c-192
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: discard
+              owner:
+                kind: actor
+            filter:
+              kind: card_type
+              card_type: pokemon
+        right:
+          kind: constant
+          value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: discard
+          owner:
+            kind: actor
+      - kind: card_type
+        card_type: pokemon
+    count:
+    - 1
+    - 5
+    visibility: public
+    bind: chosen
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: chosen
+      to:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+      position: bottom
+  - op: emit_intent
+    intent:
+      kind: shuffle
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

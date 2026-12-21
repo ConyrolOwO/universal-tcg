@@ -33,9 +33,10 @@ pub enum ZoneKind {
     Discard,
     Attached,
     Resolving,
+    Stadium,
 }
 
-const ZONE_KINDS: [ZoneKind; 8] = [
+const ZONE_KINDS: [ZoneKind; 9] = [
     ZoneKind::Deck,
     ZoneKind::Hand,
     ZoneKind::Active,
@@ -44,6 +45,7 @@ const ZONE_KINDS: [ZoneKind; 8] = [
     ZoneKind::Discard,
     ZoneKind::Attached,
     ZoneKind::Resolving,
+    ZoneKind::Stadium,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,6 +92,7 @@ pub enum SetupChoiceKind {
     Bench,
     MulliganBonus,
     BonusBench,
+    KeepOpeningItem,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -98,6 +101,7 @@ pub enum SetupAnswer {
     Active(OpaqueHandle),
     Bench(Vec<OpaqueHandle>),
     MulliganBonus(u16),
+    KeepOpeningItem(bool),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -267,6 +271,7 @@ struct State {
     pending: Option<Pending>,
     next_choice: u32,
     mulligans: [u16; 2],
+    keep_opening_item: [Option<bool>; 2],
     opening_benches: Option<[Option<Vec<EntityId>>; 2]>,
     finished: [bool; 2],
     bonus_cards: Vec<EntityId>,
@@ -362,6 +367,7 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
                 pending: None,
                 next_choice: 0,
                 mulligans: [0; 2],
+                keep_opening_item: [None; 2],
                 opening_benches: None,
                 finished: [false; 2],
                 bonus_cards: Vec::new(),
@@ -482,6 +488,9 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
             (SetupChoiceKind::Active, SetupAnswer::Active(card)) => {
                 Accepted::Active(self.selected_cards(pending, &[card])?[0])
             }
+            (SetupChoiceKind::KeepOpeningItem, SetupAnswer::KeepOpeningItem(keep)) => {
+                Accepted::KeepOpeningItem(keep)
+            }
             (SetupChoiceKind::Bench | SetupChoiceKind::BonusBench, SetupAnswer::Bench(cards)) => {
                 Accepted::Bench(self.selected_cards(pending, &cards)?)
             }
@@ -601,7 +610,9 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
             Stage::Redraw(seat) => {
                 self.reveal_hand(seat);
                 self.redraw(seat)?;
-                if !self.basics(seat).is_empty() {
+                if self.can_choose_mulligan(seat) {
+                    self.offer_numbers(seat, SetupChoiceKind::KeepOpeningItem, 1)?;
+                } else if !self.basics(seat).is_empty() {
                     self.state.stage = Stage::Active(seat);
                 }
             }
@@ -619,6 +630,13 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
     }
 
     fn assess_openings(&mut self) -> Result<(), SetupError> {
+        // Only genuine Basic Pokémon are mandatory. An opening Item may
+        // satisfy setup without satisfying the deck's Basic requirement.
+        for seat in SEATS {
+            if self.can_choose_mulligan(seat) {
+                return self.offer_numbers(seat, SetupChoiceKind::KeepOpeningItem, 1);
+            }
+        }
         let missing = SEATS.map(|seat| self.basics(seat).is_empty());
         let seat = match missing {
             [true, true] => {
@@ -763,6 +781,12 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
                 self.state.first = Some(first);
                 self.state.stage = Stage::Opening;
             }
+            Accepted::KeepOpeningItem(keep) => {
+                self.state.keep_opening_item[index(seat)] = Some(keep);
+                if keep && self.state.stage == Stage::Redraw(seat) {
+                    self.state.stage = Stage::Active(seat);
+                }
+            }
             Accepted::Active(card) => {
                 self.place(seat, ZoneKind::Active, &[card])?;
                 self.state.stage = if self.state.opening_benches.is_none() {
@@ -904,6 +928,7 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
     }
 
     fn redraw(&mut self, seat: SeatId) -> Result<(), SetupError> {
+        self.state.keep_opening_item[index(seat)] = None;
         let hand = self.members(seat, ZoneKind::Hand).to_vec();
         self.move_batch(seat, ZoneKind::Hand, ZoneKind::Deck, &hand)?;
         self.shuffle(seat)?;
@@ -1009,13 +1034,29 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
             .expect("every seat has its setup zones")
     }
 
+    fn can_choose_mulligan(&self, seat: SeatId) -> bool {
+        if self.state.keep_opening_item[index(seat)].is_some() {
+            return false;
+        }
+        let options = self.basics(seat);
+        !options.is_empty()
+            && options.iter().all(|&card| {
+                !self
+                    .pool
+                    .is_basic_pokemon(self.world.entity(card).unwrap().definition)
+            })
+    }
+
     fn basics(&self, seat: SeatId) -> Vec<EntityId> {
+        if self.state.keep_opening_item[index(seat)] == Some(false) {
+            return Vec::new();
+        }
         self.members(seat, ZoneKind::Hand)
             .iter()
             .copied()
             .filter(|&card| {
                 self.pool
-                    .is_basic_pokemon(self.world.entity(card).unwrap().definition)
+                    .can_start(self.world.entity(card).unwrap().definition)
             })
             .collect()
     }
@@ -1033,6 +1074,7 @@ impl<'p, R: SetupRandom> Setup<'p, R> {
 }
 
 enum Accepted {
+    KeepOpeningItem(bool),
     FirstPlayer(SeatId),
     Active(EntityId),
     Bench(Vec<EntityId>),

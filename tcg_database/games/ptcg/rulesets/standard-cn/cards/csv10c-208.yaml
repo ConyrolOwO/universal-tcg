@@ -1,0 +1,137 @@
+card: ptcg:cn-csv10c-208
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: deck
+              owner:
+                kind: actor
+            filter:
+              kind: any
+        right:
+          kind: constant
+          value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: zone_members
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+        filter:
+          kind: any
+      audience:
+        kind: players
+        players:
+        - kind: actor
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: any_of
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: pokemon
+          - kind: printed_list_contains
+            field: subtypes
+            value: 阿响
+        - kind: all
+          filters:
+          - kind: all
+            filters:
+            - kind: card_type
+              card_type: energy
+            - kind: printed_list_contains
+              field: subtypes
+              value: Basic
+          - kind: printed_list_contains
+            field: types
+            value: Fire
+    count:
+    - 0
+    - 3
+    visibility: private_search
+    bind: found_0
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_0
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_0
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: emit_intent
+    intent:
+      kind: shuffle
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

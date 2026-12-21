@@ -1,0 +1,368 @@
+card: ptcg:cn-csv10c-205
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: any_of
+                filters:
+                - kind: in_zone
+                  zone:
+                    kind: owned
+                    zone: active
+                    owner:
+                      kind: opponent
+                      player:
+                        kind: actor
+                - kind: in_zone
+                  zone:
+                    kind: owned
+                    zone: bench
+                    owner:
+                      kind: opponent
+                      player:
+                        kind: actor
+              - kind: any_of
+                filters:
+                - kind: compare
+                  comparison:
+                    kind: greater
+                  left:
+                    kind: count
+                    entities:
+                      kind: matching
+                      filter:
+                        kind: all
+                        filters:
+                        - kind: in_zone
+                          zone:
+                            kind: owned
+                            zone: attached
+                            owner:
+                              kind: opponent
+                              player:
+                                kind: actor
+                        - kind: printed_list_contains
+                          field: subtypes
+                          value: Tool
+                        - kind: related_to
+                          relation: tool
+                          entity:
+                            kind: root_candidate
+                  right:
+                    kind: constant
+                    value: 0
+                - kind: compare
+                  comparison:
+                    kind: greater
+                  left:
+                    kind: count
+                    entities:
+                      kind: matching
+                      filter:
+                        kind: all
+                        filters:
+                        - kind: in_zone
+                          zone:
+                            kind: owned
+                            zone: attached
+                            owner:
+                              kind: opponent
+                              player:
+                                kind: actor
+                        - kind: printed_list_contains
+                          field: subtypes
+                          value: Special
+                        - kind: related_to
+                          relation: energy
+                          entity:
+                            kind: root_candidate
+                  right:
+                    kind: constant
+                    value: 0
+        right:
+          kind: constant
+          value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: active
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: bench
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+      - kind: any_of
+        filters:
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                - kind: in_zone
+                  zone:
+                    kind: owned
+                    zone: attached
+                    owner:
+                      kind: opponent
+                      player:
+                        kind: actor
+                - kind: printed_list_contains
+                  field: subtypes
+                  value: Tool
+                - kind: related_to
+                  relation: tool
+                  entity:
+                    kind: root_candidate
+          right:
+            kind: constant
+            value: 0
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                - kind: in_zone
+                  zone:
+                    kind: owned
+                    zone: attached
+                    owner:
+                      kind: opponent
+                      player:
+                        kind: actor
+                - kind: printed_list_contains
+                  field: subtypes
+                  value: Special
+                - kind: related_to
+                  relation: energy
+                  entity:
+                    kind: root_candidate
+          right:
+            kind: constant
+            value: 0
+    count:
+    - 1
+    - 1
+    visibility: public
+    bind: chosen
+  - op: for_each
+    entities:
+      kind: register
+      name: chosen
+    bind: host
+    body:
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: attached
+                  owner:
+                    kind: opponent
+                    player:
+                      kind: actor
+              - kind: printed_list_contains
+                field: subtypes
+                value: Tool
+              - kind: related_to
+                relation: tool
+                entity:
+                  kind: register
+                  name: host
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: select_cards
+        player:
+          kind: actor
+        filter:
+          kind: all
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: attached
+              owner:
+                kind: opponent
+                player:
+                  kind: actor
+          - kind: printed_list_contains
+            field: subtypes
+            value: Tool
+          - kind: related_to
+            relation: tool
+            entity:
+              kind: register
+              name: host
+        count:
+        - 1
+        - 1
+        visibility: public
+        bind: tool
+      - op: emit_intent
+        intent:
+          kind: move
+          cards:
+            kind: register
+            name: tool
+          to:
+            kind: owned
+            zone: discard
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+          position: bottom
+      else: []
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: attached
+                  owner:
+                    kind: opponent
+                    player:
+                      kind: actor
+              - kind: printed_list_contains
+                field: subtypes
+                value: Special
+              - kind: related_to
+                relation: energy
+                entity:
+                  kind: register
+                  name: host
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: select_cards
+        player:
+          kind: actor
+        filter:
+          kind: all
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: attached
+              owner:
+                kind: opponent
+                player:
+                  kind: actor
+          - kind: printed_list_contains
+            field: subtypes
+            value: Special
+          - kind: related_to
+            relation: energy
+            entity:
+              kind: register
+              name: host
+        count:
+        - 1
+        - 1
+        visibility: public
+        bind: energy
+      - op: emit_intent
+        intent:
+          kind: move
+          cards:
+            kind: register
+            name: energy
+          to:
+            kind: owned
+            zone: discard
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+          position: bottom
+      else: []
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

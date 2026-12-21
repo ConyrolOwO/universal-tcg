@@ -1,0 +1,129 @@
+card: ptcg:cn-csv8c-195
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: any
+        conditions:
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: zone_members
+              zone:
+                kind: owned
+                zone: hand
+                owner:
+                  kind: opponent
+                  player:
+                    kind: actor
+              filter:
+                kind: any
+          right:
+            kind: constant
+            value: 3
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: for_each
+    entities:
+      kind: zone_members
+      zone:
+        kind: owned
+        zone: hand
+        owner:
+          kind: opponent
+          player:
+            kind: actor
+      filter:
+        kind: any
+    bind: step_0
+    body:
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: hand
+              owner:
+                kind: opponent
+                player:
+                  kind: actor
+            filter:
+              kind: any
+        right:
+          kind: constant
+          value: 3
+      then:
+      - op: select_cards
+        player:
+          kind: opponent
+          player:
+            kind: actor
+        filter:
+          kind: in_zone
+          zone:
+            kind: owned
+            zone: hand
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+        count:
+        - 1
+        - 1
+        visibility: private_search
+        bind: drop_0
+      - op: emit_intent
+        intent:
+          kind: move
+          cards:
+            kind: register
+            name: drop_0
+          to:
+            kind: owned
+            zone: discard
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+          position: bottom
+      else: []
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

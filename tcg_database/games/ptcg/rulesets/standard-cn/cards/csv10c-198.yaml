@@ -1,0 +1,155 @@
+card: ptcg:cn-csv10c-198
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: player_metric
+        player:
+          kind: actor
+        metric: heads
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: branch
+      condition:
+        kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: any_of
+              filters:
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: active
+                  owner:
+                    kind: opponent
+                    player:
+                      kind: actor
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: bench
+                  owner:
+                    kind: opponent
+                    player:
+                      kind: actor
+        right:
+          kind: constant
+          value: 0
+      then:
+      - op: select_cards
+        player:
+          kind: actor
+        filter:
+          kind: any_of
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: active
+              owner:
+                kind: opponent
+                player:
+                  kind: actor
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: bench
+              owner:
+                kind: opponent
+                player:
+                  kind: actor
+        count:
+        - 1
+        - 1
+        visibility: public
+        bind: chosen
+      - op: for_each
+        entities:
+          kind: register
+          name: chosen
+        bind: victim
+        body:
+        - op: emit_intent
+          intent:
+            kind: add_counters
+            targets:
+              kind: entities
+              entities:
+              - kind: register
+                name: victim
+            counter: damage
+            amount:
+              kind: constant
+              value: 20
+      else: []
+    else:
+    - op: for_each
+      entities:
+        kind: zone_members
+        zone:
+          kind: owned
+          zone: active
+          owner:
+            kind: actor
+        filter:
+          kind: any
+      bind: victim
+      body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: entities
+            entities:
+            - kind: register
+              name: victim
+          counter: damage
+          amount:
+            kind: constant
+            value: 20
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

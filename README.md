@@ -134,6 +134,16 @@ python tcg_ai/python/tests/acceptance/smoke.py --out-dir target/worker-smoke
 
 更换工作副本时，先确认 `python -c "import tcg_ai; print(tcg_ai.__file__)"` 指向本仓 `tcg_ai/python/src/tcg_ai`。旧的多机实验脚本与散装打包器仅在 Git 历史中保留。
 
+### 5. PTCG 简中标准
+
+[快照与离线复建](tcg_database/games/ptcg/importers/README.md)说明了 2,475 个玩法定义、6,576 条印次索引与配套参数的来源。将 `TCG_DATA_DIR` 指向独立数据根，先核验发行清单与两份配对资产，再走两副 60 张示例牌组的实包对局。
+
+```powershell
+python -B -m tcg_database.games.ptcg.importers.snapshot
+$env:TCG_PTCG_STANDARD_PACK = Join-Path $env:TCG_DATA_DIR 'packs/ptcg/ptcg-cn.tcgpak'
+cargo test --locked -p tcg-ptcg --test standard_cn -- --include-ignored
+```
+
 ## 许可证
 
 本项目采用 [MIT License](LICENSE) 开源许可。

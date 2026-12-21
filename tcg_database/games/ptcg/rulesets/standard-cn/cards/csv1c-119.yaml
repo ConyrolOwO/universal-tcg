@@ -1,0 +1,302 @@
+card: ptcg:cn-csv1c-119
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: any
+        conditions:
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                - kind: in_zone
+                  zone:
+                    kind: owned
+                    zone: attached
+                    owner:
+                      kind: opponent
+                      player:
+                        kind: actor
+                - kind: card_type
+                  card_type: energy
+                - kind: compare
+                  comparison:
+                    kind: greater
+                  left:
+                    kind: count
+                    entities:
+                      kind: zone_members
+                      zone:
+                        kind: owned
+                        zone: active
+                        owner:
+                          kind: opponent
+                          player:
+                            kind: actor
+                      filter:
+                        kind: related_from
+                        relation: energy
+                        entity:
+                          kind: root_candidate
+                  right:
+                    kind: constant
+                    value: 0
+          right:
+            kind: constant
+            value: 0
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter:
+                kind: all
+                filters:
+                - kind: in_zone
+                  zone:
+                    kind: owned
+                    zone: hand
+                    owner:
+                      kind: actor
+                - kind: card_type
+                  card_type: energy
+          right:
+            kind: constant
+            value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+            - kind: in_zone
+              zone:
+                kind: owned
+                zone: attached
+                owner:
+                  kind: opponent
+                  player:
+                    kind: actor
+            - kind: card_type
+              card_type: energy
+            - kind: compare
+              comparison:
+                kind: greater
+              left:
+                kind: count
+                entities:
+                  kind: zone_members
+                  zone:
+                    kind: owned
+                    zone: active
+                    owner:
+                      kind: opponent
+                      player:
+                        kind: actor
+                  filter:
+                    kind: related_from
+                    relation: energy
+                    entity:
+                      kind: root_candidate
+              right:
+                kind: constant
+                value: 0
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: select_cards
+      player:
+        kind: actor
+      filter:
+        kind: all
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: attached
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+        - kind: card_type
+          card_type: energy
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: zone_members
+              zone:
+                kind: owned
+                zone: active
+                owner:
+                  kind: opponent
+                  player:
+                    kind: actor
+              filter:
+                kind: related_from
+                relation: energy
+                entity:
+                  kind: root_candidate
+          right:
+            kind: constant
+            value: 0
+      count:
+      - 1
+      - 1
+      visibility: public
+      bind: removed
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: register
+          name: removed
+        to:
+          kind: owned
+          zone: hand
+          owner:
+            kind: opponent
+            player:
+              kind: actor
+        position: bottom
+    else: []
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter:
+            kind: all
+            filters:
+            - kind: in_zone
+              zone:
+                kind: owned
+                zone: hand
+                owner:
+                  kind: actor
+            - kind: card_type
+              card_type: energy
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: select_cards
+      player:
+        kind: actor
+      filter:
+        kind: all
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: hand
+            owner:
+              kind: actor
+        - kind: card_type
+          card_type: energy
+      count:
+      - 1
+      - 1
+      visibility: private_search
+      bind: chosen
+    - op: for_each
+      entities:
+        kind: zone_members
+        zone:
+          kind: owned
+          zone: active
+          owner:
+            kind: actor
+        filter:
+          kind: any
+      bind: host
+      body:
+      - op: for_each
+        entities:
+          kind: register
+          name: chosen
+        bind: attachment
+        body:
+        - op: emit_intent
+          intent:
+            kind: attach
+            relation: energy
+            attachment:
+              kind: register
+              name: attachment
+            host:
+              kind: register
+              name: host
+            attachment_filter:
+              kind: card_type
+              card_type: energy
+            host_filter:
+              kind: any_of
+              filters:
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: active
+                  owner:
+                    kind: actor
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: bench
+                  owner:
+                    kind: actor
+    else: []
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

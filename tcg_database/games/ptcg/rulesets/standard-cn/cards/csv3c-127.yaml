@@ -1,0 +1,165 @@
+card: ptcg:cn-csv3c-127
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: any
+        conditions:
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: zone_members
+              zone:
+                kind: owned
+                zone: deck
+                owner:
+                  kind: actor
+              filter:
+                kind: any
+          right:
+            kind: constant
+            value: 0
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: zone_members
+              zone:
+                kind: owned
+                zone: bench
+                owner:
+                  kind: opponent
+                  player:
+                    kind: actor
+              filter:
+                kind: any
+          right:
+            kind: constant
+            value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 3
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: zone_members
+          zone:
+            kind: owned
+            zone: bench
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+          filter:
+            kind: any
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: select_cards
+      player:
+        kind: opponent
+        player:
+          kind: actor
+      filter:
+        kind: all
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: bench
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+        - kind: any
+      count:
+      - 1
+      - 1
+      visibility: public
+      bind: chosen
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: zone_members
+          zone:
+            kind: owned
+            zone: active
+            owner:
+              kind: opponent
+              player:
+                kind: actor
+          filter:
+            kind: any
+        to:
+          kind: owned
+          zone: bench
+          owner:
+            kind: opponent
+            player:
+              kind: actor
+        position: bottom
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: register
+          name: chosen
+        to:
+          kind: owned
+          zone: active
+          owner:
+            kind: opponent
+            player:
+              kind: actor
+        position: bottom
+    else: []
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

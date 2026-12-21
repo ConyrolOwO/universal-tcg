@@ -1,0 +1,98 @@
+card: ptcg:cn-csv4c-123
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: any
+        conditions:
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: zone_members
+              zone:
+                kind: owned
+                zone: deck
+                owner:
+                  kind: actor
+              filter:
+                kind: any
+          right:
+            kind: constant
+            value: 0
+        - kind: compare
+          comparison:
+            kind: greater
+          left:
+            kind: count
+            entities:
+              kind: zone_members
+              zone:
+                kind: owned
+                zone: prize
+                owner:
+                  kind: actor
+              filter:
+                kind: any
+          right:
+            kind: constant
+            value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: constant
+        value: 2
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: zone_members
+        zone:
+          kind: owned
+          zone: prize
+          owner:
+            kind: actor
+        filter:
+          kind: any
+      audience:
+        kind: players
+        players:
+        - kind: actor
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

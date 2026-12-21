@@ -1,0 +1,405 @@
+card: ptcg:cn-csv9.5c-183
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: deck
+              owner:
+                kind: actor
+            filter:
+              kind: any
+        right:
+          kind: constant
+          value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: zone_members
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+        filter:
+          kind: any
+      audience:
+        kind: players
+        players:
+        - kind: actor
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: card_type
+          card_type: energy
+        - kind: printed_list_contains
+          field: subtypes
+          value: Basic
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: first
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: register
+          name: first
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: select_cards
+      player:
+        kind: actor
+      filter:
+        kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: deck
+              owner:
+                kind: actor
+          - kind: all
+            filters:
+            - kind: card_type
+              card_type: energy
+            - kind: printed_list_contains
+              field: subtypes
+              value: Basic
+        - kind: any_of
+          filters:
+          - kind: all
+            filters:
+            - kind: printed_list_contains
+              field: types
+              value: Grass
+            - kind: compare
+              comparison:
+                kind: equal
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities:
+                    kind: register
+                    name: first
+                  filter:
+                    kind: printed_list_contains
+                    field: types
+                    value: Grass
+              right:
+                kind: constant
+                value: 0
+          - kind: all
+            filters:
+            - kind: printed_list_contains
+              field: types
+              value: Fire
+            - kind: compare
+              comparison:
+                kind: equal
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities:
+                    kind: register
+                    name: first
+                  filter:
+                    kind: printed_list_contains
+                    field: types
+                    value: Fire
+              right:
+                kind: constant
+                value: 0
+          - kind: all
+            filters:
+            - kind: printed_list_contains
+              field: types
+              value: Water
+            - kind: compare
+              comparison:
+                kind: equal
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities:
+                    kind: register
+                    name: first
+                  filter:
+                    kind: printed_list_contains
+                    field: types
+                    value: Water
+              right:
+                kind: constant
+                value: 0
+          - kind: all
+            filters:
+            - kind: printed_list_contains
+              field: types
+              value: Lightning
+            - kind: compare
+              comparison:
+                kind: equal
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities:
+                    kind: register
+                    name: first
+                  filter:
+                    kind: printed_list_contains
+                    field: types
+                    value: Lightning
+              right:
+                kind: constant
+                value: 0
+          - kind: all
+            filters:
+            - kind: printed_list_contains
+              field: types
+              value: Psychic
+            - kind: compare
+              comparison:
+                kind: equal
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities:
+                    kind: register
+                    name: first
+                  filter:
+                    kind: printed_list_contains
+                    field: types
+                    value: Psychic
+              right:
+                kind: constant
+                value: 0
+          - kind: all
+            filters:
+            - kind: printed_list_contains
+              field: types
+              value: Fighting
+            - kind: compare
+              comparison:
+                kind: equal
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities:
+                    kind: register
+                    name: first
+                  filter:
+                    kind: printed_list_contains
+                    field: types
+                    value: Fighting
+              right:
+                kind: constant
+                value: 0
+          - kind: all
+            filters:
+            - kind: printed_list_contains
+              field: types
+              value: Darkness
+            - kind: compare
+              comparison:
+                kind: equal
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities:
+                    kind: register
+                    name: first
+                  filter:
+                    kind: printed_list_contains
+                    field: types
+                    value: Darkness
+              right:
+                kind: constant
+                value: 0
+          - kind: all
+            filters:
+            - kind: printed_list_contains
+              field: types
+              value: Metal
+            - kind: compare
+              comparison:
+                kind: equal
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities:
+                    kind: register
+                    name: first
+                  filter:
+                    kind: printed_list_contains
+                    field: types
+                    value: Metal
+              right:
+                kind: constant
+                value: 0
+      count:
+      - 0
+      - 1
+      visibility: private_search
+      bind: chosen
+    - op: emit_intent
+      intent:
+        kind: reveal
+        cards:
+          kind: register
+          name: first
+        audience:
+          kind: all
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: register
+          name: first
+        to:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+        position: bottom
+    - op: for_each
+      entities:
+        kind: register
+        name: chosen
+      bind: attachment
+      body:
+      - op: select_cards
+        player:
+          kind: actor
+        filter:
+          kind: any_of
+          filters:
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: active
+              owner:
+                kind: actor
+          - kind: in_zone
+            zone:
+              kind: owned
+              zone: bench
+              owner:
+                kind: actor
+        count:
+        - 1
+        - 1
+        visibility: public
+        bind: hosts
+      - op: for_each
+        entities:
+          kind: register
+          name: hosts
+        bind: host
+        body:
+        - op: emit_intent
+          intent:
+            kind: attach
+            relation: energy
+            attachment:
+              kind: register
+              name: attachment
+            host:
+              kind: register
+              name: host
+            attachment_filter:
+              kind: card_type
+              card_type: energy
+            host_filter:
+              kind: any_of
+              filters:
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: active
+                  owner:
+                    kind: actor
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: bench
+                  owner:
+                    kind: actor
+    else: []
+  - op: emit_intent
+    intent:
+      kind: shuffle
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

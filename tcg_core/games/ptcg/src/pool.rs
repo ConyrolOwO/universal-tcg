@@ -16,23 +16,36 @@ const COPY_LIMIT: usize = 4;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
     Pokemon,
+    Evolution,
+    Supporter,
+    Tool,
+    Stadium,
     BasicEnergy,
+    Special,
     Item,
+    OpeningItem,
 }
 
 impl Kind {
     const fn symbol(self) -> &'static str {
         match self {
-            Self::Pokemon => "pokemon",
-            Self::BasicEnergy => "energy",
-            Self::Item => "trainer",
+            Self::Pokemon | Self::Evolution => "pokemon",
+            Self::BasicEnergy | Self::Special => "energy",
+            Self::OpeningItem | Self::Item | Self::Supporter | Self::Tool | Self::Stadium => {
+                "trainer"
+            }
         }
     }
 
     const fn subtype(self) -> &'static str {
         match self {
             Self::Pokemon | Self::BasicEnergy => "Basic",
-            Self::Item => "Item",
+            Self::OpeningItem | Self::Item => "Item",
+            Self::Supporter => "Supporter",
+            Self::Tool => "Tool",
+            Self::Stadium => "Stadium",
+            Self::Special => "Special",
+            Self::Evolution => "Evolution",
         }
     }
 }
@@ -94,7 +107,7 @@ const PINS: [Pin; 9] = [
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PoolCard<'a> {
-    key: &'static str,
+    key: &'a str,
     name: &'a str,
     definition: CardDefId,
     kind: Kind,
@@ -102,7 +115,8 @@ struct PoolCard<'a> {
 
 #[derive(Clone)]
 pub struct ReproductionPool<'a> {
-    cards: Vec<PoolCard<'a>>,
+    cards: Arc<[PoolCard<'a>]>,
+    format: &'static str,
     content_sha256: [u8; 32],
     validator: Arc<DeckValidator<'a>>,
 }
@@ -127,7 +141,7 @@ pub enum PoolError {
 impl fmt::Display for PoolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidFormat => f.write_str("the Pokémon Expanded pack is required"),
+            Self::InvalidFormat => f.write_str("incompatible Pokémon ruleset or format"),
             Self::MissingCard(card) => write!(f, "missing archived reproduction card {card}"),
             Self::InvalidCard(card) => write!(
                 f,
@@ -152,10 +166,10 @@ impl fmt::Display for DeckError {
         match self {
             Self::Size(count) => write!(f, "deck contains {count} cards, expected {DECK_SIZE}"),
             Self::OutsidePool(card) => {
-                write!(f, "definition {} is outside the reproduction pool", card.0)
+                write!(f, "definition {} is outside the playable pool", card.0)
             }
             Self::Rules(violations) => {
-                write!(f, "deck violates archived Expanded rules: {violations:?}")
+                write!(f, "deck violates the selected rules: {violations:?}")
             }
         }
     }
@@ -182,13 +196,123 @@ impl<'a> ReproductionPool<'a> {
         let cards = PINS
             .iter()
             .map(|pin| load_card(pack, pin))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
         let validator = Arc::new(DeckValidator::new(view).map_err(PoolError::DeckRules)?);
         Ok(Self {
-            cards,
+            cards: cards.into(),
+            format: "expanded",
             content_sha256: view.header.content_sha256,
             validator,
         })
+    }
+
+    /// Load a Simplified Chinese Standard snapshot. Cards without compiled
+    /// rules stay in the archive for auditing and never enter legal decks.
+    pub fn standard(view: &PackView<'a>) -> Result<Self, PoolError> {
+        use tcg_pack::ArchivedSlotStatus;
+        let pack = view.body;
+        let label = |id: u32| string(pack, id);
+        if view.header.game_id != "ptcg"
+            || view.header.ir_abi_version != 1
+            || view.header.dialect_abi_version != 1
+            || pack
+                .legality
+                .format
+                .as_ref()
+                .and_then(|id| label(id.to_native()))
+                != Some("standard")
+            || pack
+                .legality
+                .region
+                .as_ref()
+                .and_then(|id| label(id.to_native()))
+                != Some("cn")
+            || pack.legality.cards.len() != pack.cards.len()
+        {
+            return Err(PoolError::InvalidFormat);
+        }
+        let mut cards = Vec::new();
+        for (i, card) in pack.cards.iter().enumerate() {
+            let legality = &pack.legality.cards[i];
+            if !matches!(legality.status, ArchivedLegalityStatus::Legal) {
+                continue;
+            }
+            let start = card.slots.start.to_native() as usize;
+            let count = card.slots.len.to_native() as usize;
+            let slots = pack
+                .bytecode
+                .slots
+                .get(start..start + count)
+                .ok_or(PoolError::InvalidFormat)?;
+            if slots.is_empty()
+                || slots
+                    .iter()
+                    .any(|s| matches!(s.status, ArchivedSlotStatus::Unimplemented))
+            {
+                continue;
+            }
+            let key = label(card.card_id.to_native()).ok_or(PoolError::InvalidFormat)?;
+            let name = label(card.name.to_native()).ok_or(PoolError::InvalidFormat)?;
+            let bad = || PoolError::InvalidCard("standard-cn");
+            if label(card.payload_schema.to_native()) != Some("ptcg.card.v2")
+                || !key.starts_with("ptcg:cn-")
+            {
+                return Err(bad());
+            }
+            let kind =
+                match crate::printed::CardRules::from_archive(pack, card, name).ok_or_else(bad)? {
+                    crate::printed::CardRules::Pokemon(p) if p.evolves_from.is_some() => {
+                        Kind::Evolution
+                    }
+                    crate::printed::CardRules::Pokemon(_) => Kind::Pokemon,
+                    crate::printed::CardRules::Energy(_) => Kind::BasicEnergy,
+                    crate::printed::CardRules::Special(_) => Kind::Special,
+                    crate::printed::CardRules::Stadium(_) => Kind::Stadium,
+                    crate::printed::CardRules::Tool(_) => Kind::Tool,
+                    k @ (crate::printed::CardRules::Item
+                    | crate::printed::CardRules::Fossil(_)
+                    | crate::printed::CardRules::Supporter) => {
+                        if card.play_slot.is_none() {
+                            return Err(bad());
+                        }
+                        if matches!(&k, crate::printed::CardRules::Fossil(p) if p.prizes == 0) {
+                            Kind::OpeningItem
+                        } else if matches!(
+                            k,
+                            crate::printed::CardRules::Item | crate::printed::CardRules::Fossil(_)
+                        ) {
+                            Kind::Item
+                        } else {
+                            Kind::Supporter
+                        }
+                    }
+                };
+            if legality.copy_limit.as_ref().map(|v| v.to_native())
+                != (kind != Kind::BasicEnergy).then_some(4)
+                || !has_subtype(pack, card, kind.subtype())
+            {
+                return Err(bad());
+            }
+            cards.push(PoolCard {
+                key,
+                name,
+                definition: CardDefId(i as u32),
+                kind,
+            });
+        }
+        if cards.is_empty() {
+            return Err(PoolError::InvalidFormat);
+        }
+        Ok(Self {
+            cards: cards.into(),
+            format: "standard",
+            content_sha256: view.header.content_sha256,
+            validator: Arc::new(DeckValidator::new(view).map_err(PoolError::DeckRules)?),
+        })
+    }
+
+    pub fn definitions(&self) -> impl Iterator<Item = CardDefId> + '_ {
+        self.cards.iter().map(|card| card.definition)
     }
 
     pub const fn content_sha256(&self) -> [u8; 32] {
@@ -202,7 +326,7 @@ impl<'a> ReproductionPool<'a> {
             .map(|card| card.definition)
     }
 
-    pub fn key(&self, definition: CardDefId) -> Option<&'static str> {
+    pub fn key(&self, definition: CardDefId) -> Option<&'a str> {
         self.card(definition).map(|card| card.key)
     }
 
@@ -213,6 +337,11 @@ impl<'a> ReproductionPool<'a> {
     pub fn is_basic_pokemon(&self, definition: CardDefId) -> bool {
         self.card(definition)
             .is_some_and(|card| card.kind == Kind::Pokemon)
+    }
+
+    pub(crate) fn can_start(&self, definition: CardDefId) -> bool {
+        self.card(definition)
+            .is_some_and(|card| matches!(card.kind, Kind::Pokemon | Kind::OpeningItem))
     }
 
     pub fn validate_deck(&self, deck: &[CardDefId]) -> Result<(), DeckError> {
@@ -237,7 +366,7 @@ impl<'a> ReproductionPool<'a> {
         let deck = DeckSpec {
             game_id: "ptcg".into(),
             name: String::new(),
-            target_format: Some("expanded".into()),
+            target_format: Some(self.format.into()),
             sections: BTreeMap::from([("main".into(), entries)]),
             metadata: Default::default(),
         };
@@ -267,12 +396,18 @@ impl<'a> ReproductionPool<'a> {
                     }
                 }
                 "copy_scope" if matches!(value, ArchivedCellValue::String(key)
-                    if string(context.pack, key.to_native()) == Some("english_printed_card_name")) =>
+                    if string(context.pack, key.to_native()) == Some(if self.format == "standard" {"zh_cn_printed_card_name"} else {"english_printed_card_name"})) =>
                     ConstraintDecision::Satisfied,
-                // The signed pool consists only of Basic Pokémon and Energy, plus
-                // one Item. Its load check reconciles Basic Energy's exemption
-                // with the table. No group-limited or V-UNION card is admitted.
-                "copy_exceptions" | "group_copy_limits" | "v_union" => ConstraintDecision::Satisfied,
+                "group_copy_limits" => {
+                    let count:u16=context.deck.sections["main"].iter().filter(|entry|{
+                        let card=&context.pack.cards[entry.card.0 as usize];
+                        has_subtype(context.pack,card,"ace_spec") || has_subtype(context.pack,card,"ACE SPEC")
+                    }).map(|entry|entry.count).sum();
+                    if count<=1 { ConstraintDecision::Satisfied } else {
+                        ConstraintDecision::Violation {code:name.into(),detail:"at most one ACE SPEC per deck".into()}
+                    }
+                }
+                "copy_exceptions" | "v_union" => ConstraintDecision::Satisfied,
                 _ => ConstraintDecision::Unsupported,
             }
         }).map_err(DeckError::Rules)?;
@@ -339,7 +474,7 @@ fn load_card<'a>(pack: &'a ArchivedGamePack, pin: &Pin) -> Result<PoolCard<'a>, 
     })
 }
 
-fn has_subtype(pack: &ArchivedGamePack, card: &ArchivedCardDef, subtype: &str) -> bool {
+pub(crate) fn has_subtype(pack: &ArchivedGamePack, card: &ArchivedCardDef, subtype: &str) -> bool {
     let payload = &card.payload;
     let fields = (|| {
         let root = payload.nodes.get(card.payload_root.to_native() as usize)?;

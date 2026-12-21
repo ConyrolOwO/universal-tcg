@@ -1,0 +1,108 @@
+card: ptcg:cn-csv2c-120
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: hand
+              owner:
+                kind: actor
+            filter:
+              kind: any
+        right:
+          kind: constant
+          value: 1
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: in_zone
+      zone:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+    count:
+    - 1
+    - 1
+    visibility: private_search
+    bind: chosen
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: chosen
+      to:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+      position: bottom
+  - op: emit_intent
+    intent:
+      kind: draw
+      player:
+        kind: actor
+      count:
+        kind: max
+        left:
+          kind: constant
+          value: 0
+        right:
+          kind: subtract
+          left:
+            kind: constant
+            value: 5
+          right:
+            kind: count
+            entities:
+              kind: zone_members
+              zone:
+                kind: owned
+                zone: hand
+                owner:
+                  kind: actor
+              filter:
+                kind: any
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

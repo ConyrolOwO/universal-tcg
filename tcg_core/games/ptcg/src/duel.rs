@@ -1,7 +1,17 @@
 //! Two-seat native reproduction match after the opening deal.
 
+pub(crate) mod abilities;
+mod battle;
+pub(crate) use battle::counters::CounterPlay;
+pub(crate) use battle::energy::{EnergyPlan, EnergyRule};
+pub(crate) mod equipment;
+mod evolution;
 mod flow;
 mod item;
+pub(crate) mod special;
+pub(crate) mod stadium;
+#[cfg(test)]
+mod standard_tests;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +54,14 @@ pub enum DuelAction {
     Promote,
     PayItem,
     SearchPokemon,
+    Evolve,
+    AttackChoice,
+    Ability,
+    Equip,
+    PlayStadium,
+    DiscardFossil,
+    UseStadium,
+    TrainerAnswer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,6 +72,7 @@ pub enum DuelWindow {
     Promote,
     ItemCost,
     ItemSearch,
+    AttackChoice,
 }
 
 /// An answer addresses indices in the bound request. Card-backed options
@@ -66,6 +85,7 @@ pub enum DuelAnswer {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WinReason {
+    AttackEffect,
     Prizes,
     NoPokemon,
     DeckOut,
@@ -85,6 +105,7 @@ pub enum DuelProgress {
         window: DuelWindow,
     },
     Finished(DuelResult),
+    TiebreakRequired,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,18 +131,36 @@ pub enum DuelEvent<'a> {
         energy: CardDefId,
         target: CardDefId,
     },
+    PokemonEvolved {
+        seat: SeatId,
+        from: CardDefId,
+        to: CardDefId,
+    },
     PokemonRetreated {
         seat: SeatId,
         card: CardDefId,
+    },
+    Flip {
+        seat: SeatId,
+        heads: bool,
     },
     AttackDeclared {
         seat: SeatId,
         card: CardDefId,
         attack: &'a str,
     },
+    AbilityUsed {
+        seat: SeatId,
+        card: CardDefId,
+        ability: &'a str,
+    },
     DamageDealt {
         target: CardDefId,
         damage: u16,
+    },
+    Healed {
+        target: CardDefId,
+        amount: u16,
     },
     PokemonKnockedOut {
         seat: SeatId,
@@ -147,6 +186,7 @@ pub enum DuelEvent<'a> {
         cards: Vec<CardDefId>,
     },
     DeckShuffled(SeatId),
+    HandShuffled(SeatId),
     Finished(DuelResult),
 }
 
@@ -156,13 +196,27 @@ pub struct DuelObservation<'a, 'p> {
     pub first_player: SeatId,
     pub active_player: SeatId,
     pub turn: u16,
+    pub attached: bool,
+    pub retreated: bool,
+    pub supported: bool,
+    pub trainer_labels: Vec<String>,
+    pub shown_prizes: Vec<(SeatId, u16, CardDefId)>,
+    pub status: Vec<(tcg_core::observation::OpaqueHandle, Vec<&'static str>)>,
     pub choice: Option<DuelChoice<'a>>,
     pub backs: Vec<(ZoneId, u16)>,
     pub damage: Vec<(tcg_core::observation::OpaqueHandle, u16)>,
+    /// Current public stats and the tool on each top card in play.
+    pub field_stats: Vec<equipment::FieldStats>,
+    pub bench_limits: [usize; 2],
     /// Both endpoints are public handles local to the receiver.
     pub attached_energy: Vec<(
         tcg_core::observation::OpaqueHandle,
         tcg_core::observation::OpaqueHandle,
+    )>,
+    /// Public top card, followed by the cards underneath from newest to oldest.
+    pub evolution_stacks: Vec<(
+        tcg_core::observation::OpaqueHandle,
+        Vec<tcg_core::observation::OpaqueHandle>,
     )>,
     pub events: Vec<DuelEvent<'p>>,
 }
@@ -247,9 +301,16 @@ enum Phase {
         target: EntityId,
         cost: u8,
     },
-    Prizes(u8),
-    Promote,
+    Prizes(SeatId, u8),
+    Promote(SeatId),
+    AfterAttack(crate::combat::Technique),
+    AbilityChoice(EntityId, abilities::Ability),
+    StadiumChoice(stadium::Stadium),
+    BenchCut(bool),
+    EquipmentChoice(equipment::EquipmentChoice),
     Checkup,
+    NextTurn,
+    Tiebreak,
     Draw,
     Finished(DuelResult),
 }
@@ -261,22 +322,67 @@ struct Turn {
     phase: Phase,
     attached: bool,
     retreated: bool,
+    supported: bool,
+    stadium_played: bool,
+    stadium_used: bool,
+    cavern_owner: SeatId,
+    rocket_supporter: bool,
+    hourglass_used: bool,
+    trainer_heads: Option<u16>,
+    trainer: item::TrainerEffects,
+    last_knockout: [u16; 2],
+    last_rocket_knockout: [u16; 2],
     next_choice: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Decision {
     Bench(EntityId),
-    Attach { card: EntityId, target: EntityId },
-    Retreat { source: EntityId, target: EntityId },
-    Attack { source: EntityId, index: u16 },
+    Evolve {
+        card: EntityId,
+        target: EntityId,
+    },
+    Attach {
+        card: EntityId,
+        target: EntityId,
+    },
+    Equip {
+        card: EntityId,
+        target: EntityId,
+    },
+    Retreat {
+        source: EntityId,
+        target: EntityId,
+    },
+    Attack {
+        source: EntityId,
+        index: u16,
+    },
+    Ability {
+        source: EntityId,
+        target: EntityId,
+    },
     PlayItem(EntityId),
+    PlayStadium(EntityId),
+    UseStadium(EntityId),
+    DiscardFossil {
+        card: EntityId,
+        replacement: Option<EntityId>,
+    },
     ItemPayment(EntityRef),
     Search(EntityRef),
+    TrainerAnswer(u16),
     EndTurn,
     Energy(EntityId),
-    Prize { card: EntityId, position: u16 },
+    Prize {
+        card: EntityId,
+        position: u16,
+    },
     Promote(EntityId),
+    AttackChoice(EntityId),
+    Mode(Option<EntityId>, u16),
+    Cut(EntityId),
+    BlindCard(EntityId, u16),
 }
 
 #[derive(Clone)]
@@ -317,6 +423,7 @@ pub struct Duel<'p, R> {
     pack: &'p ArchivedGamePack,
     pool: ReproductionPool<'p>,
     rules: BTreeMap<CardDefId, CardRules<'p>>,
+    without_abilities: BTreeMap<CardDefId, Pokemon<'p>>,
     world: WorldState,
     zones: Zones,
     random: R,
@@ -324,10 +431,15 @@ pub struct Duel<'p, R> {
     turn: Turn,
     pending: Option<Pending>,
     energy: [EnergyEdge; CARDS],
+    tools: [Option<EntityId>; CARDS],
+    extra_tools: [[Option<EntityId>; 3]; CARDS],
+    evolution: evolution::EvolutionState,
+    combat: battle::Combat,
+    ability_turn: [u16; CARDS],
     damage: [u16; CARDS],
     known: [SeatMask; CARDS],
     item: Option<Vm<'p>>,
-    item_program: Option<item::ItemProgram<'p>>,
+    item_programs: BTreeMap<CardDefId, item::ItemProgram<'p>>,
     zone_symbols: item::ZoneSymbols,
     views: [Box<ObservationCache>; 2],
     events: Vec<Notice<'p>>,
@@ -370,12 +482,30 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
             }
         }
         let zone_symbols = item::ZoneSymbols::from_archive(view.body)?;
-        let item_program = first
-            .pool
-            .definition("ptcg:sv1-196")
-            .filter(|id| rules.contains_key(id))
-            .map(|id| item::ItemProgram::load(view.body, id))
-            .transpose()?;
+        let without_abilities = rules
+            .iter()
+            .filter_map(|(&id, rule)| {
+                let CardRules::Pokemon(p) = rule else {
+                    return None;
+                };
+                if p.ability == abilities::Ability::None {
+                    return None;
+                }
+                let mut copy = p.clone();
+                copy.ability = abilities::Ability::None;
+                Some((id, copy))
+            })
+            .collect();
+        let item_programs = rules
+            .iter()
+            .filter(|(_, rule)| {
+                matches!(
+                    rule,
+                    CardRules::Item | CardRules::Fossil(_) | CardRules::Supporter
+                )
+            })
+            .map(|(&id, _)| Ok((id, item::ItemProgram::load(view.body, id)?)))
+            .collect::<Result<_, DuelError>>()?;
         let FirstMain {
             pool,
             world,
@@ -387,6 +517,7 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
         } = first;
         Ok(Self {
             pack: view.body,
+            without_abilities,
             pool,
             rules,
             world,
@@ -399,14 +530,29 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
                 phase: Phase::Main,
                 attached: false,
                 retreated: false,
+                supported: false,
+                stadium_played: false,
+                stadium_used: false,
+                cavern_owner: A,
+                rocket_supporter: false,
+                hourglass_used: false,
+                trainer_heads: None,
+                trainer: item::TrainerEffects::default(),
+                last_knockout: [0; 2],
+                last_rocket_knockout: [0; 2],
                 next_choice: 0,
             },
             pending: None,
             energy: [EnergyEdge::default(); CARDS],
+            tools: [None; CARDS],
+            extra_tools: [[None; 3]; CARDS],
+            evolution: evolution::EvolutionState::default(),
+            combat: battle::Combat::default(),
+            ability_turn: [0; CARDS],
             damage: [0; CARDS],
             known: [SeatMask::EMPTY; CARDS],
             item: None,
-            item_program,
+            item_programs,
             zone_symbols,
             views: observations.map(Box::new),
             events: setup_events
@@ -419,7 +565,7 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
         })
     }
 
-    pub fn card_key(&self, definition: CardDefId) -> Option<&'static str> {
+    pub fn card_key(&self, definition: CardDefId) -> Option<&'p str> {
         self.pool.key(definition)
     }
 
@@ -434,6 +580,13 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
 
     pub const fn zones(&self) -> Zones {
         self.zones
+    }
+
+    pub fn ability_name(&self, definition: CardDefId) -> Option<&'p str> {
+        match self.rules.get(&definition)? {
+            CardRules::Pokemon(card) | CardRules::Fossil(card) => card.ability_name,
+            _ => None,
+        }
     }
 
     pub fn observe(&self, viewer: SeatId) -> Result<DuelObservation<'_, 'p>, DuelError> {
@@ -479,21 +632,43 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
                 Some((handle, target.1))
             })
             .collect();
+        let shown_prizes = self.shown_prizes()?;
         let backs = board
             .zones
             .iter()
             .filter(|zone| zone.kind == ZoneKind::Prize as u8)
             .flat_map(|zone| (0..zone.total).map(move |slot| (zone.zone, slot)))
+            .filter(|&(zone, slot)| {
+                !shown_prizes.iter().any(|&(owner, pos, _)| {
+                    pos == slot && self.zones.get(owner, ZoneKind::Prize) == Some(zone)
+                })
+            })
             .collect();
         Ok(DuelObservation {
             board,
+            field_stats: self.field_stats(&checked_cards)?,
+            bench_limits: SEATS.map(|seat| self.bench_limit(seat)),
             first_player: self.first,
             active_player: self.turn.actor,
             turn: self.turn.number,
+            attached: self.turn.attached,
+            retreated: self.turn.retreated,
+            supported: self.turn.supported,
+            trainer_labels: self.trainer_labels(viewer)?,
+            shown_prizes,
+            status: checked_cards
+                .iter()
+                .filter_map(|(reference, h)| {
+                    let states = self.combat.conditions[entity_index(reference.entity)]
+                        .labels(self.turn.number);
+                    (!states.is_empty()).then_some((*h, states))
+                })
+                .collect(),
             choice,
             backs,
             damage,
             attached_energy,
+            evolution_stacks: self.evolution.visible_stacks(&checked_cards),
             events: self
                 .events
                 .iter()
@@ -553,6 +728,39 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
         if let Phase::ItemCost(source) = self.turn.phase {
             return self.pay_item(seat, source, &decisions);
         }
+        // Vibrating Fist checks the declaration exactly once, before any
+        // discard cost, per-turn limit or equipment placement takes effect.
+        if self.combat.history.shaken == self.turn.number
+            && let (
+                Phase::Main,
+                [
+                    Decision::PlayItem(id)
+                    | Decision::PlayStadium(id)
+                    | Decision::Equip { card: id, .. },
+                ],
+            ) = (self.turn.phase, decisions.as_slice())
+            && !self.transact(|duel| {
+                if duel.flip(seat)? {
+                    return Ok(true);
+                }
+                duel.pending = None;
+                duel.known[entity_index(*id)] = SeatMask::EMPTY;
+                duel.move_cards(seat, ZoneKind::Hand, ZoneKind::Discard, &[*id])?;
+                Ok(false)
+            })?
+        {
+            return Ok(());
+        }
+        // The play lane owns its payment savepoint, even for zero-cost plays.
+        if let (Phase::Main, [Decision::PlayItem(card)]) = (self.turn.phase, decisions.as_slice())
+            && !self.item_requires_payment(*card)?
+        {
+            let source = self
+                .world
+                .bind_entity(*card)
+                .ok_or(DuelError::InvalidWorld)?;
+            return self.pay_item(seat, source, &[]);
+        }
         self.transact(|duel| {
             duel.pending = None;
             duel.accept(seat, &decisions)
@@ -567,6 +775,11 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
         let turn = self.turn;
         let pending = self.pending.clone();
         let energy = self.energy;
+        let tools = self.tools;
+        let extra_tools = self.extra_tools;
+        let evolution = self.evolution.clone();
+        let combat = self.combat;
+        let ability_turn = self.ability_turn;
         let damage = self.damage;
         let known = self.known;
         let item = self.item.clone();
@@ -580,6 +793,11 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
             self.turn = turn;
             self.pending = pending;
             self.energy = energy;
+            self.tools = tools;
+            self.extra_tools = extra_tools;
+            self.evolution = evolution;
+            self.combat = combat;
+            self.ability_turn = ability_turn;
             self.damage = damage;
             self.known = known;
             self.item = item;
@@ -591,6 +809,9 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
     }
 
     fn progress(&self) -> Option<DuelProgress> {
+        if matches!(self.turn.phase, Phase::Tiebreak) {
+            return Some(DuelProgress::TiebreakRequired);
+        }
         if let Phase::Finished(result) = self.turn.phase {
             Some(DuelProgress::Finished(result))
         } else {
@@ -638,7 +859,42 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
             schema: pending.schema,
             actions: &pending.actions,
         });
-        let search = matches!(self.turn.phase, Phase::ItemSearch(_));
+        let search = matches!(
+            self.turn.phase,
+            Phase::ItemSearch(_)
+                | Phase::EquipmentChoice(
+                    equipment::EquipmentChoice::Evolution { .. } | equipment::EquipmentChoice::Hope
+                )
+                | Phase::AbilityChoice(_, abilities::Ability::Search(..))
+                | Phase::AbilityChoice(_, abilities::Ability::AfterDamage(1 | 3))
+                | Phase::StadiumChoice(
+                    stadium::Stadium::Mesagoza
+                        | stadium::Stadium::Artazon
+                        | stadium::Stadium::Store
+                        | stadium::Stadium::Spikemuth
+                )
+                | Phase::AfterAttack(crate::combat::Technique::EnergyPick(_))
+                | Phase::AfterAttack(
+                    crate::combat::Technique::Call(_)
+                        | crate::combat::Technique::Modes(_)
+                        | crate::combat::Technique::SelectEffect(
+                            crate::combat::Effect::Transform,
+                            _
+                        )
+                        | crate::combat::Technique::Growing(..)
+                        | crate::combat::Technique::OrderTop(..)
+                        | crate::combat::Technique::StackCards
+                        | crate::combat::Technique::SearchEffect(..)
+                        | crate::combat::Technique::Find(..)
+                        | crate::combat::Technique::Charge(..)
+                        | crate::combat::Technique::Evolve
+                        | crate::combat::Technique::CallSteven(_)
+                        | crate::combat::Technique::AllocateEnergy(crate::combat::Distribution {
+                            from: ZoneKind::Deck,
+                            ..
+                        })
+                )
+        );
         for view in &mut self.views {
             view.rebuild(&self.world, ballot, |seat, target, _, zone| {
                 let known = self.known[entity_index(target.entity)].contains(seat);
@@ -654,6 +910,20 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
     }
 
     fn emit(&mut self, event: DuelEvent<'p>) {
+        // This history includes effect knockouts, unlike attack-damage bonuses.
+        if let DuelEvent::PokemonKnockedOut { seat, card } = event
+            && seat != self.turn.actor
+            && !matches!(self.turn.phase, Phase::Checkup)
+        {
+            self.turn.last_knockout[index(seat)] = self.turn.number;
+            if self
+                .pool
+                .name(card)
+                .is_some_and(|name| name.starts_with("火箭队的"))
+            {
+                self.turn.last_rocket_knockout[index(seat)] = self.turn.number;
+            }
+        }
         self.events.push(Notice {
             event,
             viewers: ALL,
@@ -667,6 +937,34 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
         to: ZoneKind,
         cards: &[EntityId],
     ) -> Result<(), DuelError> {
+        if from == ZoneKind::Deck
+            && to == ZoneKind::Discard
+            && seat != self.turn.actor
+            && self.blocks_enemy_mill(seat)?
+        {
+            return Ok(());
+        }
+        if from == ZoneKind::Discard
+            && matches!(to, ZoneKind::Deck | ZoneKind::Hand)
+            && cards.iter().any(|&id| {
+                matches!(
+                    self.card_rule(id),
+                    Ok(CardRules::Stadium(stadium::Stadium::Neutral))
+                )
+            })
+        {
+            let allowed = cards
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    !matches!(
+                        self.card_rule(id),
+                        Ok(CardRules::Stadium(stadium::Stadium::Neutral))
+                    )
+                })
+                .collect::<Vec<_>>();
+            return self.move_cards(seat, from, to, &allowed);
+        }
         if cards.is_empty() {
             return Ok(());
         }
@@ -689,6 +987,30 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
                 },
                 IncarnationChange::Preserve,
             )?;
+            self.evolution.moved(card, from, to, self.turn.number);
+            if from == ZoneKind::Prize || to == ZoneKind::Prize {
+                self.known[entity_index(card)] = SeatMask::EMPTY;
+            }
+            if !matches!(from, ZoneKind::Active | ZoneKind::Bench)
+                && matches!(to, ZoneKind::Active | ZoneKind::Bench)
+            {
+                self.ability_turn[entity_index(card)] = 0;
+                self.combat.promoted[entity_index(card)] = 0;
+                self.combat.healed[entity_index(card)] = 0;
+            }
+            if from == ZoneKind::Bench && to == ZoneKind::Active {
+                self.combat.promoted[entity_index(card)] = self.turn.number;
+                if self.turn.actor == seat {
+                    self.promotion_ability(seat, card)?;
+                }
+            }
+            if from == ZoneKind::Active && to != ZoneKind::Active {
+                let hero = to == ZoneKind::Bench
+                    && seat == self.turn.actor
+                    && self.pokemon(card)?.ability == abilities::Ability::Search(1, 40);
+                self.combat.conditions[entity_index(card)] = Default::default();
+                self.combat.conditions[entity_index(card)].arrival = hero;
+            }
         }
         let (definitions, viewers) = match to {
             ZoneKind::Deck | ZoneKind::Prize => (Vec::new(), ALL),
@@ -741,11 +1063,30 @@ impl<'p, R: SetupRandom> Duel<'p, R> {
         self.rules.get(&id).ok_or(DuelError::InvalidCard(id))
     }
 
+    fn is_fossil(&self, card: EntityId) -> bool {
+        matches!(self.card_rule(card), Ok(CardRules::Fossil(_)))
+    }
+
     fn pokemon(&self, card: EntityId) -> Result<&Pokemon<'p>, DuelError> {
-        let CardRules::Pokemon(pokemon) = self.card_rule(card)? else {
-            return Err(DuelError::InvalidWorld);
-        };
-        Ok(pokemon)
+        if let Some(suppressed) = self.without_abilities.get(&self.definition(card)?)
+            && self.ability_suppressed(card)?
+        {
+            return Ok(suppressed);
+        }
+        self.pokemon_raw(card)
+    }
+    fn pokemon_raw(&self, card: EntityId) -> Result<&Pokemon<'p>, DuelError> {
+        match self.card_rule(card)? {
+            CardRules::Pokemon(p) => Ok(p),
+            CardRules::Fossil(p)
+                if SEATS
+                    .into_iter()
+                    .any(|seat| self.field_cards(seat).any(|id| id == card)) =>
+            {
+                Ok(p)
+            }
+            _ => Err(DuelError::InvalidWorld),
+        }
     }
 
     fn active(&self, seat: SeatId) -> Result<EntityId, DuelError> {
@@ -797,6 +1138,25 @@ impl Decision {
         };
         let (kind, subject, target, aux) = match self {
             Self::Bench(card) => (DuelAction::Bench, entity(card)?, None, 0),
+            Self::PlayStadium(card) => (DuelAction::PlayStadium, entity(card)?, None, 0),
+            Self::UseStadium(card) => (DuelAction::UseStadium, entity(card)?, None, 0),
+            Self::DiscardFossil { card, replacement } => {
+                let last = replacement.is_none()
+                    && world
+                        .locate(card)
+                        .and_then(|loc| world.zone(loc.zone))
+                        .is_some_and(|zone| zone.kind == ZoneKind::Active as u8);
+                (
+                    DuelAction::DiscardFossil,
+                    entity(card)?,
+                    replacement.map(entity).transpose()?.flatten(),
+                    u16::from(last),
+                )
+            }
+            Self::Equip { card, target } => (DuelAction::Equip, entity(card)?, entity(target)?, 0),
+            Self::Evolve { card, target } => {
+                (DuelAction::Evolve, entity(card)?, entity(target)?, 0)
+            }
             Self::Attach { card, target } => {
                 (DuelAction::Attach, entity(card)?, entity(target)?, 0)
             }
@@ -804,12 +1164,25 @@ impl Decision {
                 (DuelAction::Retreat, entity(source)?, entity(target)?, 0)
             }
             Self::Attack { source, index } => (DuelAction::Attack, entity(source)?, None, index),
+            Self::Ability { source, target } => {
+                (DuelAction::Ability, entity(source)?, entity(target)?, 0)
+            }
             Self::PlayItem(card) => (DuelAction::PlayItem, entity(card)?, None, 0),
             Self::ItemPayment(card) => (DuelAction::PayItem, Some(card), None, 0),
             Self::Search(card) => (DuelAction::SearchPokemon, Some(card), None, 0),
+            Self::TrainerAnswer(value) => (DuelAction::TrainerAnswer, None, None, value),
             Self::EndTurn => (DuelAction::EndTurn, None, None, 0),
             Self::Energy(card) => (DuelAction::PayRetreatEnergy, entity(card)?, None, 0),
             Self::Prize { position, .. } => (DuelAction::TakePrize, None, None, position),
+            Self::AttackChoice(card) => (DuelAction::AttackChoice, entity(card)?, None, 0),
+            Self::Mode(card, aux) => (
+                DuelAction::AttackChoice,
+                card.map(entity).transpose()?.flatten(),
+                None,
+                aux,
+            ),
+            Self::Cut(card) => (DuelAction::AttackChoice, entity(card)?, None, u16::MAX),
+            Self::BlindCard(_, slot) => (DuelAction::AttackChoice, None, None, slot + 1),
             Self::Promote(card) => (DuelAction::Promote, entity(card)?, None, 0),
         };
         Ok(ActionSpec {

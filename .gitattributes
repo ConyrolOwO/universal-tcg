@@ -1,6 +1,8 @@
 tcg_database/common/schemas/card-behavior-ir.schema.json text eol=lf
 tcg_database/games/riftbound/rulesets/v136-candidate/** text eol=lf
 tcg_database/games/*/decks/**/*.json text eol=lf
+tcg_database/games/ptcg/rulesets/standard-cn/** text eol=lf
+tcg_database/games/ptcg/rulesets/schema-dict.yaml text eol=lf
 
 # Keep Git replay witnesses byte-identical across systems.
 tcg_core/games/riftbound/src/duel/battlefield_exchange.rs text eol=lf

@@ -1,0 +1,213 @@
+card: ptcg:cn-csv10c-195
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: deck
+              owner:
+                kind: actor
+            filter:
+              kind: any
+        right:
+          kind: constant
+          value: 0
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: subtract
+          left:
+            kind: player_metric
+            player:
+              kind: actor
+            metric: bench_limit
+          right:
+            kind: count
+            entities:
+              kind: zone_members
+              zone:
+                kind: owned
+                zone: bench
+                owner:
+                  kind: actor
+              filter:
+                kind: any
+        right:
+          kind: constant
+          value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: zone_members
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+        filter:
+          kind: any
+      audience:
+        kind: players
+        players:
+        - kind: actor
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: equal
+      left:
+        kind: subtract
+        left:
+          kind: player_metric
+          player:
+            kind: actor
+          metric: bench_limit
+        right:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: bench
+              owner:
+                kind: actor
+            filter:
+              kind: any
+      right:
+        kind: constant
+        value: 1
+    then:
+    - op: select_cards
+      player:
+        kind: actor
+      filter:
+        kind: all
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: deck
+            owner:
+              kind: actor
+        - kind: all
+          filters:
+          - kind: all
+            filters:
+            - kind: card_type
+              card_type: pokemon
+            - kind: printed_list_contains
+              field: subtypes
+              value: Basic
+          - kind: printed_list_contains
+            field: subtypes
+            value: 赫普
+      count:
+      - 0
+      - 1
+      visibility: private_search
+      bind: found_0
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: register
+          name: found_0
+        to:
+          kind: owned
+          zone: bench
+          owner:
+            kind: actor
+        position: bottom
+    else:
+    - op: select_cards
+      player:
+        kind: actor
+      filter:
+        kind: all
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: deck
+            owner:
+              kind: actor
+        - kind: all
+          filters:
+          - kind: all
+            filters:
+            - kind: card_type
+              card_type: pokemon
+            - kind: printed_list_contains
+              field: subtypes
+              value: Basic
+          - kind: printed_list_contains
+            field: subtypes
+            value: 赫普
+      count:
+      - 0
+      - 2
+      visibility: private_search
+      bind: found_0
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: register
+          name: found_0
+        to:
+          kind: owned
+          zone: bench
+          owner:
+            kind: actor
+        position: bottom
+  - op: emit_intent
+    intent:
+      kind: shuffle
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

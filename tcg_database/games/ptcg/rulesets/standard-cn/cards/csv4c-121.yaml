@@ -1,0 +1,150 @@
+card: ptcg:cn-csv4c-121
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: hand
+              owner:
+                kind: opponent
+                player:
+                  kind: actor
+            filter:
+              kind: any
+        right:
+          kind: constant
+          value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: zone_members
+        zone:
+          kind: owned
+          zone: hand
+          owner:
+            kind: opponent
+            player:
+              kind: actor
+        filter:
+          kind: any
+      audience:
+        kind: players
+        players:
+        - kind: actor
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: in_zone
+      zone:
+        kind: owned
+        zone: hand
+        owner:
+          kind: opponent
+          player:
+            kind: actor
+    count:
+    - 1
+    - 1
+    visibility: private_search
+    bind: chosen
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: chosen
+      to:
+        kind: owned
+        zone: deck
+        owner:
+          kind: opponent
+          player:
+            kind: actor
+      position: bottom
+  - op: select_cards
+    player:
+      kind: opponent
+      player:
+        kind: actor
+    filter:
+      kind: in_zone
+      zone:
+        kind: owned
+        zone: active
+        owner:
+          kind: opponent
+          player:
+            kind: actor
+    count:
+    - 0
+    - 1
+    visibility: public
+    bind: optional_draw
+  - op: branch
+    condition:
+      kind: compare
+      comparison:
+        kind: greater
+      left:
+        kind: count
+        entities:
+          kind: register
+          name: optional_draw
+      right:
+        kind: constant
+        value: 0
+    then:
+    - op: emit_intent
+      intent:
+        kind: draw
+        player:
+          kind: opponent
+          player:
+            kind: actor
+        count:
+          kind: constant
+          value: 1
+    else: []
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

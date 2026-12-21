@@ -35,6 +35,7 @@ fn seat_name(seat: SeatId) -> &'static str {
 fn window_name(window: DuelWindow) -> &'static str {
     match window {
         DuelWindow::Main => "main",
+        DuelWindow::AttackChoice => "attack_choice",
         DuelWindow::RetreatCost => "retreat_cost",
         DuelWindow::Prizes => "prizes",
         DuelWindow::Promote => "promote",
@@ -49,15 +50,30 @@ fn raw(id: EntityId) -> u16 {
 
 fn token(decision: Decision) -> String {
     match decision {
+        Decision::Evolve { card, target } => format!("evolve/{}/{}", raw(card), raw(target)),
+        Decision::AttackChoice(card) => format!("choice/{}", raw(card)),
+        Decision::Mode(id, n) => format!("mode/{id:?}/{n}"),
+        Decision::Cut(card) => format!("bench-cut/{}", raw(card)),
+        Decision::BlindCard(_, slot) => format!("blind/{slot}"),
         Decision::Bench(card) => format!("bench/{}", raw(card)),
+        Decision::Equip { card, target } => format!("equip/{}/{}", raw(card), raw(target)),
         Decision::Attach { card, target } => format!("attach/{}/{}", raw(card), raw(target)),
         Decision::Retreat { source, target } => format!("retreat/{}/{}", raw(source), raw(target)),
         Decision::Attack { source, index } => format!("attack/{}/{}", raw(source), index),
+        Decision::Ability { source, target } => format!("ability/{}/{}", raw(source), raw(target)),
+        Decision::PlayStadium(card) => format!("stadium/{}", raw(card)),
+        Decision::UseStadium(card) => format!("use-stadium/{}", raw(card)),
+        Decision::DiscardFossil { card, replacement } => format!(
+            "discard_fossil/{}/{}",
+            raw(card),
+            replacement.map_or(0, raw)
+        ),
         Decision::PlayItem(card) => format!("play_item/{}", raw(card)),
         Decision::EndTurn => "end_turn".into(),
         Decision::Energy(card) | Decision::Promote(card) => raw(card).to_string(),
         Decision::Prize { card, position } => format!("{}/{}", raw(card), position),
         Decision::ItemPayment(card) | Decision::Search(card) => raw(card.entity).to_string(),
+        Decision::TrainerAnswer(value) => value.to_string(),
     }
 }
 
@@ -189,6 +205,7 @@ fn journal(duel: &Duel<'_, ReplayRng>, viewer: SeatId) -> Vec<String> {
             DuelEvent::Finished(DuelResult { winner, reason }) => {
                 let reason = match reason {
                     WinReason::Prizes => "prizes",
+                    WinReason::AttackEffect => "attack_effect",
                     WinReason::NoPokemon => "no_pokemon",
                     WinReason::DeckOut => "deck_out",
                 };

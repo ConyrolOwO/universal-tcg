@@ -1,11 +1,13 @@
-//! Native rules for the archived two-seat Pokémon TCG reproduction.
+//! Native rules for two-seat Pokémon TCG matches, including the archived reproduction.
 
 #![forbid(unsafe_code)]
 
+mod combat;
 mod duel;
 mod pool;
 mod printed;
 mod setup;
+pub use duel::equipment::FieldStats;
 
 pub use duel::{
     Duel, DuelAction, DuelAnswer, DuelChoice, DuelError, DuelEvent, DuelObservation, DuelProgress,

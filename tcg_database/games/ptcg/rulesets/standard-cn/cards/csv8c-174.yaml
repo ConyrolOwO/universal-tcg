@@ -1,0 +1,192 @@
+card: ptcg:cn-csv8c-174
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: any_of
+                filters:
+                - kind: in_zone
+                  zone:
+                    kind: owned
+                    zone: active
+                    owner:
+                      kind: actor
+                - kind: in_zone
+                  zone:
+                    kind: owned
+                    zone: bench
+                    owner:
+                      kind: actor
+              - kind: printed_list_contains
+                field: subtypes
+                value: OgerponEx
+        right:
+          kind: constant
+          value: 0
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: discard
+                  owner:
+                    kind: actor
+              - kind: printed_list_contains
+                field: subtypes
+                value: OgerponEx
+        right:
+          kind: constant
+          value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: any_of
+        filters:
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: active
+            owner:
+              kind: actor
+        - kind: in_zone
+          zone:
+            kind: owned
+            zone: bench
+            owner:
+              kind: actor
+      - kind: printed_list_contains
+        field: subtypes
+        value: OgerponEx
+    count:
+    - 1
+    - 1
+    visibility: public
+    bind: targets
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: discard
+          owner:
+            kind: actor
+      - kind: printed_list_contains
+        field: subtypes
+        value: OgerponEx
+    count:
+    - 1
+    - 1
+    visibility: public
+    bind: chosen
+  - op: for_each
+    entities:
+      kind: register
+      name: targets
+    bind: old
+    body:
+    - op: for_each
+      entities:
+        kind: register
+        name: chosen
+      bind: new
+      body:
+      - op: emit_intent
+        intent:
+          kind: attach
+          relation: exchange
+          attachment:
+            kind: register
+            name: new
+          host:
+            kind: register
+            name: old
+          attachment_filter:
+            kind: all
+            filters:
+            - kind: in_zone
+              zone:
+                kind: owned
+                zone: discard
+                owner:
+                  kind: actor
+            - kind: printed_list_contains
+              field: subtypes
+              value: OgerponEx
+          host_filter:
+            kind: all
+            filters:
+            - kind: any_of
+              filters:
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: active
+                  owner:
+                    kind: actor
+              - kind: in_zone
+                zone:
+                  kind: owned
+                  zone: bench
+                  owner:
+                    kind: actor
+            - kind: printed_list_contains
+              field: subtypes
+              value: OgerponEx
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom

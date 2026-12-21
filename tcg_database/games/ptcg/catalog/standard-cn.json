@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "path_base": "TCG_DATA_DIR",
+  "game_id": "ptcg",
+  "format_id": "standard",
+  "region": "cn",
+  "as_of": "2026-12-21",
+  "snapshot_id": "ptcg-cn-standard-2026-12-21",
+  "regulation_marks": "GHIJ",
+  "regulation_url": "https://www.pokemon.cn/tcg-rules-regulation",
+  "deck_rules": {
+    "main_deck_size": 60,
+    "default_copy_limit": 4,
+    "main_deck_minimum_basic_pokemon": 1,
+    "copy_scope": "zh_cn_printed_card_name",
+    "copy_exceptions": [
+      "Basic Energy"
+    ],
+    "group_copy_limits": {
+      "ACE SPEC": 1
+    },
+    "v_union": false
+  },
+  "sources": {
+    "duan.json": {
+      "path": "database/sources/ptcg/duan.json",
+      "sha256": "d411c84e3fe6ca37a10bbedebc92e63494b8f7f6ce22ff3794d00b5aa80480e4",
+      "bytes": 28584039,
+      "url": "https://raw.githubusercontent.com/duanxr/PTCG-CHS-Datasets/5b507fb0ac457efb73f653095c63586ff7124581/ptcg_chs_infos.json"
+    },
+    "species.csv": {
+      "path": "database/sources/ptcg/species.csv",
+      "sha256": "e66e2eeb25fd3836b0ebab6bf87bbf01960aa3c0555e2bac495fa8393c5e0c45",
+      "bytes": 56884,
+      "url": "https://raw.githubusercontent.com/PokeAPI/pokeapi/b5b860c21d16c158c53cf5a26bc576fac17ea1e9/data/v2/csv/pokemon_species.csv"
+    },
+    "species_names.csv": {
+      "path": "database/sources/ptcg/species_names.csv",
+      "sha256": "dccdc3dfaae50ab69802b97eeeb7418d5aadf00664366d0c91f73c02345850ce",
+      "bytes": 414652,
+      "url": "https://raw.githubusercontent.com/PokeAPI/pokeapi/b5b860c21d16c158c53cf5a26bc576fac17ea1e9/data/v2/csv/pokemon_species_names.csv"
+    },
+    "standard-cn.json": {
+      "path": "database/sources/ptcg/standard-cn.json",
+      "sha256": "2470787d05c51732403f30a4c59e38b1b9eda66e29a186172e8b24117aae0eae",
+      "bytes": 1644487
+    }
+  },
+  "pack": {
+    "path": "packs/ptcg/ptcg-cn.tcgpak",
+    "sha256": "8155950b78e2a38e223f755e93e00c4f426a716729ab9534718f84d5435db656",
+    "bytes": 3838212,
+    "pack_format_version": 2,
+    "ir_abi_version": 1,
+    "dialect_abi_version": 1
+  },
+  "ui": {
+    "path": "packs/ptcg/ptcg-cn-ui.json",
+    "sha256": "139d822d59a2318c9604aabba625ea7264b563a5a391bbe8d94c87f169c2e5d8",
+    "bytes": 1567983,
+    "pack_sha256": "8155950b78e2a38e223f755e93e00c4f426a716729ab9534718f84d5435db656"
+  },
+  "card_count": 2475,
+  "print_count": 6576,
+  "card_ids_sha256": "4c9f096f045abfbad0eaa0aef4b9268c6e819c2b045f729d6b87f702b6301775"
+}

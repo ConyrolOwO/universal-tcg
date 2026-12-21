@@ -1,11 +1,12 @@
 game_id: ptcg
 ir_abi_version: 1
 dialect_abi_version: 1
-zones: [active, attached, bench, deck, discard, hand, prize, resolving]
+zones: [active, attached, bench, deck, discard, hand, prize, resolving, stadium]
 card_types: [energy, pokemon, trainer]
 timings: [own_main]
-relations: [energy]
-counters: [damage]
+relations: [energy, evolution, direct_evolution, tool, exchange]
+counters: [damage, status, from_bottom, inspected]
+metrics: [turn, heads, bench_limit]
 stats:
   hp:
     payload_pointer: /stats/hp

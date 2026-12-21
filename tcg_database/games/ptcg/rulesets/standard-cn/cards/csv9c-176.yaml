@@ -1,0 +1,471 @@
+card: ptcg:cn-csv9c-176
+play:
+  default:
+    origin_zones:
+    - hand
+    timing:
+      kind: named
+      timing: own_main
+    condition:
+      kind: all
+      conditions:
+      - kind: zone_equals
+        left:
+          kind: entity_zone
+          entity:
+            kind: self
+        right:
+          kind: owned
+          zone: hand
+          owner:
+            kind: actor
+      - kind: compare
+        comparison:
+          kind: greater
+        left:
+          kind: count
+          entities:
+            kind: zone_members
+            zone:
+              kind: owned
+              zone: deck
+              owner:
+                kind: actor
+            filter:
+              kind: any
+        right:
+          kind: constant
+          value: 0
+effects:
+- kind: resolve
+  id: trainer
+  body:
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: zone_members
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+        filter:
+          kind: any
+      audience:
+        kind: players
+        players:
+        - kind: actor
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: energy
+          - kind: printed_list_contains
+            field: subtypes
+            value: Basic
+        - kind: printed_list_contains
+          field: types
+          value: Grass
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: found_0
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_0
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_0
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: energy
+          - kind: printed_list_contains
+            field: subtypes
+            value: Basic
+        - kind: printed_list_contains
+          field: types
+          value: Fire
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: found_1
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_1
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_1
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: energy
+          - kind: printed_list_contains
+            field: subtypes
+            value: Basic
+        - kind: printed_list_contains
+          field: types
+          value: Water
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: found_2
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_2
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_2
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: energy
+          - kind: printed_list_contains
+            field: subtypes
+            value: Basic
+        - kind: printed_list_contains
+          field: types
+          value: Lightning
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: found_3
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_3
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_3
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: energy
+          - kind: printed_list_contains
+            field: subtypes
+            value: Basic
+        - kind: printed_list_contains
+          field: types
+          value: Psychic
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: found_4
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_4
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_4
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: energy
+          - kind: printed_list_contains
+            field: subtypes
+            value: Basic
+        - kind: printed_list_contains
+          field: types
+          value: Fighting
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: found_5
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_5
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_5
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: energy
+          - kind: printed_list_contains
+            field: subtypes
+            value: Basic
+        - kind: printed_list_contains
+          field: types
+          value: Darkness
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: found_6
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_6
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_6
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: select_cards
+    player:
+      kind: actor
+    filter:
+      kind: all
+      filters:
+      - kind: in_zone
+        zone:
+          kind: owned
+          zone: deck
+          owner:
+            kind: actor
+      - kind: all
+        filters:
+        - kind: all
+          filters:
+          - kind: card_type
+            card_type: energy
+          - kind: printed_list_contains
+            field: subtypes
+            value: Basic
+        - kind: printed_list_contains
+          field: types
+          value: Metal
+    count:
+    - 0
+    - 1
+    visibility: private_search
+    bind: found_7
+  - op: emit_intent
+    intent:
+      kind: reveal
+      cards:
+        kind: register
+        name: found_7
+      audience:
+        kind: all
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: register
+        name: found_7
+      to:
+        kind: owned
+        zone: hand
+        owner:
+          kind: actor
+      position: bottom
+  - op: emit_intent
+    intent:
+      kind: shuffle
+      zone:
+        kind: owned
+        zone: deck
+        owner:
+          kind: actor
+  - op: emit_intent
+    intent:
+      kind: move
+      cards:
+        kind: entities
+        entities:
+        - kind: self
+      to:
+        kind: owned
+        zone: discard
+        owner:
+          kind: actor
+      position: bottom
