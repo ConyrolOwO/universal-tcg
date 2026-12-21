@@ -7,7 +7,7 @@
 
 ## 架构与目录结构
 
-根工作区包含内核和数据库。通用实现按职责放入 `common/`，游戏宿主与资产使用相同的 `game_id`。AI 桥与 Python 在各自的 src 下划分通用能力与游戏适配。
+根工作区包含内核、数据库与 PTCG 本机对战服务。通用实现按职责放入 `common/`，游戏宿主与资产使用相同的 `game_id`。AI 桥与 Python 在各自的 src 下划分通用能力与游戏适配。
 
 ```text
 universal-tcg/
@@ -23,6 +23,8 @@ universal-tcg/
 │       └── decks/                           # preconstructed、benchmark、tournament、tournament-ood
 ├── tcg_ai/bridge/                    # 独立 Rust 工作区与锁文件
 ├── tcg_ai/python/src/tcg_ai/                # common 与 games/<game_id>
+├── tcg_ui/common/                          # 工作台外壳、传输和交互契约
+├── tcg_ui/games/{riftbound,ptcg}/          # 每款游戏的独立前后端与测试
 └── .github/workflows/quality.yml
 ```
 
@@ -34,6 +36,8 @@ universal-tcg/
 ---
 
 ## 快速开始
+
+[本机对战工作台](tcg_ui/README.md) 提供符文战场与 PTCG 两个游戏入口、组牌和同机交接。工作台的数据副本仅保存在本机。
 
 ### 1. Rust 核心内核与 WASI 质量门禁
 

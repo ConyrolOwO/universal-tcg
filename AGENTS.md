@@ -2,7 +2,7 @@
 
 ## 当前基线
 
-迁移分支为 `refactor/monorepo-four-modules`。根工作区包含 tcg_core 与 tcg_database。独立桥放在 `tcg_ai/bridge/`。Python 统一从 `tcg_ai/python/pyproject.toml` 安装，测试按协议和能力组织。目录移动、行为变更和旧入口退役分开评审，不预建空模块或复制第二套实现。
+迁移分支为 `refactor/monorepo-four-modules`。根工作区包含 tcg_core、tcg_database 和 tcg_ui 的 PTCG Rust 服务。独立桥放在 `tcg_ai/bridge/`。Python 统一从 `tcg_ai/python/pyproject.toml` 安装，测试按协议和能力组织。目录移动、行为变更和旧入口退役分开评审，不预建空模块或复制第二套实现。
 
 ## 四个模块的边界
 
@@ -22,6 +22,11 @@
 - Git 保存源码、构建定义和锁文件、规则 YAML、权威卡组、配方、快照定义、测试与 CI。运行包、向量、模型、训练输出、个人牌组与私人回放使用独立数据根。不要把机器绝对路径、访问令牌、个人配置或历史归档写进源码。
 - 两端显式配置 `TCG_DATA_DIR`。本机管理全量库和 `userdata/`。训练机只同步 `manifests/` 选中的 `packs/`、`embeddings/` 和 `models/`，输出写入本机独立的 `runs/<game_id>/<run_id>/`。不得复制个人数据、旧虚拟环境或编译目录。
 - 加载前校验游戏、赛制、包与向量 SHA-256、卡序、牌组和模型协议。固定当次发行，缺失或不匹配时明确失败。回退使用上一份已验证清单，禁止静默读取旧仓或归档。
+
+## 工作台边界
+
+- 共享外壳与契约只在 `tcg_ui/common/` 内实现，由游戏入口注入适配器。按 [工作台说明](tcg_ui/README.md) 分别构建并验证两个前端与各自后端。PTCG 不加载 Python 或 AI。符文战场双人局使用原生桥，无模型也能开局。
+- 局中仅可下发当前授权席位的投影。普通 AI 输入、SSE、视频、摘要导出均不得含开局种子、双方牌组索引、完整历史或训练特权数据。完整复盘只在终局显式授权后导出。个人数据先建只读快照，再核对副本。不得同步至训练机。
 
 ## Git 双端同步
 
