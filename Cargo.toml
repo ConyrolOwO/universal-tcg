@@ -8,7 +8,7 @@ members = [
     "tcg_core/games/riftbound",
     "tcg_database/common/tcg-db",
 ]
-exclude = ["crates/tcg-ai-bridge"]
+exclude = ["tcg_ai/bridge"]
 resolver = "3"
 
 [workspace.package]

@@ -7,7 +7,7 @@
 
 ## 架构与目录结构
 
-根工作区包含内核和数据库。通用实现按职责放入 `common/`，游戏宿主与资产使用相同的 `game_id`。桥和 Python 包在 Phase 3 迁移。
+根工作区包含内核和数据库。通用实现按职责放入 `common/`，游戏宿主与资产使用相同的 `game_id`。AI 桥与 Python 在各自的 src 下划分通用能力与游戏适配。
 
 ```text
 universal-tcg/
@@ -21,15 +21,15 @@ universal-tcg/
 │       ├── catalog/                         # 冻结快照定义
 │       ├── rulesets/                        # 规则字典、卡牌 YAML 与验收凭证
 │       └── decks/                           # preconstructed、benchmark、tournament、tournament-ood
-├── crates/tcg-ai-bridge/                    # 独立 Rust 工作区与锁文件
-├── ai/                                      # Python 训练与评测
+├── tcg_ai/bridge/                    # 独立 Rust 工作区与锁文件
+├── tcg_ai/python/src/tcg_ai/                # common 与 games/<game_id>
 └── .github/workflows/quality.yml
 ```
 
 ### 核心工程红线
 1. **内核零污染**：`tcg-pack` / `tcg-core` / `tcg-ir` 不包含任何单游戏特判，并保持 `wasm32-wasip1` 编译通过；`tcg-ai-bridge` 作为独立嵌套 crate 单向链接内核。
 2. **隐藏信息物理隔离**：训练期 `PrivilegedCriticHead` 与推理/评测路径严格解耦；`enable_privileged=False` 在 Rust 侧硬拒绝特权观测，并配套暗区置换逐字节一致审计与 Python AST 导入门禁。
-3. **零单卡 AI 外挂**：Stage 1 采用零单卡硬编码通用底层启发式（可选 `~1 µs` 1-ply `Duel::clone()` 前瞻）+ 4 套正交全局人格（`ai/configs/stage1_personas.yaml`）+ Softmax/ε 探索与轻度高熵 BC；Stage 2 通过 KL 快速退火断奶进入双人零和交替席位非对称 R-NaD 自博弈。
+3. **零单卡 AI 外挂**：Stage 1 采用零单卡硬编码通用底层启发式（可选 `~1 µs` 1-ply `Duel::clone()` 前瞻）+ 4 套正交全局人格（`tcg_ai/python/src/tcg_ai/games/riftbound/configs/stage1_personas.yaml`）+ Softmax/ε 探索与轻度高熵 BC；Stage 2 通过 KL 快速退火断奶进入双人零和交替席位非对称 R-NaD 自博弈。
 
 ---
 
@@ -51,18 +51,18 @@ python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 
-pip install -e "./ai[dev]"
-maturin develop --release -m crates/tcg-ai-bridge/Cargo.toml --features python
+pip install -e "./tcg_ai/python[dev]"
+maturin develop --locked --release -m tcg_ai/bridge/Cargo.toml --features python
 ```
 
-独立校验 `tcg-ai-bridge` 与 `ai/` 门禁：
+独立校验 `tcg-ai-bridge` 与 `tcg_ai/python/` 门禁：
 
 ```bash
-cargo fmt --manifest-path crates/tcg-ai-bridge/Cargo.toml -- --check
-cargo clippy --manifest-path crates/tcg-ai-bridge/Cargo.toml --all-targets --locked -- -D warnings
-cargo test --manifest-path crates/tcg-ai-bridge/Cargo.toml --locked
-ruff check ai && ruff format --check ai
-pytest -v ai/tests
+cargo fmt --manifest-path tcg_ai/bridge/Cargo.toml -- --check
+cargo clippy --manifest-path tcg_ai/bridge/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path tcg_ai/bridge/Cargo.toml --locked
+ruff check tcg_ai/python && ruff format --check tcg_ai/python
+pytest -v tcg_ai/python/tests
 ```
 
 ### 3. 外部二进制资产约定（云端 GPU 训练零 SQLite 依赖）
@@ -82,37 +82,19 @@ python tcg_database/common/tools/tally_ir_effects.py --format json
 python tcg_database/common/tools/verify_release.py --game riftbound --host local
 ```
 
-### 4. 四脚本训练与纯公开镜像评测流水线
+### 4. AI 入口
+
+使用本仓的独立环境，在仓库根目录通过模块名运行。`common` 包不得导入游戏层。`feat4` 和 `trans28.v1` 是跨版本读取断点所需的协议名。
 
 ```bash
-# Stage 1: 多风格探索轨迹分片采集（Rayon 并行 + 单槽稳态重置）
-python ai/scripts/collect_stage1.py \
-  --personas ai/configs/stage1_personas.yaml \
-  --num-games 40000 --num-envs 144 \
-  --out-dir "$TCG_DATA_DIR"/runs/riftbound/exp01/stage1_data
-
-# Stage 1: 轻度高熵 BC 与 Belief / 双价值头预热（默认开启双缓冲后台预取下一组 6-shard；消融可用 --ablation 预设 108 片 + 每 1000 步中途存断点）
-python ai/scripts/train_stage1_bc.py \
-  --data-dir "$TCG_DATA_DIR"/runs/riftbound/exp01/stage1_data \
-  --model-config ai/configs/model_v2_base.yaml \
-  --epochs 1 --shuffle-shards 6 --ablation \
-  --out-dir "$TCG_DATA_DIR"/runs/riftbound/exp01/stage1_bc
-
-# Stage 2: 非对称 R-NaD + PFSP 自博弈（前 5% 步 KL 退火断奶，可选梯度检查点）
-python ai/scripts/train_stage2_rnad.py \
-  --model-config ai/configs/model_v2_base.yaml \
-  --init-checkpoint "$TCG_DATA_DIR"/runs/riftbound/exp01/stage1_bc/stage1_bc.pt \
-  --use-checkpoint --out-dir "$TCG_DATA_DIR"/runs/riftbound/exp01/stage2_rnad
-
-# L1 离线固定镜像赛（严格 enable_privileged=False 纯公开零泄露）
-python ai/scripts/eval_arena.py \
-  --weights "$TCG_DATA_DIR"/runs/riftbound/exp01/stage2_rnad/stage2_rnad.inference.safetensors \
-  --model-config ai/configs/model_v2_base.yaml \
-  --opponent tactical --tactical-persona balanced_lookahead \
-  --num-pairs 200 --greedy --out-json "$TCG_DATA_DIR"/runs/riftbound/exp01/arena_400.json
+python -m tcg_ai.common.cli.train --help
+python -m tcg_ai.common.cli.train_exploiter --help
+python -m tcg_ai.common.evaluation.arena --help
+python -m tcg_ai.common.evaluation.hidden_information --help
+python -m tcg_ai.common.evaluation.ood --help
 ```
 
----
+更换工作副本时，先确认 `python -c "import tcg_ai; print(tcg_ai.__file__)"` 指向本仓 `tcg_ai/python/src/tcg_ai`。旧的多机实验脚本与散装打包器仅在 Git 历史中保留。
 
 ## 许可证
 

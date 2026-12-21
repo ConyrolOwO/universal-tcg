@@ -1,0 +1,53 @@
+{
+  "schema": "v7-stage0-lock/1",
+  "paths_relative_to": "TCG_DATA_DIR",
+  "seeds": {
+    "ood": 7061217000000000,
+    "anchors": 7061217100000000,
+    "smoke_offset": 1000000000000
+  },
+  "card_ids_sha256": "d807ce4db2c773201a88afa6a3892001dfadbfdd690e8d87cd94c05a9812e408",
+  "card_count": 1106,
+  "main_pack": {
+    "path": "packs/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak",
+    "sha256": "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3",
+    "usage": "Step B / Gen-1 training and 36-deck anchor evaluation (V6 production, strict load)",
+    "card_table_sha256": "968521fc54d5be7423e05ba9d67f7ac78e04c5cda87b5e107d7e4f6ff194958d"
+  },
+  "ood_pack": {
+    "path": "packs/riftbound/riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak",
+    "sha256": "e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7412f74014744e",
+    "usage": "94 OOD vs 36 tournament decks only (Phase II Batch 10, 919 cards / 953 slots). Same ordered IDs and BGE, changed structural features. Require explicit feat4 card_ids_json mapping (armB verified 1106 matched, 0 new, 0 dropped).",
+    "card_table_sha256": "2d13df2de26356da235f3641f350282843d331fbeb23a65a2e47dd4ce01f523b",
+    "commit": "2807dd7530be760cb6f8acc8687b85b67e60cd47"
+  },
+  "embeddings": {
+    "path": "embeddings/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors",
+    "sha256": "5954bcbda6161455d0698bd31a865ea1644e2fc5a7aac5f0d67b278c1bc681b3"
+  },
+  "embeddings_meta": {
+    "path": "embeddings/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.json",
+    "sha256": "3186759a9060957652a609bc91e063cfafb15a805597803ea1007e623ee258fe"
+  },
+  "armB_15gpuh": {
+    "path": "models/riftbound/armB_15gpuh.inference.safetensors",
+    "sha256": "0fedd920a03890cae7782ccd92b3fb1bfc13e9e8f72db63dc2f6d8a81873e53a",
+    "games": 2304
+  },
+  "v3_u40000": {
+    "path": "models/riftbound/rnad_u040000.inference.safetensors",
+    "sha256": "1cf6087ecc4f61ca0f95b20243c7d33fe4f2b14dbbd111dcd91c07cf2dc050fb",
+    "games": 216,
+    "abi": "feat3"
+  },
+  "windows_bridge": {
+    "sha256": "533c99885d151538231b745d633684bf516fe3ebec459d3a6d0cb4b1f2c8a872",
+    "commit": "1e7be3cfebe4effef2fed7dc7a8140fbe01efe48",
+    "usage": "Local reference only. Set TCG_FEAT4_EXTENSION to a release build from this commit with feature python on each platform."
+  },
+  "v5_50k": {
+    "path": "models/riftbound/rnad_u031000.inference.safetensors",
+    "sha256": "5d38d69a803439dbe501d5cd14ab3ef3b4690a0700b09fabb634e3e29fbdc9f9",
+    "games": 2304
+  }
+}

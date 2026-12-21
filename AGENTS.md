@@ -2,7 +2,7 @@
 
 ## 当前基线
 
-迁移分支为 `refactor/monorepo-four-modules`。Phase 1 保留根 Cargo 工作区、独立的 `crates/tcg-ai-bridge/`、`ai/pyproject.toml` 和 `.github/workflows/quality.yml`。先保证原路径可构建，再逐项搬迁。目录移动、行为变更和旧入口退役分开评审，不预建空模块或复制第二套实现。
+迁移分支为 `refactor/monorepo-four-modules`。根工作区包含 tcg_core 与 tcg_database。独立桥放在 `tcg_ai/bridge/`。Python 统一从 `tcg_ai/python/pyproject.toml` 安装，测试按协议和能力组织。目录移动、行为变更和旧入口退役分开评审，不预建空模块或复制第二套实现。
 
 ## 四个模块的边界
 
@@ -14,7 +14,7 @@
 | `tcg_ui` | 对战会话、交互、图鉴、组牌、分析和复盘 | 从数据库取资料，从内核取合法动作和席位投影。AI 只提供建议。双人对战应能独立于 AI 运行 |
 
 - 模块根仅放通用入口、配置和分区。共享实现放 `common/`，游戏规则、适配、默认值、测试和示例放 `games/<game_id>/`。通用层禁止导入游戏层，游戏之间不得直接互相依赖。共享契约与消费方一起验证。
-- Phase 3 计划让 AI 采用 `tcg_ai/bridge/` 与 `tcg_ai/python/src/tcg_ai/`。分别在桥的 `src/` 和 Python 包内按 common 与 games 分区。迁移时显式从根 Cargo workspace 排除桥，保留桥的独立锁文件。禁止用跨仓路径、联接或修改 sys.path 拼装模块。
+- AI 采用 `tcg_ai/bridge/` 与 `tcg_ai/python/src/tcg_ai/`。分别在桥的 `src/` 和 Python 包内按 common 与 games 分区。迁移时显式从根 Cargo workspace 排除桥，保留桥的独立锁文件。禁止用跨仓路径、联接或修改 sys.path 拼装模块。
 - 训练特权数据仅供显式授权的训练入口。推理、HTTP、事件流、视频与局中导出按席位过滤。旧 Python 规则引擎不得进入新仓。保留迁移基线的实际行为，包括双流调度。新增或移除行为需要独立回归。
 
 ## 代码与资产
@@ -34,7 +34,7 @@
 
 现阶段以 `.github/workflows/quality.yml` 和实际修改范围为准。在仓库根运行以下检查。
 
-- 根工作区使用 `cargo test --workspace --locked`。独立桥使用 `cargo test --locked --manifest-path crates/tcg-ai-bridge/Cargo.toml`。需要完整赛事夹具时显式设置 `TCG_PACK_PATH` 指向已核验的 V136 规则包。
-- 当前 Python 包在独立环境执行 `python -m pip install -e "./ai[dev]"`。运行 `ruff check ai`、`ruff format --check ai` 和 `python -m pytest -rs ai/tests/test_zero_leak.py ai/tests/test_model_heads.py`。实包测试需当前提交构建的 Python 扩展，原生测试无法替代。记录跳过项及其原因。
+- 根工作区使用 `cargo test --workspace --locked`。独立桥使用 `cargo test --locked --manifest-path tcg_ai/bridge/Cargo.toml`。需要完整赛事夹具时显式设置 `TCG_PACK_PATH` 指向已核验的 V136 规则包。
+- 当前 Python 包在独立环境执行 `python -m pip install -e "./tcg_ai/python[dev]"`。运行 `ruff check tcg_ai/python`、`ruff format --check tcg_ai/python` 和 `python -m pytest -rs tcg_ai/python/tests/test_zero_leak.py tcg_ai/python/tests/test_model_heads.py`。实包测试需当前提交构建的 Python 扩展，原生测试无法替代。记录跳过项及其原因。
 - 参考卡组在 `tcg_database/games/<game_id>/decks/`，按 JSON 的 `deck.game_id` 和来源分区。迁移复核使用 README 中的 Rust 指纹工具与 IR 扫描命令。历史校验凭证保留原路径与原始摘要。只允许将已知前缀映射到新位置，禁止改写凭证或放宽字节校验。
 - 后续以同一 Git SHA、配方和发行清单验收两端，核验桥的编译提交、能力和加载路径。Phase 3 一致性及隐私回归通过前暂停新训练。

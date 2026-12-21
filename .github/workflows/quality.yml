@@ -36,9 +36,9 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Check tcg-ai-bridge formatting, Clippy, and unit tests
         run: |
-          cargo +stable fmt --manifest-path crates/tcg-ai-bridge/Cargo.toml -- --check
-          cargo +stable clippy --manifest-path crates/tcg-ai-bridge/Cargo.toml --all-targets --locked -- -D warnings
-          cargo +stable test --manifest-path crates/tcg-ai-bridge/Cargo.toml --locked
+          cargo +stable fmt --manifest-path tcg_ai/bridge/Cargo.toml -- --check
+          cargo +stable clippy --manifest-path tcg_ai/bridge/Cargo.toml --all-targets --locked -- -D warnings
+          cargo +stable test --manifest-path tcg_ai/bridge/Cargo.toml --locked
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -47,10 +47,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e "./ai[dev]"
+          python -m pip install -e "./tcg_ai/python[dev]"
       - name: Lint and format check (Ruff)
         run: |
-          ruff check ai
-          ruff format --check ai
+          ruff check tcg_ai/python
+          ruff format --check tcg_ai/python
       - name: Run zero-leak and model head tests
-        run: pytest -v ai/tests/test_zero_leak.py ai/tests/test_model_heads.py
+        run: pytest -v tcg_ai/python/tests/test_zero_leak.py tcg_ai/python/tests/test_model_heads.py tcg_ai/python/tests/test_import_boundaries.py

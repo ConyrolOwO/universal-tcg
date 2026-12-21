@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tcg-ai"
+version = "0.1.0"
+description = "Training, search and inference for universal-tcg"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "safetensors>=0.4",
+    "torch>=2.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "maturin>=1.7",
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+embeddings = [
+    "transformers==4.57.6",
+    "tokenizers==0.22.2",
+    "torch>=2.6",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["tcg_ai*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tcg_ai"]
+
+[tool.setuptools.package-data]
+"tcg_ai.games.riftbound" = ["configs/*.yaml", "configs/*.json", "recipes/*.yaml"]
