@@ -1,0 +1,146 @@
+{
+  "budapest-04": [
+    "c33beaa3011d662b25e57d9ff58f7a6a18049638c01cecab6d26b8083bb47f52",
+    "m1_standard"
+  ],
+  "budapest-05": [
+    "6b988a6c909fedf5b13ee46c59bf166d34c1ec708571da48399e2bd7c0cc0899",
+    "m1_standard"
+  ],
+  "budapest-06": [
+    "21e331487256b1bba32ef529989277285fce6ddc01aa3cd0a6d96fe1d9f74e80",
+    "m1_standard"
+  ],
+  "budapest-07": [
+    "ad4e7f7959bdb860af1642333db34889662f255843b69c2e3e7a5d99d6ea6087",
+    "m1_standard"
+  ],
+  "budapest-08": [
+    "c8e9560d75610a09fa28cf3088359e1cd2317d4e6d2743b14387c460acb5e1fe",
+    "m1_standard"
+  ],
+  "budapest-09": [
+    "c8d04472658066effd49a774b3a22a21a1a8db3eb47dcd386c18190bdaab1cfb",
+    "m1_standard"
+  ],
+  "budapest-10": [
+    "96e82e3ceb19cbd1662e4fc9d951f13800441877b1ba6d677e6f8d7f85144706",
+    "m1_standard"
+  ],
+  "budapest-11": [
+    "2347367d565efa9bdf3de630873f86308b398720cb9fd05f29b9c419b384f064",
+    "m1_standard"
+  ],
+  "budapest-12": [
+    "f48601c21355fb7ec64b081908bc7915122a78a66941f1db491c74585b012488",
+    "m1_standard"
+  ],
+  "budapest-13": [
+    "48f05d4f2a8e49af176ce07a509ef2f20f3b614c5907732609f2ab04c7f61d7d",
+    "m1_standard"
+  ],
+  "budapest-14": [
+    "caf51098e7147fcd421d548f0240bc5263c544347c1e910264ec21a91b31c312",
+    "m1_standard"
+  ],
+  "budapest-15": [
+    "435b41d05c62d0906e6d005a6380c164dfa2fc61ef1126da97268525be675a35",
+    "m1_standard"
+  ],
+  "budapest-16": [
+    "2dd4a6bc3cc0675b27f61be0b82eb41741d5145890b2a0921644883e96d3e6a7",
+    "m1_standard"
+  ],
+  "budapest-irelia": [
+    "4e5bf73f0f2a78f062756ecfe9d1aaf6c454ff7952a5cbf97e18f73c3abf429d",
+    "m1_standard"
+  ],
+  "budapest-master-yi": [
+    "60c2374b9b1473be7084295b7280e56fd4b186e154a8152c1b565ef01f9b36aa",
+    "m1_standard"
+  ],
+  "budapest-ornn": [
+    "23afb4272ed9ddb85e57b2f7bc6631bcceeae3daa65583618b5164d6edd1a3a4",
+    "m1_standard"
+  ],
+  "manila-02": [
+    "47836328020b1961ac7075bf9f711768dd1d9bb7a210993acd5dc1cf71589a1b",
+    "m1_standard"
+  ],
+  "manila-05": [
+    "918551ff09ee80450b83a8dad834cfcf9c44ed8e7a56fe05f4cf356646921400",
+    "m1_standard"
+  ],
+  "manila-06": [
+    "c8ac7738272f2016013484409b1d7cc8a143d5675dade1a3b06b84cc2d251952",
+    "m1_standard"
+  ],
+  "manila-07": [
+    "ef2e9a12b669aeb3587c0a5431d9d68ec23e57d0f337316461370ea7a48ba92f",
+    "m1_standard"
+  ],
+  "manila-08": [
+    "9010d352417ac91bc0683fb6559e11888ba81a870b6f8c847ca99b323ba1ef14",
+    "m1_standard"
+  ],
+  "manila-09": [
+    "a27c1776e8814ae020e5c349c97ed975b22776b3247ad63cc537b917dfae19eb",
+    "m1_standard"
+  ],
+  "manila-10": [
+    "9cc2f9aa40035fb1c59d6cb8d746200b0757a1a4055466726333f6e97b8bdd2e",
+    "m1_standard"
+  ],
+  "manila-11": [
+    "e70355697e09d08f06dcba4d80242c864dc96e5c63d5921fcd2c7664d94e7246",
+    "m1_standard"
+  ],
+  "manila-12": [
+    "a9510ea3fc1a9187702a6b63c62be57460f1aab4a4524df053c72a274e9b0b84",
+    "m1_standard"
+  ],
+  "manila-13": [
+    "ef62b03c5054f9d11754f2d64c826b8daf3fb68f31cf3f880316b7425be51ac8",
+    "m1_standard"
+  ],
+  "manila-14": [
+    "43176826a668bcea8dda3b164cc29975a64e21b7509a8bfa41485bb297f13841",
+    "m1_standard"
+  ],
+  "manila-15": [
+    "1c0ad387f48c5dcf2042ca2b25c22bb79af90d0aa7f5653c7fc31437094e1d3b",
+    "m1_standard"
+  ],
+  "manila-16": [
+    "85158e4d6cd34ad8b7838f2dc96e68a342b0147a377daf8fb9a7c04be70a4aed",
+    "m1_standard"
+  ],
+  "manila-evelynn": [
+    "ae668db16e5ffa38c9696dd9779e8553b4a756dba2381be1f58c26308cc74c1d",
+    "m1_standard"
+  ],
+  "manila-kennen": [
+    "d7041ab3dabfb17f468b3287e8ebf14b2f3c4249367a3c6284f3655f67a43add",
+    "m1_standard"
+  ],
+  "manila-riven": [
+    "26c0bd248ad6556fc42d6627c23fac38bdb736add6b53b7909dc3e12856080c6",
+    "m1_standard"
+  ],
+  "shanghai-03": [
+    "6018f3f83cca0656db79b69ba6c62761f75179bf1091631a23477c714c299535",
+    "m1_standard"
+  ],
+  "shanghai-04": [
+    "a5e5d10ae7d1b5253aa0fe578c2f65e65377a83634841846ee96a77068be643d",
+    "m1_standard"
+  ],
+  "shanghai-fiora": [
+    "ca4fadc9b683a00d74891f2ad8f098ac529557aba8e8ea71fd25e9a1545f79e6",
+    "m1_standard"
+  ],
+  "shanghai-nasus": [
+    "a4542a352d009af1ac2fa19fcf7d28b00bd1dc0e48358ba155c53c98d9f8ec90",
+    "m1_standard"
+  ]
+}

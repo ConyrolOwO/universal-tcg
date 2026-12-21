@@ -1,0 +1,26 @@
+{
+  "name": "universal-tcg-workbench-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "符文战场 · 通用 TCG 对战工作台前端（Vite + React + TypeScript）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test scripts/test-xray.ts",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

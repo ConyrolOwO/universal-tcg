@@ -1,0 +1,23 @@
+{
+  "step_greedy": {
+    "samples": 36,
+    "median_ms": 12.7,
+    "p95_ms": 13.9,
+    "complete": 36,
+    "changed": 0
+  },
+  "m1_standard": {
+    "samples": 36,
+    "median_ms": 119.9,
+    "p95_ms": 157.8,
+    "complete": 36,
+    "changed": 1
+  },
+  "m1_deep": {
+    "samples": 36,
+    "median_ms": 278.5,
+    "p95_ms": 414.3,
+    "complete": 36,
+    "changed": 1
+  }
+}

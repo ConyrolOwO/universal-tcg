@@ -1,0 +1,118 @@
+/*
+ * 符文战场 · 对战工作台 —— 深色竞技牌桌设计令牌
+ * 只提供变量，不含任何具体组件样式；组件样式在各阶段随 UI 落地。
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* 背景层 */
+  --bg-app: #0b0e14;
+  --bg-table: #0f131c;
+  --bg-panel: #151b26;
+  --bg-panel-alt: #1b2230;
+  --bg-raised: #222b3c;
+  --bg-inset: #090c12;
+  --bg-overlay: rgba(6, 8, 12, 0.72);
+  --bg-scrim: rgba(11, 14, 20, 0.88);
+
+  /* 描边 */
+  --stroke-subtle: #212a39;
+  --stroke-default: #2e3a4d;
+  --stroke-strong: #44536d;
+  --stroke-focus: #4c8dff;
+  --stroke-danger: #ff5c6c;
+
+  /* 文字 */
+  --text-primary: #e8ecf5;
+  --text-secondary: #a8b2c5;
+  --text-muted: #6e7a90;
+  --text-disabled: #4d5668;
+  --text-inverse: #0b0e14;
+
+  /* 强调色 */
+  --accent-primary: #4c8dff;
+  --accent-primary-soft: rgba(76, 141, 255, 0.16);
+  --accent-secondary: #9a6bff;
+  --accent-success: #3ecf8e;
+  --accent-warning: #f0b429;
+  --accent-danger: #ff5c6c;
+  --accent-ally: #4c8dff;
+  --accent-enemy: #ff7a59;
+  --accent-neutral: #9aa5b8;
+
+  /* 状态色 */
+  --state-ready: #3ecf8e;
+  --state-exhausted: #6e7a90;
+  --state-damage: #ff5c6c;
+  --state-hidden: #44536d;
+
+  /* 卡牌尺寸三档（抽屉展开时按容器宽度换档） */
+  --card-w-xs: 44px;
+  --card-h-xs: 62px;
+  --card-w-sm: 64px;
+  --card-h-sm: 89px;
+  --card-w-md: 88px;
+  --card-h-md: 123px;
+  --card-w-lg: 116px;
+  --card-h-lg: 162px;
+  --card-scale-sm: 0.72;
+  --card-scale-md: 1;
+  --card-scale-lg: 1.32;
+  --card-gap: 8px;
+
+  /* 圆角 */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* 阴影 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --shadow-card: 0 6px 18px rgba(0, 0, 0, 0.5);
+  --shadow-focus: 0 0 0 2px var(--stroke-focus);
+
+  /* 动效 */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 320ms;
+  --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* 排版 */
+  --font-sans: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 14px;
+  --text-lg: 18px;
+}
+
+/* 显式关闭动效（设置项「无动画」），优先级高于系统偏好 */
+[data-motion='off'] {
+  --motion-fast: 0ms;
+  --motion-base: 0ms;
+  --motion-slow: 0ms;
+}
+
+[data-motion='off'] *,
+[data-motion='off'] *::before,
+[data-motion='off'] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* 系统级减少动效 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
+  }
+}

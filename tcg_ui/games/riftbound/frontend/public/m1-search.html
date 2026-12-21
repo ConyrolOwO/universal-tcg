@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>三档同开局实测 · M1* Pure-B</title>
+  <link rel="stylesheet" href="./m1-search.css">
+  <script defer src="./m1-search.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <svg width="24" height="28" viewBox="0 0 24 28" aria-hidden="true">
+        <path d="M12 1 23 14 12 27 1 14Z M12 7 18 14 12 21 6 14Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="m12 10 3 4-3 4-3-4z" fill="currentColor"/>
+      </svg>
+      符文战场 <span>M1* Pure-B</span>
+      <a href="./">返回工作台 ↗</a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero">
+      <div>
+        <h1>三档同开局实测</h1>
+        <p>每套牌对阵其余 35 套牌，每个对手各打 6 组，先后手各半。</p>
+      </div>
+      <dl>
+        <div><dt>赛事卡组</dt><dd><b id="count">—</b> 套</dd></div>
+        <div><dt>每套开局</dt><dd><b id="groups">—</b> 组</dd></div>
+        <div><dt id="total-label">总对局</dt><dd><b id="games">—</b> 局</dd></div>
+      </dl>
+    </div>
+    <section aria-label="三个档位的整体胜率" id="overview" hidden>
+      <div id="summary"></div>
+      <p id="outcome"></p>
+      <p class="note" id="timing" hidden>耗时来自上轮 4090-2 串行计时，取 36 套牌各自首个可搜索主行动的中位数。</p>
+    </section>
+    <details class="guide">
+      <summary><span id="verdict">读取推荐档位…</span><span>测试方法</span></summary>
+      <div>
+        <p><strong>同开局配对</strong>　每组固定双方牌表、发牌种子、席位和先手。被测一方依次使用直选、标准和深度，对面始终直选。相同历史只计算一次策略，分歧后分别推理。两档搜索在同一步使用相同的世界采样种子。</p>
+        <p><strong>统计口径</strong>　每套牌共 210 组，每档 105 次先手、105 次后手。净胜均相对同开局的标准搜索。翻胜是标准输、该档赢，翻负反之。改招次数比较搜索与当步模型首选。</p>
+        <p><strong>选档依据</strong>　默认标准。对每套牌分别检验直选或深度能否胜过标准，只看两档胜负不同的开局。使用单侧精确配对二项检验，36 套牌合计 72 项，用 Benjamini–Hochberg 方法校正。只有校正后的 p 值（q）不大于 0.05 才切换。两档均通过时选胜局多的，持平选直选。</p>
+        <p><strong>适用范围</strong>　标准为 2 个世界各模拟 8 次，深度为 4 个世界各模拟 16 次。离线评测跑满预算，工作台有单步时限。结果仅适用于本次牌表与直选对手，不能据此确定其他对手下的最优档。手动选择优先。</p>
+      </div>
+    </details>
+    <form id="filters" role="search" hidden>
+      <input type="search" id="query" placeholder="搜索卡组、赛区或编号" aria-label="搜索卡组、赛区或编号" autocomplete="off">
+      <select id="rank" aria-label="赛事名次"><option value="">全部名次</option></select>
+      <select id="filter" aria-label="测试结果">
+        <option value="">全部结果</option>
+        <option value="m1_standard">默认标准</option>
+        <option value="m1_deep">默认深度</option>
+        <option value="step_greedy">默认直选</option>
+        <option value="better">标准胜局多于直选</option>
+        <option value="directBetter">直选胜局多于标准</option>
+        <option value="deeper">深度胜局多于标准</option>
+      </select>
+      <button type="reset">重置</button>
+    </form>
+    <div class="caption">
+      <span id="status" role="status">读取本地测试记录…</span>
+      <span id="hint" hidden>点开卡组查看先后手、翻胜和选档依据</span>
+    </div>
+    <section id="results" aria-label="分卡组实测结果" hidden>
+      <div class="head grid" aria-hidden="true">
+        <span>卡组 / 赛事名次</span>
+        <span>同开局胜局 / 总组数</span>
+        <span>相对标准的净胜局</span>
+        <span>卡组默认</span>
+      </div>
+      <div id="decks"></div>
+    </section>
+    <noscript>请启用 JavaScript 查看本地实测记录。</noscript>
+    <footer>每组只改变被测一方的档位。<a href="./m1-search.json" download>下载统计 JSON ↓</a></footer>
+  </main>
+</body>
+</html>

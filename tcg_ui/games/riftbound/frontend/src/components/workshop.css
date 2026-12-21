@@ -1,0 +1,24 @@
+.forge-shade,.handoff { position:fixed; inset:var(--tcg-nav-h,0px) 0 0; background:#080d14ee; z-index:1500; display:grid; place-items:center; color:#e5ecf4; font:14px system-ui,sans-serif; }
+.forge { display:grid; grid-template-rows:auto minmax(0,1fr); width:min(1400px,96vw); height:92%; background:#131c27; border:1px solid #35465c; border-radius:14px; overflow:hidden; }
+.forge header,.forge-line { display:flex; align-items:center; gap:10px; }
+.forge header { padding:16px 24px; border-bottom:1px solid #384357; }
+.forge h2,.forge p { margin:0; }
+.forge header span,.forge small,.forge article p { color:#a6b8ca; }
+.forge header button,.forge-list button:first-of-type { margin-left:auto; }
+.forge-grid { display:grid; grid-template-columns:minmax(0,1.9fr) minmax(375px,1fr); min-height:0; }
+.forge-grid>section { min-height:0; display:flex; flex-direction:column; gap:12px; padding:18px; overflow:auto; }
+.forge-grid>section+section { border-left:1px solid #384357; }
+.forge input,.forge select { box-sizing:border-box; min-width:0; padding:9px 12px; border-radius:6px; background:#0b1019; color:inherit; border:1px solid #425168; }
+.forge input { flex:1; }
+.forge-cards,.forge-list { overflow:auto; padding-right:6px; }
+.forge-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr)); gap:10px; }
+.forge article { background:linear-gradient(120deg,#203143,#192330); padding:15px; display:flex; gap:8px; flex-direction:column; border-radius:9px; border:1px solid #33455b; }
+.forge article p { flex:1; font-size:13px; line-height:1.6; }
+.forge strong { font-size:17px; }
+.forge-list .forge-line { padding:5px 0; border-bottom:1px solid #273341; }
+.forge-list b { min-width:18px; text-align:center; }
+.forge [role=status] { color:#ffda91; white-space:pre-wrap; }
+.handoff { inset:0; background:#0b111b; text-align:center; }
+.handoff h1 { font-size:32px; margin-bottom:12px; }
+.handoff p { color:#acbed1; margin-bottom:28px; }
+@media(max-width:880px) { .forge-grid { grid-template-columns:100%; grid-template-rows:45% 55%; }.forge header span {display:none;} }

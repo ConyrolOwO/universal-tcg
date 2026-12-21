@@ -64,3 +64,7 @@ tcg_core/games/riftbound/src/duel/reflection.rs text eol=lf
 tcg_core/games/riftbound/src/battlefield_effects/death.rs text eol=lf
 tcg_core/games/riftbound/src/duel/temporary_flow.rs text eol=lf
 tcg_core/games/riftbound/src/duel/turn_effects.rs text eol=lf
+
+# Preserve verified local release metadata byte for byte.
+tcg_ui/games/riftbound/backend/agents/m1_recommendations.json text eol=lf
+tcg_ui/games/riftbound/frontend/public/m1-search*.json text eol=lf

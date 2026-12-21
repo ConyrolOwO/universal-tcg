@@ -1,0 +1,1556 @@
+{
+  "games": 22680,
+  "groups": 7560,
+  "decks": [
+    {
+      "id": "manila-15",
+      "name": "乐芙兰 · 马尼拉第 15 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 113,
+          "first_wins": 66,
+          "second_wins": 47,
+          "gains": 8,
+          "losses": 15,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.95343017578125,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 120,
+          "first_wins": 71,
+          "second_wins": 49,
+          "gains": 0,
+          "losses": 0,
+          "changes": 213,
+          "searches": 4102,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 119,
+          "first_wins": 69,
+          "second_wins": 50,
+          "gains": 3,
+          "losses": 4,
+          "changes": 232,
+          "searches": 4138,
+          "p": 0.7734375,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-02",
+      "name": "伊芙琳 · 马尼拉亚军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 124,
+          "first_wins": 72,
+          "second_wins": 52,
+          "gains": 5,
+          "losses": 19,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9992280602455139,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 138,
+          "first_wins": 78,
+          "second_wins": 60,
+          "gains": 0,
+          "losses": 0,
+          "changes": 196,
+          "searches": 4637,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 141,
+          "first_wins": 81,
+          "second_wins": 60,
+          "gains": 8,
+          "losses": 5,
+          "changes": 217,
+          "searches": 4615,
+          "p": 0.29052734375,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-evelynn",
+      "name": "伊芙琳 · 马尼拉冠军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 136,
+          "first_wins": 76,
+          "second_wins": 60,
+          "gains": 8,
+          "losses": 13,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9053764343261719,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 141,
+          "first_wins": 80,
+          "second_wins": 61,
+          "gains": 0,
+          "losses": 0,
+          "changes": 213,
+          "searches": 4541,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 141,
+          "first_wins": 78,
+          "second_wins": 63,
+          "gains": 5,
+          "losses": 5,
+          "changes": 242,
+          "searches": 4518,
+          "p": 0.623046875,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-14",
+      "name": "伊芙琳 · 马尼拉第 14 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 134,
+          "first_wins": 77,
+          "second_wins": 57,
+          "gains": 5,
+          "losses": 18,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9987002611160278,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 147,
+          "first_wins": 84,
+          "second_wins": 63,
+          "gains": 0,
+          "losses": 0,
+          "changes": 211,
+          "searches": 4347,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 148,
+          "first_wins": 82,
+          "second_wins": 66,
+          "gains": 5,
+          "losses": 4,
+          "changes": 244,
+          "searches": 4309,
+          "p": 0.5,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "shanghai-nasus",
+      "name": "内瑟斯 · 上海冠军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 69,
+          "first_wins": 32,
+          "second_wins": 37,
+          "gains": 5,
+          "losses": 43,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9999999992430837,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 107,
+          "first_wins": 57,
+          "second_wins": 50,
+          "gains": 0,
+          "losses": 0,
+          "changes": 372,
+          "searches": 4483,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 111,
+          "first_wins": 61,
+          "second_wins": 50,
+          "gains": 13,
+          "losses": 9,
+          "changes": 396,
+          "searches": 4509,
+          "p": 0.2617335319519043,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-06",
+      "name": "内瑟斯 · 布达佩斯第 6 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 69,
+          "first_wins": 46,
+          "second_wins": 23,
+          "gains": 4,
+          "losses": 34,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9999999666106305,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 99,
+          "first_wins": 65,
+          "second_wins": 34,
+          "gains": 0,
+          "losses": 0,
+          "changes": 387,
+          "searches": 4417,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 104,
+          "first_wins": 67,
+          "second_wins": 37,
+          "gains": 9,
+          "losses": 4,
+          "changes": 382,
+          "searches": 4409,
+          "p": 0.1334228515625,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-08",
+      "name": "内瑟斯 · 马尼拉第 8 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 72,
+          "first_wins": 36,
+          "second_wins": 36,
+          "gains": 2,
+          "losses": 47,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9999999999999112,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 117,
+          "first_wins": 62,
+          "second_wins": 55,
+          "gains": 0,
+          "losses": 0,
+          "changes": 356,
+          "searches": 4137,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 114,
+          "first_wins": 57,
+          "second_wins": 57,
+          "gains": 7,
+          "losses": 10,
+          "changes": 370,
+          "searches": 4206,
+          "p": 0.8338470458984375,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-12",
+      "name": "凯南 · 布达佩斯第 12 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 95,
+          "first_wins": 56,
+          "second_wins": 39,
+          "gains": 13,
+          "losses": 24,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.976484486280242,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 106,
+          "first_wins": 60,
+          "second_wins": 46,
+          "gains": 0,
+          "losses": 0,
+          "changes": 352,
+          "searches": 6171,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 106,
+          "first_wins": 60,
+          "second_wins": 46,
+          "gains": 14,
+          "losses": 14,
+          "changes": 411,
+          "searches": 6215,
+          "p": 0.5747229903936386,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-15",
+      "name": "凯南 · 布达佩斯第 15 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 114,
+          "first_wins": 62,
+          "second_wins": 52,
+          "gains": 13,
+          "losses": 27,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9917054983125126,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 128,
+          "first_wins": 73,
+          "second_wins": 55,
+          "gains": 0,
+          "losses": 0,
+          "changes": 361,
+          "searches": 6257,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 129,
+          "first_wins": 76,
+          "second_wins": 53,
+          "gains": 15,
+          "losses": 14,
+          "changes": 358,
+          "searches": 6189,
+          "p": 0.5,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-kennen",
+      "name": "凯南 · 马尼拉季军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 99,
+          "first_wins": 49,
+          "second_wins": 50,
+          "gains": 7,
+          "losses": 15,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9737606048583984,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 107,
+          "first_wins": 56,
+          "second_wins": 51,
+          "gains": 0,
+          "losses": 0,
+          "changes": 209,
+          "searches": 4439,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 105,
+          "first_wins": 56,
+          "second_wins": 49,
+          "gains": 4,
+          "losses": 6,
+          "changes": 246,
+          "searches": 4448,
+          "p": 0.828125,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-10",
+      "name": "卡莎 · 布达佩斯第 10 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 89,
+          "first_wins": 60,
+          "second_wins": 29,
+          "gains": 6,
+          "losses": 40,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9999999779703188,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 123,
+          "first_wins": 77,
+          "second_wins": 46,
+          "gains": 0,
+          "losses": 0,
+          "changes": 325,
+          "searches": 4106,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 126,
+          "first_wins": 75,
+          "second_wins": 51,
+          "gains": 8,
+          "losses": 5,
+          "changes": 336,
+          "searches": 4098,
+          "p": 0.29052734375,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-08",
+      "name": "卡莎 · 布达佩斯第 8 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 94,
+          "first_wins": 51,
+          "second_wins": 43,
+          "gains": 5,
+          "losses": 49,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9999999999809852,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 138,
+          "first_wins": 75,
+          "second_wins": 63,
+          "gains": 0,
+          "losses": 0,
+          "changes": 326,
+          "searches": 4220,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 138,
+          "first_wins": 77,
+          "second_wins": 61,
+          "gains": 9,
+          "losses": 9,
+          "changes": 356,
+          "searches": 4220,
+          "p": 0.5927352905273438,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-ornn",
+      "name": "奥恩 · 布达佩斯冠军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 86,
+          "first_wins": 53,
+          "second_wins": 33,
+          "gains": 8,
+          "losses": 21,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.995934970676899,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 99,
+          "first_wins": 60,
+          "second_wins": 39,
+          "gains": 0,
+          "losses": 0,
+          "changes": 441,
+          "searches": 6570,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 104,
+          "first_wins": 61,
+          "second_wins": 43,
+          "gains": 8,
+          "losses": 3,
+          "changes": 439,
+          "searches": 6578,
+          "p": 0.11328125,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-master-yi",
+      "name": "易 · 布达佩斯季军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 147,
+          "first_wins": 85,
+          "second_wins": 62,
+          "gains": 8,
+          "losses": 5,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.29052734375,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 144,
+          "first_wins": 80,
+          "second_wins": 64,
+          "gains": 0,
+          "losses": 0,
+          "changes": 145,
+          "searches": 3641,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 146,
+          "first_wins": 82,
+          "second_wins": 64,
+          "gains": 3,
+          "losses": 1,
+          "changes": 171,
+          "searches": 3658,
+          "p": 0.3125,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-13",
+      "name": "易 · 马尼拉第 13 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 130,
+          "first_wins": 72,
+          "second_wins": 58,
+          "gains": 9,
+          "losses": 6,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.303619384765625,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 127,
+          "first_wins": 73,
+          "second_wins": 54,
+          "gains": 0,
+          "losses": 0,
+          "changes": 176,
+          "searches": 3915,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 124,
+          "first_wins": 71,
+          "second_wins": 53,
+          "gains": 6,
+          "losses": 9,
+          "changes": 206,
+          "searches": 3906,
+          "p": 0.84912109375,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "shanghai-04",
+      "name": "瑟提 · 上海第 4 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 104,
+          "first_wins": 68,
+          "second_wins": 36,
+          "gains": 13,
+          "losses": 6,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.08353424072265625,
+          "q": 0.8733132102272727
+        },
+        "m1_standard": {
+          "wins": 97,
+          "first_wins": 60,
+          "second_wins": 37,
+          "gains": 0,
+          "losses": 0,
+          "changes": 207,
+          "searches": 3971,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 102,
+          "first_wins": 63,
+          "second_wins": 39,
+          "gains": 9,
+          "losses": 4,
+          "changes": 208,
+          "searches": 3944,
+          "p": 0.1334228515625,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-irelia",
+      "name": "艾瑞莉娅 · 布达佩斯亚军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 107,
+          "first_wins": 63,
+          "second_wins": 44,
+          "gains": 14,
+          "losses": 10,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.27062809467315674,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 103,
+          "first_wins": 60,
+          "second_wins": 43,
+          "gains": 0,
+          "losses": 0,
+          "changes": 223,
+          "searches": 4927,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 104,
+          "first_wins": 62,
+          "second_wins": 42,
+          "gains": 9,
+          "losses": 8,
+          "changes": 233,
+          "searches": 4944,
+          "p": 0.5,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-04",
+      "name": "艾瑞莉娅 · 布达佩斯第 4 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 122,
+          "first_wins": 67,
+          "second_wins": 55,
+          "gains": 9,
+          "losses": 7,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.4018096923828125,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 120,
+          "first_wins": 67,
+          "second_wins": 53,
+          "gains": 0,
+          "losses": 0,
+          "changes": 204,
+          "searches": 4905,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 115,
+          "first_wins": 65,
+          "second_wins": 50,
+          "gains": 1,
+          "losses": 6,
+          "changes": 214,
+          "searches": 4905,
+          "p": 0.9921875,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-07",
+      "name": "艾瑞莉娅 · 布达佩斯第 7 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 121,
+          "first_wins": 63,
+          "second_wins": 58,
+          "gains": 9,
+          "losses": 10,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.6761970520019531,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 122,
+          "first_wins": 65,
+          "second_wins": 57,
+          "gains": 0,
+          "losses": 0,
+          "changes": 193,
+          "searches": 4769,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 127,
+          "first_wins": 67,
+          "second_wins": 60,
+          "gains": 9,
+          "losses": 4,
+          "changes": 214,
+          "searches": 4770,
+          "p": 0.1334228515625,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "shanghai-03",
+      "name": "莉莉娅 · 上海季军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 94,
+          "first_wins": 57,
+          "second_wins": 37,
+          "gains": 8,
+          "losses": 17,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9783573746681213,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 103,
+          "first_wins": 58,
+          "second_wins": 45,
+          "gains": 0,
+          "losses": 0,
+          "changes": 206,
+          "searches": 5476,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 103,
+          "first_wins": 60,
+          "second_wins": 43,
+          "gains": 6,
+          "losses": 6,
+          "changes": 227,
+          "searches": 5422,
+          "p": 0.61279296875,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-05",
+      "name": "莉莉娅 · 布达佩斯第 5 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 75,
+          "first_wins": 44,
+          "second_wins": 31,
+          "gains": 8,
+          "losses": 10,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.7596588134765625,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 77,
+          "first_wins": 46,
+          "second_wins": 31,
+          "gains": 0,
+          "losses": 0,
+          "changes": 251,
+          "searches": 4977,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 83,
+          "first_wins": 50,
+          "second_wins": 33,
+          "gains": 10,
+          "losses": 4,
+          "changes": 257,
+          "searches": 4869,
+          "p": 0.08978271484375,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-12",
+      "name": "莉莉娅 · 马尼拉第 12 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 85,
+          "first_wins": 54,
+          "second_wins": 31,
+          "gains": 6,
+          "losses": 11,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9282684326171875,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 90,
+          "first_wins": 58,
+          "second_wins": 32,
+          "gains": 0,
+          "losses": 0,
+          "changes": 243,
+          "searches": 5664,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 93,
+          "first_wins": 60,
+          "second_wins": 33,
+          "gains": 9,
+          "losses": 6,
+          "changes": 212,
+          "searches": 5676,
+          "p": 0.303619384765625,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-09",
+      "name": "莉莉娅 · 马尼拉第 9 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 107,
+          "first_wins": 60,
+          "second_wins": 47,
+          "gains": 6,
+          "losses": 4,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.376953125,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 105,
+          "first_wins": 62,
+          "second_wins": 43,
+          "gains": 0,
+          "losses": 0,
+          "changes": 209,
+          "searches": 5707,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 112,
+          "first_wins": 64,
+          "second_wins": 48,
+          "gains": 9,
+          "losses": 2,
+          "changes": 238,
+          "searches": 5767,
+          "p": 0.03271484375,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "shanghai-fiora",
+      "name": "菲奥娜 · 上海亚军",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 113,
+          "first_wins": 53,
+          "second_wins": 60,
+          "gains": 6,
+          "losses": 32,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9999978720188665,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 139,
+          "first_wins": 72,
+          "second_wins": 67,
+          "gains": 0,
+          "losses": 0,
+          "changes": 216,
+          "searches": 3885,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 139,
+          "first_wins": 72,
+          "second_wins": 67,
+          "gains": 6,
+          "losses": 6,
+          "changes": 213,
+          "searches": 3867,
+          "p": 0.61279296875,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-11",
+      "name": "薇古丝 · 马尼拉第 11 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 130,
+          "first_wins": 68,
+          "second_wins": 62,
+          "gains": 3,
+          "losses": 25,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9999984838068485,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 152,
+          "first_wins": 79,
+          "second_wins": 73,
+          "gains": 0,
+          "losses": 0,
+          "changes": 267,
+          "searches": 4279,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 151,
+          "first_wins": 79,
+          "second_wins": 72,
+          "gains": 6,
+          "losses": 7,
+          "changes": 267,
+          "searches": 4253,
+          "p": 0.70947265625,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-05",
+      "name": "薇古丝 · 马尼拉第 5 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 135,
+          "first_wins": 75,
+          "second_wins": 60,
+          "gains": 12,
+          "losses": 20,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9449079174082726,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 143,
+          "first_wins": 82,
+          "second_wins": 61,
+          "gains": 0,
+          "losses": 0,
+          "changes": 220,
+          "searches": 4406,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 144,
+          "first_wins": 81,
+          "second_wins": 63,
+          "gains": 7,
+          "losses": 6,
+          "changes": 249,
+          "searches": 4424,
+          "p": 0.5,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-07",
+      "name": "薇古丝 · 马尼拉第 7 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 119,
+          "first_wins": 59,
+          "second_wins": 60,
+          "gains": 10,
+          "losses": 25,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9970059397164732,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 134,
+          "first_wins": 72,
+          "second_wins": 62,
+          "gains": 0,
+          "losses": 0,
+          "changes": 275,
+          "searches": 4165,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 140,
+          "first_wins": 77,
+          "second_wins": 63,
+          "gains": 13,
+          "losses": 7,
+          "changes": 278,
+          "searches": 4111,
+          "p": 0.13158798217773438,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-13",
+      "name": "锐雯 · 布达佩斯第 13 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 103,
+          "first_wins": 60,
+          "second_wins": 43,
+          "gains": 11,
+          "losses": 10,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.5,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 102,
+          "first_wins": 61,
+          "second_wins": 41,
+          "gains": 0,
+          "losses": 0,
+          "changes": 261,
+          "searches": 4675,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 107,
+          "first_wins": 64,
+          "second_wins": 43,
+          "gains": 9,
+          "losses": 4,
+          "changes": 260,
+          "searches": 4684,
+          "p": 0.1334228515625,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-riven",
+      "name": "锐雯 · 马尼拉第 4 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 89,
+          "first_wins": 52,
+          "second_wins": 37,
+          "gains": 11,
+          "losses": 10,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.5,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 88,
+          "first_wins": 51,
+          "second_wins": 37,
+          "gains": 0,
+          "losses": 0,
+          "changes": 256,
+          "searches": 4695,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 93,
+          "first_wins": 55,
+          "second_wins": 38,
+          "gains": 10,
+          "losses": 5,
+          "changes": 265,
+          "searches": 4721,
+          "p": 0.15087890625,
+          "q": 0.9052734375
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-11",
+      "name": "阿卡丽 · 布达佩斯第 11 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 92,
+          "first_wins": 56,
+          "second_wins": 36,
+          "gains": 7,
+          "losses": 28,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.999941579066217,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 113,
+          "first_wins": 69,
+          "second_wins": 44,
+          "gains": 0,
+          "losses": 0,
+          "changes": 194,
+          "searches": 4302,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 111,
+          "first_wins": 68,
+          "second_wins": 43,
+          "gains": 3,
+          "losses": 5,
+          "changes": 230,
+          "searches": 4275,
+          "p": 0.85546875,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-14",
+      "name": "阿卡丽 · 布达佩斯第 14 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 95,
+          "first_wins": 56,
+          "second_wins": 39,
+          "gains": 5,
+          "losses": 21,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9997332394123077,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 111,
+          "first_wins": 65,
+          "second_wins": 46,
+          "gains": 0,
+          "losses": 0,
+          "changes": 215,
+          "searches": 4346,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 112,
+          "first_wins": 64,
+          "second_wins": 48,
+          "gains": 5,
+          "losses": 4,
+          "changes": 226,
+          "searches": 4293,
+          "p": 0.5,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-09",
+      "name": "阿卡丽 · 布达佩斯第 9 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 108,
+          "first_wins": 59,
+          "second_wins": 49,
+          "gains": 11,
+          "losses": 15,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.8365302085876465,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 112,
+          "first_wins": 64,
+          "second_wins": 48,
+          "gains": 0,
+          "losses": 0,
+          "changes": 225,
+          "searches": 4437,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 120,
+          "first_wins": 68,
+          "second_wins": 52,
+          "gains": 8,
+          "losses": 0,
+          "changes": 223,
+          "searches": 4409,
+          "p": 0.00390625,
+          "q": 0.28125
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-06",
+      "name": "阿卡丽 · 马尼拉第 6 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 111,
+          "first_wins": 66,
+          "second_wins": 45,
+          "gains": 12,
+          "losses": 11,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.5,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 110,
+          "first_wins": 66,
+          "second_wins": 44,
+          "gains": 0,
+          "losses": 0,
+          "changes": 199,
+          "searches": 4104,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 114,
+          "first_wins": 69,
+          "second_wins": 45,
+          "gains": 7,
+          "losses": 3,
+          "changes": 228,
+          "searches": 4132,
+          "p": 0.171875,
+          "q": 0.9519230769230769
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-10",
+      "name": "雷恩加尔 · 马尼拉第 10 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 97,
+          "first_wins": 59,
+          "second_wins": 38,
+          "gains": 5,
+          "losses": 15,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9940910339355469,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 107,
+          "first_wins": 65,
+          "second_wins": 42,
+          "gains": 0,
+          "losses": 0,
+          "changes": 206,
+          "searches": 3975,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 107,
+          "first_wins": 67,
+          "second_wins": 40,
+          "gains": 8,
+          "losses": 8,
+          "changes": 217,
+          "searches": 3882,
+          "p": 0.5981903076171875,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "budapest-16",
+      "name": "黛安娜 · 布达佩斯第 16 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 94,
+          "first_wins": 52,
+          "second_wins": 42,
+          "gains": 8,
+          "losses": 20,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.9937295243144035,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 106,
+          "first_wins": 57,
+          "second_wins": 49,
+          "gains": 0,
+          "losses": 0,
+          "changes": 211,
+          "searches": 4001,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 103,
+          "first_wins": 56,
+          "second_wins": 47,
+          "gains": 2,
+          "losses": 5,
+          "changes": 246,
+          "searches": 4007,
+          "p": 0.9375,
+          "q": 0.9999999999999112
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    },
+    {
+      "id": "manila-16",
+      "name": "黛安娜 · 马尼拉第 16 名",
+      "groups": 210,
+      "levels": {
+        "step_greedy": {
+          "wins": 132,
+          "first_wins": 68,
+          "second_wins": 64,
+          "gains": 17,
+          "losses": 13,
+          "changes": 0,
+          "searches": 0,
+          "p": 0.292332355864346,
+          "q": 0.9999999999999112
+        },
+        "m1_standard": {
+          "wins": 128,
+          "first_wins": 70,
+          "second_wins": 58,
+          "gains": 0,
+          "losses": 0,
+          "changes": 207,
+          "searches": 4065,
+          "p": null,
+          "q": null
+        },
+        "m1_deep": {
+          "wins": 135,
+          "first_wins": 72,
+          "second_wins": 63,
+          "gains": 11,
+          "losses": 4,
+          "changes": 227,
+          "searches": 4025,
+          "p": 0.059234619140625,
+          "q": 0.8733132102272727
+        }
+      },
+      "default_budget": "m1_standard",
+      "reason": "两档均未显著优于标准"
+    }
+  ],
+  "totals": {
+    "groups": 7560,
+    "levels": {
+      "step_greedy": {
+        "wins": 3804,
+        "first_wins": 2152,
+        "second_wins": 1652,
+        "gains": 297,
+        "losses": 696,
+        "changes": 0,
+        "searches": 0,
+        "p": null,
+        "q": null
+      },
+      "m1_standard": {
+        "wins": 4203,
+        "first_wins": 2400,
+        "second_wins": 1803,
+        "gains": 0,
+        "losses": 0,
+        "changes": 8971,
+        "searches": 165714,
+        "p": null,
+        "q": null
+      },
+      "m1_deep": {
+        "wins": 4271,
+        "first_wins": 2436,
+        "second_wins": 1835,
+        "gains": 274,
+        "losses": 206,
+        "changes": 9538,
+        "searches": 165396,
+        "p": null,
+        "q": null
+      }
+    }
+  }
+}
