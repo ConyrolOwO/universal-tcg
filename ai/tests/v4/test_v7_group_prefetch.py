@@ -47,7 +47,6 @@ def test_threaded_prefetch_preserves_rollout(ext, pack_path, decks_dir, monkeypa
             learner_model=model,
             main_frozen_model=model,
             snapshot_cache=train.CompiledSnapshotCache(cfg, table, device),
-            reservoir=None,
             unroll_steps=6,
             temperature=1.0,
             epsilon_chain=0.03,

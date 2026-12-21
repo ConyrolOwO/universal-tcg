@@ -16,9 +16,7 @@ _PHASES = (
     "learner_phase1_model",
     "learner_phase1_reg",
     "learner_phase2_fwd_bwd",
-    "learner_pub_value",
     "grad_sync_optim",
-    "exploiter",
 )
 
 
@@ -61,8 +59,6 @@ class Stage2Timing:
             phase: 本次测量所属的阶段名。
         """
         self._sync()
-        if phase in ("rollout_consequence", "learner_consequence"):
-            self._seconds.setdefault(phase, 0.0)
         self._seconds[phase] += perf_counter() - self._start
 
     def add_extra_ms(self, name: str, elapsed_ms: float) -> None:

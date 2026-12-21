@@ -11,79 +11,22 @@ import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
-from torch.nn import functional as F
 
 from tcg_ai.v4 import PrivilegedCritic, adapt_batch
 from tcg_ai.v4.checkpoint import load_v4_inference_safetensors, save_v4_inference_safetensors
 from tcg_ai.v4.training import (
     ChainDiagnostics,
-    ValueReservoir,
     compute_v4_bc_loss,
     compute_v4_rnad_loss,
-    critical_frames,
     decision_vtrace,
     sample_chain_action,
 )
-from tcg_ai.v4.training.trajectory import Decision, merge_observations, pack_paths, private_inputs, replay
+from tcg_ai.v4.training.trajectory import Decision, pack_paths, private_inputs, replay
 
 _STOP = [0, 0, 0, 0]
 _PASS = [0, 1, 0, 0]
 _PLAY = [0, 5, 0, 0]
 _LEFT, _RIGHT = [1, 5, 0, 71], [1, 6, 0, 71]
-
-
-def _pool(**kwargs):
-    pool = ValueReservoir(tau=0.35, seed=87, **kwargs)
-    pool.add_game("a", [0, 1, 2, 3], outcomes=[1, 0, 1, 1], predictions=[0.9, 0.1, 0.9, 0.2], critical=[0, 0, 1, 1])
-    pool.add_game("b", [4, 5], outcomes=[0, 1], predictions=[0.2, 0.5], critical=[0, 0], game_weight=3)
-    return pool
-
-
-def test_sampling_density_and_overlap():
-    """穷举等概率抽样结果，校正后的 BCE 期望严格等于整局目标分布"""
-    pool = _pool()
-    assert pool.counts.tolist() == [3, 1, 2] and pool.overlap_count == 1
-    p = np.array([1 / 16] * 4 + [3 / 8] * 2)
-    q = np.array([1 / 9, 1 / 9, 1 / 3, 1 / 6, 1 / 9, 1 / 6])
-    logits = torch.tensor([-4.0, -2.0, -1.0, 0.0, 1.0, 2.0], dtype=torch.float64)
-    labels = torch.tensor([1, 0, 1, 1, 0, 1], dtype=torch.float64)
-    bce = F.binary_cross_entropy_with_logits(logits, labels, reduction="none").numpy()
-    outcomes = {}
-    for _ in range(128):
-        sample = pool.sample(3)
-        indices = sample.records
-        assert len(set(indices)) == 3
-        assert sample.strata.tolist() == [0, 1, 2]
-        np.testing.assert_allclose(sample.p_target, p[indices])
-        np.testing.assert_allclose(sample.q_sampler, q[indices])
-        np.testing.assert_allclose(sample.weights, p[indices] / q[indices])
-        assert 1 <= sample.ess <= 3 and sample.max_weight == sample.weights.max()
-        outcomes[tuple(indices)] = np.mean(sample.weights * bce[indices])
-    assert len(outcomes) == 6
-    assert np.mean(list(outcomes.values())) == pytest.approx(p @ bce, abs=1e-12)
-    assert abs(q @ bce - p @ bce) > 0.1
-    with pytest.raises(ValueError, match="duplicate"):
-        pool.add_game("a", [0], outcomes=[1], predictions=[1], critical=[False])
-
-
-def test_reservoir_inclusion_quota_and_public_strata(packed_world):
-    """同时核对替换概率、非整数配额、饱和层和公开分层触发条件"""
-    obs = [packed_world() for _ in range(4)]
-    for o in obs:
-        o["global_player"][:, 4] = 0
-        o["global"][:, 6] = 0
-    obs[1]["global_player"][1, 4] = 1
-    obs[2]["global"][0, 6] = 1
-    obs[3]["global"][0, 18] = 1
-    assert critical_frames(merge_observations(obs)).tolist() == [False, True, True, True]
-    bounded = _pool(capacity_per_stratum=1)
-    for _ in range(12):
-        sample = bounded.sample(2)
-        assert len(set(sample.records)) == 2
-        np.testing.assert_allclose(sample.q_sampler, 1 / (3 * bounded.counts[sample.strata]))
-    sample = _pool(mixture=(1, 12, 1)).sample(5)
-    assert np.bincount(sample.strata).tolist() == [2, 1, 2]
-    np.testing.assert_allclose(sample.q_sampler, np.array([2 / 15, 2 / 15, 1 / 5, 1 / 5, 1 / 5]))
 
 
 def test_chain_behavior_joint_probability_and_ess():
@@ -165,9 +108,8 @@ def test_bc_soft_targets_and_hard_label(make_model, packed_world):
     assert model.encoder.value_head.q_val.grad.abs().max() > 0
 
 
-@pytest.mark.parametrize("mode", ["vtrace_pg", "neurd"])
-def test_rnad_policy_and_critic_isolation(mode, make_model, packed_world):
-    """两种更新均覆盖冻结对手、独立分层批、可学习策略和特权网络零梯度隔离"""
+def test_rnad_policy_and_critic_isolation(make_model, packed_world):
+    """核对冻结对手的比率、同流公开价值监督与特权网络的梯度隔离"""
     model = make_model(16)
     reg = deepcopy(model).eval().requires_grad_(False)
     with torch.no_grad():
@@ -181,9 +123,6 @@ def test_rnad_policy_and_critic_isolation(mode, make_model, packed_world):
         for p in (_LEFT, _RIGHT, _LEFT)
     ]
     batch, *paths = replay(records, "cpu")
-    values = adapt_batch(packed_world())
-    own = model.encode(values).v_pub_logit
-    expected_bce = F.binary_cross_entropy_with_logits(own, torch.ones_like(own)) * 1.75
     with torch.no_grad():
         behavior = model.decoder.score_sequences(model.encode(batch), *paths).log_pi
         behavior[0] -= 0.25
@@ -199,12 +138,11 @@ def test_rnad_policy_and_critic_isolation(mode, make_model, packed_world):
         rewards=[0.0, 0.0, 1.0],
         done=[False, False, True],
         policy_mask=[True, False, True],
-        value_batch=values,
-        value_targets=[1.0],
-        value_weights=[1.75],
-        policy_mode=mode,
     )
-    torch.testing.assert_close(result.loss_v_pub, expected_bce)
+    # 同席且各帧的 rho 和 c 截断后为 1，胜局的同流目标均为 1，平滑后为 0.985。
+    logits = model.encode(batch).v_pub_logit
+    expected = 0.5 * torch.nn.functional.binary_cross_entropy_with_logits(logits, torch.full_like(logits, 0.985))
+    torch.testing.assert_close(result.loss_v_pub, expected)
     result.loss_v_priv.backward(retain_graph=True)
     assert all(p.grad is None or p.grad.count_nonzero() == 0 for p in model.parameters())
     assert critic.private_proj.weight.grad.abs().max() > 0
@@ -230,15 +168,10 @@ def test_rnad_policy_and_critic_isolation(mode, make_model, packed_world):
         rewards=[0.0, 0.0, 1.0],
         done=[False, False, True],
         policy_mask=[True, False, True],
-        value_batch=values,
-        value_targets=[1.0],
-        value_weights=[1.75],
-        policy_mode=mode,
         measure_grad_metrics=False,
     )
     torch.testing.assert_close(fast.loss, result.loss, rtol=0, atol=0)
     assert "policy_grad_norm" not in fast.metrics and "grad_cosine" not in fast.metrics
-    print(f"RNAD_GATE {mode} metrics={metrics}")
 
 
 def test_public_checkpoint_is_strict_and_atomic(make_model, tmp_path):
@@ -356,7 +289,7 @@ def test_real_v136_four_clis(tmp_path, pack_path, decks_dir):
     rnad = run("train_v4_rnad", "rnad_vtrace_pg.json", "--checkpoint", checkpoint)
     assert rnad["snapshots"] >= 2 and rnad["history"][-1]["historical_opponent"]
     assert Path(rnad["checkpoint"]).is_file()
-    for key in ("kl_to_reg", "vtrace_clip_rate", "ess", "grad_cosine", "z_loss", "value_ess", "max_weight"):
+    for key in ("kl_to_reg", "vtrace_clip_rate", "ess", "grad_cosine", "z_loss", "loss_v_pub"):
         assert np.isfinite(rnad["metrics"][key])
     belief = run("train_v4_belief_smoke", "belief.json")
     assert belief["prior"] == pytest.approx([0.25, 0.25, 0.5], abs=1e-12)

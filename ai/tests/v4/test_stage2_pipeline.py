@@ -246,14 +246,14 @@ def test_compiled_snapshot_cache_hotswap_exact(ext, pack_path, decks_dir, tmp_pa
 
 
 def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
-    """实包端到端联调 Stage 2 R-NaD（含 PFSP 联赛、Exploiter 重置、断点续训与双教师监考）"""
+    """实包联调 Stage 2 的 PFSP 联赛、断点续训与双教师监考"""
     scripts = Path(__file__).resolve().parents[2] / "scripts/v4"
     s2_dir = tmp_path / "stage2_rnad"
 
     def run(cmd: list[str]) -> None:
         subprocess.run([sys.executable, "-B", "-W", "error::UserWarning", *cmd], check=True, timeout=360)
 
-    # 第一段：u0 -> u4，触发 critic_warmup、Exploiter 冻结入池与 u000002 / u000004 快照。
+    # 第一段从 u0 训练到 u4，覆盖评论家预热及两次历史快照入池。
     run(
         [
             str(scripts / "train_v4_stage2_rnad.py"),
@@ -269,10 +269,6 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
             "--critic-warmup-updates",
             "1",
             "--enable-league",
-            "--exploiter-update-ratio",
-            "0.5",
-            "--exploiter-reset-interval",
-            "1",
             "--num-envs",
             "4",
             "--unroll-steps",
@@ -303,14 +299,12 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
             "10.0",
             "--log-interval",
             "2",
-            "--value-batch",
-            "8",
             "--device",
             "cpu",
         ]
     )
     summary1 = json.loads((s2_dir / "summary.json").read_text(encoding="utf-8"))
-    assert summary1["total_updates"] == 4 and summary1["exploiter_generation"] >= 1
+    assert summary1["total_updates"] == 4
     assert (s2_dir / "latest.pt").is_file()
     assert (s2_dir / "checkpoints/ckpt_u000004.pt").is_file()
     assert (s2_dir / "snapshots/rnad_u000002.inference.safetensors").is_file()
@@ -335,10 +329,6 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
             "--resume",
             str(s2_dir / "latest.pt"),
             "--enable-league",
-            "--exploiter-update-ratio",
-            "0.5",
-            "--exploiter-reset-interval",
-            "1",
             "--num-envs",
             "4",
             "--unroll-steps",
@@ -369,14 +359,12 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
             "10.0",
             "--log-interval",
             "2",
-            "--value-batch",
-            "8",
             "--device",
             "cpu",
         ]
     )
     summary2 = json.loads((s2_dir / "summary.json").read_text(encoding="utf-8"))
-    assert summary2["total_updates"] == 6 and summary2["exploiter_generation"] >= summary1["exploiter_generation"]
+    assert summary2["total_updates"] == 6
     assert (s2_dir / "snapshots/rnad_u000006.inference.safetensors").is_file()
 
     # 监考脚本按 every=2 自动评测全部三个整步快照并写入 arena_every_1000.jsonl。
@@ -428,8 +416,6 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
             "--reset-priv-critic",
             "--critic-warmup-updates",
             "1",
-            "--bc-kl-weight",
-            "0.0",
             "--entropy-coef",
             "3e-3",
             "--num-envs",
@@ -450,8 +436,6 @@ def test_stage2_rnad_resume_and_1k_watcher_e2e(tmp_path, pack_path, decks_dir):
             "2",
             "--log-interval",
             "1",
-            "--value-batch",
-            "4",
             "--device",
             "cpu",
         ]

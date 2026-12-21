@@ -8,7 +8,6 @@ import threading
 from collections import Counter, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -38,42 +37,23 @@ ROLE_NAME_TO_ID: dict[str, int] = {
 # ============================================================================
 
 
-class DenominatorMode(StrEnum):
-    """分布式 R-NaD 损失归一化分母模式"""
-
-    PER_RANK_EQUAL = "per_rank_equal"
-    """各进程按本地活跃帧数归一化后再按进程数等权平均梯度"""
-
-    COMPAT_3SHARD = "compat_3shard"
-    """按兼容三逻辑分片基准缩放各进程损失权重"""
-
-    GLOBAL_TOKEN_MEAN = "global_token_mean"
-    """跨进程归约全局活跃帧与有效步总数后执行严格全局样本均权"""
-
-
 def denominator_version_tag(
-    mode: str | DenominatorMode,
     *,
     world_size: int,
     num_envs: int,
     unroll_steps: int,
-    logical_shards: int = 3,
 ) -> str:
     """生成写入断点与训练摘要的显式目标分母版本标识
 
     Args:
-        mode: 分母治理模式名称或枚举。
         world_size: 参与梯度同步的分布式进程数。
         num_envs: 每进程并发环境槽位数。
         unroll_steps: 每次展开的时间步长。
-        logical_shards: `compat_3shard` 模式下的目标逻辑分片数。
 
     Returns:
         结构化分母版本字符串。
     """
-    resolved = DenominatorMode(mode).value
-    suffix = f"_ls{logical_shards}" if resolved == DenominatorMode.COMPAT_3SHARD.value else ""
-    return f"v6_{resolved}_w{world_size}_e{num_envs}_u{unroll_steps}{suffix}"
+    return f"v6_per_rank_equal_w{world_size}_e{num_envs}_u{unroll_steps}"
 
 
 # ============================================================================
@@ -1020,7 +1000,7 @@ class SampledSegment:
         policy_version: 采集该段时全程锁定的公开策略版本号。
         slot_idx: 使用的本地双缓冲槽下标。
         rollout: 完整 `[T, B]` 轨迹批次。
-        stats: 随段暂存的对局统计、完赛蓄水池条目、在线全让过条目与联赛结果。
+        stats: 随段暂存的对局统计、链上诊断与联赛结果。
         sampling_wall_ms: 采样线程执行该段耗费的墙钟毫秒数。
     """
 

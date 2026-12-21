@@ -26,7 +26,6 @@ from tcg_ai.v4.checkpoint import (
 )
 from tcg_ai.v4.decoder import has_integer_candidates
 from tcg_ai.v4.training import compute_v4_bc_loss_from_actions
-from tcg_ai.v4.training.aux_heads import AllPassAuxHead
 from tcg_ai.v4.training.shards import split_tactical_batch
 
 _SCRIPTS_V4 = str(Path(__file__).resolve().parents[2] / "scripts/v4")
@@ -528,7 +527,7 @@ def test_distill_cold_resume_stage2_hotstart_and_heterogeneous_eval_e2e(
     ]
     assert metric_rows and all("base_soft_ce" in r and "specialist_frames" in r for r in metric_rows)
 
-    # 第二段：从蒸馏产物 tiny_route.inference.safetensors 热启动 Stage 2 R-NaD（空五桶池、零初始化辅助头与上权）。
+    # 第二段：从蒸馏产物热启动 Stage 2，验证构筑上权和评论家预热。
     student_inf = distill_dir / "tiny_route.inference.safetensors"
     s2_dir = tmp_path / "stage2_from_tiny_route"
     monkeypatch.setattr(stage2_mod, "_build_config", lambda tier: replace(stu_small_cfg, card_id_dropout=0.0))
@@ -552,14 +551,7 @@ def test_distill_cold_resume_stage2_hotstart_and_heterogeneous_eval_e2e(
             "--reset-priv-critic",
             "--critic-warmup-updates",
             "1",
-            "--bc-kl-weight",
-            "0.0",
-            "--online-all-pass",
-            "--all-pass-aux-weight",
-            "0.25",
             "--enable-league",
-            "--exploiter-update-ratio",
-            "0.0",
             "--active-history-opponents",
             "1",
             "--active-opponent-refresh-games",
@@ -588,7 +580,7 @@ def test_distill_cold_resume_stage2_hotstart_and_heterogeneous_eval_e2e(
     )
     stage2_mod.main()
     s2_ckpt = torch.load(s2_dir / "latest.pt", map_location="cpu", weights_only=False)
-    # critic_warmup 第 1 步公开网与 reg_net 完整继承 tiny_route，全让过头末层保持零初始化，联赛池仅含小模型快照。
+    # 预热第 1 步公开网与 reg_net 完整继承 tiny_route，联赛池仅含小模型快照。
     distilled_loaded = build_v4_model_from_safetensors(
         student_inf, table, card_ids_sha256=c_sha, embedding_sha256=e_sha
     )
@@ -597,13 +589,12 @@ def test_distill_cold_resume_stage2_hotstart_and_heterogeneous_eval_e2e(
             continue
         assert torch.equal(s2_ckpt["model"][k], p)
         assert torch.equal(s2_ckpt["reg_net"][k], p)
-    assert torch.count_nonzero(s2_ckpt["all_pass_aux"]["head"]["mlp.2.weight"]) == 0
-    assert torch.count_nonzero(s2_ckpt["all_pass_aux"]["head"]["mlp.2.bias"]) == 0
+    assert {"all_pass_aux", "exploiter", "rank_pools"}.isdisjoint(s2_ckpt)
     for snap_entry in s2_ckpt["league"]["snapshots"]:
         snap_cfg = read_v4_config_from_safetensors(snap_entry["checkpoint_path"])
         assert snap_cfg.d_model == stu_small_cfg.d_model
 
-    # 同时验证 PrivilegedCritic 初始残差恒为零、AllPassAuxHead 末层置零后输出全零。
+    # 特权评论家初始残差恒为零。
     pool.reset_slots([(0, 0, 1, 9101)])
     tac = pool.tactical_observe_and_decide(temperature=0.5, epsilon=0.0, legacy=False, use_slot_personas=False)
     rec = split_tactical_batch(tac)[0][1]
@@ -615,15 +606,6 @@ def test_distill_cold_resume_stage2_hotstart_and_heterogeneous_eval_e2e(
             enc_single, torch.zeros(1, 2, distilled_loaded.config.d_model), torch.ones(1, 2, dtype=torch.bool)
         )
         assert torch.equal(v_priv, enc_single.value)
-        ap_zero = AllPassAuxHead(distilled_loaded.config).eval()
-        torch.nn.init.zeros_(ap_zero.mlp[-1].weight)
-        torch.nn.init.zeros_(ap_zero.mlp[-1].bias)
-        ap_pred = ap_zero(enc_single)
-        assert (
-            ap_pred.opp_lethal_logit.item() == 0.0
-            and ap_pred.own_lethal_logit.item() == 0.0
-            and ap_pred.score_swing.item() == 0.0
-        )
 
     # 第三段：异构同发牌换席评测（E2+E4：2L/64d 学生 vs 4L/128d 母本 + 剔除凯南 35 套拆算）与 E3 单构筑四局簇面板评测。
     swap_json = tmp_path / "eval_e2_e4.json"

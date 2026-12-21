@@ -26,8 +26,6 @@ from tcg_ai.v4.model import V4Model
 from tcg_ai.v4.privileged import PrivilegedCritic
 from tcg_ai.v4.training import v6_adapter as va
 from tcg_ai.v4.training import v6_pool as vp
-from tcg_ai.v4.training.aux_heads import AllPassAuxHead
-from tcg_ai.v4.training.reservoir import ValueSample
 from tcg_ai.v4.training.stage2_runner import RolloutBatch, run_chunked_rnad_update, split_obs_to_frame_records
 
 _BASE_META = {
@@ -188,6 +186,19 @@ def test_tiny_lora_zero_drift_merge_into_plain_and_121_public_tensors(tmp_path: 
         va.load_adapter(ad_path, critic, **_BASE_META)
 
 
+@pytest.fixture
+def _stable_cpu_reductions():
+    # 避免并行归约的舍入差异被 AdamW 首步放大，保持原参数、梯度及动量比较阈值。
+    previous = torch.get_num_threads()
+    if not torch.cuda.is_available():
+        torch.set_num_threads(1)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(previous)
+
+
+@pytest.mark.usefixtures("_stable_cpu_reductions")
 @pytest.mark.parametrize("use_lora", [False, True])
 @pytest.mark.parametrize("keep_k", [1, 2, -1])
 def test_single_pass_keep_k_chunks_equivalence(packed_world, make_model, use_lora: bool, keep_k: int) -> None:
@@ -223,19 +234,9 @@ def test_single_pass_keep_k_chunks_equivalence(packed_world, make_model, use_lor
         next_actors=np.zeros(2, dtype=np.int64),
         next_valid=np.zeros(2, dtype=bool),
     )
-    val_sample = ValueSample(
-        steps[0],
-        np.array([1.0, 0.0], dtype=np.float32),
-        np.zeros(2),
-        np.full(2, 0.5),
-        np.full(2, 0.5),
-        np.ones(2, dtype=np.float32),
-    )
-
     init_model = make_model(16, seed=71).to(device)
     init_critic = PrivilegedCritic(init_model.config).to(device)
     reg_net = copy.deepcopy(init_model).requires_grad_(False).eval()
-    init_ap = AllPassAuxHead(init_model.config).to(device)
     if use_lora:
         va.inject(init_model, rank=8, seed=101)
         va.inject(init_critic, rank=8, seed=102)
@@ -243,12 +244,10 @@ def test_single_pass_keep_k_chunks_equivalence(packed_world, make_model, use_lor
     def _run_once(k_val: int):
         m = copy.deepcopy(init_model)
         c = copy.deepcopy(init_critic)
-        ap = copy.deepcopy(init_ap)
         trainable = (
             va.trainable_parameters(m) + va.trainable_parameters(c) if use_lora else [*m.parameters(), *c.parameters()]
         )
         opt = torch.optim.AdamW(trainable, lr=5e-4)
-        ap_opt = torch.optim.AdamW(ap.parameters(), lr=1e-4)
         metrics = run_chunked_rnad_update(
             m,
             reg_net,
@@ -258,15 +257,10 @@ def test_single_pass_keep_k_chunks_equivalence(packed_world, make_model, use_lor
             device=device,
             chunk_steps=1,
             use_bf16=use_bf16,
-            pub_value_mode="hybrid",
             pub_vtrace_weight=0.5,
-            pub_value_weight=0.25,
-            value_sample=val_sample,
             entropy_coef=0.005,
             z_weight=1e-3,
             logit_l2_weight=1e-3,
-            all_pass_head=ap,
-            all_pass_optimizer=ap_opt,
             keep_k_chunks=k_val,
         )
         return m, c, opt, metrics

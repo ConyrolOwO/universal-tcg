@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import sys
 import threading
@@ -174,7 +175,8 @@ def test_external_anchor_parsing_live_me_polling_and_legacy_snapshot_cache(tmp_p
     )
 
     legacy_path = tmp_path / "mainlineA.inference.safetensors"
-    save_v4_inference_safetensors(legacy_path, V4Model(cfg_legacy, table).eval(), card_ids=card_ids, **meta)
+    legacy = V4Model(cfg_legacy, table).eval()
+    save_v4_inference_safetensors(legacy_path, legacy, card_ids=card_ids, **meta)
     legacy_sha = s2_mod._sha256_file(legacy_path)
 
     anchors = s2_mod.parse_external_anchors([f"mainlineA={legacy_path}@{legacy_sha}"])
@@ -183,6 +185,11 @@ def test_external_anchor_parsing_live_me_polling_and_legacy_snapshot_cache(tmp_p
     # CompiledSnapshotCache (trans28.v1, dropout=0.1) 必须能加载旧 feat4 (dropout=0.0) 外部锚点且标记零重排。
     cache = CompiledSnapshotCache(cfg_b, table, torch.device("cpu"), gpu_cache_size=2, metadata=meta)
     assert cache.snapshot_uses_reranker("mainlineA", legacy_path) is False
+    restored = cache.get_runner("mainlineA", legacy_path)
+    assert restored.config.transition_dim == 28
+    assert torch.count_nonzero(restored.decoder.reranker.out.weight) == 0
+    for name, parameter in legacy.named_parameters():
+        torch.testing.assert_close(restored.get_parameter(name), parameter, atol=0, rtol=0)
 
     # 共享目录热加载：仅收录 admitted=True 且 SHA 匹配的 ME，丢弃项与重复轮询幂等忽略。
     ext_dir = tmp_path / "me_grads"
@@ -224,8 +231,9 @@ def test_external_anchor_parsing_live_me_polling_and_legacy_snapshot_cache(tmp_p
     )
 
 
-def test_dedicated_me_worker_smoke_real_pack(ext, pack_path, decks_dir, tmp_path, monkeypatch):
-    """实包纯 CPU 冒烟验证独立 ME Worker：固定初始化锚点、不崩溃、产出 me_history.jsonl"""
+@pytest.mark.parametrize("use_lora", [False, True])
+def test_dedicated_me_worker_smoke_real_pack(ext, pack_path, decks_dir, tmp_path, monkeypatch, use_lora):
+    """实包 CPU 冒烟覆盖全量更新、LoRA、锚点同步与毕业记录"""
     monkeypatch.setattr(me_mod, "bridge", lambda **kw: ext)
 
     pool = ext.Feat4EnvPool(pack_path, decks_dir, 1, known_to_viewer=True, enable_transition=True)
@@ -278,6 +286,7 @@ def test_dedicated_me_worker_smoke_real_pack(ext, pack_path, decks_dir, tmp_path
             "16",
             "--min-cap-games",
             "16",
+            *(["--use-lora", "--reg-sync-interval", "2", "--threaded-prefetch"] if use_lora else []),
             "--max-steps-per-gen",
             "2",
             "--max-generations",
@@ -296,6 +305,7 @@ def test_dedicated_me_worker_smoke_real_pack(ext, pack_path, decks_dir, tmp_path
     assert len(hist_lines) == 1
     assert hist_lines[0]["generation"] == 1
     assert hist_lines[0]["steps"] == 2
+    assert math.isfinite(hist_lines[0]["kl_to_init"])
     assert hist_lines[0]["error_games"] == 0
     assert hist_lines[0]["decision"] == "discard"
     assert list(grad_dir.glob("*.meta.json")) == []
@@ -401,8 +411,12 @@ def test_de_forced_deck_locking_and_grad_accum_smoke(ext, pack_path, decks_dir, 
             "16",
             "--min-cap-games",
             "16",
+            "--use-lora",
+            "--reg-sync-interval",
+            "2",
+            "--threaded-prefetch",
             "--max-steps-per-gen",
-            "1",
+            "2",
             "--max-generations",
             "1",
             "--log-interval",
@@ -421,3 +435,5 @@ def test_de_forced_deck_locking_and_grad_accum_smoke(ext, pack_path, decks_dir, 
     assert de_rows[0]["forced_deck_id"] == target_deck
     assert de_rows[0]["grad_accum_steps"] == 2
     assert de_rows[0]["error_games"] == 0
+    assert de_rows[0]["steps"] == 2
+    assert math.isfinite(de_rows[0]["kl_to_init"])

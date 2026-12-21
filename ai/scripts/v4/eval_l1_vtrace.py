@@ -16,8 +16,7 @@ from train_v4_stage2_rnad import _ActiveOpponentManager, _collect_unroll, _reset
 from tcg_ai.contracts import compute_card_ids_sha256
 from tcg_ai.v4 import PrivilegedCritic, adapt_batch
 from tcg_ai.v4.training.exploration import ChainDiagnostics
-from tcg_ai.v4.training.losses import _private_tokens, _public_loss
-from tcg_ai.v4.training.reservoir import ValueReservoir
+from tcg_ai.v4.training.losses import _private_tokens
 from tcg_ai.v4.training.stage2_runner import (
     decision_vtrace_batch,
     merge_frame_records_to_obs,
@@ -34,7 +33,10 @@ class _ObservedPool:
     def __getattr__(self, key):
         return getattr(self.native, key)
 
-    def observe_and_legal_batch(self, slots, limit):
+    def observe_and_legal_batch(self, slots, limit, *, compute_transition=False):
+        # L1 冻结诊断使用早期 feat4 桥，不向其传递后续版本的重排开关。
+        if compute_transition:
+            raise ValueError("L1 诊断仅支持无重排头的冻结快照")
         batch = self.native.observe_and_legal_batch(slots, limit=limit)
         group = {int(s): True for s in batch["forced_slots"]}
         group.update(zip(map(int, batch["model_slots"]), map(bool, batch["exhaustive"]), strict=True))
@@ -99,7 +101,7 @@ def _targets(batch, net, ref, device, critic, bf16):
     )
 
 
-def _gradients(batch, net, adv, public, fifo, device, bf16):
+def _gradients(batch, net, adv, public, device, bf16):
     # 以微批累加同一损失的梯度，然后再取范数/夹角，避免把微批范数的均值误当整批范数。
     net.train()
     layers = [list(layer.parameters()) for layer in net.encoder.layers]
@@ -114,7 +116,6 @@ def _gradients(batch, net, adv, public, fifo, device, bf16):
                 tensor.add_(grad.detach().cpu())
 
     torch.manual_seed(8500)
-    sample = fifo.sample(128)
     pol_value, pub_value = 0.0, 0.0
     for t, records in enumerate(batch.steps):
         with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=bf16):
@@ -125,19 +126,6 @@ def _gradients(batch, net, adv, public, fifo, device, bf16):
         accumulate(pub, value_grad)
         pol_value += float(pol.detach())
         pub_value += float(pub.detach())
-    for first in range(0, len(sample.records), 8):
-        stop = min(first + 8, len(sample.records))
-        obs = merge_frame_records_to_obs(sample.records[first:stop])
-        with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=bf16):
-            logits = net.encode(adapt_batch(obs, device=device, config=net.config)).v_pub_logit
-            fifo_loss = (
-                0.25
-                * (stop - first)
-                / len(sample.records)
-                * _public_loss(logits, sample.targets[first:stop], sample.weights[first:stop], smoothing=0.03)
-            )
-        accumulate(fifo_loss, value_grad)
-        pub_value += float(fifo_loss.detach())
     out = {}
     offset = 0
     for i, group in enumerate(layers):
@@ -151,10 +139,8 @@ def _gradients(batch, net, adv, public, fifo, device, bf16):
     return {
         "layers": out,
         "policy_loss": pol_value,
-        "hybrid_loss": pub_value,
+        "pub_vtrace_loss": pub_value,
         "same_stream_count": adv.numel(),
-        "fifo_count": len(sample.records),
-        "fifo_counts": fifo.counts.tolist(),
     }
 
 
@@ -231,7 +217,6 @@ def main():
         exploiter_mode=False,
         max_forced=128,
     )
-    fifo = ValueReservoir(eviction="fifo", seed=931, capacity_per_stratum=8192)
     groups = defaultdict(list)
     gradients = None
     games = 0
@@ -243,7 +228,6 @@ def main():
             learner_model=behavior,
             main_frozen_model=None,
             snapshot_cache=None,
-            reservoir=fifo,
             league=None,
             opp_mgr=manager,
             exploiter_mode=False,
@@ -274,8 +258,8 @@ def main():
                 val = (d[t, slot], a[t, slot])
                 for key in ("all", f"length={length}", f"verb={verb}", path, f"length={length}/verb={verb}/{path}"):
                     groups[key].append(val)
-        if it == args.blocks - 1 and sum(fifo.counts) > 0:
-            gradients = _gradients(roll, net, adv, public, fifo, device, not args.fp32)
+        if it == args.blocks - 1:
+            gradients = _gradients(roll, net, adv, public, device, not args.fp32)
     save_result(
         f"{args.name}.json",
         dict(

@@ -535,7 +535,6 @@ def _train(args: argparse.Namespace, device: torch.device, workers: ExitStack) -
                 learner_model=sample_model,
                 main_frozen_model=target_model,
                 snapshot_cache=snapshot_cache,
-                reservoir=None,
                 league=None,
                 opp_mgr=opp_mgr,
                 exploiter_mode=True,
@@ -568,7 +567,8 @@ def _train(args: argparse.Namespace, device: torch.device, workers: ExitStack) -
                     device=device,
                     chunk_steps=args.learner_chunk_steps,
                     use_bf16=use_bf16,
-                    policy_mode="vtrace_pg",
+                    # 独立克星沿用最佳响应目标，公开估值只由主网训练。
+                    pub_vtrace_weight=0.0,
                     eta=args.beta_anc,
                     log_ratio_clip=args.log_ratio_clip,
                     vtrace_value_clip=args.vtrace_value_clip,

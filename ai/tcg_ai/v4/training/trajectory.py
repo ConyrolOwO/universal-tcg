@@ -25,7 +25,6 @@ class Decision:
         masks: 当时逐步合法集合，CSR 形式。
         private: 独立的训练真值，BC 不采集。
         behavior_logp: 实际采样策略的联合对数概率。
-        prediction: 公开胜率预测。
         learner: 该行动席是否由当前策略控制。
     """
 
@@ -34,7 +33,6 @@ class Decision:
     masks: dict
     private: np.ndarray | None = None
     behavior_logp: float = 0.0
-    prediction: float = 0.5
     learner: bool = True
 
     @property

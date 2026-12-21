@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import gzip
 import json
-import pickle
 import sys
 from copy import deepcopy
 from dataclasses import replace
@@ -18,7 +16,6 @@ import torch
 from tcg_ai.embeddings import load_aligned_card_features
 from tcg_ai.v4 import PrivilegedCritic, V4Model, V4ModelConfig
 from tcg_ai.v4.training import stage2_runner as runner
-from tcg_ai.v4.training.reservoir import compact_public_record
 
 _CPU = torch.device("cpu")
 _SMALL = V4ModelConfig.tiny(d_model=32, nhead=4, d_ff=64, encoder_layers=1, decoder_layers=1, card_id_dropout=0.0)
@@ -99,10 +96,12 @@ def test_joint_replay_policy_and_regularizers(packed_world, monkeypatch, chunk, 
                     deltas.append(scores.delta)
     chosen, base = torch.stack(logp), torch.stack(reg)
 
-    def _vtrace(target, behavior, shaped, *args, **kwargs):
+    rewards_seen = []
+
+    def _vtrace(target, behavior, rewards, *args, **kwargs):
         torch.testing.assert_close(target[active], chosen, rtol=0, atol=2e-6)
-        torch.testing.assert_close(shaped[active], -0.2 * (chosen - base), rtol=0, atol=2e-6)
         assert torch.equal(target[~active], behavior[~active])
+        rewards_seen.append(rewards)
         return torch.zeros_like(target), -torch.ones_like(target)
 
     monkeypatch.setattr(runner, "decision_vtrace_batch", _vtrace)
@@ -119,38 +118,29 @@ def test_joint_replay_policy_and_regularizers(packed_world, monkeypatch, chunk, 
         neg_prob_floor=0.2,
         log_ratio_clip=0.0,
     )
+    shaped, public = rewards_seen
+    torch.testing.assert_close(shaped[active], -0.2 * (chosen - base), rtol=0, atol=2e-6)
+    torch.testing.assert_close(public, torch.as_tensor(rollout.rewards), rtol=0, atol=0)
     assert metrics["entropy"] == pytest.approx(torch.stack(entropies).mean().item(), abs=2e-6)
     assert metrics["delta_l2"] == pytest.approx(torch.cat(deltas).square().mean().item(), abs=2e-6)
     assert metrics["loss_policy"] == pytest.approx((0.8 * chosen.exp() + 0.2).log().mean().item(), abs=2e-6)
 
 
 def test_full_resume_adds_only_reranker(tmp_path, pack_path, decks_dir, monkeypatch):
-    """从真实采样的旧完整断点挂载重排头，复核两次恢复时的参数、动量和预热边界"""
+    """验证增挂重排头、指标覆盖率、AdamW 动量恢复与含退役键的旧断点两步续训"""
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts/v4"))
     train = import_module("train_v4_stage2_rnad")
     monkeypatch.setattr(train, "_build_config", lambda tier: _SMALL)
     collect, update = train._collect_unroll, train.run_chunked_rnad_update
     saved = None
+    coverage = []
 
     def _collect(*args, **kwargs):
         rollout, stats = collect(*args, **kwargs)
-        if saved is None:
-            kwargs["reservoir"].add_game(
-                "seed", [rollout.steps[0][0]], outcomes=[1.0], predictions=[1.0], critical=[False]
-            )
-            # 注入一个已知的全让过样本，确保完整断点有非空的辅助头 AdamW 状态。
-            kwargs["online_ap_pool"].add(
-                game_id=100,
-                obs=runner.merge_frame_records_to_obs([rollout.steps[0][0]]),
-                status=1,
-                opp_lethal=True,
-                own_lethal=False,
-                provably_lost_public=False,
-                score_swing=0.0,
-                own_score=6,
-                opp_score=7,
-            )
-        else:
+        active = rollout.policy_mask & rollout.valid_mask
+        valid = np.array([[rec.trans_valid for rec in row] for row in rollout.steps])
+        coverage.append(float(valid[active].mean()))
+        if saved is not None:
             assert stats["error_games"] == stats["cap_games"] == 0
             for row in rollout.steps:
                 for record in row:
@@ -160,7 +150,6 @@ def test_full_resume_adds_only_reranker(tmp_path, pack_path, decks_dir, monkeypa
                     a = int(record.path_lengths[:pick].sum())
                     b = int(record.path_lengths[: pick + 1].sum())
                     np.testing.assert_array_equal(record.step_path, record.path_symbols[a:b])
-                    assert compact_public_record(record).transition_feat is None
         return rollout, stats
 
     def _update(model, reg_net, critic, optimizer, rollout, **kwargs):
@@ -169,16 +158,11 @@ def test_full_resume_adds_only_reranker(tmp_path, pack_path, decks_dir, monkeypa
                 (model, saved["model"]),
                 (reg_net, saved["reg_net"]),
                 (critic, saved["critic"]),
-                (kwargs["all_pass_head"], saved["all_pass_aux"]["head"]),
             ):
                 state = module.state_dict()
                 torch.testing.assert_close({k: state[k] for k in expected}, expected, atol=0, rtol=0)
-            for opt, state in (
-                (optimizer, saved["optimizer"]),
-                (kwargs["all_pass_optimizer"], saved["all_pass_aux"]["optimizer"]),
-            ):
-                assert state["state"]
-                torch.testing.assert_close(opt.state_dict()["state"], state["state"], atol=0, rtol=0)
+            assert saved["optimizer"]["state"]
+            torch.testing.assert_close(optimizer.state_dict()["state"], saved["optimizer"]["state"], atol=0, rtol=0)
             new = saved["update"] == 1
             if new:
                 assert not torch.count_nonzero(model.decoder.reranker.out.weight)
@@ -219,15 +203,6 @@ def test_full_resume_adds_only_reranker(tmp_path, pack_path, decks_dir, monkeypa
             "auto" if saved else "tiny",
             "--total-updates",
             str(u),
-            "--online-all-pass",
-            "--all-pass-interval",
-            "1",
-            "--all-pass-aux-weight",
-            "0.25",
-            "--online-all-pass-min-ready",
-            "1",
-            "--all-pass-batch",
-            "1",
             "--profile-timing",
         ]
         if saved:
@@ -247,47 +222,50 @@ def test_full_resume_adds_only_reranker(tmp_path, pack_path, decks_dir, monkeypa
         saved = torch.load(out / "latest.pt", map_location="cpu", weights_only=True)
         timer = json.loads((out / "profile-timing.jsonl").read_text(encoding="utf-8"))
         assert 0 < timer["learner_decoder_ms"] < timer["update_ms"]
+        metrics = json.loads((out / "metrics.jsonl").read_text(encoding="utf-8"))
+        assert metrics["trans_cov"] == coverage[-1]
         if u > 1:
             assert saved["feature_set"] == ["feat4", "trans28.v1"]
             assert saved["reranker_origin"] == 1
             assert saved["parent_sha256"] == train._sha256_file(tmp_path / "1/latest.pt")
             assert torch.count_nonzero(saved["model"]["decoder.reranker.out.weight"])
 
-    # 同一 V7 断点在关闭监督后默认保留旧头，只有显式丢弃时才移除头与优化器。
+    # 模拟 M1* 旧完整断点。旧池字节刻意不可解码，误读退役字段会让测试失败。
     monkeypatch.setattr(train, "_collect_unroll", collect)
     monkeypatch.setattr(train, "run_chunked_rnad_update", update)
-    resume = [*base, "--tier", "auto", "--resume", str(tmp_path / "3/latest.pt"), "--enable-transition"]
-    _, _, old_reservoir, old_online = pickle.loads(gzip.decompress(saved["rank_pools"][0]))
-    assert old_reservoir.active_mass() > 0 and old_online.total() > 0
-    for name, flags in (("inherit", []), ("drop", ["--drop-all-pass-aux"])):
-        out = tmp_path / name
-        monkeypatch.setattr(sys, "argv", [*resume, "--out-dir", str(out), "--total-updates", "4", *flags])
-        train.main()
-        state = torch.load(out / "latest.pt", map_location="cpu", weights_only=True)
-        if name == "inherit":
-            torch.testing.assert_close(state["all_pass_aux"]["head"], saved["all_pass_aux"]["head"], atol=0, rtol=0)
-            torch.testing.assert_close(
-                state["all_pass_aux"]["optimizer"]["state"], saved["all_pass_aux"]["optimizer"]["state"], atol=0, rtol=0
-            )
-            continue
-        assert "all_pass_aux" not in state
-        _, _, reservoir, online = pickle.loads(gzip.decompress(state["rank_pools"][0]))
-        assert online is None
-        assert reservoir.active_mass() == old_reservoir.active_mass()
-        np.testing.assert_array_equal(reservoir.counts, old_reservoir.counts)
-        row = json.loads((out / "metrics.jsonl").read_text(encoding="utf-8"))
-        assert "online_all_pass_counts" not in row
-        assert row["loss_all_pass_aux"] == row["loss_all_pass_pub_lost"] == 0.0
+    legacy = tmp_path / "legacy.pt"
+    saved["all_pass_aux"] = {"head": {"mlp.2.weight": torch.zeros(3, 16)}, "optimizer": {"state": {}}}
+    saved["exploiter"] = {k: saved[k] for k in ("model", "reg_net", "critic", "optimizer")}
+    saved["rank_pools"] = [b"obsolete pool"]
+    torch.save(saved, legacy)
 
-
-@pytest.mark.parametrize("flags", [("--online-all-pass",), ("--all-pass-aux-weight", "0.25"), ("--v5-stage", "test")])
-def test_drop_all_pass_conflicts(monkeypatch, capsys, flags):
-    """拒绝同时丢弃全让过头与启用冲突的监督或接力选项"""
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts/v4"))
-    train = import_module("train_v4_stage2_rnad")
-    argv = [train.__file__, "--pack", "test.tcgpak", "--out-dir", "out", "--resume", "latest.pt"]
-    monkeypatch.setattr(sys, "argv", [*argv, "--drop-all-pass-aux", *flags])
-    with pytest.raises(SystemExit) as exc:
-        train.parse_args()
-    assert exc.value.code == 2
-    assert "--drop-all-pass-aux" in capsys.readouterr().err.split("error:")[-1]
+    resumed = tmp_path / "resumed"
+    argv = [
+        *base,
+        "--tier",
+        "auto",
+        "--resume",
+        str(legacy),
+        "--enable-transition",
+        "--out-dir",
+        str(resumed),
+        "--total-updates",
+        "5",
+        "--log-interval",
+        "1",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    train.main()
+    summary = json.loads((resumed / "summary.json").read_text(encoding="utf-8"))
+    assert summary["pub_vtrace_weight"] == 0.5 and summary["pub_value_smoothing"] == 0.03
+    state = torch.load(resumed / "latest.pt", map_location="cpu", weights_only=True)
+    assert state["update"] == 5 and {"all_pass_aux", "exploiter", "rank_pools"}.isdisjoint(state)
+    for name in ("model", "critic"):
+        assert all(t.isfinite().all() for t in state[name].values())
+        assert any(not torch.equal(t, saved[name][k]) for k, t in state[name].items())
+    rows = [json.loads(line) for line in (resumed / "metrics.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row["update"] for row in rows] == [4, 5]
+    for row in rows:
+        assert row["loss_v_pub"] == row["loss_v_pub_vtrace"] > 0
+        assert all(np.isfinite(v) for v in row.values() if isinstance(v, float))
+        assert row["error_games"] == row["cap_games"] == 0

@@ -362,7 +362,8 @@ def test_e4_eval_script_stratified_sampling_and_ood_guard(monkeypatch):
     """验证评测脚本按边长 3/4/5 分层确定性抽样且未显式确认时拒绝触碰 OOD 留出集"""
     import sys
 
-    sys.path.insert(0, str(ROOT / "ai/scripts/v7"))
+    monkeypatch.syspath_prepend(str(ROOT / "ai/scripts/v7"))
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
     import eval_v7_e4_search as e4_eval
 
     synthetic_problems = (

@@ -7,7 +7,6 @@ import pytest
 import torch
 
 from tcg_ai.v4 import PrivilegedCritic
-from tcg_ai.v4.training.reservoir import ValueReservoir, ValueSample
 from tcg_ai.v4.training.stage2_runner import (
     RolloutBatch,
     decision_vtrace_batch,
@@ -52,24 +51,22 @@ def mixed_rollout(packed_world):
     )
 
 
-def test_stage2_reference_networks_score_only_active_frames(mixed_rollout, make_model, monkeypatch):
-    """对比真实更新器中的 reg、BC 逐行得分和完整批次得分"""
-    model, reg_net, bc_net = (make_model(16, seed=seed) for seed in (3, 5, 7))
+def test_stage2_reference_network_scores_only_active_frames(mixed_rollout, make_model, monkeypatch):
+    """核对移动参考网仅对活跃学习帧评分，结果与完整批次相同"""
+    model = make_model(16, seed=3)
+    reg_net = make_model(16, seed=5).eval()
     critic = PrivilegedCritic(model.config)
     optimizer = torch.optim.SGD([*model.parameters(), *critic.parameters()], lr=0.01)
-    observed = {}
-    for net in (reg_net.eval(), bc_net.eval()):
-        full_scores = []
-        full_score_fn = net.decoder._scores
-        with torch.no_grad():
-            for row in mixed_rollout.steps:
-                batch, actions = pack_records_world_and_actions(row, device=_CPU, config=model.config)
-                world = net.encode(batch)
-                logits = net.decoder(world.h, world.valid, None, actions.targets)
-                full_scores.append(full_score_fn(logits, actions, len(world.h)).log_pi)
-        got = []
-        monkeypatch.setattr(net.decoder, "_scores", _capture_scores(full_score_fn, got))
-        observed[net] = (torch.stack(full_scores), got)
+    full_scores = []
+    full_score_fn = reg_net.decoder._scores
+    with torch.no_grad():
+        for row in mixed_rollout.steps:
+            batch, actions = pack_records_world_and_actions(row, device=_CPU, config=model.config)
+            world = reg_net.encode(batch)
+            logits = reg_net.decoder(world.h, world.valid, None, actions.targets)
+            full_scores.append(full_score_fn(logits, actions, len(world.h)).log_pi)
+    got = []
+    monkeypatch.setattr(reg_net.decoder, "_scores", _capture_scores(full_score_fn, got))
 
     run_chunked_rnad_update(
         model,
@@ -79,13 +76,10 @@ def test_stage2_reference_networks_score_only_active_frames(mixed_rollout, make_
         mixed_rollout,
         device=_CPU,
         chunk_steps=1,
-        bc_ref_net=bc_net,
-        bc_kl_weight=0.05,
     )
     active = mixed_rollout.policy_mask & mixed_rollout.valid_mask
-    for full, got in observed.values():
-        assert [len(scores) for scores in got] == [1, 2]
-        torch.testing.assert_close(torch.cat(got), full[active], atol=1e-6, rtol=1e-6)
+    assert [len(scores) for scores in got] == [1, 2]
+    torch.testing.assert_close(torch.cat(got), torch.stack(full_scores)[active], atol=1e-6, rtol=1e-6)
 
 
 def _capture_scores(score_fn, out):
@@ -97,44 +91,8 @@ def _capture_scores(score_fn, out):
     return capture
 
 
-def test_stage2_public_value_weight_smoothing_and_interval(mixed_rollout, make_model):
-    """公开价值的平滑、权重与按绝对步号抽样应与公式一致"""
-    initial = make_model(16)
-    initial_critic = PrivilegedCritic(initial.config)
-    reg_net = deepcopy(initial).requires_grad_(False).eval()
-    records = mixed_rollout.steps[0]
-    targets = np.array([1.0, 0.0], dtype=np.float32)
-    weights = np.array([0.6, 1.2], dtype=np.float32)
-    sample = ValueSample(records, targets, np.zeros(2), np.full(2, 0.5), np.full(2, 0.5), weights)
-
-    def run(**options):
-        model = deepcopy(initial)
-        critic = deepcopy(initial_critic)
-        optimizer = torch.optim.SGD([*model.parameters(), *critic.parameters()], lr=0.01)
-        # 所有更新从相同参数、种子和 card_id_dropout 实例出发。
-        torch.manual_seed(15)
-        return run_chunked_rnad_update(
-            model, reg_net, critic, optimizer, mixed_rollout, device=_CPU, value_sample=sample, **options
-        )
-
-    smoothed_targets = targets * 0.8 + 0.1
-    baseline = run(pub_value_weight=0.0)
-    skipped = run(pub_value_interval=2, update=1)
-    normal = run(pub_value_interval=2, update=2, pub_value_smoothing=0.2, pub_value_weight=1.0)
-    weighted = run(pub_value_interval=2, update=2, pub_value_smoothing=0.2, pub_value_weight=0.4)
-    np.testing.assert_array_equal(sample.targets, [1.0, 0.0])
-    assert skipped == baseline and skipped["loss_v_pub"] == 0.0 and skipped["value_ess"] == 0.0
-    assert weighted["loss_total"] == pytest.approx(baseline["loss_total"] + 0.4 * normal["loss_v_pub"], abs=1e-7)
-    assert weighted["loss_v_pub"] == normal["loss_v_pub"]
-
-    # 用预先平滑的标签走缺省损失，与运行时平滑给出同一数值。
-    sample.targets[:] = smoothed_targets
-    preprocessed = run()
-    assert normal["loss_v_pub"] == pytest.approx(preprocessed["loss_v_pub"], abs=1e-7)
-
-
-def test_stage2_onpolicy_vtrace_and_fifo_reservoir(mixed_rollout, make_model):
-    """验证同流公开 V-trace 分块等价、critic_warmup 零漂移及 FIFO 蓄水池滚动淘汰无冻结"""
+def test_stage2_onpolicy_vtrace_weight_smoothing_and_chunking(mixed_rollout, make_model):
+    """验证公开 V-trace 损失的默认权重、线性标签平滑和分块等价性"""
     initial = make_model(16)
     initial_critic = PrivilegedCritic(initial.config)
     reg_net = deepcopy(initial).requires_grad_(False).eval()
@@ -149,33 +107,21 @@ def test_stage2_onpolicy_vtrace_and_fifo_reservoir(mixed_rollout, make_model):
         )
         return model, out
 
-    m_full, out_full = run_mode(3, pub_value_mode="onpolicy_vtrace", pub_vtrace_weight=0.5, pub_value_smoothing=0.04)
-    m_chunk, out_chunk = run_mode(1, pub_value_mode="onpolicy_vtrace", pub_vtrace_weight=0.5, pub_value_smoothing=0.04)
-    assert out_full["loss_v_pub_vtrace"] > 0.0 and out_full["loss_v_pub_reservoir"] == 0.0
+    m_full, out_full = run_mode(3)
+    m_chunk, out_chunk = run_mode(1, pub_vtrace_weight=0.5, pub_value_smoothing=0.03)
+    assert out_full["loss_v_pub_vtrace"] == out_full["loss_v_pub"] > 0
     assert out_chunk["loss_total"] == pytest.approx(out_full["loss_total"], abs=1e-5)
     for p1, p2 in zip(m_full.parameters(), m_chunk.parameters(), strict=True):
         torch.testing.assert_close(p1, p2, rtol=1e-5, atol=1e-5)
 
-    # FIFO 环形淘汰：写满后每次新局 100% 淘汰最旧帧，绝不冻死，且抽样权重均值保持无偏。
-    fifo = ValueReservoir(tau=0.35, seed=9, capacity_per_stratum=4, eviction="fifo")
-    for gid in range(20):
-        fifo.add_game(
-            gid, [f"g{gid}_0", f"g{gid}_1"], outcomes=[1.0, 0.0], predictions=[0.5, 0.5], critical=[False, True]
-        )
-    sample = fifo.sample(8)
-    assert all(int(rec.split("_")[0][1:]) >= 16 for rec in sample.records)
-    assert float(sample.weights.mean()) == pytest.approx(1.0, abs=1e-6)
+    _, baseline = run_mode(3, pub_vtrace_weight=0.0)
+    assert baseline["loss_v_pub"] == 0
+    assert out_full["loss_total"] == pytest.approx(baseline["loss_total"] + 0.5 * out_full["loss_v_pub"], abs=1e-6)
 
-    # hybrid 模式同时合并同流 V-trace 与 FIFO 蓄水池公开监督。
-    records = mixed_rollout.steps[0]
-    val_s = ValueSample(
-        records, np.array([1.0, 0.0], dtype=np.float32), np.zeros(2), np.full(2, 0.5), np.full(2, 0.5), np.ones(2)
-    )
-    _, out_hyb = run_mode(1, pub_value_mode="hybrid", pub_vtrace_weight=0.5, pub_value_weight=0.25, value_sample=val_s)
-    assert out_hyb["loss_v_pub_vtrace"] > 0.0 and out_hyb["loss_v_pub_reservoir"] > 0.0
-    assert out_hyb["loss_v_pub"] == pytest.approx(
-        out_hyb["loss_v_pub_vtrace"] + out_hyb["loss_v_pub_reservoir"], abs=1e-6
-    )
+    # BCE 在固定 logits 下对目标呈线性，3% 平滑等于未平滑与全平滑损失的线性组合。
+    _, raw = run_mode(3, pub_value_smoothing=0.0)
+    _, smooth = run_mode(3, pub_value_smoothing=1.0)
+    assert out_full["loss_v_pub"] == pytest.approx(0.97 * raw["loss_v_pub"] + 0.03 * smooth["loss_v_pub"], abs=1e-6)
 
 
 def test_stage2_rnad_numerical_guardrails_and_entropy_bonus(mixed_rollout, make_model):
@@ -302,9 +248,7 @@ def test_stage2_negative_advantage_floor_and_phase2_card_dropout_consistency(mix
             z_weight=0.0,
             logit_l2_weight=0.0,
             entropy_coef=0.0,
-            pub_value_mode="reservoir",
             pub_vtrace_weight=0.0,
-            pub_value_weight=0.0,
             grad_clip=100.0,
             **kwargs,
         )

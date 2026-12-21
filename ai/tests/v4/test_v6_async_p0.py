@@ -1,4 +1,4 @@
-"""验证 V6 阶段 4 复用缓冲打包、紧凑蓄水池、6 条异步 P0 护栏与双流同构 `lag=0/1` 执行器。"""
+"""验证复用缓冲打包、按 rank 等权、异步护栏与双流同构 lag=0/1 执行器。"""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from tcg_ai.v4.privileged import PrivilegedCritic
 from tcg_ai.v4.training.async_p0 import (
     AsyncFaultChannel,
     AsyncPipelineFaultError,
-    DenominatorMode,
     DoubleBufferedPublicPolicy,
     HomogeneousDualStreamRunner,
     LagAndRegBoundaryMonitor,
@@ -35,13 +34,6 @@ from tcg_ai.v4.training.async_p0 import (
     denominator_version_tag,
     parse_cpu_core_list,
     reduce_learner_ess_diagnostics,
-)
-from tcg_ai.v4.training.chain_supervision import OnlineAllPassPool
-from tcg_ai.v4.training.reservoir import (
-    ValueReservoir,
-    compact_public_record,
-    merge_multi_pool_value_samples,
-    reweight_distributed_rank_value_sample,
 )
 from tcg_ai.v4.training.stage2_runner import (
     CompiledSnapshotCache,
@@ -130,53 +122,9 @@ def test_reusable_cuda_packing_bit_exact_parity(packed_world, make_model) -> Non
         assert torch.equal(v0, v1)
 
 
-def test_p0_1_denominator_modes_and_version_tags(packed_world, make_model) -> None:
-    """验证 P0-1 分母模式枚举、显式版本标签及单进程 `compat_3shard` 按逻辑分片精确缩放梯度"""
-    assert (
-        denominator_version_tag(DenominatorMode.PER_RANK_EQUAL, world_size=2, num_envs=512, unroll_steps=16)
-        == "v6_per_rank_equal_w2_e512_u16"
-    )
-    assert (
-        denominator_version_tag("compat_3shard", world_size=2, num_envs=96, unroll_steps=16, logical_shards=3)
-        == "v6_compat_3shard_w2_e96_u16_ls3"
-    )
-
-    device = torch.device("cpu")
-    rollout = _build_synthetic_rollout(packed_world)
-    base_model = make_model(16, seed=41).to(device)
-    base_critic = PrivilegedCritic(base_model.config).to(device)
-    reg_net = copy.deepcopy(base_model).requires_grad_(False).eval()
-
-    def _grad_snapshot(mode: str, logical_shards: int = 3):
-        m = copy.deepcopy(base_model)
-        c = copy.deepcopy(base_critic)
-        # 用 lr=0 保留反传后的原始裁剪前梯度（grad_clip 放宽至不触发裁剪）。
-        opt = torch.optim.SGD([*m.parameters(), *c.parameters()], lr=0.0)
-        met = run_chunked_rnad_update(
-            m,
-            reg_net,
-            c,
-            opt,
-            rollout,
-            device=device,
-            chunk_steps=2,
-            grad_clip=1e9,
-            denominator_mode=mode,
-            logical_shards=logical_shards,
-        )
-        return met, [p.grad.detach().clone() for p in m.parameters() if p.grad is not None]
-
-    met_eq, grads_eq = _grad_snapshot("per_rank_equal")
-    met_glob, grads_glob = _grad_snapshot("global_token_mean")
-    met_c3, grads_c3 = _grad_snapshot("compat_3shard", logical_shards=3)
-
-    # world_size=1 下 global_token_mean 与 per_rank_equal 完全等价；compat_3shard(ls=3) 按 1/3 缩放。
-    assert met_glob["loss_total"] == pytest.approx(met_eq["loss_total"], rel=1e-6)
-    for g0, g1 in zip(grads_eq, grads_glob, strict=True):
-        assert torch.allclose(g0, g1, atol=1e-6)
-    assert met_c3["loss_total"] == pytest.approx(met_eq["loss_total"] / 3.0, rel=1e-5)
-    for g0, g3 in zip(grads_eq, grads_c3, strict=True):
-        assert torch.allclose(g3, g0 / 3.0, rtol=1e-5, atol=1e-6)
+def test_p0_1_per_rank_equal_version_tag() -> None:
+    """按 rank 等权的版本标签保留进程数和每段采样规模"""
+    assert denominator_version_tag(world_size=2, num_envs=512, unroll_steps=16) == "v6_per_rank_equal_w2_e512_u16"
 
 
 def test_p0_2_version_credit_hard_lock_and_rejection_ledger() -> None:
@@ -358,90 +306,6 @@ def test_p0_4_role_deficit_draining_and_capacity1_snapshot_lease(tmp_path: Path,
     assert cache.resident_gpu_count == 1
 
 
-def test_p0_5_multi_pool_value_reservoir_counterexample_and_compact_records(packed_world) -> None:
-    """验证 P0-5 紧凑公开帧剥离动作视图、两池 `0.90 vs 0.50` Brier 反例修正与在线全让过池版本清理"""
-    obs = packed_world(24, request=7, viewer=0)
-    big_path_slab = np.zeros((128, 4), dtype=np.uint64)
-    big_path_slab[:2] = [[2, 1, 0, 0], [0, 0, 0, 0]]
-    big_mask_slab = np.zeros((256, 4), dtype=np.uint64)
-    big_mask_slab[:2] = [[2, 1, 0, 0], [0, 0, 0, 0]]
-    rec = split_obs_to_frame_records(
-        obs, [big_path_slab[:2]], [(big_mask_slab[:2], np.array([1, 1], dtype=np.uint64))]
-    )[0]
-    compact = compact_public_record(rec)
-    assert len(compact.path_symbols) == 0 and len(compact.mask_symbols) == 0 and len(compact.mask_lengths) == 0
-    assert compact.token_header.base is None
-
-    # Codex 两池反例：池 A 质量 9（损失恒为 1.0），池 B 质量 1（损失恒为 0.0），全局真值 = 0.90。
-    pool_a = ValueReservoir(seed=11, capacity_per_stratum=64)
-    pool_b = ValueReservoir(seed=22, capacity_per_stratum=64)
-    for g in range(9):
-        pool_a.add_game(f"a_{g}", [f"loss1_{g}"], outcomes=[1.0], predictions=[0.5], critical=[False], game_weight=1.0)
-    pool_b.add_game("b_0", ["loss0_0"], outcomes=[0.0], predictions=[0.0], critical=[False], game_weight=1.0)
-
-    samp_a = pool_a.sample(4)  # k_a = 4
-    samp_b = pool_b.sample(1)  # k_b = 1（不等大小抽样！）
-    loss_a = np.ones(len(samp_a.records), dtype=np.float64)
-    loss_b = np.zeros(len(samp_b.records), dtype=np.float64)
-
-    # 朴素双卡等权平均为 0.5 * 1.0 + 0.5 * 0.0 = 0.50（严重失真）。
-    naive_two_rank = 0.5 * float(np.mean(samp_a.weights * loss_a)) + 0.5 * float(np.mean(samp_b.weights * loss_b))
-    assert naive_two_rank == pytest.approx(0.50)
-
-    # 1) 合并单批路径 merge_multi_pool_value_samples -> mean(weights * loss) == 0.90
-    merged = merge_multi_pool_value_samples([(samp_a, pool_a.active_mass()), (samp_b, pool_b.active_mass())])
-    merged_losses = np.concatenate([loss_a, loss_b])
-    assert float(np.mean(merged.weights * merged_losses)) == pytest.approx(0.90)
-
-    # 2) 分布式 2-rank 路径（各自取局部均值后再经 sync_distributed_grads 除以 world_size=2）-> 严格 0.90
-    tot_m = pool_a.active_mass() + pool_b.active_mass()
-    rw_a = reweight_distributed_rank_value_sample(
-        samp_a, local_mass=pool_a.active_mass(), active_total_mass=tot_m, world_size=2
-    )
-    rw_b = reweight_distributed_rank_value_sample(
-        samp_b, local_mass=pool_b.active_mass(), active_total_mass=tot_m, world_size=2
-    )
-    dist_avg = 0.5 * float(np.mean(rw_a.weights * loss_a)) + 0.5 * float(np.mean(rw_b.weights * loss_b))
-    assert dist_avg == pytest.approx(0.90)
-
-    # 3) 部分 rank 尚未就绪（仅 rank 0 就绪，rank 1 贡献 0 梯度但 sync_distributed_grads 仍除以 2）-> 严格无偏 1.0
-    rw_only_a = reweight_distributed_rank_value_sample(
-        samp_a, local_mass=pool_a.active_mass(), active_total_mass=pool_a.active_mass(), world_size=2
-    )
-    assert 0.5 * float(np.mean(rw_only_a.weights * loss_a)) == pytest.approx(1.0)
-
-    ap_pool = OnlineAllPassPool(capacity_per_cat=8, seed=7, namespace="rank0")
-    ap_pool.add(
-        game_id=1,
-        obs=obs,
-        status=1,
-        opp_lethal=True,
-        own_lethal=False,
-        provably_lost_public=True,
-        score_swing=-1.0,
-        own_score=7,
-        opp_score=8,
-        v_pub=0.6,
-        policy_version=3,
-    )
-    ap_pool.add(
-        game_id=2,
-        obs=obs,
-        status=1,
-        opp_lethal=False,
-        own_lethal=True,
-        provably_lost_public=False,
-        score_swing=1.0,
-        own_score=8,
-        opp_score=6,
-        v_pub=0.8,
-        policy_version=5,
-    )
-    assert ap_pool.total() == 2
-    removed = ap_pool.purge_below_version(4)
-    assert removed == 1 and ap_pool.total() == 1
-
-
 @pytest.fixture
 def _deterministic_updates() -> Iterator[None]:
     """仅在双流等价性测试中消除 CUDA 反向归约次序引起的 AdamW 差异。"""
@@ -575,7 +439,6 @@ def test_p0_6_double_buffer_fault_wakeup_and_dual_stream_lag0_lag1(packed_world,
             rb_u,
             device=device,
             chunk_steps=2,
-            update=u,
             critic_warmup=(u == 1),
             keep_k_chunks=-1,
         )
@@ -614,7 +477,6 @@ def test_p0_6_double_buffer_fault_wakeup_and_dual_stream_lag0_lag1(packed_world,
                 seg.rollout,
                 device=device,
                 chunk_steps=2,
-                update=u,
                 critic_warmup=(u == 1),
                 keep_k_chunks=-1,
             )
@@ -664,7 +526,6 @@ def test_p0_6_double_buffer_fault_wakeup_and_dual_stream_lag0_lag1(packed_world,
                 seg.rollout,
                 device=device,
                 chunk_steps=2,
-                update=u,
                 critic_warmup=(u == 1),
                 keep_k_chunks=-1,
             )

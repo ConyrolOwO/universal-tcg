@@ -268,7 +268,6 @@ def test_real_three_updates(ext, pack_path, decks_dir, monkeypatch):
             rollout,
             device=torch.device("cpu"),
             chunk_steps=1,
-            update=update,
             keep_k_chunks=0 if update == 1 else -1,
             entropy_coef=0.005,
             detach_z=update <= 2,
@@ -428,12 +427,12 @@ def test_frozen_opponent_skips_transition_with_exact_parity(ext, pack_path, deck
     c_on = run_opp(True)
     c_off = run_opp(False)
     for slot in (0, 1):
-        rec_on, lp_on, vp_on, crit_on = c_on[slot]
-        rec_off, lp_off, vp_off, crit_off = c_off[slot]
+        rec_on, lp_on = c_on[slot]
+        rec_off, lp_off = c_off[slot]
         assert rec_on.transition_feat is None and rec_on.path_lengths is None and not rec_on.trans_valid
         assert rec_off.transition_feat is None and rec_off.path_lengths is None and not rec_off.trans_valid
         np.testing.assert_array_equal(rec_on.path_symbols, rec_off.path_symbols)
-        assert lp_on == lp_off and vp_on == vp_off and crit_on == crit_off
+        assert lp_on == lp_off
 
     hashes = {"card_ids_sha256": "aa" * 32, "embedding_sha256": "bb" * 32}
     legacy_path = tmp_path / "legacy.safetensors"

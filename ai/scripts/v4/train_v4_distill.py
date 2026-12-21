@@ -56,7 +56,7 @@ from tcg_ai.v4.training.distributed import (
 )
 from tcg_ai.v4.training.runtime import ROOT, bridge
 from tcg_ai.v4.training.shards import TOKEN_TABLES, FrameRecord, frame_tables
-from tcg_ai.v4.training.stage2_runner import merge_frame_records_to_obs
+from tcg_ai.v4.training.stage2_runner import merge_frame_records_to_obs as _merge_feat4
 
 _CHAIN_COL = FEAT4_COLUMNS["global"].index("is_chain_window")
 _V6_LOCKED_SEED_LO = 961_215_600_000_001
@@ -887,6 +887,33 @@ def split_exhaustive_obs_to_records(
             syn_entity_scalars=syn_sc[t_start : t_start + t_len].copy() if syn_sc is not None else None,
         )
     return out
+
+
+def merge_frame_records_to_obs(records: Sequence[FrameRecord]) -> dict[str, Any]:
+    """合并蒸馏样本并保留旧教师附带的协同列
+
+    Args:
+        records: 按训练批次顺序排列的多路径记录。
+
+    Returns:
+        公开观测表。混合批次中缺失协同列的帧按实际节点数补零。
+
+    Raises:
+        ValueError: 输入记录为空。
+    """
+    obs = _merge_feat4(records)
+    if not any(r.syn_bitmask_u16 is not None for r in records):
+        return obs
+    bits, scalars = [], []
+    for rec in records:
+        n = int(rec.frame[4])
+        bits.append(rec.syn_bitmask_u16 if rec.syn_bitmask_u16 is not None else np.zeros(n * n, dtype=np.uint16))
+        scalars.append(
+            rec.syn_entity_scalars if rec.syn_entity_scalars is not None else np.zeros((n, 5), dtype=np.float32)
+        )
+    obs["syn_bitmask_u16"] = np.concatenate(bits, dtype=np.uint16)
+    obs["syn_entity_scalars"] = np.concatenate(scalars, dtype=np.float32)
+    return obs
 
 
 def _build_multipath_csr_from_records(

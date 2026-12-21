@@ -49,7 +49,7 @@ def test_train_beam_fallback_uses_native_batched_prefixes(ext, pack_path, decks_
         torch_rng=torch.Generator().manual_seed(31),
     )
     assert not errors
-    record, behavior_logp, _, _ = records[slot]
+    record, behavior_logp = records[slot]
     assert np.isfinite(behavior_logp)
     action = record.path_symbols.tolist()
     masks = pool.prefix_masks([(slot, action[:k]) for k in range(len(action))])

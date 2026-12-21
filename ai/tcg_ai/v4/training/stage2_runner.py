@@ -1,4 +1,4 @@
-"""V4 Stage 2 并发向量化双人零和 V-trace、分块反传更新器与编译态热切快照缓存。"""
+"""V4 Stage 2 双人零和 V-trace、分块反传更新器与冻结对手快照缓存。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
-import torch.distributed as dist
 from safetensors import safe_open
 from safetensors.torch import load_file
 from torch import Tensor
@@ -24,25 +23,14 @@ from tcg_ai.embeddings import CardFeatureTable
 from tcg_ai.v4 import FEAT4_ABI_VERSION, FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.v4.actions import ActionBatch
 from tcg_ai.v4.batch import WorldBatch, _prepare_batch
-from tcg_ai.v4.checkpoint import _config_json, read_v4_config_from_safetensors
+from tcg_ai.v4.checkpoint import read_v4_config_from_safetensors
 from tcg_ai.v4.decoder import SequenceScores, vtrace_ratio
-from tcg_ai.v4.training.aux_heads import AllPassAuxHead
-from tcg_ai.v4.training.chain_supervision import (
-    AllPassSample,
-    ForkRankingSample,
-    compute_all_pass_aux_loss,
-    compute_fork_ranking_loss,
-)
 from tcg_ai.v4.training.distributed import sync_distributed_grads
-from tcg_ai.v4.training.losses import _private_tokens, _public_loss
-from tcg_ai.v4.training.online_consequence import ConsequenceSample, consequence_loss
-from tcg_ai.v4.training.reservoir import ValueSample
+from tcg_ai.v4.training.losses import _private_tokens
 from tcg_ai.v4.training.shards import TOKEN_TABLES, FrameRecord, frame_tables, shared_frame_tables
 
 if TYPE_CHECKING:
     from tcg_ai.v4.encoder import EncodedWorld
-    from tcg_ai.v4.training.g1 import ConsequenceHead
-    from tcg_ai.v4.training.stage2_compile import Stage2Compiler
     from tcg_ai.v4.training.stage2_timing import Stage2Timing
 
 
@@ -114,8 +102,6 @@ def split_obs_to_frame_records(
     token_header = np.asarray(obs["token_header"], dtype=np.int64)
     entity_dyn = np.asarray(obs["entity_dyn"], dtype=np.int64)
     rel = np.asarray(obs["rel_bitmask_u16"], dtype=np.uint16)
-    syn_rel = np.asarray(obs["syn_bitmask_u16"], dtype=np.uint16) if "syn_bitmask_u16" in obs else None
-    syn_sc = np.asarray(obs["syn_entity_scalars"], dtype=np.float32) if "syn_entity_scalars" in obs else None
     pages = np.asarray(obs["pages"], dtype=np.uint64)
     page_keys = np.asarray(obs["page_keys"], dtype=np.uint64)
 
@@ -189,8 +175,6 @@ def split_obs_to_frame_records(
                 actor=int(f_row[0]),
                 is_forced=bool(is_forced[i]) if is_forced is not None else False,
                 persona_id=int(persona_ids[i]) if persona_ids is not None else 0,
-                syn_bitmask_u16=syn_rel[r_start : r_start + t_len * t_len].copy() if syn_rel is not None else None,
-                syn_entity_scalars=syn_sc[t_start : t_start + t_len].copy() if syn_sc is not None else None,
             )
         )
     return records
@@ -203,8 +187,18 @@ def _concat_rows(arrays: list[np.ndarray], cols: int, dtype: np.dtype) -> np.nda
     return np.concatenate(non_empty, axis=0)
 
 
-def merge_frame_records_to_obs(records: Sequence[FrameRecord], *, include_synergy: bool = False) -> dict[str, Any]:
-    """将若干 `FrameRecord` 直接拼接为标准 `feat4` 观察字典（零磁盘开销）"""
+def merge_frame_records_to_obs(records: Sequence[FrameRecord]) -> dict[str, Any]:
+    """将逐帧记录合并为标准 `feat4` 公开观测
+
+    Args:
+        records: 已按目标批次顺序排列的帧记录。
+
+    Returns:
+        已重新计算全局偏移的观测表。
+
+    Raises:
+        ValueError: 输入记录为空。
+    """
     n_frames = len(records)
     if n_frames == 0:
         raise ValueError("expected at least one FrameRecord")
@@ -242,21 +236,6 @@ def merge_frame_records_to_obs(records: Sequence[FrameRecord], *, include_synerg
         "pages": pages,
         "page_keys": page_keys,
     }
-    if include_synergy or any(r.syn_bitmask_u16 is not None for r in records):
-        syn_bits_parts = [
-            r.syn_bitmask_u16
-            if r.syn_bitmask_u16 is not None
-            else np.zeros(int(r.frame[4]) * int(r.frame[4]), dtype=np.uint16)
-            for r in records
-        ]
-        syn_sc_parts = [
-            r.syn_entity_scalars
-            if r.syn_entity_scalars is not None
-            else np.zeros((int(r.frame[4]), 5), dtype=np.float32)
-            for r in records
-        ]
-        obs["syn_bitmask_u16"] = np.concatenate(syn_bits_parts, axis=0).astype(np.uint16, copy=False)
-        obs["syn_entity_scalars"] = _concat_rows(syn_sc_parts, 5, np.dtype(np.float32))
     for name in shared_frame_tables(r.side_tables for r in records):
         cols = 3 if name == "own_pool" else len(FEAT4_COLUMNS[name])
         lens = np.asarray([len(r.side_tables[name]) for r in records], dtype=np.int64)
@@ -282,7 +261,7 @@ def pack_records_world_and_actions(
     config: V4ModelConfig,
 ) -> tuple[WorldBatch, ActionBatch]:
     """将 `FrameRecord` 列表打包为可直接送入 V4 Encoder/Decoder 的 `(WorldBatch, ActionBatch)`"""
-    obs = merge_frame_records_to_obs(records, include_synergy=bool(config.num_syn_bits))
+    obs = merge_frame_records_to_obs(records)
     world = adapt_batch(obs, device=device, config=config)
     return world, _pack_record_actions(records, world, multipath=bool(config.transition_dim))[0]
 
@@ -524,12 +503,11 @@ class CompiledSnapshotCache:
         config: 公开网络配置。
         card_table: 与快照训练时对齐的卡表。
         device: 执行器所在设备。
-        compile_net: 是否单独编译各执行器，碎批 Rollout 默认使用 eager。
         cpu_cache_size: 主机上保留的快照数。
         gpu_cache_size: 设备上常驻保留的执行器数上限，按需分配。
         dtype: 推理执行器精度，缺省保留模型的默认精度。
         pin_memory: CUDA 未命中时是否使用页锁定暂存和流内异步传输。
-        metadata: 使用构筑摘要时需要与主训一致的卡表和嵌入摘要。
+        metadata: 重排快照与旧锚点均需核对的卡表和嵌入摘要。
 
     Raises:
         ValueError: 设备缓存容量非正或精度不受支持。
@@ -541,7 +519,6 @@ class CompiledSnapshotCache:
         card_table: CardFeatureTable,
         device: torch.device,
         *,
-        compile_net: bool = False,
         cpu_cache_size: int = 64,
         gpu_cache_size: int = 4,
         dtype: torch.dtype | None = None,
@@ -557,18 +534,15 @@ class CompiledSnapshotCache:
         self.gpu_cache_size = gpu_cache_size
         self._config = config
         self._card_table = card_table
-        self._compile_net = compile_net
         self._dtype = dtype
         self._pin_memory = pin_memory and device.type == "cuda"
         self._lock = threading.RLock()
         self._cpu_states: OrderedDict[str, dict[str, Tensor]] = OrderedDict()
         self._snapshot_uses_reranker: dict[str, bool] = {}
-        self._snapshot_uses_synergy: dict[str, bool] = {}
         self._gpu_slots: OrderedDict[str, _GpuRunnerSlot] = OrderedDict()
         self._initial_runner: V4Model | None = self._new_runner()
         self._param_shapes = {key: param.shape for key, param in self._initial_runner.named_parameters()}
         self._zero_head: dict[str, Tensor] = {}
-        self._zero_syn: dict[str, Tensor] = {}
         if config.transition_dim:
             self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
             self._zero_head = {
@@ -576,18 +550,6 @@ class CompiledSnapshotCache:
                 for key, param in self._initial_runner.named_parameters()
                 if key.startswith("decoder.reranker.")
             }
-        if config.num_syn_bits:
-            self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
-            self._zero_syn = {
-                key: param.detach().cpu().clone()
-                for key, param in self._initial_runner.named_parameters()
-                if key == "encoder.tokens.syn_film.weight"
-                or (key.startswith("encoder.layers.") and key.endswith(".syn_bias.weight"))
-            }
-        if config.use_deck_summary:
-            self._deck_config = _config_json(self._initial_runner)
-            self._legacy_config = _config_json(self._initial_runner, legacy=True)
-            self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
 
     @property
     def active_lease_count(self) -> int:
@@ -602,51 +564,29 @@ class CompiledSnapshotCache:
             return len(self._gpu_slots)
 
     def _read_snapshot(self, path: str | Path) -> dict[str, Tensor]:
-        if self._config.transition_dim or self._config.num_syn_bits:
-            source = read_v4_config_from_safetensors(path)
-            if (
-                (source.transition_dim and not self._config.transition_dim)
-                or (source.num_syn_bits and not self._config.num_syn_bits)
-                or replace(
-                    source,
-                    card_id_dropout=self._config.card_id_dropout,
-                    transition_dim=self._config.transition_dim,
-                    num_syn_bits=self._config.num_syn_bits,
-                    syn_entity_scalars=self._config.syn_entity_scalars,
-                )
-                != self._config
-            ):
-                raise ValueError("snapshot model config mismatch")
-            with safe_open(str(path), framework="pt", device="cpu") as src:
-                meta = src.metadata() or {}
-                if any(meta.get(k) != v for k, v in self._metadata.items()):
-                    raise ValueError("snapshot ABI or assets mismatch")
-                state = {key: src.get_tensor(key) for key in src.keys()}
-            if not source.transition_dim and self._config.transition_dim:
-                if self._zero_head.keys() & state.keys():
-                    raise ValueError("legacy snapshot contains undeclared reranker")
-                # 复用已装载同臂快照的槽时，旧对手必须重新获得严格为零的残差。
-                state.update(self._zero_head)
-            if not source.num_syn_bits and self._config.num_syn_bits:
-                if self._zero_syn.keys() & state.keys():
-                    raise ValueError("legacy snapshot contains undeclared synergy modules")
-                state.update(self._zero_syn)
-            return state
-        if not self._config.use_deck_summary:
+        if not self._config.transition_dim:
             return load_file(str(path), device="cpu")
+
+        source = read_v4_config_from_safetensors(path)
+        if (
+            replace(
+                source,
+                card_id_dropout=self._config.card_id_dropout,
+                transition_dim=self._config.transition_dim,
+            )
+            != self._config
+        ):
+            raise ValueError("snapshot model config mismatch")
         with safe_open(str(path), framework="pt", device="cpu") as src:
             meta = src.metadata() or {}
             if any(meta.get(k) != v for k, v in self._metadata.items()):
                 raise ValueError("snapshot ABI or assets mismatch")
-            config = meta.get("model_config_json")
-            if config not in (self._legacy_config, self._deck_config):
-                raise ValueError("snapshot model config mismatch")
             state = {key: src.get_tensor(key) for key in src.keys()}
-        if config == self._legacy_config:
-            if "encoder.deck_gate" in state:
-                raise ValueError("legacy snapshot contains unexpected deck gate")
-            # 旧快照在复用已有的热槽时也必须把上一位对手的非零门值清掉。
-            state["encoder.deck_gate"] = torch.zeros(())
+        if not source.transition_dim and self._config.transition_dim:
+            if self._zero_head.keys() & state.keys():
+                raise ValueError("legacy snapshot contains undeclared reranker")
+            # 复用已装载同臂快照的槽时，旧对手必须重新获得严格为零的残差。
+            state.update(self._zero_head)
         return state
 
     def _new_runner(self) -> V4Model:
@@ -654,8 +594,6 @@ class CompiledSnapshotCache:
         with torch.inference_mode(False), torch.random.fork_rng(devices=[]):
             runner = V4Model(self._config, self._card_table)
             runner.to(device=self.device, dtype=self._dtype).requires_grad_(False).eval()
-        if self._compile_net:
-            runner.enable_compile()
         return runner
 
     def _load_cpu_state_locked(self, snapshot_id: str, checkpoint_path: str | Path) -> dict[str, Tensor]:
@@ -672,9 +610,6 @@ class CompiledSnapshotCache:
             reranker_w = state.get("decoder.reranker.out.weight")
             self._snapshot_uses_reranker[snapshot_id] = bool(
                 self._config.transition_dim and reranker_w is not None and reranker_w.count_nonzero().item() > 0
-            )
-            self._snapshot_uses_synergy[snapshot_id] = bool(
-                self._config.num_syn_bits and any(state[k].count_nonzero().item() > 0 for k in self._zero_syn)
             )
             while len(self._cpu_states) > self.cpu_cache_size:
                 self._cpu_states.popitem(last=False)
@@ -700,25 +635,6 @@ class CompiledSnapshotCache:
                 return cached
             self._load_cpu_state_locked(snapshot_id, checkpoint_path)
             return self._snapshot_uses_reranker[snapshot_id]
-
-    def snapshot_uses_synergy(self, snapshot_id: str, checkpoint_path: str | Path) -> bool:
-        """返回指定不可变快照是否具有非零 `feat4.1` 协同偏置或 FiLM 权重（零 CUDA 同步）
-
-        Args:
-            snapshot_id: 不可变公开快照的唯一标识。
-            checkpoint_path: 快照文件路径。
-
-        Returns:
-            快照启用 `num_syn_bits > 0` 且至少一个协同投影参数非全零时为真，否则为假。
-        """
-        if not self._config.num_syn_bits:
-            return False
-        with self._lock:
-            cached = self._snapshot_uses_synergy.get(snapshot_id)
-            if cached is not None:
-                return cached
-            self._load_cpu_state_locked(snapshot_id, checkpoint_path)
-            return self._snapshot_uses_synergy[snapshot_id]
 
     def _trim_overflow_locked(self) -> None:
         while len(self._gpu_slots) > self.gpu_cache_size:
@@ -855,13 +771,10 @@ def run_chunked_rnad_update(
     device: torch.device,
     chunk_steps: int = 4,
     use_bf16: bool = False,
-    policy_mode: str = "vtrace_pg",
     eta: float = 0.2,
     rho_bar: float = 1.0,
     c_bar: float = 1.0,
     gamma: float = 1.0,
-    neurd_clip: float = 2.0,
-    neurd_p_min: float = 0.05,
     log_ratio_clip: float = 5.0,
     vtrace_value_clip: float = 1.5,
     adv_clip: float = 2.0,
@@ -871,44 +784,34 @@ def run_chunked_rnad_update(
     entropy_coef: float = 0.0,
     z_weight: float = 1e-4,
     logit_l2_weight: float = 1e-4,
-    bc_ref_net: V4Model | None = None,
-    bc_kl_weight: float = 0.0,
-    value_sample: ValueSample | None = None,
-    pub_value_mode: str = "reservoir",
     pub_vtrace_weight: float = 0.5,
-    pub_value_weight: float = 1.0,
-    pub_value_smoothing: float = 0.0,
-    pub_value_interval: int = 1,
-    update: int = 1,
+    pub_value_smoothing: float = 0.03,
     critic_warmup: bool = False,
     grad_clip: float = 1.0,
-    stage2_compiler: Stage2Compiler | None = None,
     timing: Stage2Timing | None = None,
-    all_pass_head: AllPassAuxHead | None = None,
-    all_pass_optimizer: torch.optim.Optimizer | None = None,
-    all_pass_samples: list[AllPassSample] | None = None,
-    all_pass_weight: float = 0.0,
-    consequence_head: ConsequenceHead | None = None,
-    consequence_optimizer: torch.optim.Optimizer | None = None,
-    consequence_samples: list[ConsequenceSample] | None = None,
-    consequence_weight: float = 0.0,
-    consequence_shared_scale: float = 1.0,
-    provably_lost_pub_weight: float = 0.5,
-    fork_samples: list[ForkRankingSample] | None = None,
-    fork_rank_weight: float = 0.0,
     keep_k_chunks: int = 0,
-    denominator_mode: str = "per_rank_equal",
-    logical_shards: int = 3,
     zero_grad: bool = True,
     step_optimizer: bool = True,
     loss_scale: float = 1.0,
 ) -> dict[str, float]:
     """执行完整 `[T, B]` 目标回算 + 按时间分块反传的分布式 V4 R-NaD 更新
 
-    全轨迹共享 V-trace 目标、优势与归一化分母，分块反传后做一次跨卡扁平梯度 `all_reduce`
-    与优化器更新，数学等价于整批反传而峰值激活显存降低为 `chunk_steps / T`。
+    每个 rank 用本地整段轨迹的学习帧数、有效帧数与动作步数归一化各项损失。
+    块间共享 V-trace 目标与优势，分块反传后进行等权梯度同步。
 
     Args:
+        model: 待训练的公开策略与价值网络。
+        reg_net: 为 R-NaD 提供参考动作概率的冻结网络。
+        critic: 仅在训练期读取暗区信息的特权评论家。
+        optimizer: 更新主网与特权评论家的优化器。
+        rollout: 时间与对局槽位对齐的采样轨迹。
+        device: 学习器所在设备。
+        chunk_steps: 每个反传分块的时间步数。
+        use_bf16: 是否使用 bfloat16 混合精度。
+        eta: R-NaD 正则化强度。
+        rho_bar: 价值误差与优势的重要度截断上限。
+        c_bar: V-trace 递推的重要度截断上限。
+        gamma: 奖励折扣系数。
         log_ratio_clip: R-NaD 对数概率比对称截断上限，为零时关闭截断。
         vtrace_value_clip: 特权 V-trace 目标价值对称截断上限，为零时关闭截断。
         adv_clip: `vtrace_pg` 策略优势对称截断上限，为零时关闭截断。
@@ -916,43 +819,33 @@ def run_chunked_rnad_update(
         detach_z: 预热时仅阻断重排头沿 STOP 表征回传的梯度。
         policy_card_id_dropout: Phase 2 是否保留 `TokenEmbedder` 的 `card_id_dropout`（默认关闭）。
         entropy_coef: 策略熵奖励系数，重排帧按完整路径联合熵计算。
-        pub_value_weight: 公开价值损失系数，为零时跳过此项。
+        z_weight: 合法动作 log-sum-exp 平方惩罚系数。
+        logit_l2_weight: 合法动作 logit 均方惩罚系数。
+        pub_vtrace_weight: 同流公开胜率监督权重，为零时跳过此项。
         pub_value_smoothing: 将公开胜率标签向 0.5 平滑的比例。
-        pub_value_interval: 仅在全局更新步为该间隔整数倍时执行公开监督。
-        update: 从 1 起计的更新步号，续训时延续旧步号。
-        stage2_compiler: 主策略 Phase 2 的可选编译器。
+        critic_warmup: 是否仅更新特权评论家。
+        grad_clip: 优化器更新前的梯度范数上限。
         timing: 可选的本步分段墙钟记录器。
-        consequence_head: 只在训练期间挂载的确定性后果预测头。
-        consequence_optimizer: 仅更新后果预测头的独立优化器。
-        consequence_samples: 所有进程确认就绪后抽取的公开动作与掩码标签。
-        consequence_weight: 四项后果损失均值的权重，零时保持关闭。
-        consequence_shared_scale: 后果损失回传到公开主干的梯度比例。
+        keep_k_chunks: 前向保留计算图的块数，负值表示保留全部块。
+        zero_grad: 是否在本批开始时清空累计梯度。
+        step_optimizer: 是否在本批结束时同步梯度并更新参数。
+        loss_scale: 梯度累积时本批损失的缩放系数。
 
     Returns:
         已脱离计算图与 GPU 的标量训练指标字典。
 
     Raises:
-        ValueError: 分块、公开监督参数或策略模式无效。
+        ValueError: 轨迹、分块、公开监督参数或数值护栏无效，或参考网与重排配置不匹配。
     """
     t_len, batch = rollout.behavior_logp.shape
     if not t_len or not batch:
         raise ValueError("expected a nonempty rollout")
     if chunk_steps < 1:
         raise ValueError("chunk_steps must be positive")
-    if policy_mode not in {"vtrace_pg", "neurd"}:
-        raise ValueError(f"unsupported policy_mode {policy_mode!r}")
-    if pub_value_mode not in {"reservoir", "onpolicy_vtrace", "hybrid"}:
-        raise ValueError(f"unsupported pub_value_mode {pub_value_mode!r}")
     if not math.isfinite(pub_vtrace_weight) or pub_vtrace_weight < 0:
         raise ValueError("invalid pub_vtrace_weight")
-    if not math.isfinite(pub_value_weight) or pub_value_weight < 0 or not 0 <= pub_value_smoothing <= 1:
-        raise ValueError("invalid public value weight or smoothing")
-    if pub_value_interval < 1 or update < 1:
-        raise ValueError("public value interval and update must be positive")
-    if not math.isfinite(consequence_weight) or consequence_weight < 0:
-        raise ValueError("consequence_weight must be finite and nonnegative")
-    if consequence_samples and consequence_weight and (consequence_head is None or consequence_optimizer is None):
-        raise ValueError("consequence supervision requires a head and its optimizer")
+    if not 0.0 <= pub_value_smoothing <= 1.0:
+        raise ValueError("pub_value_smoothing must be in [0, 1]")
     if (
         not math.isfinite(log_ratio_clip)
         or log_ratio_clip < 0.0
@@ -968,13 +861,7 @@ def run_chunked_rnad_update(
         raise ValueError("invalid R-NaD numerical guardrail or entropy parameters")
     if type(keep_k_chunks) is not int:
         raise ValueError("keep_k_chunks must be an integer")
-    if denominator_mode not in {"per_rank_equal", "compat_3shard", "global_token_mean"}:
-        raise ValueError(f"unsupported denominator_mode {denominator_mode!r}")
-    if logical_shards < 1:
-        raise ValueError("logical_shards must be positive")
-    if pub_value_mode == "onpolicy_vtrace" or not pub_value_weight or update % pub_value_interval or critic_warmup:
-        value_sample = None
-    use_onpolicy_pub = pub_value_mode in {"onpolicy_vtrace", "hybrid"} and pub_vtrace_weight > 0.0 and not critic_warmup
+    use_onpolicy_pub = pub_vtrace_weight > 0.0 and not critic_warmup
 
     if timing is not None:
         timing.start()
@@ -997,12 +884,7 @@ def run_chunked_rnad_update(
         t1 = min(t_len, t0 + chunk_steps)
         flat_recs = [rec for t in range(t0, t1) for rec in rollout.steps[t]]
         flat_priv = [p for t in range(t0, t1) for p in rollout.privileged[t]]
-        prepared = _prepare_batch(
-            merge_frame_records_to_obs(flat_recs, include_synergy=bool(model.config.num_syn_bits)),
-            None,
-            model.config,
-            True,
-        )
+        prepared = _prepare_batch(merge_frame_records_to_obs(flat_recs), None, model.config, True)
         w_batch = prepared.world(device)
         a_batch, frame_offs = _pack_record_actions(flat_recs, w_batch, multipath=multipath)
         replays.append(_Replay.pack(flat_recs, frame_offs, device) if multipath else None)
@@ -1015,9 +897,9 @@ def run_chunked_rnad_update(
         timing.stop("learner_merge_pack")
 
     # Phase 1：全轨迹前向（前 eff_keep_k 块逐块隔离 AMP 缓存直接带梯度保留计算图，其余块无梯度前向），
-    # 构建精确 V-trace 目标与 R-NaD 正则化奖励；reg_net 严格保持原活跃子批计算（禁止 A2 切 x_4）。
+    # 构建 V-trace 目标与 R-NaD 正则化奖励，参考网仅对学习帧打分。
     num_chunks = len(chunks)
-    if keep_k_chunks == 0 or policy_card_id_dropout or stage2_compiler is not None:
+    if keep_k_chunks == 0 or policy_card_id_dropout:
         eff_keep_k = 0
     elif keep_k_chunks < 0:
         eff_keep_k = num_chunks
@@ -1030,11 +912,6 @@ def run_chunked_rnad_update(
     curr_v_priv = torch.zeros((t_len, batch), dtype=torch.float32, device=device)
     curr_v_pub = torch.zeros((t_len, batch), dtype=torch.float32, device=device) if use_onpolicy_pub else None
     reg_logp = torch.zeros((t_len, batch), dtype=torch.float32, device=device)
-    bc_logp = (
-        torch.zeros((t_len, batch), dtype=torch.float32, device=device)
-        if (bc_ref_net is not None and bc_kl_weight > 0.0)
-        else None
-    )
 
     try:
         if timing is not None:
@@ -1094,7 +971,7 @@ def run_chunked_rnad_update(
                 boot_privs = [rollout.next_privileged[b] for b in boot_indices]
                 assert all(r is not None for r in boot_recs) and all(p is not None for p in boot_privs)
                 boot_world = adapt_batch(
-                    merge_frame_records_to_obs(boot_recs, include_synergy=bool(model.config.num_syn_bits)),
+                    merge_frame_records_to_obs(boot_recs),
                     device=device,
                     config=model.config,
                 )  # type: ignore[arg-type]
@@ -1140,11 +1017,6 @@ def run_chunked_rnad_update(
                 reg_w = reg_net.encode(w_batch)
                 _, reg_scores = _score_chunk(reg_net, reg_w, a_batch, replay, timing)
                 reg_logp[t0:t1].view(-1)[active_rows] = _selected_logp(reg_scores, replay).float()
-
-                if bc_logp is not None and bc_ref_net is not None:
-                    bc_w = bc_ref_net.encode(w_batch)
-                    _, bc_scores = _score_chunk(bc_ref_net, bc_w, a_batch, replay, timing)
-                    bc_logp[t0:t1].view(-1)[active_rows] = _selected_logp(bc_scores, replay).float()
                 if timing is not None:
                     timing.stop("learner_phase1_reg")
             reference_inputs.clear()
@@ -1279,10 +1151,6 @@ def run_chunked_rnad_update(
         params = [*model.parameters(), *critic.parameters()]
         if zero_grad:
             optimizer.zero_grad(set_to_none=True)
-            if all_pass_optimizer is not None:
-                all_pass_optimizer.zero_grad(set_to_none=True)
-            if consequence_optimizer is not None:
-                consequence_optimizer.zero_grad(set_to_none=True)
 
         raw_active = int(active_mask.sum())
         raw_valid = int(rollout.valid_mask.sum())
@@ -1302,46 +1170,12 @@ def run_chunked_rnad_update(
                 (active_mask_t[t0:t1].reshape(-1)[:, None] & a_batch.valid).float().sum()
                 for t0, t1, _, a_batch, _ in chunks
             )
-        raw_steps_f = float(total_active_steps_t.item()) if isinstance(total_active_steps_t, Tensor) else 0.0
-        dist_world = dist.get_world_size() if (dist.is_available() and dist.is_initialized()) else 1
-        total_paths = float(max(raw_paths, 1))
-
-        if denominator_mode == "global_token_mean" and dist_world > 1:
-            totals = [float(raw_active), float(raw_valid), raw_steps_f]
-            if multipath:
-                totals.append(float(raw_paths))
-            denom_vec = torch.tensor(totals, dtype=torch.float64, device=device)
-            dist.all_reduce(denom_vec, op=dist.ReduceOp.SUM)
-            g_act, g_val, g_steps, *g_paths = denom_vec.tolist()
-            if multipath:
-                total_paths = max(g_paths[0], 1.0) / dist_world
-            total_active: float | int = max(g_act, 1.0) / float(dist_world)
-            total_valid: float | int = max(g_val, 1.0) / float(dist_world)
-            total_active_steps = torch.tensor(max(g_steps, 1.0) / float(dist_world), dtype=torch.float32, device=device)
-        elif denominator_mode == "compat_3shard":
-            local_logical = max(batch / 64.0, 1.0) if batch >= 96 else 1.0
-            compat_scale = (local_logical / float(logical_shards)) * float(dist_world)
-            inv_scale = 1.0 / max(compat_scale, 1e-12)
-            total_active = float(max(raw_active, 1)) * inv_scale
-            total_valid = float(max(raw_valid, 1)) * inv_scale
-            base_steps = (
-                total_active_steps_t.clamp_min(1.0)
-                if isinstance(total_active_steps_t, Tensor)
-                else torch.tensor(1.0, device=device)
-            )
-            total_active_steps = base_steps * inv_scale
-            total_paths *= inv_scale
-        else:
-            total_active = max(raw_active, 1)
-            total_valid = max(raw_valid, 1)
-            total_active_steps = (
-                total_active_steps_t.clamp_min(1.0)
-                if isinstance(total_active_steps_t, Tensor)
-                else torch.tensor(1.0, device=device)
-            )
+        total_paths = max(raw_paths, 1)
+        total_active = max(raw_active, 1)
+        total_valid = max(raw_valid, 1)
+        total_active_steps = total_active_steps_t.clamp_min(1.0)
         chunk_metrics = []
         zero = torch.zeros((), device=device, dtype=torch.float32)
-        loss_pub_value = zero
         delta_l2 = zero
 
         for idx, (t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles)) in enumerate(chunks):
@@ -1349,7 +1183,6 @@ def run_chunked_rnad_update(
             val_flat = valid_mask_t[t0:t1].reshape(-1)
             adv_flat = advantages[t0:t1].reshape(-1)
             vs_flat = vs[t0:t1].reshape(-1)
-            beh_flat = behavior_t[t0:t1].reshape(-1)
             replay = replays[idx]
 
             if use_bf16:
@@ -1363,12 +1196,8 @@ def run_chunked_rnad_update(
                 if idx in saved_chunks:
                     world, logits, scores, v_priv = saved_chunks.pop(idx)
                 else:
-                    if stage2_compiler is None or replay is not None:
-                        world = model.encode(w_batch) if stage2_compiler is None else stage2_compiler.encode(w_batch)
-                        logits, scores = _score_chunk(model, world, a_batch, replay, timing, detach_z)
-                    else:
-                        world, logits = stage2_compiler.forward(w_batch, a_batch.targets)
-                        scores = model.decoder._scores(logits, a_batch, len(world.h))
+                    world = model.encode(w_batch)
+                    logits, scores = _score_chunk(model, world, a_batch, replay, timing, detach_z)
                     # 特权 Critic 始终独立更新（H.detach() + project_cards.detach() 保证公开网零梯度）。
                     p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
                     v_priv = critic(world, p_tok, p_mask).float()
@@ -1387,7 +1216,7 @@ def run_chunked_rnad_update(
                     entropy_sum = scores.entropy.masked_fill(~steps_mask, 0.0).sum()
                     entropy_count = steps_mask.sum()
                 logits_f = logits.float()
-                loss_pol_chunk = loss_z_chunk = loss_l2_chunk = loss_bc_chunk = loss_pub_vt_chunk = gates = zero
+                loss_pol_chunk = loss_z_chunk = loss_l2_chunk = loss_pub_vt_chunk = zero
                 chunk_loss = loss_priv_chunk
 
                 if pub_vtrace_targets is not None:
@@ -1400,43 +1229,27 @@ def run_chunked_rnad_update(
                     chunk_loss = chunk_loss + pub_vtrace_weight * loss_pub_vt_chunk
 
                 if not critic_warmup and active_mask[t0:t1].any():
-                    if policy_mode == "neurd":
-                        centered = logits_f.gather(-1, a_batch.targets[..., None]).squeeze(-1)
-                        centered = centered - logits_f.masked_fill(~legal, 0.0).sum(-1) / legal.sum(-1).clamp_min(1)
-                        score = centered.masked_fill(~steps_mask, 0.0).sum(-1)
-                        if replay is not None:
-                            assert scores.delta is not None
-                            score = (score + scores.delta)[replay.selected]
-                        adv_scaled = (adv_flat / beh_flat.exp().clamp_min(neurd_p_min)).clamp(-neurd_clip, neurd_clip)
-                        gate = act_flat & (
-                            ((adv_scaled > 0) & (score.detach() < neurd_clip))
-                            | ((adv_scaled < 0) & (score.detach() > -neurd_clip))
+                    adv_pg = adv_flat.clamp(-adv_clip, adv_clip) if adv_clip > 0.0 else adv_flat
+                    if neg_prob_floor > 0.0 and replay is not None:
+                        # 先对最终整条路径的概率平滑，选择下标前的归一化梯度仍覆盖所有候选。
+                        floored = torch.logaddexp(
+                            log_pi + math.log1p(-neg_prob_floor), log_pi.new_tensor(math.log(neg_prob_floor))
                         )
-                        loss_pol_chunk = -(score * adv_scaled * gate.float()).sum() / total_active
-                        gates = gate.sum()
+                        eff_log_pi = torch.where(adv_pg < 0.0, floored, log_pi)
+                    elif neg_prob_floor > 0.0:
+                        # 负优势逐步平滑概率下界 log((1 - eps) * p_t + eps)：中高概率区近无偏，
+                        # 当 p_t << eps 时梯度随 p_t 平滑衰减至 0，消除 -log_pi * adv 无下界饱和 logit。
+                        log_keep = math.log(1.0 - neg_prob_floor)
+                        log_floor = math.log(neg_prob_floor)
+                        floored_step = torch.logaddexp(
+                            scores.log_p_t + log_keep,
+                            scores.log_p_t.new_full(scores.log_p_t.shape, log_floor),
+                        )
+                        floored_log_pi = floored_step.masked_fill(~a_batch.valid, 0.0).sum(-1)
+                        eff_log_pi = torch.where(adv_pg < 0.0, floored_log_pi, scores.log_pi)
                     else:
-                        adv_pg = adv_flat.clamp(-adv_clip, adv_clip) if adv_clip > 0.0 else adv_flat
-                        if neg_prob_floor > 0.0 and replay is not None:
-                            # 先对最终整条路径的概率平滑，选择下标前的归一化梯度仍覆盖所有候选。
-                            floored = torch.logaddexp(
-                                log_pi + math.log1p(-neg_prob_floor), log_pi.new_tensor(math.log(neg_prob_floor))
-                            )
-                            eff_log_pi = torch.where(adv_pg < 0.0, floored, log_pi)
-                        elif neg_prob_floor > 0.0:
-                            # 负优势逐步平滑概率下界 log((1 - eps) * p_t + eps)：中高概率区近无偏，
-                            # 当 p_t << eps 时梯度随 p_t 平滑衰减至 0，消除 -log_pi * adv 无下界饱和 logit。
-                            log_keep = math.log(1.0 - neg_prob_floor)
-                            log_floor = math.log(neg_prob_floor)
-                            floored_step = torch.logaddexp(
-                                scores.log_p_t + log_keep,
-                                scores.log_p_t.new_full(scores.log_p_t.shape, log_floor),
-                            )
-                            floored_log_pi = floored_step.masked_fill(~a_batch.valid, 0.0).sum(-1)
-                            eff_log_pi = torch.where(adv_pg < 0.0, floored_log_pi, scores.log_pi)
-                        else:
-                            eff_log_pi = log_pi
-                        loss_pol_chunk = -(eff_log_pi * adv_pg * act_flat.float()).sum() / total_active
-                        gates = act_flat.sum()
+                        eff_log_pi = log_pi
+                    loss_pol_chunk = -(eff_log_pi * adv_pg * act_flat.float()).sum() / total_active
 
                     z_terms = logits_f.masked_fill(~legal, -torch.inf).logsumexp(-1).square()
                     loss_z_chunk = z_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
@@ -1450,17 +1263,11 @@ def run_chunked_rnad_update(
                         chunk_loss = chunk_loss + 1e-4 * penalty
                         delta_l2 = delta_l2 + penalty.detach()
 
-                    if bc_logp is not None and bc_kl_weight > 0.0:
-                        bc_ref_flat = bc_logp[t0:t1].reshape(-1)
-                        diff = log_pi - bc_ref_flat
-                        loss_bc_chunk = (diff.square() * act_flat.float()).sum() / total_active
-
                     chunk_loss = (
                         chunk_loss
                         + loss_pol_chunk
                         + z_weight * loss_z_chunk
                         + logit_l2_weight * loss_l2_chunk
-                        + bc_kl_weight * loss_bc_chunk
                         - entropy_coef * loss_ent_chunk
                     )
                 chunk_metrics.append(
@@ -1471,33 +1278,11 @@ def run_chunked_rnad_update(
                             loss_pub_vt_chunk.detach(),
                             loss_z_chunk.detach(),
                             loss_l2_chunk.detach(),
-                            loss_bc_chunk.detach(),
                             entropy_sum.detach(),
                             entropy_count,
-                            gates,
                         )
                     )
                 )
-
-                # 末块顺带执行一次分层蓄水池密度校正公开价值监督（独立隔离 AMP 权重缓存保证全 k 逐位零误差）。
-                if idx == len(chunks) - 1 and value_sample is not None:
-                    if timing is not None:
-                        timing.stop("learner_phase2_fwd_bwd")
-                        timing.start()
-                    if use_bf16:
-                        torch.clear_autocast_cache()
-                    val_obs = merge_frame_records_to_obs(
-                        value_sample.records, include_synergy=bool(model.config.num_syn_bits)
-                    )
-                    val_world = adapt_batch(val_obs, device=device, config=model.config)
-                    pub_logits = model.encode(val_world).v_pub_logit
-                    loss_pub_value = _public_loss(
-                        pub_logits, value_sample.targets, value_sample.weights, smoothing=pub_value_smoothing
-                    )
-                    chunk_loss = chunk_loss + pub_value_weight * loss_pub_value
-                    if timing is not None:
-                        timing.stop("learner_pub_value")
-                        timing.start()
 
             if use_bf16:
                 torch.clear_autocast_cache()
@@ -1506,49 +1291,6 @@ def run_chunked_rnad_update(
     finally:
         saved_chunks.clear()
 
-    ap_stats = {"loss_all_pass_aux": 0.0, "loss_all_pass_pub_lost": 0.0}
-    ran_all_pass = bool(not critic_warmup and all_pass_head is not None and all_pass_samples and all_pass_weight > 0.0)
-    if ran_all_pass:
-        assert all_pass_head is not None and all_pass_samples is not None
-        all_pass_head.train()
-        ap_loss, ap_stats = compute_all_pass_aux_loss(
-            model,
-            all_pass_head,
-            all_pass_samples,
-            device=device,
-            use_bf16=use_bf16,
-            provably_lost_pub_weight=provably_lost_pub_weight,
-        )
-        (all_pass_weight * ap_loss).backward()
-
-    f_loss = zero
-    ran_consequence = not critic_warmup and bool(consequence_samples) and consequence_weight > 0.0
-    if ran_consequence:
-        assert consequence_head is not None and consequence_samples is not None
-        if timing is not None:
-            timing.stop("learner_phase2_fwd_bwd")
-            timing.start()
-        # 此处行为概率与 V-trace 目标已经固定，F 只向共享的公开主干和独立辅助头反传。
-        consequence_head.train()
-        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
-            f_loss = consequence_loss(
-                model, consequence_head, consequence_samples, shared_scale=consequence_shared_scale
-            )
-        (consequence_weight * f_loss).backward()
-        if timing is not None:
-            timing.stop("learner_consequence")
-            timing.start()
-
-    fk_stats = {"loss_fork_rank": 0.0, "fork_rank_acc": 0.0}
-    if not critic_warmup and fork_samples and fork_rank_weight > 0.0:
-        fk_loss, fk_stats = compute_fork_ranking_loss(
-            model,
-            fork_samples,
-            device=device,
-            use_bf16=use_bf16,
-        )
-        (fork_rank_weight * fk_loss).backward()
-
     if timing is not None:
         timing.stop("learner_phase2_fwd_bwd")
         timing.start()
@@ -1556,49 +1298,22 @@ def run_chunked_rnad_update(
     if step_optimizer:
         sync_distributed_grads(params)
         grad_norm = float(torch.nn.utils.clip_grad_norm_(params, grad_clip, error_if_nonfinite=True))
-        if ran_consequence:
-            assert consequence_head is not None
-            f_params = [p for p in consequence_head.parameters() if p.requires_grad]
-            sync_distributed_grads(f_params)
-            torch.nn.utils.clip_grad_norm_(f_params, grad_clip, error_if_nonfinite=True)
         optimizer.step()
-        if ran_consequence:
-            assert consequence_optimizer is not None
-            consequence_optimizer.step()
-        if ran_all_pass and all_pass_head is not None and all_pass_optimizer is not None:
-            aux_params = [p for p in all_pass_head.parameters() if p.requires_grad]
-            sync_distributed_grads(aux_params)
-            torch.nn.utils.clip_grad_norm_(aux_params, grad_clip, error_if_nonfinite=True)
-            all_pass_optimizer.step()
     if timing is not None:
         timing.stop("grad_sync_optim")
 
-    acc_policy, acc_priv, acc_pub_vt, acc_z, acc_logit_l2, acc_bc_kl, acc_entropy, total_steps_valid, acc_gate = (
+    acc_policy, acc_priv, acc_pub_vt, acc_z, acc_logit_l2, acc_entropy, total_steps_valid = (
         torch.stack(chunk_metrics).double().sum(0).tolist()
     )
-    loss_pub_res = float(loss_pub_value.detach().item()) if value_sample is not None else 0.0
-    if pub_value_mode == "reservoir":
-        loss_pub_val = loss_pub_res
-    elif pub_value_mode == "onpolicy_vtrace":
-        loss_pub_val = acc_pub_vt
-    else:
-        loss_pub_val = acc_pub_vt + loss_pub_res
     mean_entropy = acc_entropy / max(total_steps_valid, 1.0)
     ent_bonus = entropy_coef * mean_entropy if (not critic_warmup and active_mask.any()) else 0.0
-    loss_consequence = float(f_loss.detach()) if ran_consequence else 0.0
     total_loss = (
         acc_policy
         + acc_priv
         + pub_vtrace_weight * acc_pub_vt
-        + pub_value_weight * loss_pub_res
         + z_weight * acc_z
         + logit_l2_weight * acc_logit_l2
-        + bc_kl_weight * acc_bc_kl
         - ent_bonus
-        + all_pass_weight
-        * (ap_stats["loss_all_pass_aux"] + provably_lost_pub_weight * ap_stats["loss_all_pass_pub_lost"])
-        + fork_rank_weight * fk_stats["loss_fork_rank"]
-        + consequence_weight * loss_consequence
     )
     if multipath:
         total_loss += 1e-4 * float(delta_l2)
@@ -1607,17 +1322,10 @@ def run_chunked_rnad_update(
         "loss_total": total_loss,
         "loss_policy": acc_policy,
         "loss_v_priv": acc_priv,
-        "loss_v_pub": loss_pub_val,
+        "loss_v_pub": acc_pub_vt,
         "loss_v_pub_vtrace": acc_pub_vt,
-        "loss_v_pub_reservoir": loss_pub_res,
-        "loss_all_pass_aux": ap_stats["loss_all_pass_aux"],
-        **({"loss_consequence_aux": loss_consequence} if consequence_head is not None else {}),
-        "loss_all_pass_pub_lost": ap_stats["loss_all_pass_pub_lost"],
-        "loss_fork_rank": fk_stats["loss_fork_rank"],
-        "fork_rank_acc": fk_stats["fork_rank_acc"],
         "z_loss": acc_z,
         "logit_l2": acc_logit_l2,
-        "bc_kl": acc_bc_kl,
         "entropy": mean_entropy,
         "kl_to_reg": kl_to_reg,
         "ess": ess,
@@ -1646,8 +1354,5 @@ def run_chunked_rnad_update(
         "vtrace_clip_rate": vtrace_clip,
         "vtrace_adv_mass_lost": vtrace_mass_lost,
         "log_ratio_clip_rate": log_ratio_clip_rate,
-        "neurd_gate_rate": acc_gate / max(raw_active, 1),
         "pre_clip_grad_norm": grad_norm,
-        "value_ess": float(value_sample.ess) if value_sample is not None else 0.0,
-        "value_max_weight": float(value_sample.max_weight) if value_sample is not None else 0.0,
     }

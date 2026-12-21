@@ -45,20 +45,13 @@ def _vector(x, ref: Tensor, dtype=torch.float32) -> Tensor:
     return result
 
 
-def _public_loss(logits: Tensor, targets, weights, *, smoothing: float = 0.0) -> Tensor:
+def _public_loss(logits: Tensor, targets, *, smoothing: float = 0.0) -> Tensor:
     targets = _vector(targets, logits)
     if torch.any((targets < 0) | (targets > 1)):
         raise ValueError("public outcomes must be probabilities")
     if smoothing:
         targets = targets * (1.0 - smoothing) + 0.5 * smoothing
-    terms = F.binary_cross_entropy_with_logits(logits.float(), targets, reduction="none")
-    if weights is not None:
-        weights = _vector(weights, logits)
-        if (weights < 0).any():
-            raise ValueError("negative sampling weight")
-        terms = terms * weights
-    # 自归一化会改变有限批次的期望，始终按样本数求平均。
-    return terms.mean()
+    return F.binary_cross_entropy_with_logits(logits.float(), targets)
 
 
 def _result(policy, public, private, entropy, z_loss, z_weight, **diagnostics) -> TrainingLoss:
@@ -112,7 +105,7 @@ def compute_v4_bc_loss(
     if (probs < 0).any() or not torch.allclose(mass, torch.ones_like(mass), rtol=0, atol=1e-5):
         raise ValueError("expected one normalized teacher distribution per frame")
     policy = -(probs * scores.log_pi).sum() / scores.num_frames
-    public = _public_loss(world.v_pub_logit, outcomes, None)
+    public = _public_loss(world.v_pub_logit, outcomes)
     entropy = (scores.entropy.sum(-1) * probs).sum() / (scores.valid.sum(-1) * probs).sum()
     return _result(policy, public, policy.new_zeros(()), entropy, scores.z_loss, z_weight)
 
@@ -236,7 +229,7 @@ def compute_v4_bc_loss_from_actions(
         raw_targets * (1.0 - value_smoothing) + 0.5 * value_smoothing if value_smoothing > 0.0 else raw_targets
     )
     if value_mask is None:
-        public_bce = _public_loss(world.v_pub_logit, train_targets, None)
+        public_bce = _public_loss(world.v_pub_logit, train_targets)
     else:
         vmask = _vector(value_mask, world.v_pub_logit, dtype=torch.bool)
         if vmask.any():
@@ -455,20 +448,16 @@ def compute_v4_rnad_loss(
     private_roles: Tensor | None = None,
     policy_mask: Tensor | None = None,
     bootstrap: float = 0.0,
-    value_batch: WorldBatch | None = None,
-    value_targets: Tensor | None = None,
-    value_weights: Tensor | None = None,
-    policy_mode: str = "vtrace_pg",
+    pub_vtrace_weight: float = 0.5,
+    pub_value_smoothing: float = 0.03,
     eta: float = 0.2,
     rho_bar: float = 1.0,
     c_bar: float = 1.0,
     gamma: float = 1.0,
-    neurd_clip: float = 2.0,
-    neurd_p_min: float = 0.05,
     z_weight: float = 1e-4,
     measure_grad_metrics: bool = True,
 ) -> TrainingLoss:
-    """按完整动作计算 R-NaD 奖励、特权 V-trace 与密度校正公开 BCE
+    """按完整动作计算 R-NaD 奖励、特权 V-trace 与同流公开价值损失
 
     Args:
         model: 待更新的公开模型。
@@ -486,16 +475,12 @@ def compute_v4_rnad_loss(
         private_roles: 可选的槽类型、归属与次序。
         policy_mask: 历史对手动作设为假，保留转移且比率取一。
         bootstrap: 截断时最后行动席视角的后继估值。
-        value_batch: 单独抽取的蓄水池公开帧。
-        value_targets: 公开胜率标签。未另采样时可缺省，按无正则的轨迹回报监督。
-        value_weights: 目标与采样概率之比。
-        policy_mode: vtrace_pg 或 neurd。
+        pub_vtrace_weight: 同流公开胜率监督权重。
+        pub_value_smoothing: 向 0.5 平滑公开胜率标签的比例。
         eta: 冻结策略奖励正则强度。
         rho_bar: 完整决策的重要度上界。
         c_bar: V-trace 跟踪上界。
         gamma: 折扣。
-        neurd_clip: 逆概率优势及中心化分数门控阈值。
-        neurd_p_min: NeuRD 的行为概率下界。
         z_weight: 有效策略步配分函数平方惩罚系数。
         measure_grad_metrics: 是否额外反传编码器以统计策略/公开价值梯度范数与余弦。
 
@@ -503,14 +488,12 @@ def compute_v4_rnad_loss(
         可分开验证梯度隔离的联合损失及训练指标。
 
     Raises:
-        ValueError: 策略模式、路径、轨迹或标签不合法。
+        ValueError: 价值参数、路径、轨迹或标签不合法。
     """
-    if policy_mode not in {"vtrace_pg", "neurd"} or neurd_clip <= 0 or not 0 < neurd_p_min <= 1:
-        raise ValueError("invalid policy mode or NeuRD configuration")
+    if not math.isfinite(pub_vtrace_weight) or pub_vtrace_weight < 0 or not 0 <= pub_value_smoothing <= 1:
+        raise ValueError("invalid public V-trace weight or smoothing")
     if not np.all(np.diff(sequence_offsets) == 1):
         raise ValueError("R-NaD requires exactly one sampled complete action per decision")
-    if value_batch is not None and value_targets is None:
-        raise ValueError("sampled public frames require corresponding outcome labels")
     world = model.encode(batch)
     actions = ActionBatch.pack(world, sequences, sequence_offsets, masks)
     logits = model.decoder(world.h, world.valid, None if actions.aligned else actions.frames, actions.targets)
@@ -549,30 +532,28 @@ def compute_v4_rnad_loss(
         c_bar=c_bar,
     )
     loss_priv = F.smooth_l1_loss(v_priv, vs)
-    if value_targets is None:
-        # 仅从公开终局奖励回算监督，不向公开价值头蒸馏特权预测。
-        zero = torch.zeros_like(reward)
-        returns, _ = decision_vtrace(zero, zero, reward, zero, terminal, batch.scope[:, 0], bootstrap=bootstrap)
-        value_targets = (returns.clamp(-1, 1) + 1) / 2
-    pub_logits = world.v_pub_logit if value_batch is None else model.encode(value_batch).v_pub_logit
-    loss_pub = _public_loss(pub_logits, value_targets, value_weights)
+    # 公开胜率只使用公开基线和原始终局奖励，不带特权残差或策略惩罚。
+    public_values = 2.0 * world.v_pub_logit.detach().float().sigmoid() - 1.0
+    returns, _ = decision_vtrace(
+        target,
+        behavior,
+        reward,
+        public_values,
+        terminal,
+        batch.scope[:, 0],
+        bootstrap=bootstrap,
+        gamma=gamma,
+        rho_bar=rho_bar,
+        c_bar=c_bar,
+    )
+    targets = (returns.clamp(-1, 1) + 1) / 2
+    loss_pub = pub_vtrace_weight * _public_loss(world.v_pub_logit, targets, smoothing=pub_value_smoothing)
     legal = actions.legal
     steps = active[:, None] & actions.valid
     logits_f = logits.float()
     z_loss = logits_f.masked_fill(~legal, -torch.inf).logsumexp(-1)[steps].square().mean()
     entropy = scores.entropy[steps].mean()
-    gate = active
-    score = logp
-    if policy_mode == "neurd":
-        # 每个前缀先在原生合法候选上居中，然后沿唯一规范路径求和。逆概率只使用一次整条 μ。
-        centered = logits_f.gather(-1, actions.targets[..., None]).squeeze(-1)
-        centered = centered - logits_f.masked_fill(~legal, 0).sum(-1) / legal.sum(-1)
-        score = centered.masked_fill(~steps, 0).sum(-1)
-        advantages = (advantages / behavior.exp().clamp_min(neurd_p_min)).clamp(-neurd_clip, neurd_clip)
-        gate = active & (
-            ((advantages > 0) & (score.detach() < neurd_clip)) | ((advantages < 0) & (score.detach() > -neurd_clip))
-        )
-    policy = -(score * advantages * gate).sum() / active.sum()
+    policy = -(logp * advantages * active).sum() / active.sum()
     grad_metrics = _gradient_metrics(model, policy, loss_pub) if measure_grad_metrics else {}
     return _result(
         policy,
@@ -585,6 +566,5 @@ def compute_v4_rnad_loss(
         ess=ess,
         # 统计时排除 FP32 分批推理与重算的舍入抖动，递推仍精确应用 rho_bar。
         vtrace_clip_rate=(log_rho > math.log(rho_bar) + 1e-6).float().mean(),
-        neurd_gate_rate=gate.float().sum() / active.sum(),
         **grad_metrics,
     )

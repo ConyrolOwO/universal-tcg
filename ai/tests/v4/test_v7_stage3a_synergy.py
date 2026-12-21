@@ -1,12 +1,13 @@
-"""V7 阶段 3A.2 · 轨 A `feat4.1` 纯 CPU 门禁（F0 隐私、F1 单 A / A+B 零漂移、梯度流、专精与续训）。"""
+"""历史 feat4.1 模型离线隐私、零漂移、专精和评测门禁。"""
 
 from __future__ import annotations
 
 import copy
 import json
+import multiprocessing
 import os
 import sys
-from dataclasses import replace
+from concurrent.futures import ProcessPoolExecutor
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -15,23 +16,17 @@ import numpy as np
 import pytest
 import torch
 
-os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
-
 from tcg_ai.contracts import compute_card_ids_sha256, compute_file_sha256
 from tcg_ai.embeddings import load_aligned_card_features
-from tcg_ai.v4 import PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
+from tcg_ai.v4 import V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.v4.checkpoint import (
     build_v4_model_from_safetensors,
     save_v4_inference_safetensors,
     warm_start_with_new_modules,
 )
 from tcg_ai.v4.diagnostics.chain_frames import action_names, split_paths
-from tcg_ai.v4.training import stage2_runner as runner
 from tcg_ai.v4.training import v6_adapter as va
-from tcg_ai.v4.training.exploration import ChainDiagnostics
-from tcg_ai.v4.training.reservoir import compact_public_record
 from tcg_ai.v4.training.runtime import ROOT, bridge
-from tcg_ai.v4.training.stage2_runner import CompiledSnapshotCache, RolloutBatch, run_chunked_rnad_update
 
 CASES = json.loads((Path(__file__).parent / "fixtures/v7_transitions.json").read_text(encoding="utf-8"))
 DEFAULT_SIDECAR = ROOT / "target/v7-1a/riftbound_v136_tournament-validation.synergy.bin"
@@ -98,15 +93,22 @@ def _score_model(
     return logp, joint, world.v_pub_logit
 
 
-def _gradient_norm(module: torch.nn.Module) -> float:
-    grads = [p.grad for p in module.parameters() if p.grad is not None]
-    assert grads and all(g.isfinite().all() for g in grads)
-    return float(sum(float(g.norm()) for g in grads))
+def _run_cpu_gate(monkeypatch, gate, *args):
+    # CUDA 一旦初始化就不能再通过环境变量可靠地屏蔽。只在新进程执行纯 CPU 门禁。
+    with monkeypatch.context() as env:
+        env.setenv("CUDA_VISIBLE_DEVICES", "-1")
+        with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as executor:
+            executor.submit(gate, *args).result()
+
+
+def test_f0_hidden_world_permutations_and_closed_deck_swap(pack_path, decks_dir, tmp_path, monkeypatch):
+    """在独立 CPU 进程核对 17 个暗区世界及闭表换牌的特征和模型输出逐位一致"""
+    _run_cpu_gate(monkeypatch, _check_f0, pack_path, decks_dir, tmp_path)
 
 
 @torch.no_grad()
-def test_f0_hidden_world_permutations_and_closed_deck_swap(ext, pack_path, decks_dir, tmp_path):
-    """F0 隐私门禁：17 个暗区世界置换与闭表更换对手构筑下协同特征及模型输出最大绝对差严格为 0"""
+def _check_f0(pack_path, decks_dir, tmp_path):
+    ext = bridge(training=True)
     assert not torch.cuda.is_available()
     sidecar = _sidecar_path()
 
@@ -336,114 +338,6 @@ def test_f1_armb_zero_drift_single_a_and_stacked_ab(ext, pack_path, decks_dir, p
 
 
 @pytest.mark.parametrize("with_transition", [False, True])
-def test_three_step_cpu_rnad_gradient_flow_a_and_ab(ext, pack_path, decks_dir, monkeypatch, with_transition):
-    """3 步纯 CPU R-NaD 训练：验证单 A 与 A+B 下每层 syn_bias 与 syn_film 梯度非零、有限且正常更新"""
-    monkeypatch.syspath_prepend(str(ROOT / "ai/scripts/v4"))
-    train = import_module("train_v4_stage2_rnad")
-    sidecar = _sidecar_path()
-
-    torch.manual_seed(913 + int(with_transition))
-    env = ext.Feat4EnvPool(
-        pack_path,
-        decks_dir,
-        2,
-        known_to_viewer=True,
-        enable_privileged=True,
-        enable_synergy=True,
-        synergy_sidecar=str(sidecar),
-        enable_transition=with_transition,
-    )
-    env.reset([(14, 31, seed) for seed in (1, 2)], first_seat=0)
-    for wire in CASES["yi"]["history"]:
-        assert env.step([(0, wire), (1, wire)]) == [None, None]
-    batch = _observe_synergy_batch(env, [0, 1])
-    assert int(np.count_nonzero(batch["observation"]["syn_bitmask_u16"])) > 0
-    assert int(np.count_nonzero(batch["observation"]["syn_bitmask_u16"] & NOW_BIT)) > 0
-    assert float(np.count_nonzero(batch["observation"]["syn_entity_scalars"])) > 0
-
-    cfg = V4ModelConfig.tiny(
-        num_syn_bits=16,
-        syn_entity_scalars=5,
-        transition_dim=28 if with_transition else 0,
-        d_model=32,
-        d_ff=64,
-        nhead=4,
-        encoder_layers=2,
-        decoder_layers=1,
-    )
-    model = V4Model(cfg, torch.randn(len(env.card_ids) + 2, 16)).eval()
-    reference = copy.deepcopy(model).requires_grad_(False)
-    critic = PrivilegedCritic(cfg)
-    opt = torch.optim.AdamW([*model.parameters(), *critic.parameters()], lr=1e-3)
-    generator = torch.Generator().manual_seed(928)
-
-    priv = env.observe_privileged_for_slots([0, 1], 4)
-    private = np.split(priv["cards"], priv["offsets"][1:-1].astype(int))
-
-    for update in range(1, 4):
-        model.eval()
-        choices, errors = train._select_group_actions(
-            env,
-            model,
-            [0, 1],
-            is_learner_group=True,
-            temperature=1.0,
-            epsilon_chain=0.0,
-            limit=4096,
-            beam_width=4,
-            device=torch.device("cpu"),
-            use_bf16=False,
-            diagnostics=ChainDiagnostics(),
-            torch_rng=generator,
-        )
-        assert not errors
-        decisions = [choices[0], choices[1]]
-        records = [d[0] for d in decisions]
-        for rec in records:
-            assert rec.syn_bitmask_u16 is not None and rec.syn_entity_scalars is not None
-            assert compact_public_record(rec).syn_bitmask_u16 is not None
-        rollout = RolloutBatch(
-            steps=[records],
-            privileged=[private],
-            behavior_logp=np.array([[d[1] for d in decisions]], dtype=np.float32),
-            rewards=np.array([[1.0, -1.0]], dtype=np.float32),
-            done=np.ones((1, 2), dtype=bool),
-            actors=np.zeros((1, 2), dtype=np.int64),
-            policy_mask=np.ones((1, 2), dtype=bool),
-            valid_mask=np.ones((1, 2), dtype=bool),
-            next_records=[None, None],
-            next_privileged=[None, None],
-            next_actors=np.zeros(2, dtype=np.int64),
-            next_valid=np.zeros(2, dtype=bool),
-        )
-        metrics = run_chunked_rnad_update(
-            model,
-            reference,
-            critic,
-            opt,
-            rollout,
-            device=torch.device("cpu"),
-            chunk_steps=1,
-            update=update,
-            keep_k_chunks=0 if update == 1 else -1,
-            entropy_coef=0.005,
-            pub_value_weight=0.25,
-            detach_z=with_transition and update == 1,
-        )
-        assert np.isfinite(metrics["loss_total"])
-        for layer in model.encoder.layers:
-            assert _gradient_norm(layer.syn_bias) > 0.0
-        assert _gradient_norm(model.encoder.tokens.syn_film) > 0.0
-        if with_transition:
-            assert _gradient_norm(model.decoder.reranker.out) > 0.0
-
-    assert all(layer.syn_bias.weight.count_nonzero() > 0 for layer in model.encoder.layers)
-    assert model.encoder.tokens.syn_film.weight.count_nonzero() > 0
-    assert all(layer.syn_bias.weight.count_nonzero() == 0 for layer in reference.encoder.layers)
-    assert reference.encoder.tokens.syn_film.weight.count_nonzero() == 0
-
-
-@pytest.mark.parametrize("with_transition", [False, True])
 def test_v6_adapter_specialist_roundtrip_a_and_ab(ext, pack_path, decks_dir, tmp_path, with_transition):
     """v6_adapter 专精闭环：单 A 与 A+B 下 LoRA + syn_bias + syn_film 联合训练、增量存取与原位合并逐位一致"""
     sidecar = _sidecar_path()
@@ -521,143 +415,8 @@ def test_v6_adapter_specialist_roundtrip_a_and_ab(ext, pack_path, decks_dir, tmp
                 assert torch.equal(a, z)
 
 
-def test_stage2_full_checkpoint_upgrade_and_resume(tmp_path, pack_path, decks_dir, monkeypatch):
-    """Stage 2 完整断点：feat4 -> feat4.1 升级、feat4.1 跨进程续训及 feat4.1 -> feat4.1+trans28.v1 叠加升级"""
-    monkeypatch.syspath_prepend(str(ROOT / "ai/scripts/v4"))
-    train = import_module("train_v4_stage2_rnad")
-    sidecar = _sidecar_path()
-    small_cfg = V4ModelConfig.tiny(
-        d_model=32,
-        nhead=4,
-        d_ff=64,
-        encoder_layers=1,
-        decoder_layers=1,
-        card_id_dropout=0.0,
-    )
-    monkeypatch.setattr(train, "_build_config", lambda tier: small_cfg)
-
-    collect_orig = train._collect_unroll
-    update_orig = train.run_chunked_rnad_update
-    step_state: dict[str, Any] = {"step": 0, "prev_ckpt": None}
-
-    def _collect(*args, **kwargs):
-        rollout, stats = collect_orig(*args, **kwargs)
-        assert stats["error_games"] == 0 and stats["cap_games"] == 0
-        if step_state["step"] in (1, 2):
-            kwargs["online_ap_pool"].add(
-                game_id=100 + step_state["step"],
-                obs=runner.merge_frame_records_to_obs(
-                    [rollout.steps[0][0]],
-                    include_synergy=step_state["step"] >= 2,
-                ),
-                status=1,
-                opp_lethal=True,
-                own_lethal=False,
-                provably_lost_public=False,
-                score_swing=0.0,
-                own_score=6,
-                opp_score=7,
-            )
-        if step_state["step"] >= 2:
-            for row in rollout.steps:
-                for rec in row:
-                    assert rec.syn_bitmask_u16 is not None and rec.syn_entity_scalars is not None
-        return rollout, stats
-
-    def _update(model, reg_net, critic, optimizer, rollout, **kwargs):
-        u = step_state["step"]
-        prev = step_state["prev_ckpt"]
-        if u == 2:
-            assert prev is not None
-            assert all(layer.syn_bias.weight.count_nonzero() == 0 for layer in model.encoder.layers)
-            assert model.encoder.tokens.syn_film.weight.count_nonzero() == 0
-            syn_groups = [g for g in optimizer.param_groups if g.get("name") == "synergy"]
-            assert len(syn_groups) == 1 and syn_groups[0]["lr"] == pytest.approx(3.0 * optimizer.param_groups[0]["lr"])
-        elif u == 3:
-            assert prev is not None
-            syn_groups = [g for g in optimizer.param_groups if g.get("name") == "synergy"]
-            assert len(syn_groups) == 1 and syn_groups[0]["lr"] == pytest.approx(1.0 * optimizer.param_groups[0]["lr"])
-            for k, tensor in prev["model"].items():
-                torch.testing.assert_close(model.state_dict()[k], tensor, atol=0, rtol=0)
-        elif u == 4:
-            names = [g.get("name", "backbone") for g in optimizer.param_groups]
-            assert "synergy" in names and "reranker" in names
-        return update_orig(model, reg_net, critic, optimizer, rollout, **kwargs)
-
-    monkeypatch.setattr(train, "_collect_unroll", _collect)
-    monkeypatch.setattr(train, "run_chunked_rnad_update", _update)
-
-    for u in range(1, 5):
-        step_state["step"] = u
-        out = tmp_path / f"u{u}"
-        argv = [
-            train.__file__,
-            "--device",
-            "cpu",
-            "--pack",
-            pack_path,
-            "--decks",
-            decks_dir,
-            "--out-dir",
-            str(out),
-            "--tier",
-            "tiny" if u == 1 else "auto",
-            "--total-updates",
-            str(u),
-            "--num-envs",
-            "2",
-            "--unroll-steps",
-            "4",
-            "--learner-chunk-steps",
-            "2",
-            "--disable-league",
-            "--online-all-pass",
-            "--all-pass-interval",
-            "1",
-            "--all-pass-aux-weight",
-            "0.25",
-            "--online-all-pass-min-ready",
-            "1",
-            "--all-pass-batch",
-            "1",
-        ]
-        if u >= 2:
-            argv.extend(
-                [
-                    "--resume",
-                    str(tmp_path / f"u{u - 1}/latest.pt"),
-                    "--enable-synergy",
-                    "--synergy-sidecar",
-                    str(sidecar),
-                    "--syn-warmup-updates",
-                    "1",
-                ]
-            )
-        if u == 4:
-            argv.extend(["--enable-transition", "--reranker-warmup-updates", "1"])
-        monkeypatch.setattr(sys, "argv", argv)
-        train.main()
-        ckpt = torch.load(out / "latest.pt", map_location="cpu", weights_only=False)
-        if u == 2:
-            assert ckpt["feature_set"] == ["feat4", "feat4.1"]
-            assert ckpt["syn_origin"] == 1
-            assert ckpt["synergy_sidecar_sha256"] == compute_file_sha256(sidecar)
-            assert ckpt["parent_sha256"] == compute_file_sha256(tmp_path / "u1/latest.pt")
-        elif u == 3:
-            assert ckpt["feature_set"] == ["feat4", "feat4.1"]
-            assert ckpt["syn_origin"] == 1
-            assert ckpt.get("rank_pools") and len(ckpt["rank_pools"][0]) > 0
-        elif u == 4:
-            assert ckpt["feature_set"] == ["feat4", "feat4.1", "trans28.v1"]
-            assert ckpt["syn_origin"] == 1 and ckpt["reranker_origin"] == 3
-            assert ckpt["parent_sha256"] == compute_file_sha256(tmp_path / "u3/latest.pt")
-        step_state["prev_ckpt"] = ckpt
-
-
-def test_frozen_opponent_skips_synergy_and_permute_seed_determinism(ext, pack_path, decks_dir, tmp_path, monkeypatch):
-    """验证零协同权重冻结对手跳过动态建边逐位等价，以及 E3 synergy_permute_seed 确定性与对照差异"""
-    monkeypatch.syspath_prepend(str(ROOT / "ai/scripts/v4"))
-    train = import_module("train_v4_stage2_rnad")
+def test_bridge_synergy_switch_and_permutation(ext, pack_path, decks_dir):
+    """验证离线评测可控制协同通道，排列种子只改变协同边"""
     sidecar = _sidecar_path()
 
     env = ext.Feat4EnvPool(
@@ -678,58 +437,6 @@ def test_frozen_opponent_skips_synergy_and_permute_seed_determinism(ext, pack_pa
     assert "syn_bitmask_u16" not in without_syn["observation"]
     assert "syn_entity_scalars" not in without_syn["observation"]
     np.testing.assert_array_equal(with_syn["sequences"]["symbols"], without_syn["sequences"]["symbols"])
-
-    table = torch.randn(len(env.card_ids) + 2, 16)
-    cfg0 = V4ModelConfig.tiny(d_model=32, d_ff=64, nhead=4, encoder_layers=1, decoder_layers=1)
-    cfg_syn = replace(cfg0, num_syn_bits=16, syn_entity_scalars=5)
-    model_zero = V4Model(cfg_syn, table).eval()
-    assert not train._model_has_active_synergy(model_zero)
-
-    def _run_opp(compute_synergy: bool):
-        gen = torch.Generator().manual_seed(4321)
-        choices, errs = train._select_group_actions(
-            env,
-            model_zero,
-            [0, 1],
-            is_learner_group=False,
-            temperature=1.0,
-            epsilon_chain=0.0,
-            limit=4096,
-            beam_width=4,
-            device=torch.device("cpu"),
-            use_bf16=False,
-            diagnostics=ChainDiagnostics(),
-            torch_rng=gen,
-            compute_synergy=compute_synergy,
-        )
-        assert not errs
-        return choices
-
-    c_on = _run_opp(True)
-    c_off = _run_opp(False)
-    for slot in (0, 1):
-        r_on, lp_on, vp_on, cr_on = c_on[slot]
-        r_off, lp_off, vp_off, cr_off = c_off[slot]
-        assert r_off.syn_bitmask_u16 is None and r_off.syn_entity_scalars is None
-        np.testing.assert_array_equal(r_on.path_symbols, r_off.path_symbols)
-        assert lp_on == lp_off and vp_on == vp_off and cr_on == cr_off
-
-    hashes = {"card_ids_sha256": "aa" * 32, "embedding_sha256": "bb" * 32}
-    p_legacy = tmp_path / "legacy.safetensors"
-    p_zero = tmp_path / "zero_syn.safetensors"
-    p_active = tmp_path / "active_syn.safetensors"
-    save_v4_inference_safetensors(p_legacy, V4Model(cfg0, table).eval(), **hashes)
-    save_v4_inference_safetensors(p_zero, model_zero, **hashes)
-    model_active = copy.deepcopy(model_zero)
-    with torch.no_grad():
-        model_active.encoder.layers[0].syn_bias.weight.fill_(0.05)
-    assert train._model_has_active_synergy(model_active)
-    save_v4_inference_safetensors(p_active, model_active, **hashes)
-
-    cache = CompiledSnapshotCache(cfg_syn, table, torch.device("cpu"), metadata=hashes)
-    assert not cache.snapshot_uses_synergy("legacy", p_legacy)
-    assert not cache.snapshot_uses_synergy("zero", p_zero)
-    assert cache.snapshot_uses_synergy("active", p_active)
 
     # E3 synergy_permute_seed：同种逐位一致，异种与原版协同边显著不同但原生观测与合法动作逐位不变。
     def _perm_batch(seed_val: int | None):
@@ -810,8 +517,12 @@ def test_eval_v6_e5_gate_supports_a_and_ab(ext, pack_path, decks_dir, monkeypatc
         assert res["summary"]["total_certified_pairs"] >= 40
 
 
-def test_cpu_interleaved_4_mode_benchmark_smoke(pack_path, decks_dir):
+def test_cpu_interleaved_4_mode_benchmark_smoke(pack_path, decks_dir, monkeypatch):
     """验证 4 模式（off / A_only / B_only / A_plus_B）交错吞吐测绘脚本锁步一致性与占比折算逻辑"""
+    _run_cpu_gate(monkeypatch, _check_interleaved_benchmark, pack_path, decks_dir)
+
+
+def _check_interleaved_benchmark(pack_path, decks_dir):
     from scripts.v7 import bench_v7_3a_cpu as bench
 
     report = bench.run_interleaved_benchmark(
@@ -833,7 +544,7 @@ def test_cpu_interleaved_4_mode_benchmark_smoke(pack_path, decks_dir):
 
 
 def generate_f0_f1_report(out_path: Path) -> dict[str, Any]:
-    """实跑阶段 3A.2 F0/F1/梯度/专精门禁并将精确数值摘要写入 JSON 报告
+    """运行历史协同模型 F0 隐私与 F1 零漂移门禁并记录数值摘要
 
     Args:
         out_path: 输出 `f0_f1_report.json` 路径。
@@ -1009,84 +720,6 @@ def generate_f0_f1_report(out_path: Path) -> dict[str, Any]:
             f1_ab_fp32 = _max_diffs(parent_b, child_ab, False)
             f1_ab_bf16 = _max_diffs(parent_b, child_ab, True)
 
-        # 3) 3-step pure CPU gradient norms on tiny warm-started child_a
-        grad_env = ext.Feat4EnvPool(
-            str(pack_path),
-            str(decks_dir),
-            2,
-            known_to_viewer=True,
-            enable_privileged=True,
-            enable_synergy=True,
-            synergy_sidecar=str(sidecar),
-        )
-        grad_env.reset([(14, 31, 1), (14, 31, 2)], first_seat=0)
-        for wire in CASES["yi"]["history"]:
-            grad_env.step([(0, wire), (1, wire)])
-        sys.path.insert(0, str(ROOT / "ai/scripts/v4"))
-        train_mod = import_module("train_v4_stage2_rnad")
-        learner = copy.deepcopy(child_a)
-        reg_ref = copy.deepcopy(child_a).requires_grad_(False)
-        crit = PrivilegedCritic(learner.config)
-        opt = torch.optim.AdamW([*learner.parameters(), *crit.parameters()], lr=1e-3)
-        gen = torch.Generator().manual_seed(928)
-        priv = grad_env.observe_privileged_for_slots([0, 1], 4)
-        private = np.split(priv["cards"], priv["offsets"][1:-1].astype(int))
-        grad_history = []
-        for u in range(1, 4):
-            learner.eval()
-            choices, errs = train_mod._select_group_actions(
-                grad_env,
-                learner,
-                [0, 1],
-                is_learner_group=True,
-                temperature=1.0,
-                epsilon_chain=0.0,
-                limit=4096,
-                beam_width=4,
-                device=torch.device("cpu"),
-                use_bf16=False,
-                diagnostics=ChainDiagnostics(),
-                torch_rng=gen,
-            )
-            assert not errs
-            decs = [choices[0], choices[1]]
-            roll = RolloutBatch(
-                steps=[[d[0] for d in decs]],
-                privileged=[private],
-                behavior_logp=np.array([[d[1] for d in decs]], dtype=np.float32),
-                rewards=np.array([[1.0, -1.0]], dtype=np.float32),
-                done=np.ones((1, 2), dtype=bool),
-                actors=np.zeros((1, 2), dtype=np.int64),
-                policy_mask=np.ones((1, 2), dtype=bool),
-                valid_mask=np.ones((1, 2), dtype=bool),
-                next_records=[None, None],
-                next_privileged=[None, None],
-                next_actors=np.zeros(2, dtype=np.int64),
-                next_valid=np.zeros(2, dtype=bool),
-            )
-            run_chunked_rnad_update(
-                learner,
-                reg_ref,
-                crit,
-                opt,
-                roll,
-                device=torch.device("cpu"),
-                chunk_steps=1,
-                update=u,
-                keep_k_chunks=-1,
-                entropy_coef=0.005,
-                pub_value_weight=0.25,
-            )
-            grad_history.append(
-                {
-                    "step": u,
-                    "syn_bias_grad_norms": [
-                        round(float(layer.syn_bias.weight.grad.norm().item()), 8) for layer in learner.encoder.layers
-                    ],
-                    "syn_film_grad_norm": round(float(learner.encoder.tokens.syn_film.weight.grad.norm().item()), 8),
-                }
-            )
-
     report = {
         "schema": "v7-stage3a-f0-f1-gate/1",
         "cuda_available": torch.cuda.is_available(),
@@ -1144,25 +777,15 @@ def generate_f0_f1_report(out_path: Path) -> dict[str, Any]:
                 for d in (f1_a_fp32, f1_a_bf16, f1_ab_fp32, f1_ab_bf16)
             ),
         },
-        "gradient_flow_3_steps_cpu": {
-            "steps": grad_history,
-            "passed": all(
-                all(v > 0.0 for v in row["syn_bias_grad_norms"]) and row["syn_film_grad_norm"] > 0.0
-                for row in grad_history
-            ),
-        },
     }
-    report["all_passed"] = bool(
-        report["f0_privacy_gate"]["passed"]
-        and report["f1_zero_drift_gate"]["passed"]
-        and report["gradient_flow_3_steps_cpu"]["passed"]
-    )
+    report["all_passed"] = report["f0_privacy_gate"]["passed"] and report["f1_zero_drift_gate"]["passed"]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
     return report
 
 
 if __name__ == "__main__":
+    os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else (ROOT / "target/v7-3a/f0_f1_report.json")
     summary = generate_f0_f1_report(target)
     print(json.dumps(summary, indent=2, ensure_ascii=False))

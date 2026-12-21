@@ -3,9 +3,9 @@
 核心契约：
 1. 冻结通用母本公开主干与特权评论器主干，挂载零初始化秩 8/16 LoRA 旁路；
 2. 强制核验第 0 步与合并导出相对母本在 `v_pub_logit` 与 `log_pi` 上逐位零误差（`max_error == 0`）；
-3. 支持从同节点完整 Stage 2 断点（如 `armB_tiny_route/latest.pt`）继承已预热 `PrivilegedCritic` 与 `AllPassAuxHead`；
+3. 从同节点完整 Stage 2 断点继承已预热的特权评论器，按同流 V-trace 目标学习公开价值；
 4. 单活跃对手 64 局整块轮换 50/30/20 混合池（50% 冻结母本 + 30% 同牌专精历史 + 20% 冻结早期锚点，硬拦截留出集）；
-5. 默认开启 Learner 单遍主网留图（`--keep-k-chunks -1`）、`D1` 纯评分剪枝与延后 `v_probs` D2H，
+5. 默认开启 Learner 单遍主网留图（`--keep-k-chunks -1`）和 `D1` 纯评分剪枝，
    支持 `--max-wall-seconds` 等算力分段推进与 `--resume-delta` 增量断点续训。
 """
 
@@ -46,10 +46,8 @@ from tcg_ai.v4.checkpoint import (
 )
 from tcg_ai.v4.inference import transition_inputs
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
-from tcg_ai.v4.training import ChainDiagnostics, ValueReservoir
+from tcg_ai.v4.training import ChainDiagnostics
 from tcg_ai.v4.training import v6_adapter as adapter
-from tcg_ai.v4.training.aux_heads import AllPassAuxHead
-from tcg_ai.v4.training.chain_supervision import OnlineAllPassPool
 from tcg_ai.v4.training.distributed import broadcast_modules, cleanup_distributed, init_distributed
 from tcg_ai.v4.training.runtime import ROOT, bridge
 from tcg_ai.v4.training.stage2_runner import CompiledSnapshotCache, run_chunked_rnad_update
@@ -176,7 +174,7 @@ def _export_specialist_snapshot(
     folder.mkdir(parents=True, exist_ok=True)
     snap_path = folder / f"rnad_u{update:06d}.inference.safetensors"
     latest_inf = out_dir / "specialist_latest.inference.safetensors"
-    if plain.config.transition_dim or plain.config.num_syn_bits:
+    if plain.config.transition_dim:
         metadata = dict(metadata, parent_sha256=base_sha256)
     save_v4_inference_safetensors(snap_path, plain, card_ids=card_ids, **metadata)
     save_v4_inference_safetensors(latest_inf, plain, card_ids=card_ids, **metadata)
@@ -217,12 +215,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--decks", type=Path, default=ROOT / "decks/reference/tournament")
     cli.add_argument("--embeddings", type=Path, required=True, help="BGE-M3 外置卡文 .safetensors 路径")
     cli.add_argument("--target-deck", required=True, help="专精目标牌表标识或索引（如 budapest-irelia 或 13）")
-    cli.add_argument("--parent-weights", type=Path, required=True, help="50% 冻结通用基座 .inference.safetensors")
-    cli.add_argument("--legacy-weights", type=Path, required=True, help="20% 冻结早期锚点 .inference.safetensors")
+    cli.add_argument("--parent-weights", type=Path, required=True, help="50%% 冻结通用基座 .inference.safetensors")
+    cli.add_argument("--legacy-weights", type=Path, required=True, help="20%% 冻结早期锚点 .inference.safetensors")
     cli.add_argument(
         "--base-checkpoint",
         type=Path,
-        help="同节点完整 Stage 2 断点 .pt（继承已预热评论器与全让过头，并核验与 parent-weights 逐位一致）",
+        help="同节点完整 Stage 2 断点 .pt（继承已预热评论器，并核验与 parent-weights 逐位一致）",
     )
     cli.add_argument(
         "--parent-sha256", default=SHA256_TINY_ARMB_15GPUH, help="期望母本公开推理权重 SHA-256（空串跳过指定比对）"
@@ -238,8 +236,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     cli.add_argument("--schedule-block", type=int, default=64, help="单活跃对手整块轮换新局数（默认 64）")
     cli.add_argument("--allow-any-deck", action="store_true", help="允许 36 套内任意构筑作为专精目标")
-    cli.add_argument("--synergy-sidecar", type=Path, help="feat4.1 模型对应的 TCGSYN01 .synergy.bin 路径")
-    cli.add_argument("--synergy-permute-seed", type=int, default=None, help="E3 对照臂协同卡位置换种子")
     cli.add_argument("--resume-delta", type=Path, help="恢复已有增量断点 specialist.pt")
     cli.add_argument("--auto-resume", action="store_true", help="若 out-dir/specialist.pt 存在则自动恢复增量断点")
 
@@ -254,11 +250,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
 
     cli.add_argument("--lr", type=float, default=5e-5, help="LoRA 旁路固定学习率")
-    cli.add_argument("--aux-lr", type=float, default=1.5e-5, help="AllPassAuxHead 辅助头固定学习率")
     cli.add_argument("--weight-decay", type=float, default=1e-4)
     cli.add_argument("--rnad-eta", type=float, default=0.20)
-    cli.add_argument("--policy-mode", choices=("vtrace_pg", "neurd"), default="vtrace_pg")
-    cli.add_argument("--neurd-p-min", type=float, default=0.05)
     cli.add_argument("--log-ratio-clip", type=float, default=5.0)
     cli.add_argument("--vtrace-value-clip", type=float, default=1.5)
     cli.add_argument("--adv-clip", type=float, default=2.0)
@@ -276,25 +269,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--proposal-mode", choices=("uniform", "hierarchical", "response"), default="response")
     add_rule_arguments(cli, search=False)
 
-    cli.add_argument("--online-all-pass", action="store_true", default=True)
-    cli.add_argument("--disable-online-all-pass", dest="online_all_pass", action="store_false")
-    cli.add_argument("--online-all-pass-capacity", type=int, default=2048)
-    cli.add_argument("--online-all-pass-neutral-keep", type=float, default=0.10)
-    cli.add_argument("--online-all-pass-min-ready", type=int, default=16)
-    cli.add_argument("--all-pass-aux-weight", type=float, default=0.25)
-    cli.add_argument("--all-pass-batch", type=int, default=32)
-    cli.add_argument("--all-pass-interval", type=int, default=2)
-    cli.add_argument("--provably-lost-pub-weight", type=float, default=0.5)
-
-    cli.add_argument("--pub-value-mode", choices=("reservoir", "onpolicy_vtrace", "hybrid"), default="hybrid")
     cli.add_argument("--pub-vtrace-weight", type=float, default=0.5)
-    cli.add_argument("--pub-value-weight", type=float, default=0.25)
     cli.add_argument("--pub-value-smoothing", type=float, default=0.03)
-    cli.add_argument("--pub-value-interval", type=int, default=4)
-    cli.add_argument("--value-batch", type=int, default=128)
-    cli.add_argument("--reservoir-capacity", type=int, default=8192)
-    cli.add_argument("--reservoir-tau", type=float, default=0.35)
-    cli.add_argument("--reservoir-eviction", choices=("reservoir", "fifo"), default="fifo")
 
     cli.add_argument("--snapshot-gpu-cache", type=int, default=8)
     cli.add_argument("--snapshot-interval", type=int, default=100)
@@ -326,8 +302,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         < 1
     ):
         cli.error("environment, interval, and block sizes must be >= 1")
-    if not math.isfinite(args.lr) or args.lr <= 0.0 or not math.isfinite(args.aux_lr) or args.aux_lr <= 0.0:
-        cli.error("learning rates must be positive and finite")
+    if not math.isfinite(args.lr) or args.lr <= 0.0:
+        cli.error("--lr must be positive and finite")
+    if not math.isfinite(args.pub_vtrace_weight) or args.pub_vtrace_weight < 0:
+        cli.error("--pub-vtrace-weight must be finite and nonnegative")
+    if not 0 <= args.pub_value_smoothing <= 1:
+        cli.error("--pub-value-smoothing must be in [0, 1]")
     if not math.isfinite(args.max_wall_seconds) or args.max_wall_seconds < 0.0:
         cli.error("--max-wall-seconds must be finite and nonnegative")
     return args
@@ -349,32 +329,15 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
     ext = bridge(training=True)
     rules = Feat4Rules.from_args(args)
     cfg_from_inf = read_v4_config_from_safetensors(args.parent_weights)
-    if cfg_from_inf.use_deck_summary:
-        raise ValueError("V6 specialist requires disabled use_deck_summary")
-    syn_kwargs: dict[str, Any] = {}
-    if cfg_from_inf.num_syn_bits:
-        sidecar_path = args.synergy_sidecar
-        if sidecar_path is None:
-            default_sc = ROOT / "target/v7-1a/riftbound_v136_tournament-validation.synergy.bin"
-            if default_sc.is_file():
-                sidecar_path = default_sc
-            else:
-                raise ValueError("feat4.1 parent-weights requires --synergy-sidecar")
-        syn_kwargs["enable_synergy"] = True
-        syn_kwargs["synergy_sidecar"] = str(sidecar_path)
-        if args.synergy_permute_seed is not None:
-            syn_kwargs["synergy_permute_seed"] = int(args.synergy_permute_seed)
-    elif args.synergy_permute_seed is not None:
-        raise ValueError("--synergy-permute-seed requires a feat4.1 parent model")
+    if cfg_from_inf.use_deck_summary or cfg_from_inf.num_syn_bits:
+        raise ValueError("V6 specialist requires feat4 or feat4+trans28.v1 weights")
     pool = ext.Feat4EnvPool(
         str(args.pack),
         str(args.decks),
         args.num_envs,
         known_to_viewer=True,
         enable_privileged=True,
-        use_deck_summary=False,
         **({"enable_transition": True} if cfg_from_inf.transition_dim else {}),
-        **syn_kwargs,
         **rules.pool_kwargs(),
     )
     rules.check_pool(pool)
@@ -421,14 +384,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
     reg.load_state_dict(loaded_parent.state_dict())
 
     critic = PrivilegedCritic(cfg).to(device)
-    head = AllPassAuxHead(cfg).to(device) if (args.online_all_pass and args.all_pass_aux_weight > 0.0) else None
-    aux: torch.optim.AdamW | None = None
-    if head is not None:
-        torch.nn.init.zeros_(head.mlp[-1].weight)
-        torch.nn.init.zeros_(head.mlp[-1].bias)
-        aux = torch.optim.AdamW(
-            head.parameters(), lr=args.aux_lr, weight_decay=args.weight_decay, fused=device.type == "cuda"
-        )
 
     base_anchor_sha = actual_parent_sha
     start_update = args.parent_update
@@ -450,11 +405,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
                 raise ValueError(f"base-checkpoint model tensor {key} differs from parent-weights")
         critic.load_state_dict(ck["critic"])
         inherited_critic = True
-        if head is not None and aux is not None and ck.get("all_pass_aux") is not None:
-            head.load_state_dict(ck["all_pass_aux"]["head"])
-            s2._load_optimizer_state(aux, ck["all_pass_aux"]["optimizer"])
-            for grp in aux.param_groups:
-                grp["lr"] = args.aux_lr
         del ck
     del loaded_parent
 
@@ -500,7 +450,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
         "seed": args.seed,
         "world_size": world_size,
         "lr": args.lr,
-        "aux_lr": args.aux_lr,
         "rules": rules.metadata(),
         "block": args.schedule_block,
     }
@@ -517,8 +466,10 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
 
     if resume_path is not None:
         delta = torch.load(resume_path, map_location="cpu", weights_only=False)
-        if delta.get("identity") != identity:
-            raise ValueError(f"resume-delta identity mismatch: saved={delta.get('identity')} current={identity}")
+        saved_identity = dict(delta.get("identity", {}))
+        saved_identity.pop("aux_lr", None)  # 旧增量断点含已移除的辅助头学习率。
+        if saved_identity != identity:
+            raise ValueError(f"resume-delta identity mismatch: saved={saved_identity} current={identity}")
         start_update = int(delta["update"])
         cumulative_gpu_seconds = float(delta.get("cumulative_gpu_seconds", 0.0))
         adapter.load_adapter_state_dict(model, delta["public"])
@@ -528,11 +479,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
         s2._load_optimizer_state(opt, delta["opt"])
         for grp in opt.param_groups:
             grp["lr"] = args.lr
-        if head is not None and aux is not None and delta.get("head") is not None and delta.get("aux") is not None:
-            head.load_state_dict(delta["head"])
-            s2._load_optimizer_state(aux, delta["aux"])
-            for grp in aux.param_groups:
-                grp["lr"] = args.aux_lr
         worker_state = delta["workers"][rank]
         mgr.load_state_dict(worker_state["schedule"])
         rng.setstate(worker_state["rng"])
@@ -548,8 +494,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
 
     if world_size > 1:
         broadcast_modules(model, critic, reg)
-        if head is not None:
-            broadcast_modules(head)
         adapter.merge_into_plain(model, plain)
 
     if start_update == args.parent_update:
@@ -606,7 +550,7 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
         print(
             f"[V6-Specialist] tier={tier_name} deck={target_deck}(#{target_idx}) world_size={world_size} "
             f"envs={args.num_envs} unroll={args.unroll_steps} chunk={args.learner_chunk_steps} "
-            f"keep_k={args.keep_k_chunks} lr={args.lr} aux_lr={args.aux_lr} "
+            f"keep_k={args.keep_k_chunks} lr={args.lr} "
             f"lora=(rank={args.lora_rank},pub_layers={len(adapter._layers(model))},pub_params={policy_scalars:,},"
             f"priv_params={critic_scalars:,}) inherited_critic={inherited_critic} "
             f"parity_zero_err=True ({parity_before['requests']} reqs, {parity_before['paths']} paths) "
@@ -615,21 +559,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
         )
 
     cache = CompiledSnapshotCache(cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache, metadata=meta)
-    reservoir = ValueReservoir(
-        tau=args.reservoir_tau,
-        seed=args.seed + rank * 1337,
-        capacity_per_stratum=args.reservoir_capacity,
-        eviction=args.reservoir_eviction,
-    )
-    ap_pool = (
-        OnlineAllPassPool(
-            capacity_per_cat=args.online_all_pass_capacity,
-            neutral_keep_prob=args.online_all_pass_neutral_keep,
-            seed=args.seed + rank * 7919,
-        )
-        if head is not None
-        else None
-    )
     diag = ChainDiagnostics()
     critic_warmup_until = (
         args.parent_update + args.critic_warmup_updates
@@ -641,7 +570,7 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
     t_window = t_segment_start
     window_frames = 0
     final_update = start_update
-    last_hashes: tuple[str, str, str] = ("", "", "")
+    last_hashes = ("", "")
     profile_path = root / (f"profile_timing_rank{rank}.jsonl" if world_size > 1 else "profile_timing.jsonl")
 
     for u in range(start_update + 1, args.total_updates + 1):
@@ -656,7 +585,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
             learner_model=plain,
             main_frozen_model=None,
             snapshot_cache=cache,
-            reservoir=reservoir,
             league=None,
             opp_mgr=mgr,
             exploiter_mode=False,
@@ -674,7 +602,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
             torch_rng=gen,
             next_game_id=gid,
             diagnostics=diag,
-            online_ap_pool=ap_pool,
             timing=timing,
             error_log=root / f"rejected_rank{rank}.jsonl",
             error_rules=rules,
@@ -695,31 +622,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
         counters["policy_frames"] += active_seen
         counters["frames"] += int(rollout.policy_mask.size)
 
-        ap_samples = None
-        if head is not None and ap_pool is not None and not in_warmup and u % args.all_pass_interval == 0:
-            ready = int(ap_pool.total() >= args.online_all_pass_min_ready)
-            if world_size > 1:
-                ready_t = torch.tensor([ready], dtype=torch.int64, device=device)
-                dist.all_reduce(ready_t, op=dist.ReduceOp.MIN)
-                ready = int(ready_t.item())
-            if ready:
-                ap_samples = ap_pool.sample(args.all_pass_batch, rng, min_ready=args.online_all_pass_min_ready)
-
-        val_sample = None
-        if (
-            not in_warmup
-            and args.pub_value_mode != "onpolicy_vtrace"
-            and args.pub_value_weight > 0.0
-            and u % args.pub_value_interval == 0
-        ):
-            n_res = int(reservoir.counts.sum())
-            if world_size > 1:
-                n_t = torch.tensor([n_res], dtype=torch.int64, device=device)
-                dist.all_reduce(n_t, op=dist.ReduceOp.MIN)
-                n_res = int(n_t.item())
-            if n_res >= 8:
-                val_sample = reservoir.sample(min(args.value_batch, n_res))
-
         metrics = run_chunked_rnad_update(
             model,
             reg,
@@ -729,9 +631,7 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
             device=device,
             chunk_steps=args.learner_chunk_steps,
             use_bf16=use_bf16,
-            policy_mode=args.policy_mode,
             eta=args.rnad_eta,
-            neurd_p_min=args.neurd_p_min,
             log_ratio_clip=args.log_ratio_clip,
             vtrace_value_clip=args.vtrace_value_clip,
             adv_clip=args.adv_clip,
@@ -739,21 +639,11 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
             entropy_coef=args.entropy_coef,
             z_weight=args.z_loss_weight,
             logit_l2_weight=args.logit_l2_weight,
-            value_sample=val_sample,
-            pub_value_mode=args.pub_value_mode,
             pub_vtrace_weight=args.pub_vtrace_weight,
-            pub_value_weight=args.pub_value_weight,
             pub_value_smoothing=args.pub_value_smoothing,
-            pub_value_interval=args.pub_value_interval,
-            update=u,
             critic_warmup=in_warmup,
             grad_clip=args.grad_clip,
             timing=timing,
-            all_pass_head=head,
-            all_pass_optimizer=aux,
-            all_pass_samples=ap_samples,
-            all_pass_weight=args.all_pass_aux_weight,
-            provably_lost_pub_weight=args.provably_lost_pub_weight,
             keep_k_chunks=args.keep_k_chunks,
         )
 
@@ -860,8 +750,7 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
             _verify_frozen_backbone(frozen_model_cpu, frozen_critic_cpu, model, critic)
             pub_state = adapter.adapter_state_dict(model)
             priv_state = adapter.adapter_state_dict(critic)
-            head_digest = _state_digest(head.state_dict()) if head is not None else "no_ap"
-            last_hashes = (_state_digest(pub_state), _state_digest(priv_state), head_digest)
+            last_hashes = (_state_digest(pub_state), _state_digest(priv_state))
             if len(set(_sync_objects(last_hashes, world_size))) != 1:
                 raise AssertionError(f"DDP adapter parameter digest diverged across ranks at u{u:06d}")
 
@@ -907,8 +796,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
                             "private": priv_state,
                             "reg": reg.state_dict(),
                             "opt": opt.state_dict(),
-                            "head": head.state_dict() if head is not None else None,
-                            "aux": aux.state_dict() if aux is not None else None,
                             "workers": worker_payloads,
                             "merged": _state_digest(plain.state_dict()),
                             "movement": movement,
@@ -987,7 +874,6 @@ def _run(args: argparse.Namespace, rank: int, world_size: int, device: torch.dev
             "error_games": 0,
             "cap_games": 0,
             "lr": args.lr,
-            "aux_lr": args.aux_lr,
             "num_envs": args.num_envs,
             "learner_chunk_steps": args.learner_chunk_steps,
             "keep_k_chunks": args.keep_k_chunks,

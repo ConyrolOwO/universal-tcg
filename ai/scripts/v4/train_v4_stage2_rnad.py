@@ -1,23 +1,12 @@
-"""Stage 2 V4 生产级多卡非对称 R-NaD、分层蓄水池与分角色 PFSP 联赛训练入口
-
-集成 V4 全部 5 项核心升级：
-1. 三层互斥 `ValueReservoir`（常规 / 赛点或链 / 高残差）+ 精确 `p_target/q_sampler` 密度校正；
-2. 链响应窗口定向探索（`epsilon_chain`）+ 完整决策级联合概率与双人零和 V-trace；
-3. 零梯度隔离 `PrivilegedCritic`（支持从 Stage 1 BC 预热特权残差）；
-4. 分块反传 + 跨卡扁平梯度 `all_reduce`（兼容 `BF16 --compile` 与条件激活层）；
-5. 分角色 `PFSPLeague`（50% self / 35% history / 15% exploiter）+ 在线 Exploiter + 编译态原地热切低滞后槽位缓存。
-"""
+"""Stage 2 多卡同流 V-trace 与 R-NaD 自博弈，使用分角色 PFSP 联赛和外部冻结对手"""
 
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
-import io
 import json
 import math
 import os
-import pickle
 import random
 import shutil
 import sys
@@ -26,8 +15,8 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +40,7 @@ from tcg_ai.v4.checkpoint import (
 )
 from tcg_ai.v4.decoder import beam_search
 from tcg_ai.v4.rules import Feat4Rules, add_rule_arguments
-from tcg_ai.v4.training import ChainAction, ChainDiagnostics, ValueReservoir, critical_frames, sample_chain_action
+from tcg_ai.v4.training import ChainAction, ChainDiagnostics, sample_chain_action
 from tcg_ai.v4.training.async_p0 import (
     ROLE_NAME_TO_ID,
     AsyncFaultChannel,
@@ -65,32 +54,23 @@ from tcg_ai.v4.training.async_p0 import (
     denominator_version_tag,
     reduce_learner_ess_diagnostics,
 )
-from tcg_ai.v4.training.aux_heads import AllPassAuxHead
-from tcg_ai.v4.training.chain_supervision import ChainSupervisionDataset, OnlineAllPassPool
 from tcg_ai.v4.training.distributed import (
     broadcast_modules,
     cleanup_distributed,
     cosine_lr,
     init_distributed,
 )
-from tcg_ai.v4.training.g1 import ConsequenceHead
-from tcg_ai.v4.training.online_consequence import OnlineConsequencePool, global_ready
-from tcg_ai.v4.training.reservoir import compact_public_record, reweight_distributed_rank_value_sample
 from tcg_ai.v4.training.runtime import ROOT, bridge
 from tcg_ai.v4.training.shards import FrameRecord
-from tcg_ai.v4.training.stage2_compile import Stage2Compiler
 from tcg_ai.v4.training.stage2_runner import (
     CompiledSnapshotCache,
     RolloutBatch,
-    merge_frame_records_to_obs,
     run_chunked_rnad_update,
     split_obs_to_frame_records,
 )
 from tcg_ai.v4.training.stage2_timing import Stage2Timing
-from tcg_ai.v4.training.v5_relay import prepare_relay
 
 _CHAIN_COL = FEAT4_COLUMNS["global"].index("is_chain_window")
-_CHAIN_DEPTH_COL = FEAT4_COLUMNS["global"].index("chain_len")
 
 
 def _sha256_file(path: Path) -> str:
@@ -227,7 +207,7 @@ def _league_from_dict(data: dict[str, Any]) -> PFSPLeague:
 
 @dataclass
 class _SlotEpisode:
-    """单环境槽当前在途对局状态与公开轨迹缓冲（绝不含特权信息）"""
+    """单槽对局身份、配对与可选的拒绝回放动作"""
 
     role: str = "self"
     snapshot_id: str = "self"
@@ -237,9 +217,7 @@ class _SlotEpisode:
     generation: int = 0
     steps: int = 0
     setup: tuple[int, int, int] | None = None
-    records: list[FrameRecord] = field(default_factory=list)
-    predictions: list[float] = field(default_factory=list)
-    critical: list[bool] = field(default_factory=list)
+    decisions: list[list[list[int]]] = field(default_factory=list)
 
 
 class _ActiveOpponentManager:
@@ -619,31 +597,16 @@ def _model_has_active_reranker(model: V4Model) -> bool:
     return bool(reranker.out.weight.count_nonzero().item())
 
 
-def _model_has_active_synergy(model: V4Model) -> bool:
-    if not model.config.num_syn_bits:
-        return False
-    syn_film = model.encoder.tokens.syn_film
-    if syn_film is not None and bool(syn_film.weight.count_nonzero().item()):
-        return True
-    return any(
-        layer.syn_bias is not None and bool(layer.syn_bias.weight.count_nonzero().item())
-        for layer in model.encoder.layers
-    )
-
-
 def _call_observe_and_legal_batch(
     pool,
     slots: list[int],
     *,
     limit: int,
     compute_transition: bool = True,
-    compute_synergy: bool = True,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     if not compute_transition:
         kwargs["compute_transition"] = False
-    if not compute_synergy and bool(getattr(pool, "enable_synergy", False)):
-        kwargs["compute_synergy"] = False
     return pool.observe_and_legal_batch(slots, limit=limit, **kwargs)
 
 
@@ -654,9 +617,8 @@ def _prefetch_group_cpu(
     limit: int,
     config: V4ModelConfig,
     compute_transition: bool = True,
-    compute_synergy: bool = True,
     timing: Stage2Timing | None = None,
-) -> tuple[dict[str, Any], Any, np.ndarray | None]:
+) -> tuple[dict[str, Any], Any]:
     """为指定槽位组预执行 Rust 公开观察枚举与 CPU `PreparedBatch` 分桶（供 `pipe0` 重叠使用）"""
     if timing is not None:
         timing.start()
@@ -665,20 +627,18 @@ def _prefetch_group_cpu(
         slots,
         limit=limit,
         compute_transition=compute_transition,
-        compute_synergy=compute_synergy,
     )
     if timing is not None:
         timing.stop("rollout_rust")
     if len(batch["model_slots"]) == 0:
-        return batch, None, None
+        return batch, None
     obs = batch["observation"]
     if timing is not None:
         timing.start()
-    crit_flags = critical_frames(obs)
-    prepared = _prepare_batch(obs, None, config, True, require_synergy=compute_synergy)
+    prepared = _prepare_batch(obs, None, config, True)
     if timing is not None:
         timing.stop("rollout_adapt_h2d")
-    return batch, prepared, crit_flags
+    return batch, prepared
 
 
 def _select_group_actions(
@@ -697,17 +657,15 @@ def _select_group_actions(
     diagnostics: ChainDiagnostics,
     torch_rng: torch.Generator,
     timing: Stage2Timing | None = None,
-    consequence_rows: dict[int, tuple[dict[str, Any], int, int]] | None = None,
-    prefetched_cpu: tuple[dict[str, Any], Any, np.ndarray | None] | None = None,
-    next_group_prefetch_fn: Callable[[], tuple[dict[str, Any], Any, np.ndarray | None]] | None = None,
-    next_prefetch_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None,
+    prefetched_cpu: tuple[dict[str, Any], Any] | None = None,
+    next_group_prefetch_fn: Callable[[], tuple[dict[str, Any], Any]] | None = None,
+    next_prefetch_box: list[tuple[dict[str, Any], Any]] | None = None,
     rare_slots: set[int] | None = None,
     response_slots: set[int] | None = None,
     compute_transition: bool = True,
-    compute_synergy: bool = True,
-) -> tuple[dict[int, tuple[FrameRecord, float, float, bool]], list[int]]:
+) -> tuple[dict[int, tuple[FrameRecord, float]], list[int]]:
     """对同策略槽位组执行一次 Rust 批量观察枚举与 GPU 前向，返回逐槽决策记录与异常槽"""
-    out: dict[int, tuple[FrameRecord, float, float, bool]] = {}
+    out: dict[int, tuple[FrameRecord, float]] = {}
     errored: list[int] = []
     if not slots:
         if next_group_prefetch_fn is not None and next_prefetch_box is not None:
@@ -715,9 +673,8 @@ def _select_group_actions(
         return out, errored
 
     need_transition = bool(runner.config.transition_dim) and (is_learner_group or compute_transition)
-    need_synergy = bool(runner.config.num_syn_bits) and (is_learner_group or compute_synergy)
     if prefetched_cpu is not None:
-        batch, prepared_world, crit_flags = prefetched_cpu
+        batch, prepared_world = prefetched_cpu
     else:
         if timing is not None:
             timing.start()
@@ -726,12 +683,10 @@ def _select_group_actions(
             slots,
             limit=limit,
             compute_transition=need_transition,
-            compute_synergy=need_synergy,
         )
         if timing is not None:
             timing.stop("rollout_rust")
         prepared_world = None
-        crit_flags = None
 
     for err_slot, _msg in batch["errors"]:
         errored.append(int(err_slot))
@@ -742,11 +697,7 @@ def _select_group_actions(
         if timing is not None:
             timing.start()
         if hasattr(pool, "observe_for_slots"):
-            forced_obs = (
-                pool.observe_for_slots(forced_slots, compute_synergy=False)
-                if (not need_synergy and bool(getattr(pool, "enable_synergy", False)))
-                else pool.observe_for_slots(forced_slots)
-            )
+            forced_obs = pool.observe_for_slots(forced_slots)
         else:
             forced_obs = pool.observe()
         if timing is not None:
@@ -762,7 +713,7 @@ def _select_group_actions(
             m_lens = np.ones(len(p_arr), dtype=np.uint64)
             sub_obs = _extract_single_slot_obs(forced_obs, obs_idx_by_slot[f_slot])
             rec = split_obs_to_frame_records(sub_obs, [p_arr], [(m_syms, m_lens)], is_forced=[True])[0]
-            out[int(f_slot)] = (rec, 0.0, 0.5, bool(critical_frames(sub_obs)[0]))
+            out[int(f_slot)] = (rec, 0.0)
         if timing is not None:
             timing.stop("rollout_split_records")
 
@@ -775,12 +726,8 @@ def _select_group_actions(
     obs = batch["observation"]
     if timing is not None:
         timing.start()
-    if crit_flags is None:
-        crit_flags = critical_frames(obs)
     if prepared_world is not None:
         world_batch = prepared_world.world(device)
-    elif not need_synergy and runner.config.num_syn_bits:
-        world_batch = _prepare_batch(obs, None, runner.config, True, require_synergy=False).world(device)
     else:
         world_batch = adapt_batch(obs, device=device, config=runner.config)
     if timing is not None:
@@ -792,7 +739,6 @@ def _select_group_actions(
     use_transition = need_transition and ("transition_feat" in batch)
     with torch.inference_mode(), torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
         encoded = runner.encode(world_batch)
-        v_probs_gpu = encoded.v_pub_logit.float().sigmoid()
         frame_offs = batch["frame_offsets"]
         seqs = batch["sequences"]
         masks = batch["masks"]
@@ -827,7 +773,6 @@ def _select_group_actions(
                 timing.start()
 
         log_pi_all = log_pi_gpu.float().cpu() if log_pi_gpu is not None else None
-        v_probs = v_probs_gpu.cpu().numpy()
     if timing is not None:
         timing.stop("rollout_gpu_fwd")
         if dec_ev_start is not None and dec_ev_end is not None:
@@ -879,9 +824,6 @@ def _select_group_actions(
                     diagnostics.record(ChainAction(pick, [], beh_lp, False, False, False, 1.0))
 
             p_idx = a + pick
-            # 沿用本步现成的完整公开枚举。强制步和 Beam 子集均不进入后果监督。
-            if consequence_rows is not None:
-                consequence_rows[int(slot)] = (batch, i, pick)
             if use_transition and is_learner_group:
                 # 仅学习者帧参与策略损失与参考网重算，对手帧无需保存多路径与过渡摘要。
                 replay_picks[i] = pick
@@ -945,7 +887,7 @@ def _select_group_actions(
     if timing is not None:
         timing.stop("rollout_split_records")
     for i, slot in enumerate(m_slots):
-        out[int(slot)] = (records[i], chosen_logp[i], float(v_probs[i]), bool(crit_flags[i]))
+        out[int(slot)] = (records[i], chosen_logp[i])
     return out, errored
 
 
@@ -1012,7 +954,7 @@ def _record_rejected_episode(
         max_forced=max_forced,
         error=error,
         action_rules=rules.metadata() if rules else None,
-        decisions=[rec.path_symbols.tolist() for rec in episode.records],
+        decisions=episode.decisions,
     )
     with log.open("a", encoding="utf8") as stream:
         stream.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -1035,27 +977,12 @@ def _merge_chain_diagnostics(dst: ChainDiagnostics, src: ChainDiagnostics) -> No
 def _commit_staged_rollout_side_effects(
     stats: dict[str, Any],
     *,
-    reservoir: ValueReservoir | None,
-    online_ap_pool: OnlineAllPassPool | None,
     diagnostics: ChainDiagnostics,
 ) -> None:
-    """在采样段通过版本信用核验后，将暂存的完赛局、在线全让过样本与采样诊断提交入主池"""
+    """在采样段通过版本信用核验后合并本段诊断"""
     seg_diag: ChainDiagnostics | None = stats.get("staged_diagnostics")
     if seg_diag is not None:
         _merge_chain_diagnostics(diagnostics, seg_diag)
-    if reservoir is not None:
-        for gid, recs, outs, preds, crits in stats.get("staged_reservoir_games", ()):
-            reservoir.add_game(
-                gid,
-                recs,
-                outcomes=outs,
-                predictions=preds,
-                critical=crits,
-                compact_records=False,
-            )
-    if online_ap_pool is not None:
-        for ap_item in stats.get("staged_all_pass_items", ()):
-            online_ap_pool.add(**ap_item)
 
 
 def _collect_unroll(
@@ -1065,7 +992,6 @@ def _collect_unroll(
     learner_model: V4Model,
     main_frozen_model: V4Model | None,
     snapshot_cache: CompiledSnapshotCache,
-    reservoir: ValueReservoir | None,
     league: PFSPLeague | None,
     opp_mgr: Any,
     exploiter_mode: bool,
@@ -1083,8 +1009,6 @@ def _collect_unroll(
     torch_rng: torch.Generator,
     next_game_id: list[int],
     diagnostics: ChainDiagnostics,
-    online_ap_pool: OnlineAllPassPool | None = None,
-    online_consequence_pool: OnlineConsequencePool | None = None,
     timing: Stage2Timing | None = None,
     error_log: Path | None = None,
     error_rules: Feat4Rules | None = None,
@@ -1092,14 +1016,11 @@ def _collect_unroll(
     pipe0_prefetch: bool = False,
     prefetch_executor: ThreadPoolExecutor | None = None,
     stage_side_effects: bool = False,
-    policy_version: int = 0,
     league_lock: threading.RLock | None = None,
-    consequence_lock: threading.Lock | None = None,
     rejection_ledger: RejectionLedger | None = None,
     forced_learner_deck_idx: int | None = None,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
-    """执行 `unroll_steps × num_envs` 并发自博弈采样并维护蓄水池与联赛结果"""
-    import contextlib
+    """并发采样一段自博弈，记录学习帧与联赛结果"""
 
     num_envs = len(episodes)
     deck_ids_list = list(pool.deck_ids)
@@ -1128,8 +1049,6 @@ def _collect_unroll(
     exp_train_scores: list[float] = []
     league_results: list[tuple[str, float]] = []
     league_results_v2: list[tuple[int, int, str, float]] = []
-    staged_reservoir_games: list[tuple[int, list[FrameRecord], list[float], list[float], list[bool]]] = []
-    staged_all_pass_items: list[dict[str, Any]] = []
 
     learner_model.eval()
     if main_frozen_model is not None:
@@ -1138,7 +1057,6 @@ def _collect_unroll(
     main_frozen_uses_reranker = (
         _model_has_active_reranker(main_frozen_model) if main_frozen_model is not None else False
     )
-    main_frozen_uses_synergy = _model_has_active_synergy(main_frozen_model) if main_frozen_model is not None else False
 
     def _group_needs_transition(is_l: bool, s_id: str | None, s_path: str | None) -> bool:
         if not learner_model.config.transition_dim:
@@ -1149,16 +1067,6 @@ def _collect_unroll(
             return main_frozen_uses_reranker
         assert s_id is not None and s_path is not None
         return snapshot_cache.snapshot_uses_reranker(s_id, s_path)
-
-    def _group_needs_synergy(is_l: bool, s_id: str | None, s_path: str | None) -> bool:
-        if not learner_model.config.num_syn_bits:
-            return False
-        if is_l:
-            return True
-        if s_id == "main_frozen":
-            return main_frozen_uses_synergy
-        assert s_id is not None and s_path is not None
-        return snapshot_cache.snapshot_uses_synergy(s_id, s_path)
 
     for t in range(unroll_steps):
         if timing is not None:
@@ -1189,8 +1097,7 @@ def _collect_unroll(
             else:
                 opp_groups[(ep.snapshot_id, ep.snapshot_path)].append(s)
 
-        step_decisions: dict[int, tuple[FrameRecord, float, float, bool]] = {}
-        consequence_rows = {} if not exploiter_mode and online_consequence_pool is not None else None
+        step_decisions: dict[int, tuple[FrameRecord, float]] = {}
         err_slots: set[int] = set(missing_slots)
         step_rare_slots: set[int] = set()
         step_resp_slots: set[int] = set()
@@ -1203,7 +1110,7 @@ def _collect_unroll(
             if group_slots:
                 group_plan.append((False, snap_id, snap_path, group_slots))
 
-        prefetched_next: tuple[dict[str, Any], Any, np.ndarray | None] | None = None
+        prefetched_next: tuple[dict[str, Any], Any] | None = None
         if pipe0_prefetch and len(group_plan) > 1:
             g0_is_l, g0_sid, g0_spath, g0_slots = group_plan[0]
             prefetched_next = _prefetch_group_cpu(
@@ -1212,7 +1119,6 @@ def _collect_unroll(
                 limit=limit,
                 config=learner_model.config,
                 compute_transition=_group_needs_transition(g0_is_l, g0_sid, g0_spath),
-                compute_synergy=_group_needs_synergy(g0_is_l, g0_sid, g0_spath),
                 timing=timing,
             )
 
@@ -1220,26 +1126,23 @@ def _collect_unroll(
             cur_prefetch = prefetched_next
             prefetched_next = None
             pending_group = None
-            next_fn: Callable[[], tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
-            next_box: list[tuple[dict[str, Any], Any, np.ndarray | None]] | None = None
+            next_fn: Callable[[], tuple[dict[str, Any], Any]] | None = None
+            next_box: list[tuple[dict[str, Any], Any]] | None = None
             if pipe0_prefetch and g_idx + 1 < len(group_plan):
                 n_is_l, n_sid, n_spath, next_slots = group_plan[g_idx + 1]
                 next_need_trans = _group_needs_transition(n_is_l, n_sid, n_spath)
-                next_need_syn = _group_needs_synergy(n_is_l, n_sid, n_spath)
                 next_box = []
 
                 def _run_next_prefetch(
                     ns: list[int] = next_slots,
                     need_t: bool = next_need_trans,
-                    need_s: bool = next_need_syn,
-                ) -> tuple[dict[str, Any], Any, np.ndarray | None]:
+                ) -> tuple[dict[str, Any], Any]:
                     return _prefetch_group_cpu(
                         pool,
                         ns,
                         limit=limit,
                         config=learner_model.config,
                         compute_transition=need_t,
-                        compute_synergy=need_s,
                         timing=timing,
                     )
 
@@ -1256,7 +1159,6 @@ def _collect_unroll(
                     learner_model,
                     grp_slots,
                     is_learner_group=True,
-                    consequence_rows=consequence_rows,
                     temperature=temperature,
                     epsilon_chain=epsilon_chain,
                     proposal_mode=proposal_mode,
@@ -1273,7 +1175,6 @@ def _collect_unroll(
                     rare_slots=step_rare_slots,
                     response_slots=step_resp_slots,
                     compute_transition=True,
-                    compute_synergy=True,
                 )
             elif snap_id == "main_frozen":
                 assert main_frozen_model is not None
@@ -1282,7 +1183,6 @@ def _collect_unroll(
                     main_frozen_model,
                     grp_slots,
                     is_learner_group=False,
-                    consequence_rows=consequence_rows,
                     temperature=temperature,
                     epsilon_chain=0.0,
                     limit=limit,
@@ -1296,12 +1196,10 @@ def _collect_unroll(
                     next_group_prefetch_fn=next_fn,
                     next_prefetch_box=next_box,
                     compute_transition=main_frozen_uses_reranker,
-                    compute_synergy=main_frozen_uses_synergy,
                 )
             else:
                 assert snap_id is not None and snap_path is not None
                 opp_need_trans = _group_needs_transition(False, snap_id, snap_path)
-                opp_need_syn = _group_needs_synergy(False, snap_id, snap_path)
                 if timing is not None:
                     timing.start()
                 lease_cm = snapshot_cache.lease_runner(snap_id, snap_path)
@@ -1314,7 +1212,6 @@ def _collect_unroll(
                         opp_runner,
                         grp_slots,
                         is_learner_group=False,
-                        consequence_rows=consequence_rows,
                         temperature=temperature,
                         epsilon_chain=0.0,
                         limit=limit,
@@ -1328,7 +1225,6 @@ def _collect_unroll(
                         next_group_prefetch_fn=next_fn,
                         next_prefetch_box=next_box,
                         compute_transition=opp_need_trans,
-                        compute_synergy=opp_need_syn,
                     )
                 finally:
                     lease_cm.__exit__(None, None, None)
@@ -1343,7 +1239,7 @@ def _collect_unroll(
         for rs in step_rare_slots:
             rare_mask[t, rs] = True
 
-        # 严格在公开动作决策完成后，批量抓取训练期特权输入与在线全 Pass 规则真值。
+        # 公开决策完成后再批量读取特权输入，避免暗区信息进入策略。
         valid_slots = sorted(step_decisions)
         priv_by_slot: dict[int, np.ndarray] = {}
         if valid_slots:
@@ -1357,53 +1253,6 @@ def _collect_unroll(
             for idx, s in enumerate(priv_raw["slot_ids"].tolist()):
                 priv_by_slot[int(s)] = p_cards[int(p_offs[idx]) : int(p_offs[idx + 1])].copy()
 
-            if consequence_rows is not None and online_consequence_pool is not None:
-                if timing is not None:
-                    timing.start()
-                lock_cm = consequence_lock if consequence_lock is not None else contextlib.nullcontext()
-                with lock_cm:
-                    online_consequence_pool.collect(pool, step_decisions, consequence_rows)
-                consequence_rows.clear()
-                if timing is not None:
-                    timing.stop("rollout_consequence")
-
-            if not exploiter_mode and online_ap_pool is not None:
-                chain_slots = [s for s in valid_slots if int(step_decisions[s][0].global_row[_CHAIN_DEPTH_COL]) >= 1]
-                if chain_slots:
-                    if timing is not None:
-                        timing.start()
-                    ap_raw = pool.all_pass_outcomes_for_slots(chain_slots, 64)
-                    if timing is not None:
-                        timing.stop("rollout_rust")
-                    statuses = ap_raw["status"].tolist()
-                    opp_ls = ap_raw["opp_lethal"].tolist()
-                    own_ls = ap_raw["own_lethal"].tolist()
-                    lost_ls = ap_raw["provably_lost_public"].tolist()
-                    swings = ap_raw["score_swing"].tolist()
-                    own_sc = ap_raw["own_score"].tolist()
-                    opp_sc = ap_raw["opp_score"].tolist()
-                    for idx, s in enumerate(chain_slots):
-                        rec_s, _, vp_s, _ = step_decisions[s]
-                        ap_kwargs = dict(
-                            game_id=episodes[s].game_id,
-                            obs=lambda r=rec_s, syn=bool(learner_model.config.num_syn_bits): merge_frame_records_to_obs(
-                                [r], include_synergy=syn
-                            ),
-                            status=int(statuses[idx]),
-                            opp_lethal=bool(opp_ls[idx]),
-                            own_lethal=bool(own_ls[idx]),
-                            provably_lost_public=bool(lost_ls[idx]),
-                            score_swing=float(swings[idx]),
-                            own_score=int(own_sc[idx]),
-                            opp_score=int(opp_sc[idx]),
-                            v_pub=float(vp_s),
-                            policy_version=int(policy_version),
-                        )
-                        if stage_side_effects:
-                            staged_all_pass_items.append(ap_kwargs)
-                        else:
-                            online_ap_pool.add(**ap_kwargs)
-
         fallback_rec = next(iter(step_decisions.values()))[0] if step_decisions else None
         if fallback_rec is None:
             raise RuntimeError("all slots failed to produce a valid feat4 observation")
@@ -1415,7 +1264,7 @@ def _collect_unroll(
         for s in range(num_envs):
             ep = episodes[s]
             if s in step_decisions:
-                rec, beh_lp, v_prob, is_crit = step_decisions[s]
+                rec, beh_lp = step_decisions[s]
                 row_recs.append(rec)
                 row_priv.append(priv_by_slot.get(s, np.empty((0, 4), dtype=np.uint64)))
                 behavior_logp[t, s] = beh_lp
@@ -1426,13 +1275,8 @@ def _collect_unroll(
                         valid_frames=1,
                         active_response=(s in step_resp_slots),
                     )
-                if not exploiter_mode:
-                    # 长期蓄水池仅需公开观测字段，提前在入队时剥离路径/掩码负载避免整局持有冗余数组。
-                    ep.records.append(
-                        compact_public_record(rec) if stage_side_effects or rec.transition_feat is not None else rec
-                    )
-                    ep.predictions.append(v_prob)
-                    ep.critical.append(is_crit)
+                if error_log is not None:
+                    ep.decisions.append(step_actions[-1][1])
             else:
                 _record_rejected_episode(error_log, ep, "observation", max_forced, error_rules)
                 if role_scheduler:
@@ -1494,20 +1338,6 @@ def _collect_unroll(
                         exp_train_games += 1
                         exp_train_scores.append(exp_score)
                     else:
-                        if reservoir is not None and ep.records:
-                            outcomes = [1.0 if r.actor == int(winner) else 0.0 for r in ep.records]
-                            if stage_side_effects:
-                                staged_reservoir_games.append(
-                                    (ep.game_id, list(ep.records), outcomes, list(ep.predictions), list(ep.critical))
-                                )
-                            else:
-                                reservoir.add_game(
-                                    ep.game_id,
-                                    ep.records,
-                                    outcomes=outcomes,
-                                    predictions=ep.predictions,
-                                    critical=ep.critical,
-                                )
                         if ep.role == "history":
                             history_games += 1
                             won_f = float(int(winner) == ep.learner_seat)
@@ -1637,8 +1467,6 @@ def _collect_unroll(
     }
     if stage_side_effects:
         stats["staged_diagnostics"] = eff_diag
-        stats["staged_reservoir_games"] = staged_reservoir_games
-        stats["staged_all_pass_items"] = staged_all_pass_items
         stats["episode_audit_rows"] = [
             {
                 "role": ep.role,
@@ -1662,14 +1490,6 @@ def _save_stage2_checkpoint(
     critic: PrivilegedCritic,
     reg_net: V4Model,
     optimizer: torch.optim.Optimizer,
-    exploiter_model: V4Model | None,
-    exploiter_critic: PrivilegedCritic | None,
-    exploiter_reg_net: V4Model | None,
-    exploiter_optimizer: torch.optim.Optimizer | None,
-    exploiter_target_net: V4Model | None,
-    all_pass_head: AllPassAuxHead | None,
-    all_pass_optimizer: torch.optim.Optimizer | None,
-    consequence_aux: dict[str, Any] | None,
     league: PFSPLeague | None,
     counters: dict[str, int],
     metadata: dict[str, Any],
@@ -1689,27 +1509,6 @@ def _save_stage2_checkpoint(
         "optimizer": optimizer.state_dict(),
         "league": _league_to_dict(league) if league is not None else None,
     }
-    if (
-        exploiter_model is not None
-        and exploiter_critic is not None
-        and exploiter_reg_net is not None
-        and exploiter_optimizer is not None
-    ):
-        payload["exploiter"] = {
-            "model": exploiter_model.state_dict(),
-            "critic": exploiter_critic.state_dict(),
-            "reg_net": exploiter_reg_net.state_dict(),
-            "optimizer": exploiter_optimizer.state_dict(),
-        }
-        if exploiter_target_net is not None:
-            payload["exploiter"]["target_net"] = exploiter_target_net.state_dict()
-    if all_pass_head is not None and all_pass_optimizer is not None:
-        payload["all_pass_aux"] = {
-            "head": all_pass_head.state_dict(),
-            "optimizer": all_pass_optimizer.state_dict(),
-        }
-    if consequence_aux is not None:
-        payload["consequence_aux"] = consequence_aux
     torch.save(payload, tmp)
     os.replace(tmp, path)
 
@@ -1737,10 +1536,6 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--reset-priv-critic", action="store_true", help="初始化特权 Critic 并执行预热")
     cli.add_argument("--critic-warmup-updates", type=int, default=80)
     cli.add_argument("--resume", type=Path, help="Stage 2 完整断点 latest.pt")
-    cli.add_argument("--v5-stage", help="显式从完整断点进入指定实验阶段。同名恢复保留爬坡进度")
-    cli.add_argument("--relay-ramp-steps", type=int, default=0, help="从父断点学习率线性过渡到 --lr 的步数")
-    cli.add_argument("--consequence-head-only", type=int, default=0, help="仅阻断后果损失回传主干的步数")
-    cli.add_argument("--consequence-ramp", type=int, default=0, help="后果主干梯度由零开放到目标值的步数")
     cli.add_argument("--num-envs", type=int, default=64, help="每卡并发环境槽位数")
     cli.add_argument("--unroll-steps", type=int, default=16)
     cli.add_argument("--learner-chunk-steps", type=int, default=4)
@@ -1762,8 +1557,6 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--warmup-frac", type=float, default=0.03)
     cli.add_argument("--min-lr-ratio", type=float, default=0.1)
     cli.add_argument("--rnad-eta", type=float, default=0.20)
-    cli.add_argument("--policy-mode", choices=("vtrace_pg", "neurd"), default="vtrace_pg")
-    cli.add_argument("--neurd-p-min", type=float, default=0.05)
     cli.add_argument("--log-ratio-clip", type=float, default=5.0, help="R-NaD 对数概率比对称截断上限（0 表示关闭）")
     cli.add_argument("--vtrace-value-clip", type=float, default=1.5, help="特权 V-trace 目标价值截断上限（0 表示关闭）")
     cli.add_argument("--adv-clip", type=float, default=2.0, help="vtrace_pg 策略优势对称截断上限（0 表示关闭）")
@@ -1779,8 +1572,6 @@ def parse_args() -> argparse.Namespace:
         help="是否在 Phase 2 保留 card_id_dropout（默认关闭以与采集及 Phase 1 分布一致）",
     )
     cli.add_argument("--entropy-coef", type=float, default=0.0, help="逐步策略熵正则系数，防止低熵塌缩与 Logit 膨胀")
-    cli.add_argument("--bc-kl-wean-frac", type=float, default=0.05)
-    cli.add_argument("--bc-kl-weight", type=float, default=0.05)
     cli.add_argument("--reg-update-interval", type=int, default=100)
     cli.add_argument(
         "--reg-sync-max-kl",
@@ -1812,70 +1603,12 @@ def parse_args() -> argparse.Namespace:
         help="uniform 叶均匀，hierarchical 家族均匀，response 仅在有 Pass 时按主动响应家族探索",
     )
     add_rule_arguments(cli, search=False)
-    cli.add_argument("--use-deck-summary", action="store_true", help="注入双方可见的剩余构筑摘要")
-    cli.add_argument("--own-deck-only", action="store_true", help="仅向己方节点注入构筑摘要")
-    cli.add_argument("--deck-gate-lr-mult", type=float, default=1.0, help="构筑门学习率相对主干的倍率")
     cli.add_argument("--enable-transition", action="store_true", help="启用 trans28.v1 公开摘要和全路径重排回放")
     cli.add_argument("--reranker-lr-mult", type=float, default=3.0, help="新重排头预热期相对主干的学习率倍率")
     cli.add_argument("--reranker-warmup-updates", type=int, default=100, help="自挂载起保留倍率的策略更新数")
     cli.add_argument("--reranker-detach-z-updates", type=int, default=50, help="自挂载起隔离 STOP 表征的策略更新数")
-    cli.add_argument("--enable-synergy", action="store_true", help="启用 feat4.1 公开动态协同矩阵与 5 维实体聚合标量")
-    cli.add_argument("--synergy-sidecar", type=Path, help="与 --pack 严格绑定的 TCGSYN01 .synergy.bin 文件路径")
-    cli.add_argument(
-        "--synergy-permute-seed", type=int, default=None, help="E3 对照臂：对协同图卡位施加同构随机置换种子"
-    )
-    cli.add_argument("--syn-lr-mult", type=float, default=3.0, help="新协同偏置与 FiLM 预热期相对主干的学习率倍率")
-    cli.add_argument("--syn-warmup-updates", type=int, default=100, help="自挂载起保留协同模块学习率倍率的策略更新数")
-    cli.add_argument("--online-consequence", action="store_true", help="从本轮公开选择采集确定性后果监督")
-    cli.add_argument("--consequence-aux-weight", type=float, default=0.0)
-    cli.add_argument("--consequence-batch", type=int, default=16)
-    cli.add_argument("--consequence-interval", type=int, default=2)
-    cli.add_argument("--consequence-capacity", type=int, default=1024, help="每个后果桶的容量")
-    cli.add_argument("--consequence-min-ready", type=int, default=64)
-    cli.add_argument("--consequence-sample-prob", type=float, default=0.15)
-    cli.add_argument("--consequence-max-per-step", type=int, default=8)
-    cli.add_argument("--consequence-neutral-keep", type=float, default=0.15)
-    cli.add_argument("--consequence-lr-mult", type=float, default=1.0)
-    cli.add_argument("--chain-supervision-dir", type=Path, help="V4.5 全 Pass 清栈结算与配对分叉监督目录")
-    cli.add_argument(
-        "--online-all-pass",
-        action="store_true",
-        help="在自博弈 rollout 中实时采集纯规则全 Pass 清栈结果并维护五桶 FIFO 滚动监督池（零弱老师、零过拟合）",
-    )
-    cli.add_argument("--online-all-pass-capacity", type=int, default=2048, help="在线全 Pass 滚动池单桶 FIFO 容量")
-    cli.add_argument("--online-all-pass-neutral-keep", type=float, default=0.10, help="无分清栈负例入池降采样率")
-    cli.add_argument("--online-all-pass-min-ready", type=int, default=16, help="在线全 Pass 池启抽最低样本数")
-    cli.add_argument("--all-pass-aux-weight", type=float, default=0.0, help="全 Pass 结算辅助头权重（0 表示关闭）")
-    cli.add_argument(
-        "--drop-all-pass-aux",
-        action="store_true",
-        help="续训时丢弃旧断点的全 Pass 辅助头、优化器和在线池，保留普通公开价值监督",
-    )
-    cli.add_argument("--all-pass-batch", type=int, default=32)
-    cli.add_argument("--all-pass-interval", type=int, default=4)
-    cli.add_argument("--provably-lost-pub-weight", type=float, default=0.5)
-    cli.add_argument("--fork-rank-weight", type=float, default=0.0, help="链响应配对分叉排序损失权重（0 表示关闭）")
-    cli.add_argument("--fork-rank-batch", type=int, default=16)
-    cli.add_argument("--fork-rank-interval", type=int, default=4)
-    cli.add_argument("--value-batch", type=int, default=128)
-    cli.add_argument("--reservoir-capacity", type=int, default=2048)
-    cli.add_argument("--reservoir-tau", type=float, default=0.35)
-    cli.add_argument(
-        "--reservoir-eviction",
-        choices=("reservoir", "fifo"),
-        default="reservoir",
-        help="蓄水池淘汰策略：reservoir 为 Algorithm R，fifo 为近期滚动环形窗口",
-    )
-    cli.add_argument(
-        "--pub-value-mode",
-        choices=("reservoir", "onpolicy_vtrace", "hybrid"),
-        default="reservoir",
-        help="公开价值监督方式：reservoir 仅蓄水池，onpolicy_vtrace 同流无偏 V-trace，hybrid 两者混合",
-    )
     cli.add_argument("--pub-vtrace-weight", type=float, default=0.5)
-    cli.add_argument("--pub-value-weight", type=float, default=1.0)
-    cli.add_argument("--pub-value-smoothing", type=float, default=0.0)
-    cli.add_argument("--pub-value-interval", type=int, default=1)
+    cli.add_argument("--pub-value-smoothing", type=float, default=0.03)
     league_grp = cli.add_mutually_exclusive_group()
     league_grp.add_argument("--enable-league", dest="enable_league", action="store_true", default=True)
     league_grp.add_argument("--disable-league", dest="enable_league", action="store_false")
@@ -1909,62 +1642,13 @@ def parse_args() -> argparse.Namespace:
         "--external-exploiter-dir",
         type=Path,
         default=None,
-        help="监听独立克星 GPU 毕业落盘 *.meta.json 的共享目录（自动热加载入池）",
+        help="监听独立克星 GPU 毕业落盘 *.meta.json 与 *.de.json 的共享目录（自动热加载入池）",
     )
     cli.add_argument(
         "--external-exploiter-poll-interval",
         type=int,
         default=20,
         help="轮询 --external-exploiter-dir 的主网更新间隔",
-    )
-    cli.add_argument("--exploiter-update-ratio", type=float, default=0.10)
-    cli.add_argument("--exploiter-reset-interval", type=int, default=250)
-    cli.add_argument("--exploiter-start-update", type=int, default=0, help="延迟至指定全局更新步后才启用在线 Exploiter")
-    cli.add_argument(
-        "--exploiter-freeze-target",
-        action="store_true",
-        help="锁定每个 Exploiter 周期开始时的主战体为静止靶，避免追逐高速移动靶",
-    )
-    cli.add_argument(
-        "--exploiter-eta",
-        type=float,
-        default=None,
-        help="在线克星独立 KL 系数（缺省沿用 --rnad-eta；Nemesis P0 推荐 0.01 配 --exploiter-fixed-anchor）",
-    )
-    cli.add_argument(
-        "--exploiter-lr",
-        type=float,
-        default=None,
-        help="在线克星独立学习率（缺省沿用主网 lr；Nemesis P0 推荐主网的 3-5 倍）",
-    )
-    cli.add_argument(
-        "--exploiter-fixed-anchor",
-        action="store_true",
-        help="克星周期内不随自身同步 exploiter_reg_net，始终锁定于初始化锚点 pi_init",
-    )
-    cli.add_argument(
-        "--exploiter-entropy-coef",
-        type=float,
-        default=None,
-        help="在线克星独立熵正则初值（缺省沿用 --entropy-coef）",
-    )
-    cli.add_argument(
-        "--exploiter-entropy-decay-frac",
-        type=float,
-        default=0.0,
-        help="在线克星熵正则线性衰减至 0 所占周期步数比例（Nemesis P0 推荐 0.20）",
-    )
-    cli.add_argument(
-        "--exploiter-quality-gate",
-        action="store_true",
-        help="启用克星按质量毕业门禁（滑动窗口达标提前毕业；到上限未 LB95>0.5 则丢弃）",
-    )
-    cli.add_argument("--exploiter-min-eval-games", type=int, default=1024, help="质量门禁滑动窗口对局数")
-    cli.add_argument("--exploiter-grad-winrate", type=float, default=0.58, help="质量门禁提前毕业胜率阈值")
-    cli.add_argument(
-        "--exploiter-alt-init-milestone",
-        action="store_true",
-        help="克星奇数周期改从历史主线里程碑快照初始化以提升风格多样性",
     )
     cli.add_argument("--active-history-opponents", type=int, default=2)
     cli.add_argument("--active-exploiter-opponents", type=int, default=1)
@@ -1978,8 +1662,6 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--max-game-steps", type=int, default=1024)
     cli.add_argument("--max-forced", type=int, default=64)
     cli.add_argument("--bf16", action="store_true")
-    cli.add_argument("--compile", action="store_true", help="兼容旧用法，等价于 --compile-scope learner")
-    cli.add_argument("--compile-scope", choices=("none", "encoder", "learner", "all"), help="主策略编译范围")
     cli.add_argument("--profile-timing", action="store_true", help="同步记录每步分段墙钟和显存峰值")
     cli.add_argument(
         "--async-dual-stream",
@@ -1993,13 +1675,6 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help="双流异步版本信用滞后硬上限（硬锁 0 或 1；设为 1 时自动启用 --async-dual-stream）",
     )
-    cli.add_argument(
-        "--denominator-mode",
-        choices=("per_rank_equal", "compat_3shard", "global_token_mean"),
-        default="per_rank_equal",
-        help="分布式损失分母显式治理模式（P0-1）",
-    )
-    cli.add_argument("--logical-shards", type=int, default=3, help="compat_3shard 模式下的基准逻辑分片数")
     cli.add_argument(
         "--role-deficit-scheduler",
         action="store_true",
@@ -2030,8 +1705,6 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     cli.add_argument("--seed", type=int, default=20261210)
     args = cli.parse_args()
-    if args.drop_all_pass_aux and (args.online_all_pass or args.all_pass_aux_weight > 0 or args.v5_stage is not None):
-        cli.error("--drop-all-pass-aux conflicts with --online-all-pass, positive --all-pass-aux-weight or --v5-stage")
     if args.threaded_prefetch:
         if args.profile_timing:
             cli.error("--threaded-prefetch cannot share the synchronous --profile-timing timer across threads")
@@ -2040,14 +1713,8 @@ def parse_args() -> argparse.Namespace:
         args.async_dual_stream = True
     if args.async_dual_stream:
         args.role_deficit_scheduler = True
-    if args.logical_shards < 1:
-        cli.error("--logical-shards must be positive")
     if not math.isfinite(args.min_learner_chain_ess) or not 0.0 <= args.min_learner_chain_ess <= 1.0:
         cli.error("--min-learner-chain-ess must be in [0, 1]")
-    if args.v5_stage is not None and (not args.v5_stage.strip() or not args.resume or args.init_checkpoint):
-        cli.error("--v5-stage requires a nonempty name and --resume only")
-    if args.own_deck_only and not args.use_deck_summary:
-        cli.error("--own-deck-only requires --use-deck-summary")
     prob_args = (args.self_play_prob, args.history_prob, args.exploiter_prob)
     if any(p is not None for p in prob_args):
         if any(p is None for p in prob_args):
@@ -2061,31 +1728,10 @@ def parse_args() -> argparse.Namespace:
         cli.error("--exploiter-hole-patch-prob must lie in [0, 1]")
     if args.active_exploiter_opponents < 1 or args.external_exploiter_poll_interval < 1:
         cli.error("--active-exploiter-opponents and --external-exploiter-poll-interval must be positive")
-    if args.exploiter_eta is not None and args.exploiter_eta < 0.0:
-        cli.error("--exploiter-eta must be nonnegative")
-    if args.exploiter_lr is not None and args.exploiter_lr <= 0.0:
-        cli.error("--exploiter-lr must be positive")
-    if not 0.0 <= args.exploiter_entropy_decay_frac <= 1.0:
-        cli.error("--exploiter-entropy-decay-frac must lie in [0, 1]")
     if not math.isfinite(args.reranker_lr_mult) or args.reranker_lr_mult <= 0:
         cli.error("--reranker-lr-mult must be finite and positive")
     if min(args.reranker_warmup_updates, args.reranker_detach_z_updates) < 0:
         cli.error("reranker warmup and detach updates must be nonnegative")
-    if not math.isfinite(args.syn_lr_mult) or args.syn_lr_mult <= 0:
-        cli.error("--syn-lr-mult must be finite and positive")
-    if args.syn_warmup_updates < 0:
-        cli.error("--syn-warmup-updates must be nonnegative")
-    if not args.enable_synergy and (args.synergy_sidecar is not None or args.synergy_permute_seed is not None):
-        cli.error("--synergy-sidecar and --synergy-permute-seed require --enable-synergy")
-    if args.enable_synergy and args.synergy_sidecar is None:
-        cli.error("--enable-synergy requires --synergy-sidecar")
-    ramps = (args.relay_ramp_steps, args.consequence_head_only, args.consequence_ramp)
-    if min(ramps) < 0 or (not args.v5_stage and any(ramps)):
-        cli.error("relay ramps require a named V5 stage and nonnegative steps")
-    if args.v5_stage and (not math.isfinite(args.lr) or args.lr <= 0 or not 0 <= args.epsilon_chain < 1):
-        cli.error("invalid V5 learning rate or chain exploration")
-    if args.v5_stage and args.fork_rank_weight > 0 and not args.chain_supervision_dir:
-        cli.error("ranking requires --chain-supervision-dir")
     if (
         min(
             args.num_envs,
@@ -2096,41 +1742,12 @@ def parse_args() -> argparse.Namespace:
             args.snapshot_interval,
             args.checkpoint_interval,
             args.log_interval,
-            args.value_batch,
-            args.reservoir_capacity,
-            args.exploiter_reset_interval,
             args.active_opponent_refresh_games,
             args.snapshot_gpu_cache,
-            args.pub_value_interval,
-            args.all_pass_batch,
-            args.all_pass_interval,
-            args.online_all_pass_capacity,
-            args.online_all_pass_min_ready,
-            args.consequence_batch,
-            args.consequence_interval,
-            args.consequence_capacity,
-            args.consequence_min_ready,
-            args.consequence_max_per_step,
-            args.fork_rank_batch,
-            args.fork_rank_interval,
         )
         < 1
     ):
         cli.error("environment, step, interval and capacity arguments must be positive")
-    if not 0.0 <= args.online_all_pass_neutral_keep <= 1.0:
-        cli.error("online-all-pass-neutral-keep must be in [0, 1]")
-    if not 0 <= args.consequence_sample_prob <= 1 or not 0 <= args.consequence_neutral_keep <= 1:
-        cli.error("consequence-sample-prob and consequence-neutral-keep must be in [0, 1]")
-    if not math.isfinite(args.consequence_aux_weight) or args.consequence_aux_weight < 0:
-        cli.error("consequence-aux-weight must be finite and nonnegative")
-    if any(not math.isfinite(m) or m <= 0 for m in (args.consequence_lr_mult, args.deck_gate_lr_mult)):
-        cli.error("consequence and deck gate LR multipliers must be finite and positive")
-    if args.consequence_aux_weight > 0 and not args.online_consequence:
-        cli.error("--consequence-aux-weight requires --online-consequence")
-    if args.online_consequence and args.consequence_min_ready > 4 * args.consequence_capacity:
-        cli.error("consequence-min-ready exceeds total FIFO capacity")
-    if args.exploiter_start_update < 0:
-        cli.error("exploiter-start-update must be nonnegative")
     if args.archive_checkpoint_interval < 0:
         cli.error("archive-checkpoint-interval must be nonnegative")
     if any(
@@ -2147,25 +1764,10 @@ def parse_args() -> argparse.Namespace:
         cli.error("R-NaD guardrail, entropy and reg-sync gate arguments must be nonnegative and finite")
     if not math.isfinite(args.neg_prob_floor) or not 0.0 <= args.neg_prob_floor < 1.0:
         cli.error("neg-prob-floor must be finite and in [0, 1)")
-    if not 0.0 <= args.exploiter_update_ratio <= 0.5:
-        cli.error("exploiter-update-ratio must be in [0, 0.5]")
-    if (
-        not math.isfinite(args.all_pass_aux_weight)
-        or args.all_pass_aux_weight < 0.0
-        or not math.isfinite(args.fork_rank_weight)
-        or args.fork_rank_weight < 0.0
-        or not math.isfinite(args.provably_lost_pub_weight)
-        or args.provably_lost_pub_weight < 0.0
-    ):
-        cli.error("chain supervision weights must be nonnegative and finite")
     if not math.isfinite(args.pub_vtrace_weight) or args.pub_vtrace_weight < 0.0:
         cli.error("pub-vtrace-weight must be nonnegative and finite")
-    if not math.isfinite(args.pub_value_weight) or args.pub_value_weight < 0.0:
-        cli.error("pub-value-weight must be nonnegative and finite")
     if not 0.0 <= args.pub_value_smoothing <= 1.0:
         cli.error("pub-value-smoothing must be in [0, 1]")
-    if args.compile_scope is None:
-        args.compile_scope = "learner" if args.compile else "none"
     if args.tier == "auto" and args.init_checkpoint is None and args.resume is None:
         cli.error("--tier auto requires --init-checkpoint or --resume")
     if not math.isfinite(args.max_specialist_share) or not 0.0 < args.max_specialist_share <= 1.0:
@@ -2204,22 +1806,7 @@ def _load_init_weights(path: Path, model: V4Model, metadata: dict[str, str]) -> 
     state = ckpt["model"]
     if model.config.transition_dim and not ckpt["model_config"].get("transition_dim"):
         state = _with_reranker(state, model)
-    if model.config.num_syn_bits and not ckpt["model_config"].get("num_syn_bits"):
-        state = _with_synergy(state, model)
-    if model.config.use_deck_summary and not ckpt.get("model_config", {}).get("use_deck_summary", False):
-        if "encoder.deck_gate" in state:
-            raise ValueError("init checkpoint deck gate contradicts model_config")
-        state = {**state, "encoder.deck_gate": torch.zeros_like(model.encoder.deck_gate)}
     model.load_state_dict(state)
-
-
-def _synergy_param_list(model: V4Model) -> list[torch.nn.Parameter]:
-    if not model.config.num_syn_bits:
-        return []
-    params = [layer.syn_bias.weight for layer in model.encoder.layers if layer.syn_bias is not None]
-    if model.encoder.tokens.syn_film is not None:
-        params.append(model.encoder.tokens.syn_film.weight)
-    return params
 
 
 def _learner_optimizer(
@@ -2229,38 +1816,26 @@ def _learner_optimizer(
     params = [*model.parameters(), *critic.parameters()]
     reranker = model.decoder.reranker
     reranker_params = list(reranker.parameters()) if reranker is not None else []
-    synergy_params = _synergy_param_list(model)
-    if reranker_params or synergy_params:
-        excluded = {id(p) for p in (*reranker_params, *synergy_params)}
+    if reranker_params:
+        excluded = {id(p) for p in reranker_params}
         params = [p for p in params if id(p) not in excluded]
     groups = [{"params": params}]
-    if model.config.use_deck_summary:
-        gate = model.encoder.deck_gate
-        groups = [
-            {"params": [p for p in params if p is not gate]},
-            {"params": [gate], "name": "deck_gate", "lr": args.lr * args.deck_gate_lr_mult},
-        ]
     if reranker_params:
         groups.append({"params": reranker_params, "name": "reranker", "lr": args.lr * args.reranker_lr_mult})
-    if synergy_params:
-        groups.append({"params": synergy_params, "name": "synergy", "lr": args.lr * args.syn_lr_mult})
     return torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.weight_decay, fused=device.type == "cuda")
 
 
 def _schedule_learner(
     optimizer: torch.optim.Optimizer,
     lr: float,
-    gate_multiplier: float,
     reranker_multiplier: float = 1.0,
-    synergy_multiplier: float = 1.0,
 ) -> None:
-    multipliers = {"deck_gate": gate_multiplier, "reranker": reranker_multiplier, "synergy": synergy_multiplier}
     for group in optimizer.param_groups:
-        group["lr"] = lr * multipliers.get(group.get("name"), 1.0)
+        group["lr"] = lr * (reranker_multiplier if group.get("name") == "reranker" else 1.0)
 
 
 def _with_reranker(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, torch.Tensor]:
-    # 同一份新参数用于主网、参考网和利用者。除白名单外，load_state_dict 仍严格核对所有旧键。
+    # 主网和参考网共用零输出的新头，其他旧键仍由 load_state_dict 严格核验。
     prefix = "decoder.reranker."
     if any(k.startswith(prefix) for k in state):
         raise ValueError("legacy checkpoint contains undeclared reranker parameters")
@@ -2268,21 +1843,6 @@ def _with_reranker(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, 
     if head is None or torch.count_nonzero(head.out.weight):
         raise ValueError("transition warm start requires an exactly zero output projection")
     return {**state, **{prefix + k: v for k, v in head.state_dict().items()}}
-
-
-def _with_synergy(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, torch.Tensor]:
-    syn_dict: dict[str, torch.Tensor] = {
-        f"encoder.layers.{i}.syn_bias.weight": layer.syn_bias.weight.detach().clone()
-        for i, layer in enumerate(model.encoder.layers)
-        if layer.syn_bias is not None
-    }
-    if model.encoder.tokens.syn_film is not None:
-        syn_dict["encoder.tokens.syn_film.weight"] = model.encoder.tokens.syn_film.weight.detach().clone()
-    if not syn_dict or any(k in state for k in syn_dict):
-        raise ValueError("legacy checkpoint contains undeclared synergy parameters")
-    if any(torch.count_nonzero(v) for v in syn_dict.values()):
-        raise ValueError("synergy warm start requires strictly zero-initialized syn_bias and syn_film")
-    return {**state, **syn_dict}
 
 
 def _append_optimizer_group(saved: dict[str, Any], opt: torch.optim.AdamW, group_name: str) -> None:
@@ -2323,47 +1883,15 @@ def _upgrade_transition(
     ckpt: dict[str, Any],
     model: V4Model,
     optimizer: torch.optim.AdamW,
-    exploiter_optimizer: torch.optim.AdamW | None,
 ) -> None:
     # 旧参数仍按原组和原次序保存，新增组必须紧接已有组之后且尚无任何动量。
-    for state, opt in ((ckpt, optimizer), (ckpt.get("exploiter"), exploiter_optimizer)):
-        if state is None or opt is None:
-            continue
-        for key in ("model", "reg_net", "target_net"):
-            if key in state:
-                state[key] = _with_reranker(state[key], model)
-        _append_optimizer_group(state["optimizer"], opt, "reranker")
-
-
-def _upgrade_synergy(
-    ckpt: dict[str, Any],
-    model: V4Model,
-    optimizer: torch.optim.AdamW,
-    exploiter_optimizer: torch.optim.AdamW | None,
-) -> None:
-    for state, opt in ((ckpt, optimizer), (ckpt.get("exploiter"), exploiter_optimizer)):
-        if state is None or opt is None:
-            continue
-        for key in ("model", "reg_net", "target_net"):
-            if key in state:
-                state[key] = _with_synergy(state[key], model)
-        _append_optimizer_group(state["optimizer"], opt, "synergy")
-
-
-def _consequence_state(
-    pool: OnlineConsequencePool, head: ConsequenceHead, optimizer: torch.optim.Optimizer, world_size: int
-) -> dict[str, Any]:
-    # 在线样本与在途自博弈一样需要重新采鲜，只保存每个 rank 的统计和私有采样随机流。
-    pools = [pool.state_dict()]
-    if world_size > 1:
-        states = [None] * world_size
-        dist.all_gather_object(states, pools[0])
-        pools = states
-    return {"head": head.state_dict(), "optimizer": optimizer.state_dict(), "pools": pools}
+    for key in ("model", "reg_net"):
+        ckpt[key] = _with_reranker(ckpt[key], model)
+    _append_optimizer_group(ckpt["optimizer"], optimizer, "reranker")
 
 
 def _check_resume_assets(ckpt: dict[str, Any], metadata: dict[str, str], pack_sha256: str) -> None:
-    # V6 生产包与 Phase I OOD 包的有序卡号相同，不能据此认定池内观测可复用。
+    # 同一组卡号可能对应不同规则包，仍需核验包指纹。
     # 旧版常规断点未记录规则包指纹，仍须由启动方对照资产锁核验。
     if ckpt.get("feat_abi_version") != "feat4":
         raise ValueError("resume checkpoint ABI mismatch")
@@ -2372,61 +1900,6 @@ def _check_resume_assets(ckpt: dict[str, Any], metadata: dict[str, str], pack_sh
             raise ValueError(f"resume checkpoint {name} mismatch")
     if "pack_sha256" in ckpt and ckpt["pack_sha256"] != pack_sha256:
         raise ValueError("resume checkpoint pack_sha256 mismatch")
-
-
-def _gather_rank_pools(
-    reservoir: ValueReservoir,
-    online_ap_pool: OnlineAllPassPool | None,
-    *,
-    update: int,
-    rank: int,
-    world_size: int,
-    group: dist.ProcessGroup | None,
-) -> list[bytes] | None:
-    # 样本含大量零填充的 NumPy 观测，逐 rank 流式压缩后只在 CPU 汇总到主进程。
-    # 只在采样流排空后调用，连同蓄水替换随机流、FIFO 游标与同局去重状态一起冻结。
-    buffer = io.BytesIO()
-    with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=1, mtime=0) as stream:
-        pickle.dump((rank, update, reservoir, online_ap_pool), stream, protocol=5)
-    if world_size == 1:
-        return [buffer.getvalue()]
-    shards = [b""] * world_size if rank == 0 else None
-    dist.gather_object(buffer.getvalue(), shards, dst=0, group=group)
-    return shards
-
-
-def _restore_rank_pools(
-    ckpt: dict[str, Any],
-    rank: int,
-    reservoir: ValueReservoir,
-    online_ap_pool: OnlineAllPassPool | None,
-) -> tuple[ValueReservoir, OnlineAllPassPool | None]:
-    # 缩容只接管同号分片，避免将退出 rank 的样本重复计权。扩容新增 rank 从空池起步。
-    if "rank_pools" not in ckpt:
-        if rank == 0:
-            print("[V4-Stage2] legacy checkpoint without rank_pools, starting with empty pools", flush=True)
-        return reservoir, online_ap_pool
-    shards = ckpt["rank_pools"]
-    if not shards or len(shards) != ckpt.get("world_size"):
-        raise ValueError("resume checkpoint rank_pools count mismatch")
-    if rank >= len(shards):
-        return reservoir, online_ap_pool
-    with gzip.GzipFile(fileobj=io.BytesIO(shards[rank]), mode="rb") as stream:
-        source_rank, update, saved, saved_ap = pickle.load(stream)
-    if source_rank != rank or update != ckpt["update"]:
-        raise ValueError("resume checkpoint rank_pools rank or update mismatch")
-    if not isinstance(saved, ValueReservoir) or (
-        saved._capacity != reservoir._capacity or saved._tau != reservoir._tau or saved._eviction != reservoir._eviction
-    ):
-        raise ValueError("resume checkpoint ValueReservoir configuration mismatch")
-    if online_ap_pool is not None and saved_ap is not None:
-        if not isinstance(saved_ap, OnlineAllPassPool) or (
-            saved_ap.capacity_per_cat != online_ap_pool.capacity_per_cat
-            or saved_ap.neutral_keep_prob != online_ap_pool.neutral_keep_prob
-        ):
-            raise ValueError("resume checkpoint OnlineAllPassPool configuration mismatch")
-        online_ap_pool = saved_ap
-    return saved, online_ap_pool
 
 
 def _load_optimizer_state(optimizer: torch.optim.AdamW, state: dict[str, Any]) -> None:
@@ -2439,8 +1912,7 @@ def _load_optimizer_state(optimizer: torch.optim.AdamW, state: dict[str, Any]) -
 
 
 def main() -> None:
-    """运行多卡 Stage 2 V4 R-NaD + PFSP League + Exploiter 主训闭环"""
-    import contextlib
+    """运行多卡 R-NaD 与分角色 PFSP 主训练循环"""
 
     args = parse_args()
     rank, local_rank, world_size, device = init_distributed(args.device)
@@ -2463,21 +1935,17 @@ def main() -> None:
         if world_size > 1:
             dist.barrier()
 
-        # NCCL 的对象集合通信会临时在显卡上拼出全部分片，样本池改走 CPU 进程组。
-        pool_group = dist.new_group(backend="gloo") if world_size > 1 and device.type == "cuda" else None
+        # 外部毕业清单在 CPU 上广播，避免使用显存传递 Python 对象。
+        pool_group = (
+            dist.new_group(backend="gloo")
+            if args.external_exploiter_dir and world_size > 1 and device.type == "cuda"
+            else None
+        )
         ext = bridge(training=True)
         rules = Feat4Rules.from_args(args)
         pool_kwargs = rules.pool_kwargs()
-        if args.use_deck_summary:
-            pool_kwargs["use_deck_summary"] = True
         if args.enable_transition:
             pool_kwargs["enable_transition"] = True
-        if args.enable_synergy:
-            assert args.synergy_sidecar is not None
-            pool_kwargs["enable_synergy"] = True
-            pool_kwargs["synergy_sidecar"] = str(args.synergy_sidecar)
-            if args.synergy_permute_seed is not None:
-                pool_kwargs["synergy_permute_seed"] = int(args.synergy_permute_seed)
         pool = ext.Feat4EnvPool(
             str(args.pack),
             str(args.decks),
@@ -2503,71 +1971,55 @@ def main() -> None:
             max_specialist_share=args.max_specialist_share,
         )
         resolved_tier = args.tier
-        # 轨 A / 轨 B 仅追加白名单新模块，沿用旧网的 dropout 和辅助头。完整断点含分进程样本池，只读一次。
-        resume_payload = (
-            torch.load(args.resume, map_location="cpu", weights_only=False)
-            if (args.enable_transition or args.enable_synergy) and args.resume is not None
-            else None
-        )
-        if resolved_tier == "auto" or resume_payload is not None:
-            if args.resume is not None:
-                ckpt_meta = resume_payload or torch.load(args.resume, map_location="cpu", weights_only=False)
-                raw_cfg = dict(ckpt_meta["model_config"])
-                if "buckets" in raw_cfg and isinstance(raw_cfg["buckets"], list):
-                    raw_cfg["buckets"] = tuple(raw_cfg["buckets"])
-                base_cfg = V4ModelConfig(**raw_cfg)
-                del ckpt_meta
-            elif args.init_checkpoint is not None and args.init_checkpoint.suffix == ".safetensors":
+        ckpt = torch.load(args.resume, map_location="cpu", weights_only=False) if args.resume else None
+        if ckpt is not None:
+            # 只恢复活跃组件。旧断点的压缩样本分片无需反序列化。
+            for obsolete in ("all_pass_aux", "exploiter", "rank_pools", "consequence_aux"):
+                ckpt.pop(obsolete, None)
+
+        if resolved_tier == "auto" or (args.enable_transition and ckpt is not None):
+            if ckpt is None and args.init_checkpoint.suffix == ".safetensors":
                 base_cfg = read_v4_config_from_safetensors(args.init_checkpoint)
             else:
-                assert args.init_checkpoint is not None
-                ckpt_meta = torch.load(args.init_checkpoint, map_location="cpu", weights_only=False)
-                raw_cfg = dict(ckpt_meta["model_config"])
-                if "buckets" in raw_cfg and isinstance(raw_cfg["buckets"], list):
+                source = (
+                    ckpt
+                    if ckpt is not None
+                    else torch.load(args.init_checkpoint, map_location="cpu", weights_only=False)
+                )
+                raw_cfg = dict(source["model_config"])
+                del source
+                if "buckets" in raw_cfg:
                     raw_cfg["buckets"] = tuple(raw_cfg["buckets"])
                 base_cfg = V4ModelConfig(**raw_cfg)
-                del ckpt_meta
             resolved_tier = _infer_tier_name(base_cfg)
             if args.tier not in ("auto", resolved_tier):
                 raise ValueError(f"--tier {args.tier!r} does not match resume checkpoint tier {resolved_tier!r}")
-            cfg = replace(
-                base_cfg,
-                card_id_dropout=base_cfg.card_id_dropout if args.resume is not None else 0.0,
-                use_deck_summary=args.use_deck_summary,
-                own_deck_only=args.own_deck_only,
-            )
+            cfg = base_cfg if ckpt is not None else replace(base_cfg, card_id_dropout=0.0)
         else:
-            cfg = replace(
-                _build_config(resolved_tier),
-                use_deck_summary=args.use_deck_summary,
-                own_deck_only=args.own_deck_only,
-            )
+            cfg = _build_config(resolved_tier)
         if args.enable_transition:
             cfg = replace(cfg, transition_dim=28)
         elif cfg.transition_dim:
             raise ValueError("trans28.v1 checkpoint requires --enable-transition")
-        if args.enable_synergy:
-            cfg = replace(cfg, num_syn_bits=16, syn_entity_scalars=5)
-        elif cfg.num_syn_bits:
-            raise ValueError("feat4.1 checkpoint requires --enable-synergy")
+        if cfg.num_syn_bits or cfg.use_deck_summary:
+            raise ValueError("Stage 2 requires a plain feat4 or trans28.v1 backbone")
         args.tier = resolved_tier
 
         model = V4Model(cfg, table).to(device)
         critic = PrivilegedCritic(cfg).to(device)
         reg_net = V4Model(cfg, table).to(device).requires_grad_(False).eval()
-        bc_ref_net: V4Model | None = None
 
         hotstart_from_safetensors = (
             args.init_checkpoint is not None and args.resume is None and args.init_checkpoint.suffix == ".safetensors"
         )
         if args.init_checkpoint is not None and args.resume is None:
-            if hotstart_from_safetensors and (cfg.transition_dim or cfg.num_syn_bits):
+            if hotstart_from_safetensors and cfg.transition_dim:
                 parent_cfg = read_v4_config_from_safetensors(args.init_checkpoint)
                 target = replace(cfg, card_id_dropout=parent_cfg.card_id_dropout)
                 loaded_public = warm_start_with_new_modules(args.init_checkpoint, target, table)
                 model.load_state_dict(loaded_public.state_dict())
                 del loaded_public
-            elif hotstart_from_safetensors and not args.use_deck_summary:
+            elif hotstart_from_safetensors:
                 loaded_public = build_v4_model_from_safetensors(
                     args.init_checkpoint,
                     table,
@@ -2583,213 +2035,56 @@ def main() -> None:
                 del loaded_public
             else:
                 _load_init_weights(args.init_checkpoint, model, metadata)
-            if args.bc_kl_wean_frac > 0.0 and args.bc_kl_weight > 0.0:
-                bc_ref_net = deepcopy(model).requires_grad_(False).eval()
 
         reg_net.load_state_dict(model.state_dict())
         optimizer = _learner_optimizer(model, critic, args, device)
-
-        use_exploiter = bool(args.enable_league and args.exploiter_update_ratio > 0.0)
-        exploiter_model = V4Model(cfg, table).to(device) if use_exploiter else None
-        exploiter_critic = PrivilegedCritic(cfg).to(device) if use_exploiter else None
-        exploiter_reg_net = V4Model(cfg, table).to(device).requires_grad_(False).eval() if use_exploiter else None
-        exploiter_target_net = (
-            V4Model(cfg, table).to(device).requires_grad_(False).eval()
-            if (use_exploiter and args.exploiter_freeze_target)
-            else None
-        )
-        exploiter_optimizer = (
-            _learner_optimizer(exploiter_model, exploiter_critic, args, device)
-            if exploiter_model is not None and exploiter_critic is not None
-            else None
-        )
-        if use_exploiter and exploiter_model is not None and exploiter_reg_net is not None:
-            exploiter_model.load_state_dict(model.state_dict())
-            exploiter_reg_net.load_state_dict(model.state_dict())
-            if exploiter_target_net is not None:
-                exploiter_target_net.load_state_dict(model.state_dict())
-
-        chain_sup_ds: ChainSupervisionDataset | None = None
-        if args.chain_supervision_dir is not None and (args.all_pass_aux_weight > 0.0 or args.fork_rank_weight > 0.0):
-            chain_sup_ds = ChainSupervisionDataset.load(args.chain_supervision_dir)
-            if args.v5_stage and args.fork_rank_weight and not chain_sup_ds.forks:
-                raise ValueError("empty V5 fork ranking set")
-            if args.use_deck_summary and any(
-                "own_pool" not in sample.obs
-                for group in (chain_sup_ds.all_pass, chain_sup_ds.forks)
-                for sample in group
-            ):
-                raise ValueError("static chain supervision lacks own_pool; regenerate with deck summaries enabled")
-        online_ap_pool: OnlineAllPassPool | None = (
-            OnlineAllPassPool(
-                capacity_per_cat=args.online_all_pass_capacity,
-                neutral_keep_prob=args.online_all_pass_neutral_keep,
-                seed=args.seed + rank * 7919,
-            )
-            if (args.online_all_pass and args.all_pass_aux_weight > 0.0)
-            else None
-        )
-        inherit_all_pass = (
-            not args.drop_all_pass_aux and resume_payload is not None and resume_payload.get("all_pass_aux") is not None
-        )
-        train_all_pass = (online_ap_pool is not None or chain_sup_ds is not None) and args.all_pass_aux_weight > 0.0
-        all_pass_head = AllPassAuxHead(cfg).to(device) if train_all_pass or inherit_all_pass else None
-        if all_pass_head is not None and hotstart_from_safetensors:
-            # 从小模型纯推理权重热启动时，将新建的全让过辅助头末层置零，防止首步随机预测冲击共享主干。
-            torch.nn.init.zeros_(all_pass_head.mlp[-1].weight)
-            torch.nn.init.zeros_(all_pass_head.mlp[-1].bias)
-        all_pass_optimizer = (
-            torch.optim.AdamW(
-                all_pass_head.parameters(),
-                lr=args.lr,
-                weight_decay=args.weight_decay,
-                fused=device.type == "cuda",
-            )
-            if all_pass_head is not None
-            else None
-        )
-
-        online_consequence_pool = None
-        consequence_head = None
-        consequence_optimizer = None
-        if args.online_consequence:
-            online_consequence_pool = OnlineConsequencePool(
-                capacity=args.consequence_capacity,
-                sample_prob=args.consequence_sample_prob,
-                max_per_step=args.consequence_max_per_step,
-                neutral_keep=args.consequence_neutral_keep,
-                seed=args.seed + rank * 7919 + 5351,
-            )
-            # 保持主干与旧辅助头的随机流不受新头初始化影响。
-            with torch.random.fork_rng(devices=[]):
-                consequence_head = ConsequenceHead(cfg.d_model).to(device)
-            consequence_optimizer = torch.optim.AdamW(
-                consequence_head.parameters(),
-                lr=args.lr * args.consequence_lr_mult,
-                weight_decay=args.weight_decay,
-                fused=device.type == "cuda",
-            )
 
         league: PFSPLeague | None = (
             PFSPLeague(
                 self_play_prob=args.self_play_prob if args.self_play_prob is not None else 0.50,
                 history_prob=args.history_prob if args.history_prob is not None else 0.35,
                 exploiter_prob=args.exploiter_prob if args.exploiter_prob is not None else 0.15,
-                exploiter_reset_interval=args.exploiter_reset_interval,
                 exploiter_eviction_mode=args.exploiter_eviction,
-                exploiter_quality_gate=args.exploiter_quality_gate,
-                exploiter_window_size=args.exploiter_min_eval_games,
-                exploiter_min_eval_games=args.exploiter_min_eval_games,
-                exploiter_grad_winrate=args.exploiter_grad_winrate,
                 hole_patch_prob=args.exploiter_hole_patch_prob,
             )
             if args.enable_league
             else None
         )
-        reservoir = ValueReservoir(
-            tau=args.reservoir_tau,
-            seed=args.seed + rank * 1337,
-            capacity_per_stratum=args.reservoir_capacity,
-            eviction=args.reservoir_eviction,
-        )
         start_update = 0
         policy_version = 0
         reranker_origin = 0
-        syn_origin = 0
-        synergy_sidecar_sha256 = (
-            _sha256_file(args.synergy_sidecar) if args.enable_synergy and args.synergy_sidecar is not None else None
-        )
-        parent_sha256 = (
-            _sha256_file(args.init_checkpoint)
-            if (cfg.transition_dim or cfg.num_syn_bits) and args.init_checkpoint
-            else None
-        )
+        parent_sha256 = _sha256_file(args.init_checkpoint) if cfg.transition_dim and args.init_checkpoint else None
         critic_warmup_until = args.critic_warmup_updates if args.reset_priv_critic else 0
-        exp_budget = 0.0
-        g2_enabled = args.use_deck_summary or args.online_consequence
-        relay = None
         counters = {"completed_games": 0, "error_games": 0, "cap_games": 0}
 
-        if args.resume is not None:
-            ckpt = resume_payload or torch.load(args.resume, map_location="cpu", weights_only=False)
-            del resume_payload
-            if args.v5_stage:
-                relay = prepare_relay(
-                    ckpt, args, cfg, rules, {**metadata, "pack_sha256": pack_sha256}, optimizer, exploiter_optimizer
-                )
-            elif ckpt.get("v5_relay"):
-                raise ValueError("V5 relay checkpoint requires --v5-stage")
-            saved_deck = ckpt.get("model_config", {}).get("use_deck_summary", False)
-            if relay is None and (
-                saved_deck is not args.use_deck_summary
-                or ckpt.get("use_deck_summary", saved_deck) is not saved_deck
-                or ckpt.get("model_config", {}).get("own_deck_only", False) is not args.own_deck_only
-            ):
-                raise ValueError("resume checkpoint use_deck_summary mismatch")
-            if relay is None and (ckpt.get("consequence_aux") is not None) != args.online_consequence:
-                raise ValueError("resume checkpoint online_consequence mismatch")
+        if ckpt is not None:
             saved_rules = Feat4Rules.from_replay(ckpt)
-            if relay is None and saved_rules.payment_version != rules.payment_version:
+            if saved_rules.payment_version != rules.payment_version:
                 raise ValueError("resume checkpoint payment_version mismatch")
-            if relay is None and saved_rules.suppress_basic_runes != rules.suppress_basic_runes:
+            if saved_rules.suppress_basic_runes != rules.suppress_basic_runes:
                 raise ValueError("resume checkpoint suppress_basic_runes mismatch")
-            if relay is None and g2_enabled and saved_rules.fold_equivalent_runes != rules.fold_equivalent_runes:
-                raise ValueError("resume checkpoint fold_equivalent_runes mismatch")
             _check_resume_assets(ckpt, metadata, pack_sha256)
-            saved_syn_bits = int(ckpt.get("model_config", {}).get("num_syn_bits", 0))
             saved_trans_dim = int(ckpt.get("model_config", {}).get("transition_dim", 0))
             if saved_trans_dim and not cfg.transition_dim:
                 raise ValueError("trans28.v1 checkpoint requires --enable-transition")
-            if saved_syn_bits and not cfg.num_syn_bits:
-                raise ValueError("feat4.1 checkpoint requires --enable-synergy")
-            if cfg.transition_dim or cfg.num_syn_bits:
-                expected_base = replace(
-                    cfg,
-                    transition_dim=base_cfg.transition_dim,
-                    num_syn_bits=base_cfg.num_syn_bits,
-                    syn_entity_scalars=base_cfg.syn_entity_scalars,
-                )
-                if expected_base != base_cfg:
-                    raise ValueError("additive resume may only enable feat4.1 and/or trans28.v1 on previous config")
+            if cfg.transition_dim:
                 if ckpt.get("feature_set", ["feat4"]) != base_cfg.feature_set:
                     raise ValueError("resume checkpoint feature_set mismatch")
-                upgraded_here = False
-                if cfg.transition_dim:
-                    if not base_cfg.transition_dim:
-                        _upgrade_transition(ckpt, model, optimizer, exploiter_optimizer)
-                        reranker_origin = int(ckpt.get("policy_version", ckpt["update"]))
-                        upgraded_here = True
-                    else:
-                        reranker_origin = int(ckpt["reranker_origin"])
-                if cfg.num_syn_bits:
-                    if not base_cfg.num_syn_bits:
-                        _upgrade_synergy(ckpt, model, optimizer, exploiter_optimizer)
-                        syn_origin = int(ckpt.get("policy_version", ckpt["update"]))
-                        upgraded_here = True
-                    else:
-                        if ckpt.get("synergy_sidecar_sha256") not in (None, synergy_sidecar_sha256):
-                            raise ValueError("resume checkpoint synergy_sidecar_sha256 mismatch")
-                        if ckpt.get("synergy_permute_seed") != args.synergy_permute_seed:
-                            raise ValueError("resume checkpoint synergy_permute_seed mismatch")
-                        syn_origin = int(ckpt.get("syn_origin", 0))
-                parent_sha256 = _sha256_file(args.resume) if upgraded_here else ckpt.get("parent_sha256")
+                if not base_cfg.transition_dim:
+                    _upgrade_transition(ckpt, model, optimizer)
+                    reranker_origin = int(ckpt.get("policy_version", ckpt["update"]))
+                    parent_sha256 = _sha256_file(args.resume)
+                else:
+                    reranker_origin = int(ckpt["reranker_origin"])
+                    parent_sha256 = ckpt.get("parent_sha256")
             model.load_state_dict(ckpt["model"])
             critic.load_state_dict(ckpt["critic"])
             reg_net.load_state_dict(ckpt["reg_net"])
             _load_optimizer_state(optimizer, ckpt["optimizer"])
             start_update = int(ckpt.get("update", 0))
             policy_version = int(ckpt.get("policy_version", start_update))
-            if (
-                saved_rules == rules
-                and saved_deck == args.use_deck_summary
-                and bool(saved_syn_bits) == bool(cfg.num_syn_bits)
-            ):
-                reservoir, online_ap_pool = _restore_rank_pools(ckpt, rank, reservoir, online_ap_pool)
-            elif rank == 0:
-                print("[V4-Stage2] observation or action rules changed, starting with empty pools", flush=True)
             # torchrun 从 latest.pt 重启时不会重复传初始参数，提前中断也要先跑完 Critic 预热。
             critic_warmup_until = int(ckpt.get("critic_warmup_until", critic_warmup_until))
-            exp_budget = float(ckpt.get("exploiter_budget", 0.0))
             counters.update({k: int(v) for k, v in ckpt.get("counters", {}).items()})
             if league is not None and ckpt.get("league") is not None and not args.reset_league:
                 league = _league_from_dict(ckpt["league"])
@@ -2801,85 +2096,28 @@ def main() -> None:
                     league.self_play_prob = float(args.self_play_prob)
                     league.history_prob = float(args.history_prob)
                     league.exploiter_prob = float(args.exploiter_prob)
-                league.exploiter_reset_interval = int(args.exploiter_reset_interval)
                 league.exploiter_eviction_mode = args.exploiter_eviction
-                league.exploiter_quality_gate = bool(args.exploiter_quality_gate)
-                league.exploiter_window_size = int(args.exploiter_min_eval_games)
-                league.exploiter_min_eval_games = int(args.exploiter_min_eval_games)
-                league.exploiter_grad_winrate = float(args.exploiter_grad_winrate)
                 league.hole_patch_prob = float(args.exploiter_hole_patch_prob)
                 if args.reset_exploiters:
                     league.snapshots = [s for s in league.snapshots if not (s.role == "exploiter" and not s.pinned)]
-                    league.exploiter_steps = 0
-                    league.exploiter_wins = 0.0
-                    league.exploiter_games = 0
-                    league.exploiter_recent_scores.clear()
-            if use_exploiter and ckpt.get("exploiter") is not None:
-                exp_state = ckpt["exploiter"]
-                assert exploiter_model is not None and exploiter_critic is not None
-                assert exploiter_reg_net is not None and exploiter_optimizer is not None
-                exploiter_model.load_state_dict(exp_state["model"])
-                exploiter_critic.load_state_dict(exp_state["critic"])
-                exploiter_reg_net.load_state_dict(exp_state["reg_net"])
-                _load_optimizer_state(exploiter_optimizer, exp_state["optimizer"])
-                if exploiter_target_net is not None:
-                    exploiter_target_net.load_state_dict(exp_state.get("target_net", ckpt["model"]))
-            if all_pass_head is not None and all_pass_optimizer is not None and ckpt.get("all_pass_aux") is not None:
-                ap_state = ckpt["all_pass_aux"]
-                all_pass_head.load_state_dict(ap_state["head"])
-                _load_optimizer_state(all_pass_optimizer, ap_state["optimizer"])
-            if online_consequence_pool is not None and ckpt.get("consequence_aux") is not None:
-                assert consequence_head is not None and consequence_optimizer is not None
-                f_state = ckpt["consequence_aux"]
-                consequence_head.load_state_dict(f_state["head"])
-                _load_optimizer_state(consequence_optimizer, f_state["optimizer"])
-                if rank < len(f_state["pools"]):
-                    online_consequence_pool.load_state_dict(f_state["pools"][rank])
             del ckpt
 
         broadcast_modules(model, critic, reg_net)
-        if (
-            use_exploiter
-            and exploiter_model is not None
-            and exploiter_critic is not None
-            and exploiter_reg_net is not None
-        ):
-            broadcast_modules(exploiter_model, exploiter_critic, exploiter_reg_net)
-            if exploiter_target_net is not None:
-                broadcast_modules(exploiter_target_net)
-        if all_pass_head is not None:
-            broadcast_modules(all_pass_head)
-        if consequence_head is not None:
-            broadcast_modules(consequence_head)
-        if bc_ref_net is not None:
-            broadcast_modules(bc_ref_net)
-
-        stage2_compiler = Stage2Compiler(model, args.compile_scope) if args.compile_scope != "none" else None
         export_metadata = {**metadata, "parent_sha256": parent_sha256} if parent_sha256 else metadata
         transition_metadata: dict[str, Any] = {}
-        if cfg.transition_dim or cfg.num_syn_bits:
-            transition_metadata["feature_set"] = cfg.feature_set
-            transition_metadata["parent_sha256"] = parent_sha256
         if cfg.transition_dim:
             transition_metadata.update(
+                feature_set=cfg.feature_set,
+                parent_sha256=parent_sha256,
                 reranker_origin=reranker_origin,
                 reranker_lr_mult=args.reranker_lr_mult,
                 reranker_warmup_updates=args.reranker_warmup_updates,
                 reranker_detach_z_updates=args.reranker_detach_z_updates,
             )
-        if cfg.num_syn_bits:
-            transition_metadata.update(
-                syn_origin=syn_origin,
-                syn_lr_mult=args.syn_lr_mult,
-                syn_warmup_updates=args.syn_warmup_updates,
-                synergy_sidecar_sha256=synergy_sidecar_sha256,
-                synergy_permute_seed=args.synergy_permute_seed,
-            )
         snapshot_cache = CompiledSnapshotCache(
             cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache, metadata=metadata
         )
         league_lock = threading.RLock()
-        consequence_lock = threading.Lock()
         rejection_ledger = RejectionLedger()
         opp_mgr: Any = (
             RoleDeficitScheduler(
@@ -2897,12 +2135,8 @@ def main() -> None:
         )
         rng = random.Random(args.seed + rank * 100_003 + start_update)
         torch_rng = torch.Generator(device="cpu").manual_seed(args.seed + rank * 100_003 + start_update)
-        exp_rng = random.Random(args.seed + rank * 100_003 + start_update + 777_777)
-        exp_torch_rng = torch.Generator(device="cpu").manual_seed(args.seed + rank * 100_003 + start_update + 777_777)
         next_game_id = [rank * 100_000_000_000 + start_update * 10_000]
-        exp_next_game_id = [rank * 100_000_000_000 + 50_000_000_000 + start_update * 10_000]
         diagnostics = ChainDiagnostics()
-        exp_diagnostics = ChainDiagnostics() if (relay is not None or args.async_dual_stream) else diagnostics
 
         # 若为全新联赛起点，立即落盘 u000000 种子快照入池，确保早期 PFSP 与首轮开局即有历史参照。
         if league is not None and not league.snapshots:
@@ -2957,7 +2191,6 @@ def main() -> None:
                 update=start_update,
             )
 
-        # 初始化主线环境池；若启用 Exploiter 则维护独立槽位池，避免切换时中断主线在途对局。
         main_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
         _reset_and_fold_slots(
             pool,
@@ -2975,41 +2208,45 @@ def main() -> None:
             rejection_ledger=rejection_ledger,
             deck_ids=list(pool.deck_ids),
         )
-        exp_pool = None
-        exp_episodes: list[_SlotEpisode] = []
-        if use_exploiter:
-            exp_pool = ext.Feat4EnvPool(
-                str(args.pack),
-                str(args.decks),
-                args.num_envs,
-                known_to_viewer=True,
-                enable_privileged=True,
-                **pool_kwargs,
-            )
-            exp_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
-            _reset_and_fold_slots(
-                exp_pool,
-                list(range(args.num_envs)),
-                exp_episodes,
-                num_decks=len(exp_pool.deck_ids),
-                rng=exp_rng if args.async_dual_stream else rng,
-                next_game_id=exp_next_game_id if args.async_dual_stream else next_game_id,
-                league=None,
-                opp_mgr=opp_mgr,
-                exploiter_mode=True,
-                max_forced=args.max_forced,
-                deck_weights=deck_weights,
-            )
 
         denom_version = denominator_version_tag(
-            args.denominator_mode,
             world_size=world_size,
             num_envs=args.num_envs,
             unroll_steps=args.unroll_steps,
-            logical_shards=args.logical_shards,
         )
         lag_reg_monitor = LagAndRegBoundaryMonitor(reg_update_interval=args.reg_update_interval)
 
+        collect_main = partial(
+            _collect_unroll,
+            pool,
+            main_episodes,
+            main_frozen_model=None,
+            snapshot_cache=snapshot_cache,
+            league=league,
+            opp_mgr=opp_mgr,
+            exploiter_mode=False,
+            unroll_steps=args.unroll_steps,
+            temperature=args.temperature,
+            epsilon_chain=args.epsilon_chain,
+            proposal_mode=args.proposal_mode,
+            limit=args.limit,
+            beam_width=args.beam_width,
+            max_game_steps=args.max_game_steps,
+            max_forced=args.max_forced,
+            device=device,
+            use_bf16=use_bf16,
+            rng=rng,
+            torch_rng=torch_rng,
+            next_game_id=next_game_id,
+            diagnostics=diagnostics,
+            error_log=args.out_dir / f"rejected_rank{rank}.jsonl",
+            error_rules=rules,
+            deck_weights=deck_weights,
+            pipe0_prefetch=args.pipe0_prefetch,
+            prefetch_executor=prefetch_executor,
+            league_lock=league_lock,
+            rejection_ledger=rejection_ledger,
+        )
         if args.async_dual_stream:
             double_buffer = DoubleBufferedPublicPolicy(
                 cfg,
@@ -3025,52 +2262,14 @@ def main() -> None:
                 initial_policy_version=policy_version,
             )
             fault_channel = AsyncFaultChannel()
-            err_log_path = args.out_dir / f"rejected_rank{rank}.jsonl"
 
             def _async_collect_callback(
                 frozen_policy: V4Model,
-                seg_policy_ver: int,
+                _seg_policy_ver: int,
                 samp_stream: torch.cuda.Stream | None,
             ) -> tuple[RolloutBatch, dict[str, Any]]:
                 s_timing = Stage2Timing(device, stream=samp_stream) if args.profile_timing else None
-                return _collect_unroll(
-                    pool,
-                    main_episodes,
-                    learner_model=frozen_policy,
-                    main_frozen_model=None,
-                    snapshot_cache=snapshot_cache,
-                    reservoir=reservoir,
-                    league=league,
-                    opp_mgr=opp_mgr,
-                    exploiter_mode=False,
-                    unroll_steps=args.unroll_steps,
-                    temperature=args.temperature,
-                    epsilon_chain=args.epsilon_chain,
-                    proposal_mode=args.proposal_mode,
-                    limit=args.limit,
-                    beam_width=args.beam_width,
-                    max_game_steps=args.max_game_steps,
-                    max_forced=args.max_forced,
-                    device=device,
-                    use_bf16=use_bf16,
-                    rng=rng,
-                    torch_rng=torch_rng,
-                    next_game_id=next_game_id,
-                    diagnostics=diagnostics,
-                    online_ap_pool=online_ap_pool,
-                    online_consequence_pool=online_consequence_pool,
-                    timing=s_timing,
-                    error_log=err_log_path,
-                    error_rules=rules,
-                    deck_weights=deck_weights,
-                    pipe0_prefetch=args.pipe0_prefetch,
-                    prefetch_executor=prefetch_executor,
-                    stage_side_effects=True,
-                    policy_version=seg_policy_ver,
-                    league_lock=league_lock,
-                    consequence_lock=consequence_lock,
-                    rejection_ledger=rejection_ledger,
-                )
+                return collect_main(learner_model=frozen_policy, timing=s_timing, stage_side_effects=True)
 
             dual_runner = HomogeneousDualStreamRunner(
                 device=device,
@@ -3083,25 +2282,16 @@ def main() -> None:
 
         num_params = sum(p.numel() for p in model.parameters())
         if rank == 0:
-            extra = (
-                f"online_consequence={online_consequence_pool is not None} "
-                f"deck_summary={cfg.use_deck_summary} payment_version={rules.payment_version} "
-                f"critic_warmup_until={critic_warmup_until} "
-                if g2_enabled
-                else ""
-            )
             print(
                 f"[V4-Stage2] tier={args.tier} params={num_params:,} world_size={world_size} "
                 f"envs={args.num_envs}/gpu unroll={args.unroll_steps} chunk={args.learner_chunk_steps} "
                 f"keep_k={args.keep_k_chunks} async={args.async_dual_stream}(max_lag={args.async_max_lag}) "
                 f"pipe0={args.pipe0_prefetch} denom={denom_version} "
                 f"role_sched={isinstance(opp_mgr, RoleDeficitScheduler)} cores={bound_cores} "
-                f"league={args.enable_league} exploiter={use_exploiter} bf16={use_bf16} "
-                f"compile_scope={args.compile_scope} snapshot_gpu_cache={args.snapshot_gpu_cache} "
+                f"league={args.enable_league} bf16={use_bf16} "
+                f"snapshot_gpu_cache={args.snapshot_gpu_cache} "
                 f"fold_runes={args.fold_equivalent_runes} proposal={args.proposal_mode} "
-                f"online_ap={online_ap_pool is not None} all_pass_head={all_pass_head is not None} "
-                f"threaded_prefetch={args.threaded_prefetch} {extra}"
-                f"exp_freeze={args.exploiter_freeze_target} exp_start={args.exploiter_start_update} "
+                f"threaded_prefetch={args.threaded_prefetch} pub_vtrace_weight={args.pub_vtrace_weight} "
                 f"guards=(lr_clip={args.log_ratio_clip},v_clip={args.vtrace_value_clip},"
                 f"adv_clip={args.adv_clip},neg_floor={args.neg_prob_floor},"
                 f"p2_drop={args.policy_card_id_dropout},ent={args.entropy_coef},"
@@ -3149,41 +2339,12 @@ def main() -> None:
                 wall_budget_reached = bool(stop_t.item())
             is_final_update = update == args.total_updates or wall_budget_reached
 
-            lr = (
-                relay.lr(update)
-                if relay
-                else cosine_lr(update - 1, args.total_updates, args.lr, args.warmup_frac, args.min_lr_ratio)
-            )
-            shared_scale = relay.shared(update) if relay else 1.0
+            lr = cosine_lr(update - 1, args.total_updates, args.lr, args.warmup_frac, args.min_lr_ratio)
             # 策略版本只在公开网实际更新后递增，避免把父网训练和 Critic 预热计入新头预热。
             age = policy_version - reranker_origin
             reranker_mult = args.reranker_lr_mult if cfg.transition_dim and age < args.reranker_warmup_updates else 1.0
             detach_z = bool(cfg.transition_dim and age < args.reranker_detach_z_updates)
-            syn_age = policy_version - syn_origin
-            syn_mult = args.syn_lr_mult if cfg.num_syn_bits and syn_age < args.syn_warmup_updates else 1.0
-            _schedule_learner(optimizer, lr, args.deck_gate_lr_mult, reranker_mult, syn_mult)
-            if all_pass_optimizer is not None:
-                for grp in all_pass_optimizer.param_groups:
-                    grp["lr"] = lr
-            if consequence_optimizer is not None:
-                for grp in consequence_optimizer.param_groups:
-                    grp["lr"] = lr * args.consequence_lr_mult
-
-            # 决定本步（及下一步）是否穿插同步在线 Exploiter 训练更新（安全边界插入，P0-5）。
-            run_exp = False
-            exp_ready_step = max(args.exploiter_start_update, critic_warmup_until)
-            if use_exploiter and update > exp_ready_step:
-                exp_budget += args.exploiter_update_ratio
-                if exp_budget >= 1.0:
-                    exp_budget -= 1.0
-                    run_exp = True
-            next_step_runs_exp = (
-                not is_final_update
-                and use_exploiter
-                and (update + 1) > exp_ready_step
-                and (exp_budget + args.exploiter_update_ratio) >= 1.0
-            )
-
+            _schedule_learner(optimizer, lr, reranker_mult)
             if (
                 league is not None
                 and args.external_exploiter_dir is not None
@@ -3199,189 +2360,13 @@ def main() -> None:
                     update=update,
                 )
 
-            if run_exp:
-                if timing is not None:
-                    timing.start()
-                assert exp_pool is not None and exploiter_model is not None and exploiter_critic is not None
-                assert exploiter_reg_net is not None and exploiter_optimizer is not None and league is not None
-                exp_lr_now = float(args.exploiter_lr) if args.exploiter_lr is not None else lr
-                _schedule_learner(exploiter_optimizer, exp_lr_now, args.deck_gate_lr_mult, reranker_mult, syn_mult)
-                exp_eta_now = float(args.exploiter_eta) if args.exploiter_eta is not None else args.rnad_eta
-                exp_ent_base = (
-                    float(args.exploiter_entropy_coef) if args.exploiter_entropy_coef is not None else args.entropy_coef
-                )
-                if args.exploiter_entropy_decay_frac > 0.0:
-                    decay_steps = max(1.0, float(league.exploiter_reset_interval) * args.exploiter_entropy_decay_frac)
-                    exp_ent_now = exp_ent_base * max(0.0, 1.0 - float(league.exploiter_steps) / decay_steps)
-                else:
-                    exp_ent_now = exp_ent_base
-                rollout_exp, r_stats_exp = _collect_unroll(
-                    exp_pool,
-                    exp_episodes,
-                    learner_model=exploiter_model,
-                    main_frozen_model=exploiter_target_net if exploiter_target_net is not None else model,
-                    snapshot_cache=snapshot_cache,
-                    reservoir=None,
-                    league=None,
-                    opp_mgr=opp_mgr,
-                    exploiter_mode=True,
-                    unroll_steps=args.unroll_steps,
-                    temperature=args.temperature,
-                    epsilon_chain=args.epsilon_chain,
-                    proposal_mode=args.proposal_mode,
-                    limit=args.limit,
-                    beam_width=args.beam_width,
-                    max_game_steps=args.max_game_steps,
-                    max_forced=args.max_forced,
-                    device=device,
-                    use_bf16=use_bf16,
-                    rng=exp_rng if dual_runner is not None else rng,
-                    torch_rng=exp_torch_rng if dual_runner is not None else torch_rng,
-                    next_game_id=exp_next_game_id if dual_runner is not None else next_game_id,
-                    diagnostics=exp_diagnostics,
-                    deck_weights=deck_weights,
-                    pipe0_prefetch=args.pipe0_prefetch,
-                    prefetch_executor=prefetch_executor,
-                )
-                exp_metrics = run_chunked_rnad_update(
-                    exploiter_model,
-                    exploiter_reg_net,
-                    exploiter_critic,
-                    exploiter_optimizer,
-                    rollout_exp,
-                    device=device,
-                    chunk_steps=args.learner_chunk_steps,
-                    use_bf16=use_bf16,
-                    policy_mode=args.policy_mode,
-                    eta=exp_eta_now,
-                    neurd_p_min=args.neurd_p_min,
-                    log_ratio_clip=args.log_ratio_clip,
-                    vtrace_value_clip=args.vtrace_value_clip,
-                    adv_clip=args.adv_clip,
-                    neg_prob_floor=args.neg_prob_floor,
-                    detach_z=detach_z,
-                    policy_card_id_dropout=args.policy_card_id_dropout,
-                    entropy_coef=exp_ent_now,
-                    z_weight=args.z_loss_weight,
-                    logit_l2_weight=args.logit_l2_weight,
-                    critic_warmup=False,
-                    grad_clip=args.grad_clip,
-                    keep_k_chunks=args.keep_k_chunks,
-                    denominator_mode=args.denominator_mode,
-                    logical_shards=args.logical_shards,
-                )
-                local_exp_scores: list[float] = list(r_stats_exp.get("exp_train_scores", ()))
-                if world_size > 1:
-                    gathered_scores: list[Any] = [None] * world_size
-                    dist.all_gather_object(gathered_scores, local_exp_scores, group=pool_group)
-                    all_exp_scores = [float(x) for sub in gathered_scores for x in (sub or ())]
-                else:
-                    all_exp_scores = local_exp_scores
-                with league_lock:
-                    league.record_exploiter_update(all_exp_scores)
-                    exp_steps_now = league.exploiter_steps
-                    grad_decision = league.exploiter_graduation_decision()
-                    exp_win_wr = (
-                        league.exploiter_window_winrate if league.exploiter_quality_gate else league.exploiter_winrate
-                    )
-                    exp_win_lb = league.exploiter_window_lb95
-                    exp_win_n = (
-                        league.exploiter_window_games if league.exploiter_quality_gate else league.exploiter_games
-                    )
-                if not args.exploiter_fixed_anchor and exp_steps_now % max(1, args.reg_update_interval // 2) == 0:
-                    if _should_sync_reg_net(
-                        exp_metrics,
-                        max_kl=args.reg_sync_max_kl,
-                        max_z_loss=args.reg_sync_max_z_loss,
-                        device=device,
-                        world_size=world_size,
-                    ):
-                        exploiter_reg_net.load_state_dict(exploiter_model.state_dict())
-                    elif rank == 0:
-                        print(
-                            f"[V4-S2 WARN u{update:05d}] Skipped exploiter_reg_net sync "
-                            f"(kl={exp_metrics['kl_to_reg']:.4f}, z={exp_metrics['z_loss']:.2f})",
-                            flush=True,
-                        )
-
-                if grad_decision != "continue":
-                    with league_lock:
-                        league.exploiter_generation += 1
-                        gen = league.exploiter_generation
-                    if grad_decision in ("graduate_early", "graduate_cap"):
-                        exp_path = (
-                            args.out_dir / "snapshots" / f"exploiter_gen{gen:03d}_u{update:06d}.inference.safetensors"
-                        )
-                        if rank == 0:
-                            save_v4_inference_safetensors(
-                                exp_path, exploiter_model, card_ids=card_ids, **export_metadata
-                            )
-                            print(
-                                f"[V7-Exploiter Graduate u{update:05d}] gen={gen} reason={grad_decision} "
-                                f"steps={exp_steps_now} n={exp_win_n} wr={exp_win_wr * 100:.2f}% "
-                                f"lb95={exp_win_lb * 100:.2f}% kl={exp_metrics['kl_to_reg']:.4f}",
-                                flush=True,
-                            )
-                        if world_size > 1:
-                            dist.barrier()
-                        with league_lock:
-                            league.register(
-                                LeagueSnapshot(
-                                    f"exploiter_gen{gen:03d}_u{update:06d}",
-                                    "exploiter",
-                                    update,
-                                    str(exp_path),
-                                    pinned=False,
-                                    hole_patch_priority=league.hole_patch_prob > 0.0,
-                                    grad_winrate=exp_win_wr,
-                                )
-                            )
-                    elif rank == 0:
-                        print(
-                            f"[V7-Exploiter Discard u{update:05d}] gen={gen} reason={grad_decision} "
-                            f"steps={exp_steps_now} n={exp_win_n} wr={exp_win_wr * 100:.2f}% "
-                            f"lb95={exp_win_lb * 100:.2f}% (below quality gate, not added to pool)",
-                            flush=True,
-                        )
-                    with league_lock:
-                        league.exploiter_steps = 0
-                        league.exploiter_wins = 0.0
-                        league.exploiter_games = 0
-                        league.exploiter_recent_scores.clear()
-                        hist_snaps = [s for s in league.snapshots if s.role == "main"]
-                    init_from_milestone = False
-                    if args.exploiter_alt_init_milestone and gen % 2 == 1 and len(hist_snaps) >= 2:
-                        milestone_snap = hist_snaps[len(hist_snaps) // 2]
-                        if Path(milestone_snap.checkpoint_path).is_file():
-                            m_loaded = build_v4_model_from_safetensors(
-                                milestone_snap.checkpoint_path,
-                                table,
-                                card_ids_sha256=card_ids_sha256,
-                                embedding_sha256=embedding_sha256,
-                                device=device,
-                            )
-                            if m_loaded.config.transition_dim == cfg.transition_dim:
-                                exploiter_model.load_state_dict(m_loaded.state_dict())
-                                exploiter_reg_net.load_state_dict(m_loaded.state_dict())
-                                init_from_milestone = True
-                            del m_loaded
-                    if not init_from_milestone:
-                        exploiter_model.load_state_dict(model.state_dict())
-                        exploiter_reg_net.load_state_dict(model.state_dict())
-                    exploiter_critic.load_state_dict(critic.state_dict())
-                    if exploiter_target_net is not None:
-                        exploiter_target_net.load_state_dict(model.state_dict())
-                    exploiter_optimizer.state.clear()
-                if timing is not None:
-                    timing.stop("exploiter")
-
             # 主策略更新步。
             in_critic_warmup = update <= critic_warmup_until
             saved_latest_here = update % args.checkpoint_interval == 0 or is_final_update
             save_archive_here = args.archive_checkpoint_interval > 0 and (
                 update % args.archive_checkpoint_interval == 0 or is_final_update
             )
-            drain_after_step = is_final_update or saved_latest_here or save_archive_here or next_step_runs_exp
+            drain_after_step = is_final_update or saved_latest_here or save_archive_here
 
             segment_lag = 0
             sampling_wall_ms = 0.0
@@ -3394,50 +2379,19 @@ def main() -> None:
                     dual_runner.prefetch_for_commit(update + 1)
                 _commit_staged_rollout_side_effects(
                     r_stats,
-                    reservoir=reservoir,
-                    online_ap_pool=online_ap_pool,
                     diagnostics=diagnostics,
                 )
             else:
-                rollout, r_stats = _collect_unroll(
-                    pool,
-                    main_episodes,
-                    learner_model=model,
-                    main_frozen_model=None,
-                    snapshot_cache=snapshot_cache,
-                    reservoir=reservoir,
-                    league=league,
-                    opp_mgr=opp_mgr,
-                    exploiter_mode=False,
-                    unroll_steps=args.unroll_steps,
-                    temperature=args.temperature,
-                    epsilon_chain=args.epsilon_chain,
-                    proposal_mode=args.proposal_mode,
-                    limit=args.limit,
-                    beam_width=args.beam_width,
-                    max_game_steps=args.max_game_steps,
-                    max_forced=args.max_forced,
-                    device=device,
-                    use_bf16=use_bf16,
-                    rng=rng,
-                    torch_rng=torch_rng,
-                    next_game_id=next_game_id,
-                    diagnostics=diagnostics,
-                    online_ap_pool=online_ap_pool,
-                    online_consequence_pool=online_consequence_pool,
-                    timing=timing,
-                    error_log=args.out_dir / f"rejected_rank{rank}.jsonl" if relay is not None else None,
-                    error_rules=rules,
-                    deck_weights=deck_weights,
-                    pipe0_prefetch=args.pipe0_prefetch,
-                    prefetch_executor=prefetch_executor,
-                    policy_version=policy_version,
-                    league_lock=league_lock,
-                    consequence_lock=consequence_lock,
-                    rejection_ledger=rejection_ledger,
-                )
+                rollout, r_stats = collect_main(learner_model=model, timing=timing)
 
             # 跨卡同步游戏统计与 PFSP 联赛胜负记录（按确定发局序去重回写，支持 draining，P0-4）。
+            active = rollout.policy_mask & rollout.valid_mask
+            covered = sum(
+                rec.trans_valid
+                for row, mask in zip(rollout.steps, active, strict=True)
+                for rec, use in zip(row, mask, strict=True)
+                if use
+            )
             g_vec = torch.tensor(
                 [
                     r_stats["completed_games"],
@@ -3445,6 +2399,8 @@ def main() -> None:
                     r_stats["cap_games"],
                     r_stats["history_games"],
                     r_stats["exploiter_games"],
+                    int(active.sum()),
+                    covered,
                 ],
                 dtype=torch.int64,
                 device=device,
@@ -3469,87 +2425,6 @@ def main() -> None:
                     with league_lock:
                         league.record_results_ordered(all_v2)
 
-            # 按需从三层互斥蓄水池抽样公开价值批次，并在多池分布式下执行并集质量密度修正（P0-5）。
-            val_sample = None
-            want_pub_res = (
-                not in_critic_warmup
-                and args.pub_value_mode != "onpolicy_vtrace"
-                and args.pub_value_weight
-                and update % args.pub_value_interval == 0
-            )
-            if want_pub_res:
-                local_ready_res = int(reservoir.counts.sum()) >= 8
-                local_mass = reservoir.active_mass() if local_ready_res else 0.0
-                if local_ready_res:
-                    val_sample = reservoir.sample(min(args.value_batch, int(reservoir.counts.sum())))
-                if world_size > 1:
-                    mass_t = torch.tensor([local_mass], dtype=torch.float64, device=device)
-                    dist.all_reduce(mass_t, op=dist.ReduceOp.SUM)
-                    active_total_mass = float(mass_t.item())
-                    if val_sample is not None and active_total_mass > 0.0:
-                        val_sample = reweight_distributed_rank_value_sample(
-                            val_sample,
-                            local_mass=local_mass,
-                            active_total_mass=active_total_mass,
-                            world_size=world_size,
-                        )
-
-            wean_steps = max(1, int(args.total_updates * args.bc_kl_wean_frac))
-            bc_w = (
-                args.bc_kl_weight * max(0.0, 1.0 - (update - 1) / wean_steps)
-                if (bc_ref_net is not None and update <= wean_steps)
-                else 0.0
-            )
-            if bc_ref_net is not None and update > wean_steps:
-                bc_ref_net = None
-
-            ap_batch = None
-            if (
-                all_pass_head is not None
-                and args.all_pass_aux_weight > 0.0
-                and not in_critic_warmup
-                and update % args.all_pass_interval == 0
-            ):
-                if online_ap_pool is not None:
-                    local_ready = 1 if online_ap_pool.total() >= args.online_all_pass_min_ready else 0
-                    if world_size > 1:
-                        ready_t = torch.tensor([local_ready], dtype=torch.int64, device=device)
-                        dist.all_reduce(ready_t, op=dist.ReduceOp.MIN)
-                        local_ready = int(ready_t.item())
-                    if local_ready:
-                        ap_batch = online_ap_pool.sample(
-                            args.all_pass_batch, rng, min_ready=args.online_all_pass_min_ready
-                        )
-                    elif chain_sup_ds is not None:
-                        ap_batch = chain_sup_ds.sample_all_pass(args.all_pass_batch, rng)
-                elif chain_sup_ds is not None:
-                    ap_batch = chain_sup_ds.sample_all_pass(args.all_pass_batch, rng)
-            f_batch = None
-            if (
-                online_consequence_pool is not None
-                and args.consequence_aux_weight > 0.0
-                and not in_critic_warmup
-                and update % args.consequence_interval == 0
-            ):
-                with consequence_lock if dual_runner is not None else contextlib.nullcontext():
-                    local_ready = online_consequence_pool.total() >= args.consequence_min_ready
-                if global_ready(local_ready, device):
-                    with consequence_lock if dual_runner is not None else contextlib.nullcontext():
-                        f_batch = online_consequence_pool.sample(args.consequence_batch)
-            fk_batch = (
-                chain_sup_ds.sample_forks(
-                    args.fork_rank_batch,
-                    random.Random((args.seed + update * 1_000_003) * world_size + rank) if relay is not None else rng,
-                )
-                if (
-                    chain_sup_ds is not None
-                    and args.fork_rank_weight > 0.0
-                    and not in_critic_warmup
-                    and update % args.fork_rank_interval == 0
-                )
-                else None
-            )
-
             metrics = run_chunked_rnad_update(
                 model,
                 reg_net,
@@ -3559,9 +2434,7 @@ def main() -> None:
                 device=device,
                 chunk_steps=args.learner_chunk_steps,
                 use_bf16=use_bf16,
-                policy_mode=args.policy_mode,
                 eta=args.rnad_eta,
-                neurd_p_min=args.neurd_p_min,
                 log_ratio_clip=args.log_ratio_clip,
                 vtrace_value_clip=args.vtrace_value_clip,
                 adv_clip=args.adv_clip,
@@ -3571,34 +2444,12 @@ def main() -> None:
                 entropy_coef=args.entropy_coef,
                 z_weight=args.z_loss_weight,
                 logit_l2_weight=args.logit_l2_weight,
-                bc_ref_net=bc_ref_net,
-                bc_kl_weight=bc_w,
-                value_sample=val_sample,
-                pub_value_mode=args.pub_value_mode,
                 pub_vtrace_weight=args.pub_vtrace_weight,
-                pub_value_weight=args.pub_value_weight,
                 pub_value_smoothing=args.pub_value_smoothing,
-                pub_value_interval=args.pub_value_interval,
-                update=update,
                 critic_warmup=in_critic_warmup,
                 grad_clip=args.grad_clip,
-                stage2_compiler=stage2_compiler,
                 timing=timing,
-                all_pass_head=all_pass_head,
-                all_pass_optimizer=all_pass_optimizer,
-                all_pass_samples=ap_batch,
-                all_pass_weight=args.all_pass_aux_weight,
-                consequence_head=consequence_head,
-                consequence_optimizer=consequence_optimizer,
-                consequence_samples=f_batch,
-                consequence_weight=args.consequence_aux_weight,
-                consequence_shared_scale=shared_scale,
-                provably_lost_pub_weight=args.provably_lost_pub_weight,
-                fork_samples=fk_batch,
-                fork_rank_weight=args.fork_rank_weight,
                 keep_k_chunks=args.keep_k_chunks,
-                denominator_mode=args.denominator_mode,
-                logical_shards=args.logical_shards,
             )
 
             public_updated = not in_critic_warmup
@@ -3658,10 +2509,6 @@ def main() -> None:
                         100.0 * l_t["learner_decoder_ms"] / max(denom_wall, 1e-6), 3
                     )
                 timing_row = {"update": update, "lag": segment_lag, **l_t}
-                if stage2_compiler is not None:
-                    from torch._dynamo.utils import counters as dynamo_counters
-
-                    timing_row["dynamo_unique_graphs"] = dynamo_counters["stats"]["unique_graphs"]
                 with profile_path.open("a", encoding="utf-8") as profile_file:
                     profile_file.write(json.dumps(timing_row) + "\n")
 
@@ -3699,31 +2546,15 @@ def main() -> None:
             if saved_latest_here or save_archive_here:
                 if dual_runner is not None and dual_runner.in_flight_count != 0:
                     raise RuntimeError("P0-6 violation: checkpoint triggered with non-drained in-flight rollout")
-                f_state = None
-                if online_consequence_pool is not None:
-                    assert consequence_head is not None and consequence_optimizer is not None
-                    f_state = _consequence_state(
-                        online_consequence_pool, consequence_head, consequence_optimizer, world_size
-                    )
-                rank_pools = _gather_rank_pools(
-                    reservoir,
-                    online_ap_pool,
-                    update=update,
-                    rank=rank,
-                    world_size=world_size,
-                    group=pool_group,
-                )
                 if rank == 0:
                     checkpoint_meta: dict[str, Any] = {
                         **metadata,
                         **transition_metadata,
                         "pack_sha256": pack_sha256,
                         "world_size": world_size,
-                        "rank_pools": rank_pools,
                         "critic_warmup_until": critic_warmup_until,
-                        "exploiter_budget": exp_budget,
                         "action_rules": rules.metadata(),
-                        "denominator_mode": args.denominator_mode,
+                        "denominator_mode": "per_rank_equal",
                         "denominator_version": denom_version,
                         "async_dual_stream": bool(args.async_dual_stream),
                         "async_max_lag": int(args.async_max_lag),
@@ -3732,10 +2563,6 @@ def main() -> None:
                     }
                     if isinstance(opp_mgr, RoleDeficitScheduler):
                         checkpoint_meta["role_scheduler"] = opp_mgr.metrics()
-                    if relay is not None:
-                        checkpoint_meta["v5_relay"] = asdict(relay)
-                    if g2_enabled or relay is not None:
-                        checkpoint_meta["use_deck_summary"] = cfg.use_deck_summary
                     ckpt_kwargs = dict(
                         update=update,
                         tier=args.tier,
@@ -3743,14 +2570,6 @@ def main() -> None:
                         critic=critic,
                         reg_net=reg_net,
                         optimizer=optimizer,
-                        exploiter_model=exploiter_model,
-                        exploiter_critic=exploiter_critic,
-                        exploiter_reg_net=exploiter_reg_net,
-                        exploiter_optimizer=exploiter_optimizer,
-                        exploiter_target_net=exploiter_target_net,
-                        all_pass_head=all_pass_head,
-                        all_pass_optimizer=all_pass_optimizer,
-                        consequence_aux=f_state,
                         league=league,
                         counters=counters,
                         metadata=checkpoint_meta,
@@ -3767,7 +2586,6 @@ def main() -> None:
                         else:
                             _save_stage2_checkpoint(archive_path, **ckpt_kwargs)
                     del ckpt_kwargs, checkpoint_meta
-                del rank_pools
                 if world_size > 1:
                     dist.barrier()
 
@@ -3777,9 +2595,9 @@ def main() -> None:
                 sps = window_samples / max(now - t_window, 1e-6)
                 t_window = now
                 window_samples = 0
-                # 接力统计只计学习者。先跨进程求和，再算比例和 ESS，避免平均分卡比例。
+                # 双流模式先跨进程求和，再算学习者的比例和 ESS。
                 log_diag = diagnostics
-                if (relay is not None or args.async_dual_stream) and world_size > 1:
+                if args.async_dual_stream and world_size > 1:
                     totals = torch.tensor(list(asdict(diagnostics).values()), dtype=torch.float64, device=device)
                     dist.all_reduce(totals)
                     log_diag = ChainDiagnostics(*totals.tolist())
@@ -3806,31 +2624,11 @@ def main() -> None:
                         "exploiter_games": step_exp_games,
                         "league_snapshots": len(league.snapshots) if league is not None else 0,
                         "league_draining": len(league.draining_snapshots) if league is not None else 0,
-                        "exploiter_generation": league.exploiter_generation if league is not None else 0,
-                        "reservoir_counts": reservoir.counts.tolist(),
-                        **({"online_all_pass_counts": online_ap_pool.counts()} if online_ap_pool is not None else {}),
+                        "trans_cov": int(g_vec[6].item()) / max(1, int(g_vec[5].item())),
                         **({"role_scheduler": opp_mgr.metrics()} if isinstance(opp_mgr, RoleDeficitScheduler) else {}),
                         **{k: round(v, 5) for k, v in metrics.items()},
                         **{k: round(v, 4) for k, v in c_diag.items()},
                     }
-                    f_log = ""
-                    if relay is not None:
-                        row.update(
-                            v5_stage=relay.name,
-                            stage_update=update - relay.origin,
-                            consequence_shared_scale=shared_scale,
-                        )
-                    if online_consequence_pool is not None:
-                        row["online_consequence_counts"] = online_consequence_pool.counts()
-                        row["online_consequence_stats"] = dict(online_consequence_pool.stats)
-                        row["consequence_batch"] = len(f_batch) if f_batch else 0
-                        f_log = (
-                            f" loss_consequence_aux={row['loss_consequence_aux']:.5f}"
-                            f" F={row['online_consequence_counts']}"
-                        )
-                    if cfg.use_deck_summary:
-                        row["deck_gate"] = float(model.encoder.deck_gate.detach())
-                        f_log += f" gate={row['deck_gate']:.6g}"
                     with metrics_path.open("a", encoding="utf-8") as mf:
                         mf.write(json.dumps(row, ensure_ascii=False) + "\n")
                     print(
@@ -3841,7 +2639,7 @@ def main() -> None:
                         f"priv={row['loss_v_priv']:.3f} pub={row['loss_v_pub']:.3f}) "
                         f"ent={row['entropy']:.3f} kl={row['kl_to_reg']:.4f} "
                         f"z={row['z_loss']:.2f} l_ess={row['global_learner_chain_ess']:.4f} "
-                        f"ess={row['ess']:.1f} expG={row['exploiter_generation']} vram={peak_vram:.2f}G{f_log}",
+                        f"ess={row['ess']:.1f} trans_cov={row['trans_cov']:.3f} vram={peak_vram:.2f}G",
                         flush=True,
                     )
             if wall_budget_reached:
@@ -3854,13 +2652,14 @@ def main() -> None:
                 "tier": args.tier,
                 "parameters": num_params,
                 "world_size": world_size,
-                "denominator_mode": args.denominator_mode,
+                "denominator_mode": "per_rank_equal",
                 "denominator_version": denom_version,
                 "async_dual_stream": bool(args.async_dual_stream),
                 "async_max_lag": int(args.async_max_lag),
                 "pipe0_prefetch": bool(args.pipe0_prefetch),
                 "threaded_prefetch": args.threaded_prefetch,
-                "all_pass_head": all_pass_head is not None,
+                "pub_vtrace_weight": args.pub_vtrace_weight,
+                "pub_value_smoothing": args.pub_value_smoothing,
                 "keep_k_chunks": int(args.keep_k_chunks),
                 "policy_version": int(policy_version),
                 "total_updates": final_update,
@@ -3872,7 +2671,6 @@ def main() -> None:
                 "cap_games": counters["cap_games"],
                 "league_snapshots": len(league.snapshots) if league is not None else 0,
                 "league_draining": len(league.draining_snapshots) if league is not None else 0,
-                "exploiter_generation": league.exploiter_generation if league is not None else 0,
                 "lag_reg_monitor": lag_reg_monitor.summary_dict(),
                 "rejection_ledger": rejection_ledger.summary_dict(),
                 **({"role_scheduler": opp_mgr.metrics()} if isinstance(opp_mgr, RoleDeficitScheduler) else {}),
@@ -3884,14 +2682,6 @@ def main() -> None:
                 **metadata,
                 **transition_metadata,
             }
-            if relay is not None:
-                summary["v5_relay"] = asdict(relay)
-            if g2_enabled:
-                summary.update(
-                    use_deck_summary=cfg.use_deck_summary,
-                    online_consequence=args.online_consequence,
-                    critic_warmup_until=critic_warmup_until,
-                )
             (args.out_dir / "summary.json").write_text(
                 json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )

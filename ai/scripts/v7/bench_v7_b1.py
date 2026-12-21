@@ -72,20 +72,17 @@ def _args(pack, embeddings, checkpoint, end):
         str(embeddings),
         "--total-updates",
         str(end),
-        *"""--tier auto --device cuda --bf16 --compile-scope none --profile-timing
+        *"""--tier auto --device cuda --bf16 --profile-timing
         --num-envs 512 --unroll-steps 16 --learner-chunk-steps 1 --log-interval 1
         --snapshot-interval 1000000 --checkpoint-interval 1000000
         --lr 6e-5 --warmup-frac 0 --min-lr-ratio 1 --seed 20261217
         --fold-equivalent-runes --payment-version 2 --suppress-basic-runes
-        --epsilon-chain 0.03 --proposal-mode response --bc-kl-weight 0
+        --epsilon-chain 0.03 --proposal-mode response
         --entropy-coef 0.005 --z-loss-weight 0.001 --logit-l2-weight 0.001
         --reg-sync-max-kl 0.25 --reg-sync-max-z-loss 10
-        --reservoir-capacity 8192 --reservoir-eviction fifo --pub-value-mode hybrid
-        --pub-value-weight 0.25 --pub-value-smoothing 0.03 --pub-value-interval 4
-        --reset-league --exploiter-freeze-target --active-history-opponents 1
-        --active-opponent-refresh-games 64 --snapshot-gpu-cache 16
-        --online-all-pass --online-all-pass-capacity 2048 --all-pass-aux-weight 0.25
-        --all-pass-interval 2""".split(),
+        --pub-vtrace-weight 0.5 --pub-value-smoothing 0.03
+        --reset-league --active-history-opponents 1
+        --active-opponent-refresh-games 64 --snapshot-gpu-cache 16""".split(),
     ]
 
 
@@ -118,8 +115,8 @@ def run_pair(folder: Path, checkpoint: Path, env: dict[str, str]) -> None:
     embeddings = asset("embeddings", "TCG_EMB_PATH")
     public = load_file(asset("armB_15gpuh", "TCG_V7_ARMB"))
     saved = torch.load(checkpoint, weights_only=False, map_location="cpu")
-    if saved["model_config"].get("transition_dim", 0) or not saved.get("all_pass_aux"):
-        raise ValueError("须使用带全让过头的原版 armB 完整断点")
+    if saved["model_config"].get("transition_dim", 0):
+        raise ValueError("须使用无重排头的原版 armB 完整断点")
     if any(not torch.equal(saved["model"][k], v) for k, v in public.items()):
         raise ValueError("完整断点与冻结 armB 推理权重不匹配")
     start, prior = int(saved["update"]), saved["counters"]

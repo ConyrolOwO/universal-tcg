@@ -20,10 +20,65 @@ from tcg_ai.v4 import FEAT4_ABI_VERSION, FEAT4_COLUMNS, adapt_batch
 from tcg_ai.v4.diagnostics.chain_frames import split_paths
 from tcg_ai.v4.training import extract_leaf_with_masks
 from tcg_ai.v4.training.g1 import ConsequenceHead
-from tcg_ai.v4.training.online_consequence import _category, _targets
 from tcg_ai.v4.training.runtime import bridge
 from tcg_ai.v4.training.stage2_runner import split_obs_to_frame_records
 from tcg_ai.v4.training.trajectory import merge_observations, merge_paths, pack_paths
+
+_MOVE = 10
+_BASE, _FIELD, _CARD = 3, 4, 10
+_IN_ZONE = 1 << 0
+_SHOWDOWN = FEAT4_COLUMNS["global"].index("showdown_site")
+_IS_OWN = FEAT4_COLUMNS["entity_dyn"].index("is_own")
+_UNIT_FLAG = FEAT4_COLUMNS["entity_dyn"].index("summoning_sick")
+_FACE_DOWN = FEAT4_COLUMNS["entity_dyn"].index("is_face_down_hidden")
+
+
+def _targets(rec):
+    # InZone 的正向边由实体指向所在区域。只跟踪场上能确定身份的公开单位，
+    # 不将手牌、墓地、隐藏背面或观察内出现的同名历史对象作为存活目标。
+    header = rec.token_header
+    dyn = rec.entity_dyn
+    kinds = header[:, 0]
+    pointers = [int(s[1]) for s in rec.path_symbols if s[0] == 1]
+    site = next((i for i in pointers if kinds[i] == _FIELD), None)
+    if site is None and rec.global_row[_SHOWDOWN] >= 0:
+        site = int(rec.global_row[_SHOWDOWN])
+    n = len(header)
+    graph = rec.rel_bitmask_u16.reshape(n, n)
+    visible = (kinds == _CARD) & (header[:, 4] >= 0) & (dyn[:, _UNIT_FLAG] >= 0) & (dyn[:, _FACE_DOWN] == 0)
+    units = np.flatnonzero(visible)
+    source, zone = np.nonzero(graph[units] & _IN_ZONE)
+    board = {int(units[j]): int(z) for j, z in zip(source, zone, strict=True) if kinds[z] in (_BASE, _FIELD)}
+    # 多个同侧单位时优先选动作明确指向的单位。没有明确目标只接受唯一参战单位。
+    entities = []
+    for own in (1, 0):
+        direct = next((i for i in pointers if i in board and dyn[i, _IS_OWN] == own), None)
+        if direct is None and site is not None:
+            # Move 有时只给目的地，只有一个场外己方单位时才能据此确定移动者。
+            moving = own == 1 and rec.path_symbols[0, 1] == _MOVE
+            candidates = [
+                i for i, z in board.items() if (z != site if moving else z == site) and dyn[i, _IS_OWN] == own
+            ]
+            if len(candidates) == 1:
+                direct = candidates[0]
+        entities.append(direct)
+    return entities, site
+
+
+def _category(labels, mask):
+    if mask["combat"]:
+        combat = labels["combat"]
+        if combat == 3:
+            return "combat_win"
+        if combat in (1, 2):
+            return "combat_loss_or_tie"
+        if combat != 0:
+            raise ValueError("invalid combat class")
+    if mask["score"] and any(labels["score"]):
+        return "score_change"
+    if mask["score"] or mask["combat"] or mask["control"] or any(mask["alive"]):
+        return "neutral_quiet"
+    return None
 
 
 def _label(pool, batch, wire):

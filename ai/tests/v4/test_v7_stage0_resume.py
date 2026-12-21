@@ -20,51 +20,21 @@ def _trainer():
         return import_module("train_v4_stage2_rnad")
 
 
-def _seed_pools(rank, record, reservoir, online_ap_pool):
-    # 用真实开局帧构造一局已知结果，首轮即覆盖三层价值抽样与五桶全让过监督。
-    game_id = 700 + rank
-    reservoir.add_game(
-        game_id,
-        [record] * 9,
-        outcomes=[1.0] * 9,
-        predictions=[1.0, 1.0, 0.0] * 3,
-        critical=[False, True, False] * 3,
-        game_weight=rank + 1,
-    )
-    obs = _trainer().merge_frame_records_to_obs([record])
-    for i in range(5):
-        online_ap_pool.add(
-            game_id=game_id,
-            obs=obs,
-            status=int(i < 3),
-            opp_lethal=i < 2,
-            own_lethal=i == 2,
-            provably_lost_public=i == 1,
-            score_swing=0.25 if i == 3 else 0.0,
-            own_score=3 if i == 1 else 7,
-            opp_score=7,
-        )
-
-
 def _check_step(saved, model, reg_net, critic, optimizer, rollout, **kwargs):
-    assert kwargs["update"] == saved["update"] + 1
-    assert kwargs["value_sample"] is not None and kwargs["all_pass_samples"]
+    assert kwargs["pub_vtrace_weight"] == 0.5
+    assert kwargs["pub_value_smoothing"] == 0.03
     for module, expected in (
         (model, saved["model"]),
         (reg_net, saved["reg_net"]),
         (critic, saved["critic"]),
-        (kwargs["all_pass_head"], saved["all_pass_aux"]["head"]),
     ):
         torch.testing.assert_close(module.state_dict(), expected, rtol=0, atol=0)
     # 续训入口先调度 LR 再进入 Learner，逐项核对参数顺序与全部 AdamW 动量。
-    for opt, expected in (
-        (optimizer, saved["optimizer"]),
-        (kwargs["all_pass_optimizer"], saved["all_pass_aux"]["optimizer"]),
-    ):
-        actual = opt.state_dict()
-        assert actual["state"]
-        assert [g["params"] for g in actual["param_groups"]] == [g["params"] for g in expected["param_groups"]]
-        torch.testing.assert_close(actual["state"], expected["state"], rtol=0, atol=0)
+    expected = saved["optimizer"]
+    actual = optimizer.state_dict()
+    assert actual["state"]
+    assert [g["params"] for g in actual["param_groups"]] == [g["params"] for g in expected["param_groups"]]
+    torch.testing.assert_close(actual["state"], expected["state"], rtol=0, atol=0)
 
 
 def _run_segment(rank, world_size, root, name, pack_path, decks_dir):
@@ -84,8 +54,6 @@ def _run_segment(rank, world_size, root, name, pack_path, decks_dir):
         "--tier",
         "tiny" if saved is None else "auto",
         "--enable-league",
-        "--exploiter-update-ratio",
-        "0",
         "--num-envs",
         "2",
         "--unroll-steps",
@@ -96,23 +64,6 @@ def _run_segment(rank, world_size, root, name, pack_path, decks_dir):
         "2",
         "--suppress-basic-runes",
         "--fold-equivalent-runes",
-        "--pub-value-mode",
-        "hybrid",
-        "--reservoir-eviction",
-        "fifo",
-        "--value-batch",
-        "3",
-        "--online-all-pass",
-        "--online-all-pass-min-ready",
-        "5",
-        "--online-all-pass-neutral-keep",
-        "1",
-        "--all-pass-aux-weight",
-        "0.25",
-        "--all-pass-interval",
-        "1",
-        "--all-pass-batch",
-        "5",
     ]
     if saved is None:
         argv += ["--total-updates", "2", "--reset-priv-critic", "--critic-warmup-updates", "1"]
@@ -131,20 +82,17 @@ def _run_segment(rank, world_size, root, name, pack_path, decks_dir):
 
     collect = train._collect_unroll
     update = train.run_chunked_rnad_update
+    first_rollout = True
 
     def _collect(*args, **kwargs):
-        reservoir, online = kwargs["reservoir"], kwargs["online_ap_pool"]
+        nonlocal first_rollout
         if saved is not None:
             assert kwargs["league"].state_dict() == saved["league"]
-            assert kwargs["policy_version"] == saved["policy_version"] == 1
-            assert reservoir.active_mass() == pytest.approx(rank + 1)
-            assert reservoir.counts.tolist() == [3, 3, 3]
-            assert all(count >= 1 for count in online.counts().values())
-            for bucket in online.buckets.values():
-                assert any(sample.source_seed == 700 + rank for sample in bucket)
+            assert saved["policy_version"] == 1
         rollout, stats = collect(*args, **kwargs)
-        if saved is None and not reservoir.active_mass():
-            _seed_pools(rank, rollout.steps[0][0], reservoir, online)
+        if saved is None and first_rollout:
+            first_rollout = False
+            # 补入各 rank 一次已知完局，核对跨进程联赛与计数恢复。
             stats["completed_games"] += 1
             stats["league_results_v2"].append((700 + rank, 0, "main_u000000", 1.0))
         return rollout, stats
@@ -164,7 +112,8 @@ def _run_segment(rank, world_size, root, name, pack_path, decks_dir):
 
     if rank == 0:
         result = torch.load(root / name / "latest.pt", map_location="cpu", weights_only=True, mmap=True)
-        assert result["world_size"] == len(result["rank_pools"]) == world_size
+        assert result["world_size"] == world_size
+        assert "rank_pools" not in result
         assert result["pack_sha256"] == train._sha256_file(Path(pack_path))
         assert result["counters"] == {"completed_games": 3, "error_games": 0, "cap_games": 0}
         assert result["critic_warmup_until"] == 1
@@ -174,9 +123,7 @@ def _run_segment(rank, world_size, root, name, pack_path, decks_dir):
             assert result["league"]["snapshots"][:-1] == saved["league"]["snapshots"]
             for key in ("model", "critic"):
                 assert any(not torch.equal(v, saved[key][k]) for k, v in result[key].items())
-            for state in (result, result["all_pass_aux"]):
-                steps = [s["step"].item() for s in state["optimizer"]["state"].values()]
-                assert max(steps) == (3 if state is result else 2)
+            assert max(s["step"].item() for s in result["optimizer"]["state"].values()) == 3
 
 
 def _worker(rank, root, pack_path, decks_dir):
@@ -216,19 +163,3 @@ def test_stage2_same_ids_require_matching_pack_and_embeddings():
         train._check_resume_assets(saved, assets, "4" * 64)
     with pytest.raises(ValueError, match="embedding_sha256"):
         train._check_resume_assets(saved, dict(assets, embedding_sha256="5" * 64), "3" * 64)
-
-
-def test_stage2_legacy_and_misaligned_rank_pools(capsys):
-    """旧断点明示空池恢复，新断点拒绝错步或错位分片"""
-    train = _trainer()
-    value = train.ValueReservoir()
-    online = train.OnlineAllPassPool()
-    assert train._restore_rank_pools({}, 0, value, online) == (value, online)
-    assert "empty pools" in capsys.readouterr().out
-    shards = train._gather_rank_pools(value, online, update=2, rank=0, world_size=1, group=None)
-    ckpt = {"rank_pools": shards, "world_size": 1, "update": 3}
-    with pytest.raises(ValueError, match="rank or update"):
-        train._restore_rank_pools(ckpt, 0, value, online)
-    ckpt.update(world_size=2, update=2, rank_pools=shards * 2)
-    with pytest.raises(ValueError, match="rank or update"):
-        train._restore_rank_pools(ckpt, 1, value, online)
