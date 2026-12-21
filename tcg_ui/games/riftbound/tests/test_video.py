@@ -1,11 +1,12 @@
 """复盘视频只允许授权席位，缺少外部依赖时其他操作保持可用"""
 
+import subprocess
 from dataclasses import replace
 
 import pytest
 
 from ..backend.service import PermissionDenied
-from ..backend.video import VideoExportOptions, video_export_capability
+from ..backend.video import VideoExportOptions, _encode_concat_mp4, _output_frames, video_export_capability
 from .test_api import _action, _restricted, _seat, _server, _start
 
 
@@ -52,3 +53,29 @@ def test_video_storyboard_inherits_authorized_seat(tmp_path, monkeypatch):
         for frame in story["frames"]:
             _seat({**frame["view"], "handoff_seat": None}, 1)
             assert not frame["view"]["ballot"]
+
+
+def test_output_frame_limit_matches_storyboard(tmp_path, monkeypatch):
+    """只对总时长取整，末尾重复图片不参与时长计算"""
+    durations = [263, 313, 409, 1600]
+    assert _output_frames(durations, 30) == 78
+    assert _output_frames([10, 10], 25) == 2
+    with pytest.raises(ValueError):
+        _output_frames([], 30)
+    calls = []
+
+    class Encoder:
+        returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def communicate(self):
+            return b"", b""
+
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **_: calls.append(cmd) or Encoder())
+    _encode_concat_mp4(tmp_path / "ffmpeg", tmp_path, durations, tmp_path / "test.mp4", 30)
+    (command,) = calls
+    assert command[command.index("-frames:v") + 1] == "78"
+    assert command[command.index("-vf") + 1].startswith("fps=30:")
+    assert (tmp_path / "frames.txt").read_text().count("duration ") == len(durations)

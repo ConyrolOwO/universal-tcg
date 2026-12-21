@@ -1361,6 +1361,12 @@ class _CdpSession:
 # ---------------------------------------------------------------------- 渲染与编码
 
 
+def _output_frames(durations_ms: list[int], fps: int) -> int:
+    if not durations_ms or fps <= 0:
+        raise ValueError("没有可编码的视频帧或帧率无效")
+    return max(1, (sum(max(ms, 40) for ms in durations_ms) * fps + 500) // 1000)
+
+
 def _encode_concat_mp4(
     ffmpeg_path: Path,
     frames_dir: Path,
@@ -1370,8 +1376,7 @@ def _encode_concat_mp4(
     token: CancelToken | None = None,
 ) -> None:
     """用 FFmpeg concat demuxer 将关键帧 PNG 序列编码为标准 CFR H.264 MP4。"""
-    if not frame_durations_ms:
-        raise ValueError("没有可编码的视频帧")
+    frame_count = _output_frames(frame_durations_ms, fps)
     concat_file = frames_dir / "frames.txt"
     lines: list[str] = []
     for idx, dur_ms in enumerate(frame_durations_ms):
@@ -1395,8 +1400,11 @@ def _encode_concat_mp4(
         "0",
         "-i",
         str(concat_file),
-        "-r",
-        str(fps),
+        # 只按分镜时间戳采样一次。补齐 PNG 输入时基的舍入误差，截掉末尾重复帧。
+        "-vf",
+        f"fps={fps}:round=near,tpad=stop_mode=clone:stop={fps}",
+        "-frames:v",
+        str(frame_count),
         "-c:v",
         "libx264",
         "-preset",
@@ -1532,12 +1540,12 @@ def render_storyboard_to_mp4(
                 )
 
         check_cancel()
-        emit("encoding", total, total, 90, "正在用 FFmpeg 编码 1080p MP4…")
+        emit("encoding", total, total, 90, f"正在用 FFmpeg 编码 {height}p MP4…")
         _encode_concat_mp4(cfg.ffmpeg_path, frames_dir, durations_ms, output_path, fps, token)
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     size_bytes = output_path.stat().st_size if output_path.is_file() else 0
-    duration_sec = round(sum(durations_ms) / 1000.0, 2)
+    duration_sec = round(_output_frames(durations_ms, fps) / fps, 2)
     emit("done", total, total, 100, "视频导出完成")
     return {
         "path": str(output_path),
