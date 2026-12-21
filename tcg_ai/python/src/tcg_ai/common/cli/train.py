@@ -25,11 +25,11 @@ import torch.distributed as dist
 
 from tcg_ai.common.checkpoint.weights import (
     build_v4_model_from_safetensors,
-    load_v4_inference_safetensors,
     read_v4_config_from_safetensors,
     save_v4_inference_safetensors,
     warm_start_with_new_modules,
 )
+from tcg_ai.common.cli.recipes import dry_run, parse_recipe
 from tcg_ai.common.feat4 import FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.common.features.batch import _prepare_batch
 from tcg_ai.common.features.card_table import load_aligned_card_features
@@ -1510,7 +1510,7 @@ def _save_stage2_checkpoint(
     os.replace(tmp, path)
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """解析 Stage 2 V4 生产级 R-NaD + PFSP 训练参数"""
     cli = argparse.ArgumentParser(description="Stage 2 V4 多卡非对称 R-NaD + PFSP League 自博弈训练")
     cli.add_argument("--out-dir", type=Path, required=True)
@@ -1601,6 +1601,11 @@ def parse_args() -> argparse.Namespace:
     )
     add_rule_arguments(cli, search=False)
     cli.add_argument("--enable-transition", action="store_true", help="启用 trans28.v1 公开摘要和全路径重排回放")
+    cli.add_argument(
+        "--reheat-reranker",
+        action="store_true",
+        help="仅对带成熟重排头的 --init-checkpoint 重新执行倍率预热与 STOP 表征隔离，默认跳过",
+    )
     cli.add_argument("--reranker-lr-mult", type=float, default=3.0, help="新重排头预热期相对主干的学习率倍率")
     cli.add_argument("--reranker-warmup-updates", type=int, default=100, help="自挂载起保留倍率的策略更新数")
     cli.add_argument("--reranker-detach-z-updates", type=int, default=50, help="自挂载起隔离 STOP 表征的策略更新数")
@@ -1621,13 +1626,13 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument(
         "--exploiter-eviction",
         choices=("fifo", "strength"),
-        default="fifo",
+        default=None,
         help="冻结克星池满容淘汰策略：fifo 先进先出，strength 优先淘汰主网胜率最高者",
     )
     cli.add_argument(
         "--exploiter-hole-patch-prob",
         type=float,
-        default=0.0,
+        default=None,
         help="新毕业克星的补洞保底对局占比（如 0.10，主网胜率回升至 >=0.5 自动退出保底）",
     )
     cli.add_argument(
@@ -1701,7 +1706,7 @@ def parse_args() -> argparse.Namespace:
     )
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     cli.add_argument("--seed", type=int, default=20261210)
-    args = cli.parse_args()
+    args = parse_recipe(cli, argv, worker=False)
     if args.threaded_prefetch:
         if args.profile_timing:
             cli.error("--threaded-prefetch cannot share the synchronous --profile-timing timer across threads")
@@ -1721,7 +1726,7 @@ def parse_args() -> argparse.Namespace:
             args.self_play_prob + args.history_prob + args.exploiter_prob, 1.0, abs_tol=1e-6
         ):
             cli.error("league role probabilities must lie in [0, 1] and sum to 1.0")
-    if not 0.0 <= args.exploiter_hole_patch_prob <= 1.0:
+    if args.exploiter_hole_patch_prob is not None and not 0.0 <= args.exploiter_hole_patch_prob <= 1.0:
         cli.error("--exploiter-hole-patch-prob must lie in [0, 1]")
     if args.active_exploiter_opponents < 1 or args.external_exploiter_poll_interval < 1:
         cli.error("--active-exploiter-opponents and --external-exploiter-poll-interval must be positive")
@@ -1765,6 +1770,10 @@ def parse_args() -> argparse.Namespace:
         cli.error("pub-vtrace-weight must be nonnegative and finite")
     if not 0.0 <= args.pub_value_smoothing <= 1.0:
         cli.error("pub-value-smoothing must be in [0, 1]")
+    if args.resume and args.init_checkpoint:
+        cli.error("--resume and --init-checkpoint are mutually exclusive")
+    if args.reheat_reranker and (not args.init_checkpoint or not args.enable_transition):
+        cli.error("--reheat-reranker requires --init-checkpoint and --enable-transition")
     if args.tier == "auto" and args.init_checkpoint is None and args.resume is None:
         cli.error("--tier auto requires --init-checkpoint or --resume")
     if not math.isfinite(args.max_specialist_share) or not 0.0 < args.max_specialist_share <= 1.0:
@@ -1793,17 +1802,50 @@ def _should_sync_reg_net(
     return blocked == 0
 
 
-def _load_init_weights(path: Path, model: V4Model, metadata: dict[str, str]) -> None:
-    if path.suffix == ".safetensors":
-        load_v4_inference_safetensors(path, model, **metadata)
-        return
-    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+def _check_backbone(saved_cfg: dict, metadata: dict[str, str], saved: dict) -> None:
+    if saved_cfg.get("num_syn_bits") or saved_cfg.get("use_deck_summary"):
+        raise ValueError("retired backbone: num_syn_bits and use_deck_summary must be disabled")
+    if saved.get("embedding_sha256") != metadata["embedding_sha256"]:
+        raise ValueError("checkpoint embedding_sha256 mismatch")
+
+
+def _warmup_origin(args: argparse.Namespace, source_dim: int) -> int:
+    # 更新年龄 = policy_version - origin，负起点能让后续续训保留已完成的预热。
+    if args.reheat_reranker and source_dim != 28:
+        raise ValueError("--reheat-reranker requires a mature trans28.v1 checkpoint")
+    if source_dim == 28 and not args.reheat_reranker:
+        return -max(args.reranker_warmup_updates, args.reranker_detach_z_updates)
+    return 0
+
+
+def _init_from_pt(ckpt: dict, model: V4Model, metadata: dict[str, str]) -> None:
+    _check_backbone(ckpt["model_config"], metadata, ckpt)
     if ckpt.get("feat_abi_version") != "feat4" or ckpt.get("card_ids_sha256") != metadata["card_ids_sha256"]:
         raise ValueError("init checkpoint ABI or card_ids_sha256 mismatch")
     state = ckpt["model"]
     if model.config.transition_dim and not ckpt["model_config"].get("transition_dim"):
         state = _with_reranker(state, model)
     model.load_state_dict(state)
+
+
+def _league_config(args: argparse.Namespace, saved: dict | None = None) -> PFSPLeague:
+    league = (
+        _league_from_dict(saved)
+        if saved is not None
+        else PFSPLeague(
+            exploiter_eviction_mode="fifo",
+            hole_patch_prob=0.0,
+        )
+    )
+    if args.self_play_prob is not None:
+        league.self_play_prob = float(args.self_play_prob)
+        league.history_prob = float(args.history_prob)
+        league.exploiter_prob = float(args.exploiter_prob)
+    if args.exploiter_eviction is not None:
+        league.exploiter_eviction_mode = args.exploiter_eviction
+    if args.exploiter_hole_patch_prob is not None:
+        league.hole_patch_prob = args.exploiter_hole_patch_prob
+    return league
 
 
 def _learner_optimizer(
@@ -1912,6 +1954,8 @@ def main() -> None:
     """运行多卡 R-NaD 与分角色 PFSP 主训练循环"""
 
     args = parse_args()
+    if dry_run(args):
+        return
     rank, local_rank, world_size, device = init_distributed(args.device)
     dual_runner: HomogeneousDualStreamRunner | None = None
     prefetch_executor = None
@@ -1974,20 +2018,26 @@ def main() -> None:
             for obsolete in ("all_pass_aux", "exploiter", "rank_pools", "consequence_aux"):
                 ckpt.pop(obsolete, None)
 
+        init_pt = None
+        if args.init_checkpoint and args.init_checkpoint.suffix != ".safetensors":
+            init_pt = torch.load(args.init_checkpoint, map_location="cpu", weights_only=False)
+        if ckpt is not None or init_pt is not None:
+            saved = ckpt if ckpt is not None else init_pt
+            raw_cfg = dict(saved["model_config"])
+            _check_backbone(raw_cfg, metadata, saved)
+            del saved
+            if "buckets" in raw_cfg:
+                raw_cfg["buckets"] = tuple(raw_cfg["buckets"])
+            base_cfg = V4ModelConfig(**raw_cfg)
+        elif args.init_checkpoint:
+            base_cfg = read_v4_config_from_safetensors(args.init_checkpoint)
+        else:
+            base_cfg = _build_config(resolved_tier)
+        if base_cfg.num_syn_bits or base_cfg.use_deck_summary:
+            raise ValueError("Stage 2 requires a plain feat4 or trans28.v1 backbone")
+        if base_cfg.transition_dim and not args.enable_transition:
+            raise ValueError("trans28.v1 checkpoint requires --enable-transition")
         if resolved_tier == "auto" or (args.enable_transition and ckpt is not None):
-            if ckpt is None and args.init_checkpoint.suffix == ".safetensors":
-                base_cfg = read_v4_config_from_safetensors(args.init_checkpoint)
-            else:
-                source = (
-                    ckpt
-                    if ckpt is not None
-                    else torch.load(args.init_checkpoint, map_location="cpu", weights_only=False)
-                )
-                raw_cfg = dict(source["model_config"])
-                del source
-                if "buckets" in raw_cfg:
-                    raw_cfg["buckets"] = tuple(raw_cfg["buckets"])
-                base_cfg = V4ModelConfig(**raw_cfg)
             resolved_tier = _infer_tier_name(base_cfg)
             if args.tier not in ("auto", resolved_tier):
                 raise ValueError(f"--tier {args.tier!r} does not match resume checkpoint tier {resolved_tier!r}")
@@ -2031,25 +2081,16 @@ def main() -> None:
                 model.load_state_dict(loaded_public.state_dict())
                 del loaded_public
             else:
-                _load_init_weights(args.init_checkpoint, model, metadata)
+                _init_from_pt(init_pt, model, metadata)
+                del init_pt
 
         reg_net.load_state_dict(model.state_dict())
         optimizer = _learner_optimizer(model, critic, args, device)
 
-        league: PFSPLeague | None = (
-            PFSPLeague(
-                self_play_prob=args.self_play_prob if args.self_play_prob is not None else 0.50,
-                history_prob=args.history_prob if args.history_prob is not None else 0.35,
-                exploiter_prob=args.exploiter_prob if args.exploiter_prob is not None else 0.15,
-                exploiter_eviction_mode=args.exploiter_eviction,
-                hole_patch_prob=args.exploiter_hole_patch_prob,
-            )
-            if args.enable_league
-            else None
-        )
+        league: PFSPLeague | None = _league_config(args) if args.enable_league else None
         start_update = 0
         policy_version = 0
-        reranker_origin = 0
+        reranker_origin = _warmup_origin(args, base_cfg.transition_dim) if args.init_checkpoint else 0
         parent_sha256 = _sha256_file(args.init_checkpoint) if cfg.transition_dim and args.init_checkpoint else None
         critic_warmup_until = args.critic_warmup_updates if args.reset_priv_critic else 0
         counters = {"completed_games": 0, "error_games": 0, "cap_games": 0}
@@ -2084,17 +2125,7 @@ def main() -> None:
             critic_warmup_until = int(ckpt.get("critic_warmup_until", critic_warmup_until))
             counters.update({k: int(v) for k, v in ckpt.get("counters", {}).items()})
             if league is not None and ckpt.get("league") is not None and not args.reset_league:
-                league = _league_from_dict(ckpt["league"])
-                if (
-                    args.self_play_prob is not None
-                    and args.history_prob is not None
-                    and args.exploiter_prob is not None
-                ):
-                    league.self_play_prob = float(args.self_play_prob)
-                    league.history_prob = float(args.history_prob)
-                    league.exploiter_prob = float(args.exploiter_prob)
-                league.exploiter_eviction_mode = args.exploiter_eviction
-                league.hole_patch_prob = float(args.exploiter_hole_patch_prob)
+                league = _league_config(args, ckpt["league"])
                 if args.reset_exploiters:
                     league.snapshots = [s for s in league.snapshots if not (s.role == "exploiter" and not s.pinned)]
             del ckpt

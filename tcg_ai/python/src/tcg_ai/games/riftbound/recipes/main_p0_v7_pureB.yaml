@@ -1,0 +1,21 @@
+version: 1
+game_id: riftbound
+kind: main
+initial_model: M1_star_pureB
+anchors: [M1_star_pureB, M1_15h, mainlineA_u10427, armB_15gpuh]
+options:
+  tier: auto
+  payment_version: 2
+  fold_equivalent_runes: true
+  suppress_basic_runes: true
+  enable_transition: true
+  threaded_prefetch: true
+  pub_vtrace_weight: 0.5
+  pub_value_smoothing: 0.03
+  self_play_prob: 0.45
+  history_prob: 0.20
+  exploiter_prob: 0.35
+  exploiter_eviction: strength
+  exploiter_hole_patch_prob: 0.10
+  async_dual_stream: true
+  async_max_lag: 1

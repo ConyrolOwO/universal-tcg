@@ -1,0 +1,17 @@
+version: 1
+game_id: riftbound
+kind: me
+initial_model: M1_star_pureB
+options:
+  payment_version: 2
+  fold_equivalent_runes: true
+  suppress_basic_runes: true
+  threaded_prefetch: true
+  use_lora: true
+  lora_rank: 16
+  beta_anc: 0.02
+  reg_sync_interval: 50
+  lr: 0.0001
+  entropy_coef: 0.005
+  entropy_floor: 0.005
+  entropy_decay_frac: 0.0
