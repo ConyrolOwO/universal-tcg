@@ -1,32 +1,59 @@
-# Rust
-/target/
-/crates/tcg-ai-bridge/target-l1/
+# Rust 与原生扩展
+target/
+target-l1/
 **/*.rs.bk
+*.pyd
+*.dll
+*.so
+*.dylib
 
-# Python / AI
+# Python 环境与构建缓存
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
+*.whl
 .ruff_cache/
 .pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# 前端
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# 本地配置与临时输出
+.env
+.env.*
+!.env.example
+*.local
+*.tmp
+*.log
+/tmp/
+/scratch/
+/artifacts/
+
+# 外部资产、训练输出与工作台私有数据
+/TCG-DATA/
+/assets/
+/runs/
+/exports/
+.workbench/
+.hf-cache/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+*.tcgpak
 *.pt
 *.pth
 *.ckpt
 *.onnx
 *.safetensors
 *.npz
-
-# Node / UI
-node_modules/
-dist/
-.vite/
-
-# 数据库、运行时二进制包与临时日志（走外置目录 / Releases）
-/assets/
-/runs/
-*.sqlite3
-*.sqlite3-wal
-*.sqlite3-shm
-*.tcgpak
-*.log
 *.jsonl
