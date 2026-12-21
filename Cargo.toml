@@ -7,6 +7,7 @@ members = [
     "tcg_core/games/ptcg",
     "tcg_core/games/riftbound",
     "tcg_database/common/tcg-db",
+    "tcg_ui/games/ptcg/backend",
 ]
 exclude = ["tcg_ai/bridge"]
 resolver = "3"

@@ -1,0 +1,25 @@
+.tcg-workbench {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--tcg-nav-h);
+  width: 100%;
+  padding: 0 16px;
+  gap: 14px;
+  background: #101923;
+  border-bottom: 1px solid #344150;
+  font: 12px/1.2 system-ui, "Microsoft YaHei", sans-serif;
+  color: #a1b3c8;
+  white-space: nowrap;
+}
+.tcg-workbench b { color: #edf4fa; font-weight: 600; }
+.tcg-workbench a { color: #c4d7eb; text-decoration: none; padding: 5px 0; }
+.tcg-workbench a:hover, .tcg-workbench a:focus-visible { color: white; text-decoration: underline; }
+.tcg-workbench .tcg-home { letter-spacing: .09em; color: #83e0cc; font-weight: 700; }
+.tcg-workbench .tcg-link-status { margin-left: auto; color: #9ccabd; }
+@media (max-width: 600px) {
+  .tcg-workbench { padding: 0 9px; gap: 9px; }
+  .tcg-workbench span { display: none; }
+  .tcg-workbench a:last-child { margin-left: auto; }
+}
