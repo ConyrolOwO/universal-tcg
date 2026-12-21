@@ -1,0 +1,21 @@
+[workspace]
+members = ["adapter"]
+resolver = "3"
+
+[package]
+name = "riftatlas-replay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tcg-pack = { path = "../../../../../../../../tcg_core/common/tcg-pack" }
+tcg-core = { path = "../../../../../../../../tcg_core/common/tcg-core" }
+tcg-ir = { path = "../../../../../../../../tcg_core/common/tcg-ir" }
+tcg-riftbound = { path = "../../../../../../../../tcg_core/games/riftbound" }
+riftatlas-import = { path = "../../../../../../../../tcg_database/games/riftbound/importers/riftatlas" }
+riftatlas-adapter = { path = "adapter" }
+bridge = { package = "tcg-ai-bridge", path = "../../../../../../../bridge" }

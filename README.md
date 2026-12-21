@@ -144,6 +144,22 @@ $env:TCG_PTCG_STANDARD_PACK = Join-Path $env:TCG_DATA_DIR 'packs/ptcg/ptcg-cn.tc
 cargo test --locked -p tcg-ptcg --test standard_cn -- --include-ignored
 ```
 
+### 6. RiftAtlas 复演与脱敏样本
+
+[导入与转录](tcg_database/games/riftbound/importers/RIFTATLAS.md)负责公开源或授权离线文件。原始记录及侧证只存入独立数据根。`riftatlas-import` 读取回放、规范动作及卡包索引，`riftatlas-adapter` 将动作映射到 [Rust 符文战场宿主](tcg_core/games/riftbound)给出的合法候选。裁决、可见性与推进均由现有宿主提供。AI 侧调用同仓桥的 feat4 投影，逐条复核合法路径、校验点和导出字段。
+
+```powershell
+# 先按导入说明核对私有原档，再为当前提交选取未用过的运行名
+$atlas = 'tcg_ai.games.riftbound.riftatlas'
+$run = 'sample-' + (git rev-parse --short HEAD)
+python -B -m $atlas --run $run --games ZYSVS7BZCLLF SBXJ8VUS8DXQ
+python -B -m $atlas --run $run --games ZYSVS7BZCLLF SBXJ8VUS8DXQ --verify-only
+```
+
+- 使用发行清单中的生产包和 Git 卡组。省略 `--games` 运行全部 25 局 Track A。显式加 `--evaluation` 选择留出评估包，产出的片段仅供评估。所有运行均不自动写入训练集。
+- [复演入口](tcg_ai/python/src/tcg_ai/games/riftbound/riftatlas/__main__.py)使用独立的 Cargo 工作区构建工具。回放输入位于 `replays/riftbound/raw/replays/`，证据写入 `replays/riftbound/reviews/<run>/`。只有通过交叉校验才生成 `verified.json`。复核时指定相同的游戏、卡包选项与 Git 提交。
+- `whole_matches_eligible` 统计整局资格。首次差异之后，只有全部候选在同一状态重新汇合并通过后续校验的片段可独立计数。片段通过不能证明整局到达终局。含身份的原件、动作日志、详细报告及 `segments/evidence.json` 必须留在私有目录中。脱敏决策仅保留局内序号、片段序号、决策序号、当前行动者视图和合法动作路径。
+
 ## 许可证
 
 本项目采用 [MIT License](LICENSE) 开源许可。
