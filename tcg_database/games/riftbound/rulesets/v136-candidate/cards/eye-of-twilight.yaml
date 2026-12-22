@@ -59,34 +59,19 @@ effects:
           kind: actor
   usage_limit: null
   body:
-  - op: branch
-    condition:
-      kind: compare
-      comparison:
-        kind: greater_or_equal
-      left:
-        kind: count
-        entities:
-          kind: target
-          bind: target
-      right:
-        kind: constant
-        value: 1
-    then:
-    - op: emit_intent
-      intent:
-        kind: grant_keywords
-        targets:
-          kind: target
-          bind: target
-        grants:
-        - keyword: Tank
-          argument: null
-        active_zones:
-        - base
-        - battlefield
-        card_type: unit
-        duration:
-          kind: until_end_of_turn
-      bind: null
-    else: []
+  - op: emit_intent
+    intent:
+      kind: grant_keywords
+      targets:
+        kind: target
+        bind: target
+      grants:
+      - keyword: Tank
+        argument: null
+      active_zones:
+      - base
+      - battlefield
+      card_type: unit
+      duration:
+        kind: until_end_of_turn
+    bind: null

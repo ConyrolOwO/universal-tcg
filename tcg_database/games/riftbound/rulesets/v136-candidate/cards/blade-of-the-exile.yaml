@@ -25,10 +25,16 @@ effects:
         candidates:
           kind: all
           filters:
-          - {kind: entity, entity: {kind: target, bind: host}}
+          - &on_board
+            kind: any_of
+            filters:
+            - {kind: zone_kind, zone: base}
+            - {kind: zone_kind, zone: battlefield}
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
           - {kind: orientation, orientation: ready}
         count: [0, 1]
-        bind: exhausted_host
+        bind: exhausted_unit
       - kind: any_resource
         resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
         amount:
@@ -36,7 +42,7 @@ effects:
           condition:
             kind: compare
             comparison: {kind: equal}
-            left: {kind: count, entities: {kind: register, name: exhausted_host}}
+            left: {kind: count, entities: {kind: register, name: exhausted_unit}}
             right: {kind: constant, value: 0}
           then: {kind: constant, value: 1}
           else: {kind: constant, value: 0}
@@ -46,11 +52,7 @@ effects:
     item_filter: &friendly_unit
       kind: all
       filters:
-      - &on_board
-        kind: any_of
-        filters:
-        - {kind: zone_kind, zone: base}
-        - {kind: zone_kind, zone: battlefield}
+      - *on_board
       - {kind: card_type, card_type: unit}
       - {kind: controlled_by, player: {kind: actor}}
       - {kind: not, filter: {kind: related_from, relation: attached, entity: {kind: self}}}
