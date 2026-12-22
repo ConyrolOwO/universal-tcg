@@ -3,6 +3,8 @@
 mod choice;
 mod fields;
 mod inspect_prefix;
+mod reveal;
+pub use reveal::RevealPrefix;
 mod inspect_top;
 mod intent;
 mod snapshot;
@@ -258,6 +260,26 @@ pub enum HostStep<T> {
 /// applies world rules and must leave its state unchanged on an error.
 pub trait VmHost: ExprHost {
     fn emit(&mut self, origin: Origin, intent: VmIntent) -> Result<HostStep<VmOutcome>, VmError>;
+
+    fn replaces_revealed_prefixes(&self) -> bool {
+        false
+    }
+
+    /// A replacement can change the prefix before or during a reveal. Only
+    /// register-backed ordered prefixes carry a write-back destination.
+    fn emit_prefix(
+        &mut self,
+        origin: Origin,
+        intent: VmIntent,
+        _prefix: RevealPrefix,
+    ) -> Result<HostStep<VmOutcome>, VmError> {
+        self.emit(origin, intent)
+    }
+
+    /// Return a changed prefix only upon completion of the current operation.
+    fn take_reveal_result(&mut self) -> Option<(u32, Vec<EntityRef>)> {
+        None
+    }
 
     fn resume_intent(
         &mut self,
@@ -633,6 +655,7 @@ enum Action<'p> {
     Emit {
         intent: VmIntent,
         bind: Option<u32>,
+        prefix: Option<Box<RevealPrefix>>,
     },
     Replace,
     Block(&'p [ArchivedOperandCell]),
@@ -881,6 +904,54 @@ impl<'p> Vm<'p> {
         let slots = entry_slots(pack, card, slot)?;
         let frame = Frame::open_play_mode(pack, slot, |id, _| id == mode, targets)?;
         Ok(Self::from_frame(pack, card, slots, origin, frame))
+    }
+
+    /// Combine the already rechecked targets of a mode with its own locked
+    /// destination or chain item. An unselected mode contributes no inputs.
+    pub fn new_declared_play_mode(
+        pack: &'p ArchivedGamePack,
+        card: CardDefId,
+        mode: &crate::play_spec::PlayModeRef<'p>,
+        origin: Origin,
+        targets: TargetBindings,
+        zone: Option<crate::play_spec::declared_zone::DeclaredZoneChoice>,
+        chain: Option<crate::play_spec::chain_target::ChainResolution<'_, impl ExprHost>>,
+    ) -> Result<Self, VmError> {
+        let mut vm = Self::new_play_mode(pack, card, mode.id.index, origin, targets)?;
+        let frame = &mut vm.frames[0];
+        let scope = &frame.blocks[0].scope;
+        match (&mode.declared_zone, zone, &mode.chain_target, chain) {
+            (Some(declared), Some(choice), None, None)
+                if choice.play_slot == frame.slot
+                    && choice.bind == declared.bind.index
+                    && scope
+                        .targets
+                        .get(&declared.target.index)
+                        .is_some_and(|t| t.as_slice() == [choice.target]) =>
+            {
+                frame
+                    .inputs
+                    .insert(choice.bind, VmValue::Zone(choice.destination));
+            }
+            (None, None, Some(declared), Some(chain)) => {
+                let context = EvalContext {
+                    program: frame.program,
+                    pack,
+                    host: chain.host,
+                    registers: &scope.registers,
+                    inputs: &frame.inputs,
+                    targets: &scope.targets,
+                    actor: origin.actor,
+                    source: origin.source,
+                };
+                frame.inputs = declared
+                    .resolution_inputs(&context, origin, chain.choice, chain.items)?
+                    .ok_or(VmError::InvalidArguments(frame.slot))?;
+            }
+            (None, None, None, None) => {}
+            _ => return Err(VmError::InvalidArguments(frame.slot)),
+        }
+        Ok(vm)
     }
 
     fn from_frame(
@@ -1136,16 +1207,28 @@ impl<'p> Vm<'p> {
                     self.origin.chain_item,
                 )?,
             ),
-            Opcode::EmitIntent => Action::Emit {
-                intent: intent::IntentReader {
+            Opcode::EmitIntent => {
+                let node = fields.node_id("intent")?;
+                let intent = intent::IntentReader {
                     pack: self.pack,
                     program,
                     slot: frame.slot,
                     context: &context,
                 }
-                .intent(fields.node_id("intent")?, self.card)?,
-                bind: bind()?,
-            },
+                .intent(node, self.card)?;
+                let prefix = if host.replaces_revealed_prefixes()
+                    && matches!(intent, VmIntent::Reveal { .. })
+                {
+                    reveal::prefix(&context, frame, node)?.map(Box::new)
+                } else {
+                    None
+                };
+                Action::Emit {
+                    intent,
+                    bind: bind()?,
+                    prefix,
+                }
+            }
             Opcode::ReplaceOriginal => {
                 if !matches!(program.slot().kind, ArchivedSlotKind::Replacement) {
                     return Err(VmError::Malformed("replace_original outside a replacement"));
@@ -1164,6 +1247,17 @@ impl<'p> Vm<'p> {
                     }
                 }
                 if candidates.len() < usize::from(min) {
+                    // A replaced prefix may no longer contain any of the cards
+                    // required for a subsequent selection.
+                    if host.replaces_revealed_prefixes()
+                        && candidates.is_empty()
+                        && reveal::empty_prefix(&context, frame, filter)?
+                    {
+                        return Ok(Action::Bind(
+                            mandatory_bind()?,
+                            VmValue::EntitySet(Vec::new()),
+                        ));
+                    }
                     return Err(VmError::InvalidChoice);
                 }
                 let visibility = match unsigned(fields.value("visibility")?)? {
@@ -1471,12 +1565,20 @@ impl<'p> Vm<'p> {
                 self.advance_pc();
                 self.store(Some(name), value);
             }
-            Action::Emit { intent, bind } => {
+            Action::Emit {
+                intent,
+                bind,
+                prefix,
+            } => {
                 self.ensure_bind(bind, symbol_tag("intent_outcome"))?;
                 let ticket = self.successor_ticket()?;
-                let result = host.emit(self.origin, intent)?;
+                let result = if let Some(prefix) = prefix {
+                    host.emit_prefix(self.origin, intent, *prefix)?
+                } else {
+                    host.emit(self.origin, intent)?
+                };
                 self.advance_pc();
-                self.finish_intent(ticket, bind, result);
+                self.finish_intent(host, ticket, bind, result);
             }
             Action::Replace => {
                 host.replace_original(self.origin)?;
@@ -1583,7 +1685,7 @@ impl<'p> Vm<'p> {
             (Resume::Intent { bind, payload }, _) => {
                 let ticket = self.successor_ticket()?;
                 let outcome = host.resume_intent(self.origin, *payload, answer)?;
-                self.finish_intent(ticket, *bind, outcome);
+                self.finish_intent(host, ticket, *bind, outcome);
             }
             (
                 Resume::Select {
@@ -1750,9 +1852,28 @@ impl<'p> Vm<'p> {
         }
     }
 
-    fn finish_intent(&mut self, ticket: u64, bind: Option<u32>, outcome: HostStep<VmOutcome>) {
+    fn finish_intent(
+        &mut self,
+        host: &mut impl VmHost,
+        ticket: u64,
+        bind: Option<u32>,
+        outcome: HostStep<VmOutcome>,
+    ) {
         match outcome {
-            HostStep::Complete(outcome) => self.store(bind, VmValue::IntentOutcome(outcome)),
+            HostStep::Complete(outcome) => {
+                if let Some((register, cards)) = host.take_reveal_result() {
+                    // Branches hold lexical copies of the same binding. Reconcile
+                    // each copy so that the enclosing continuation sees the result.
+                    for block in &mut self.frames.last_mut().expect("active instruction").blocks {
+                        if let Some(VmValue::EntitySet(members)) =
+                            block.scope.registers.get_mut(&register)
+                        {
+                            members.clone_from(&cards);
+                        }
+                    }
+                }
+                self.store(bind, VmValue::IntentOutcome(outcome));
+            }
             HostStep::NeedChoice { request, payload } => {
                 self.issue(ticket, request, Resume::Intent { bind, payload });
             }

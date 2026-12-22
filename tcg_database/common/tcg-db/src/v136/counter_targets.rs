@@ -188,6 +188,7 @@ pub(super) fn lower(
     let mut when_valid = vec![emit(Intent::CounterChainItem {
         item: ChainItemExpr::Input { name: ITEM.into() },
         owner_zone: if abandon { "hand" } else { "trash" }.into(),
+        control_instead: None,
     })];
     if riposte {
         when_valid.push(riposte_might(unit_filter));

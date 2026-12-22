@@ -157,7 +157,7 @@ impl PrefixInspection {
         selection: PrefixSelection,
         filter: &PrintedCardFilter,
     ) -> Result<Option<Self>, VmError> {
-        if !(1..=4).contains(&max_count)
+        if !(1..=5).contains(&max_count)
             || (selection == PrefixSelection::RevealThenAutomatic && max_count != 1)
         {
             return Err(VmError::Malformed("invalid inspection prefix length"));
@@ -277,7 +277,7 @@ impl PrefixInspection {
         };
         let (count, eligible) = (bytes[7], bytes[8]);
         if &bytes[..4] != PREFIX_TAG
-            || !(1..=4).contains(&count)
+            || !(1..=5).contains(&count)
             || (selection == PrefixSelection::RevealThenAutomatic && count != 1)
             || (selection.mandatory_private_pick() && eligible != (1 << count) - 1)
             || eligible >> count != 0

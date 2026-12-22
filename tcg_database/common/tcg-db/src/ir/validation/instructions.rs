@@ -215,7 +215,14 @@ fn check_instruction(ctx: &Context<'_>, scope: &mut Scope, instruction: &Instruc
 
 fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
     match intent {
-        Intent::CounterChainItem { item, owner_zone } => {
+        Intent::CounterChainItem {
+            item,
+            owner_zone,
+            control_instead,
+        } => {
+            if let Some(alternative) = control_instead {
+                ctx.require("resource", &alternative.resource)?;
+            }
             if matches!(item, ChainItemExpr::Current {}) {
                 return Err(invalid("a counter must refer to a lower item"));
             }
@@ -358,7 +365,7 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             selected_to,
             remainder,
         } => {
-            if !(1..=4).contains(max_count)
+            if !(1..=5).contains(max_count)
                 || (matches!(selection, PrefixSelection::RevealThenAutomatic {}) && *max_count != 1)
             {
                 return Err(invalid(
@@ -574,7 +581,14 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
         }
         Intent::SetOrientation { target, .. } => check_entity(ctx, scope, target),
         Intent::SetGroupOrientation { targets, .. } => check_set(ctx, scope, targets),
-        Intent::Reveal { cards, audience } => {
+        Intent::Reveal {
+            cards,
+            audience,
+            revealer,
+        } => {
+            if let Some(player) = revealer {
+                check_player(ctx, scope, player)?;
+            }
             check_set(ctx, scope, cards)?;
             check_audience(ctx, scope, audience)
         }

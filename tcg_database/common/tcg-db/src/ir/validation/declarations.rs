@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use super::super::{
     CardBehaviorIR,
     declarations::{
-        ChainEntryKind, ChainTarget, Cost, CostBundle, CostOverride, Effect, EventFilter,
-        ExtraPlayDestination, GrantDuration, Modifier, ObjectCostAction, PlayGrant, PlayMode,
-        PlaySpec, PlayerTargetSpec, Replacement, Restriction, StaticAbility, Subroutine,
+        ChainEntryKind, ChainTarget, Cost, CostBundle, CostOverride, DeclaredZoneSelection, Effect,
+        EventFilter, ExtraPlayDestination, GrantDuration, Modifier, ObjectCostAction, PlayGrant,
+        PlayMode, PlaySpec, PlayerTargetSpec, Replacement, Restriction, StaticAbility, Subroutine,
         TargetSpec, TimingOverride, TriggerCapture, UsageLimit, UsageReset,
     },
     expr::{BoolExpr, EntityExpr, FilterExpr, PlayerExpr},
@@ -80,8 +80,12 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         if let Some(keyword) = &disclosure.keyword {
             ctx.require("keyword", keyword)?;
         }
+        if let Some(filter) = &disclosure.filter {
+            check_target_filter(ctx, &Scope::default(), filter)?;
+        }
         if disclosure.allow_face_down
-            && (disclosure.card_type.is_some()
+            && (disclosure.filter.is_some()
+                || disclosure.card_type.is_some()
                 || disclosure.keyword.is_some()
                 || disclosure.trait_id.is_some())
         {
@@ -171,30 +175,8 @@ fn check_play(ctx: &Context<'_>, play: &PlaySpec) -> Check<Scope> {
         }
     }
     if let Some(zone) = &play.declared_zone {
-        require_name(&zone.bind, "declared zone")?;
-        if let Some(name) = &zone.required_if_available
-            && scope.targets.get(name) != Some(&[0, 1])
-        {
-            return Err(invalid("conditional role must have count [0, 1]"));
-        }
-        if scope.targets.get(&zone.target) != Some(&[1, 1])
-            || scope.targets.contains_key(&zone.bind)
-            || (zone.public_zones.is_empty() && zone.target_controller_zones.is_empty())
-        {
-            return Err(invalid(
-                "a declared zone needs one required target and at least one zone kind",
-            ));
-        }
-        let kinds = zone
-            .public_zones
-            .iter()
-            .chain(&zone.target_controller_zones);
-        unique_names("declared zone kind", kinds.clone().map(String::as_str))?;
-        for kind in kinds {
-            ctx.require("zone", kind)?;
-        }
+        check_destination(ctx, &scope, zone)?;
     }
-
     let mut price_scope = scope.clone();
     if let Some(cost) = &play.additional_cost {
         check_cost(ctx, &mut price_scope, cost)?;
@@ -565,11 +547,53 @@ fn check_targets(ctx: &Context<'_>, scope: &mut Scope, targets: &[TargetSpec]) -
     Ok(())
 }
 
+fn check_destination(ctx: &Context<'_>, scope: &Scope, zone: &DeclaredZoneSelection) -> Check {
+    require_name(&zone.bind, "declared zone")?;
+    if let Some(name) = &zone.required_if_available
+        && scope.targets.get(name) != Some(&[0, 1])
+    {
+        return Err(invalid("conditional role must have count [0, 1]"));
+    }
+    if scope.targets.get(&zone.target) != Some(&[1, 1])
+        || scope.targets.contains_key(&zone.bind)
+        || (zone.public_zones.is_empty() && zone.target_controller_zones.is_empty())
+    {
+        return Err(invalid(
+            "a declared zone needs one required target and at least one zone kind",
+        ));
+    }
+    let kinds = zone
+        .public_zones
+        .iter()
+        .chain(&zone.target_controller_zones);
+    unique_names("declared zone kind", kinds.clone().map(String::as_str))?;
+    for kind in kinds {
+        ctx.require("zone", kind)?;
+    }
+    Ok(())
+}
+
 pub(super) fn check_mode(ctx: &Context<'_>, parent: &Scope, mode: &PlayMode) -> Check {
     require_name(&mode.id, "mode")?;
     check_condition(ctx, parent, mode.condition.as_ref())?;
     let mut scope = parent.clone();
     check_targets(ctx, &mut scope, &mode.targets)?;
+    if let Some(zone) = &mode.declared_zone {
+        if mode.targets.len() != 1
+            || zone.following_target.is_some()
+            || zone.following_bind.is_some()
+        {
+            return Err(invalid("a mode destination needs exactly one target"));
+        }
+        check_destination(ctx, &scope, zone)?;
+        scope.inputs.insert(zone.bind.clone(), RegisterType::Zone);
+    }
+    if let Some(chain) = &mode.chain_target {
+        if !mode.targets.is_empty() || chain.after_target.is_some() {
+            return Err(invalid("a modal chain declaration must stand alone"));
+        }
+        check_chain_target(ctx, &mut scope, chain)?;
+    }
     if let Some(cost) = &mode.additional_cost {
         check_cost(ctx, &mut scope, cost)?;
     }

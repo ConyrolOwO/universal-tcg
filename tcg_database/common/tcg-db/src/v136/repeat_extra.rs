@@ -269,6 +269,8 @@ fn targeted_mode(id: &str, card_type: &str, zone: FilterExpr, intent: Intent) ->
         ],
     };
     PlayMode {
+        chain_target: None,
+        declared_zone: None,
         id: id.into(),
         condition: None,
         additional_cost: None,

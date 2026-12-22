@@ -231,6 +231,12 @@ pub enum PlayModifier {
     },
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlAlternative {
+    pub resource: String,
+}
+
 /// 提交给替代与提交管线的状态变化。牌面基础定义仍由卡库快照提供。
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -247,6 +253,10 @@ pub enum Intent {
     CounterChainItem {
         item: ChainItemExpr,
         owner_zone: String,
+        /// The actor may spend one of this resource instead to take control
+        /// and optionally redeclare the entire finalized item.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control_instead: Option<ControlAlternative>,
     },
     DealDamage {
         target: DamageTarget,
@@ -462,6 +472,9 @@ pub enum Intent {
     Reveal {
         cards: EntitySetExpr,
         audience: RevealAudience,
+        /// 执行展示的玩家。未指定时由规则集判定。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revealer: Option<PlayerExpr>,
     },
     /// Reveal a zone's current members while this chain item resolves.
     RevealZoneForResolution {

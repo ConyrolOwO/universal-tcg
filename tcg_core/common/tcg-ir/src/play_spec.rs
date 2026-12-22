@@ -147,6 +147,7 @@ pub struct RequiredPlayDestinationRef<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObjectDisclosureRef<'a> {
+    pub filter: Option<ExprRef>,
     pub trait_id: Option<SymbolRef<'a>>,
     pub entry_orientation: Option<Orientation>,
     pub card_type: Option<SymbolRef<'a>>,
@@ -746,6 +747,8 @@ pub struct ModeSelectionRef<'a> {
 
 #[derive(Debug)]
 pub struct PlayModeRef<'a> {
+    pub chain_target: Option<chain_target::ChainTargetRef<'a>>,
+    pub declared_zone: Option<declared_zone::DeclaredZoneRef<'a>>,
     pub id: TextRef<'a>,
     pub condition: Option<ExprRef>,
     pub additional_cost: Option<CostBundleRef<'a>>,
@@ -948,7 +951,7 @@ pub fn read_play_spec(
     {
         return Err(invalid("entry_after_cost.cost"));
     }
-    let modes = fields.optional("modes", |value| reader.modes(value))?;
+    let modes = fields.optional("modes", |value| reader.modes(value, slot_index))?;
     if modes.is_none()
         && repeat_costs
             .iter()
@@ -972,7 +975,11 @@ pub fn read_play_spec(
                 "non_token",
                 "allow_face_down",
                 "secondary",
+                "filter",
             ])?;
+        let filter = fields.optional_extension("filter", |value| {
+            reader.expr(value, "filter", ExprKind::Filter)
+        })?;
         let card_type =
             fields.optional_extension("card_type", |value| reader.symbol(value, "card_type"))?;
         let keyword =
@@ -999,7 +1006,8 @@ pub fn read_play_spec(
                 maximum: fields.number("maximum")?,
             })
         })?;
-        if allow_face_down && (card_type.is_some() || keyword.is_some() || trait_id.is_some())
+        if allow_face_down
+            && (filter.is_some() || card_type.is_some() || keyword.is_some() || trait_id.is_some())
             || secondary.is_some_and(|secondary| {
                 secondary.maximum == 0
                     || !matches!(targets.as_slice(), [target] if target.count == [1, 1])
@@ -1008,6 +1016,7 @@ pub fn read_play_spec(
             return Err(invalid("object_disclosure"));
         }
         Ok(ObjectDisclosureRef {
+            filter,
             trait_id,
             entry_orientation,
             card_type,
@@ -1669,14 +1678,18 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn modes(self, value: &ArchivedCellValue) -> Result<ModeSelectionRef<'a>, PlaySpecError> {
+    fn modes(
+        self,
+        value: &ArchivedCellValue,
+        slot_index: u32,
+    ) -> Result<ModeSelectionRef<'a>, PlaySpecError> {
         let fields = self
             .node(value, "modes")?
             .expect_tag("modes")?
             .shape(&["count", "distinct", "options"])?;
         let count = fields.count()?;
         let distinct = fields.boolean("distinct")?;
-        let options = fields.list("options", |value| self.mode(value))?;
+        let options = fields.list("options", |value| self.mode(value, slot_index))?;
         if count[0] > 0
             && (options.is_empty() || (distinct && usize::from(count[0]) > options.len()))
         {
@@ -1690,18 +1703,48 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn mode(self, value: &ArchivedCellValue) -> Result<PlayModeRef<'a>, PlaySpecError> {
+    fn mode(
+        self,
+        value: &ArchivedCellValue,
+        slot_index: u32,
+    ) -> Result<PlayModeRef<'a>, PlaySpecError> {
         let fields = self
             .node(value, "options")?
             .expect_tag("options")?
-            .shape(&["id", "condition", "additional_cost", "targets", "body"])?;
+            .shape(&[
+                "id",
+                "condition",
+                "additional_cost",
+                "targets",
+                "body",
+                "declared_zone",
+                "chain_target",
+            ])?;
+        let targets = fields.targets()?;
+        let declared_zone = fields.optional_extension("declared_zone", |value| {
+            declared_zone::read_declared_zone(self, value, slot_index)
+        })?;
+        let chain_target = fields.optional_extension("chain_target", |value| {
+            chain_target::read_chain_target(self, value, slot_index, &targets)
+        })?;
+        if let Some(zone) = &declared_zone
+            && (!matches!(targets.as_slice(), [t] if t.bind == zone.target && t.count == [1, 1])
+                || zone.following.is_some())
+        {
+            return Err(invalid("mode.declared_zone"));
+        }
+        if chain_target.is_some() && !targets.is_empty() {
+            return Err(invalid("mode.chain_target"));
+        }
         Ok(PlayModeRef {
+            declared_zone,
+            chain_target,
             id: fields.text("id")?,
             condition: fields.optional_expr("condition", ExprKind::Boolean)?,
             additional_cost: fields.optional("additional_cost", |value| {
                 self.cost(value, "additional_cost")
             })?,
-            targets: fields.targets()?,
+            targets,
             body: fields.body()?,
         })
     }

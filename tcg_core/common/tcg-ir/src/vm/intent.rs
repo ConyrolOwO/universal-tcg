@@ -183,6 +183,7 @@ pub enum VmIntent {
     CounterChainItem {
         item: u32,
         owner_zone: u32,
+        control_instead: Option<u32>,
     },
     DealDamage {
         target: DamageTarget,
@@ -519,6 +520,12 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                     None,
                 )?,
                 owner_zone: self.symbol(args, "owner_zone", "zone")?,
+                control_instead: args
+                    .optional_node("control_instead")?
+                    .map(|node| {
+                        self.symbol(Fields::node(self.program, node)?, "resource", "resource")
+                    })
+                    .transpose()?,
             },
             t if t == symbol_tag("deal_damage") => {
                 let target = args.node_id("target")?;
@@ -928,7 +935,7 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
     fn inspect_prefix(&self, args: Fields<'_>) -> Result<VmIntent, VmError> {
         let max_count = u16::try_from(integer(args.value("max_count")?)?)
             .ok()
-            .filter(|count| (1..=4).contains(count))
+            .filter(|count| (1..=5).contains(count))
             .ok_or(VmError::Malformed("invalid inspection prefix length"))?;
         let selection = match self.tag(args.node_id("selection")?)? {
             tag if tag == symbol_tag("reveal_then_automatic") && max_count == 1 => {

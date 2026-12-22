@@ -602,6 +602,8 @@ fn lower_choice(
             None => Vec::new(),
         };
         modes.push(PlayMode {
+            chain_target: None,
+            declared_zone: None,
             id: id.into(),
             condition: None,
             additional_cost: None,

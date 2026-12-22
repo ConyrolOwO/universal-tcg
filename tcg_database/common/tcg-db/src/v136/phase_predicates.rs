@@ -516,6 +516,8 @@ fn mighty_at_source_site() -> BoolExpr {
 
 fn choose_draw_or_buff() -> Instruction {
     let mode = |id: &str, instruction| PlayMode {
+        chain_target: None,
+        declared_zone: None,
         id: id.into(),
         condition: None,
         additional_cost: None,

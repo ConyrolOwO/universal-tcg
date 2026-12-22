@@ -55,6 +55,9 @@ pub struct PlaySpec {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectDisclosure {
+    /// Match the disclosed card before paying, independently of the play's targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterExpr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trait_id: Option<String>,
     /// Orientation on entry after the authenticated disclosure.
@@ -459,6 +462,11 @@ pub struct ModeSelection {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlayMode {
+    /// Choices that are required only if this particular mode was selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_target: Option<ChainTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_zone: Option<DeclaredZoneSelection>,
     pub id: String,
     #[serde(default)]
     pub condition: Option<BoolExpr>,

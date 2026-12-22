@@ -507,6 +507,8 @@ fn modal(card: &str) -> PlaySpec {
 
 fn mode(id: &str, filter: FilterExpr, effect: Instruction) -> PlayMode {
     PlayMode {
+        chain_target: None,
+        declared_zone: None,
         id: id.into(),
         condition: None,
         additional_cost: None,

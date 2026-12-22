@@ -184,6 +184,8 @@ fn entry() -> Effect {
 
 fn free_mode(id: &str, body: Vec<Instruction>) -> PlayMode {
     PlayMode {
+        chain_target: None,
+        declared_zone: None,
         id: id.into(),
         condition: None,
         additional_cost: None,

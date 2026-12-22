@@ -170,6 +170,8 @@ fn lower_mode(id: &str, zone: &str, operation: &str, amount: i32) -> Result<Play
         }}),
     };
     Ok(PlayMode {
+        chain_target: None,
+        declared_zone: None,
         id: id.into(),
         condition: None,
         additional_cost: None,

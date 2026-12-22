@@ -550,6 +550,8 @@ fn target(filter: FilterExpr, minimum: u16) -> TargetSpec {
 
 fn mode(id: &str, body: Vec<Instruction>) -> PlayMode {
     PlayMode {
+        chain_target: None,
+        declared_zone: None,
         id: id.into(),
         condition: None,
         additional_cost: None,
